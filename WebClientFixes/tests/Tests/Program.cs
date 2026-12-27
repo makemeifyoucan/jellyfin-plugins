@@ -1650,18 +1650,6 @@ void TfTask(string key)
     }
 }
 
-// Jellyfin's own errors: a request that fails, a task marked failed.
-void TfTry(Action deletes)
-{
-    try
-    {
-        deletes();
-    }
-    catch (IOException)
-    {
-    }
-}
-
 string TfFolder(string name, params string[] files)
 {
     var folder = Path.Combine(tfRoot, name);
@@ -1760,16 +1748,31 @@ tfSaveFails = false;
 tfSaved = 0;
 var tfCounted = TfStepped();
 tfPicked = TfFolder("no folder", ".jellyfin"); // a file where the folder would go
-tfOptions = new() { TranscodingTempPath = tfPicked };
-TfTry(TfConvert);
+var tfNew = Path.Combine(Path.GetTempPath(), "jellyfin-transcodes-");
 using (var tfServer = TfServer())
 {
     await tfServer.GetRequiredService<TranscodeFolder>().StartAsync(default);
-    TfTry(() => TfTask("DeleteTranscodeFiles"));
+    foreach (var (name, deletes, saves) in new (string, Action, int)[]
+    {
+        ("a video converted", TfConvert, 0),
+        ("Clean Transcode Directory", () => TfTask("DeleteTranscodeFiles"), 0),
+        ("picked in the dashboard", () => { tfConfig.SaveConfiguration("encoding", new EncodingOptions { TranscodingTempPath = tfPicked }); TfTranscodes.Empty(tfConfig); }, 1),
+    })
+    {
+        tfOptions = new() { TranscodingTempPath = tfPicked };
+        tfSaved = 0;
+        deletes();
+        Check($"transcode-folder: its own folder can't be made: the one picked is left alone, a new one is used, not saved but where it was being ({name})", TfLeft(tfPicked) == ".jellyfin" && tfOptions.TranscodingTempPath.StartsWith(tfNew, StringComparison.Ordinal) && tfSaved == saves && TfStepped() == ++tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+        if (tfOptions.TranscodingTempPath.StartsWith(tfNew, StringComparison.Ordinal))
+        {
+            Directory.Delete(tfOptions.TranscodingTempPath, true);
+        }
+    }
+
     await tfServer.GetRequiredService<TranscodeFolder>().StopAsync(default);
 }
 
-Check("transcode-folder: its own folder can't be made: neither delete touches the one picked, and nothing is saved", TfLeft(tfPicked) == ".jellyfin" && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+tfSaved = 0;
 tfPicked = TfFolder("not listed", TfHash + ".mkv");
 tfOptions = new() { TranscodingTempPath = tfPicked };
 tfListing = () => throw new IOException("Input/output error"); // a disk's error

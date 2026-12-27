@@ -29,8 +29,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Here, before each of the two, and as the setting is saved, the folder is looked at as they list it: where it holds a
 /// folder, or a file that isn't named as Jellyfin names its transcodes, or can't be read, the setting becomes a folder of
 /// Jellyfin's own in it (<see cref="Own"/>), on the disk that was picked. Both then empty only that one. Where it can't be
-/// made, it is used all the same until the server restarts: Jellyfin makes it when it can, and fails before it deletes
-/// anything while it can't.
+/// made (a full disk), a new one among the system's temporary files is used.
 /// The first is done where the server makes its one ITranscodeManager (<see cref="Register"/>), the second at
 /// ITaskManager.TaskExecuting, which TaskManager raises on the task's thread before it runs it (ScheduledTaskWorker.cs 314).
 /// Known limit: a folder that holds only videos or songs named like transcodes (32 hexadecimal digits) is taken for one.
@@ -125,9 +124,9 @@ public sealed partial class TranscodeFolder : IHostedService
         {
             lock (_lock)
             {
-                if (NeedsOwn(options.TranscodingTempPath) && MakeOwn(options.TranscodingTempPath))
+                if (NeedsOwn(options.TranscodingTempPath))
                 {
-                    Set(options);
+                    Move(options);
                 }
             }
         }
@@ -160,20 +159,12 @@ public sealed partial class TranscodeFolder : IHostedService
             }
             while (!ReferenceEquals(options, _config.GetEncodingOptions())); // saved meanwhile: that one, or the save is undone
 
-            if (!needsOwn)
+            // In memory first: that is what Jellyfin reads next, even where the file can't be written.
+            if (!needsOwn || !Move(options))
             {
                 return;
             }
 
-            if (!MakeOwn(options.TranscodingTempPath))
-            {
-                // Both deletes begin by making the folder (GetTranscodePath): they fail, or have this one. Not saved here: a
-                // server whose folder can't be made doesn't start (Program.cs 199).
-                options.TranscodingTempPath = Own(options.TranscodingTempPath);
-                return;
-            }
-
-            Set(options); // first: this is what Jellyfin reads next, even where the file can't be written
             try
             {
                 _config.SaveConfiguration(Settings, options);
@@ -185,11 +176,29 @@ public sealed partial class TranscodeFolder : IHostedService
         }
     }
 
-    private void Set(EncodingOptions options)
+    // To Jellyfin's own folder in the one picked. False where that can't be made: to a new one among the system's temporary
+    // files then, which Jellyfin makes, as nothing else is known to be empty. Look doesn't save that one: the one picked is
+    // tried again at the next start.
+    private bool Move(EncodingOptions options)
     {
-        var own = Own(options.TranscodingTempPath);
-        _log.Record(FixId, "the server", "Jellyfin", $"{options.TranscodingTempPath} holds other files: {own} is used");
+        var picked = options.TranscodingTempPath;
+        var own = Own(picked);
+        var made = true;
+        try
+        {
+            Directory.CreateDirectory(own);
+            File.Create(Path.Combine(Path.GetDirectoryName(own)!, ".ignore")).Dispose(); // Own is always two folders down
+        }
+        catch (Exception ex)
+        {
+            made = false;
+            own = Path.Combine(Path.GetTempPath(), "jellyfin-transcodes-" + Guid.NewGuid().ToString("N"));
+            _logger.LogError(ex, "Web Client Fixes: could not make a folder in the transcode path {Path}: {Own} is used", picked, own);
+        }
+
+        _log.Record(FixId, "the server", "Jellyfin", $"{picked} holds other files: {own} is used");
         options.TranscodingTempPath = own;
+        return made;
     }
 
     // Whether the folder holds others' files or folders, or can't be read. One not there (a disk not mounted) holds nothing
@@ -209,22 +218,6 @@ public sealed partial class TranscodeFolder : IHostedService
         {
             _logger.LogError(ex, "Web Client Fixes: could not read the transcode path {Path}: taken as holding other files", folder);
             return true;
-        }
-    }
-
-    private bool MakeOwn(string folder)
-    {
-        var own = Own(folder);
-        try
-        {
-            Directory.CreateDirectory(own);
-            File.Create(Path.Combine(Path.GetDirectoryName(own)!, ".ignore")).Dispose(); // Own is always two folders down
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Web Client Fixes: could not make {Path}: nothing in the folder above it is deleted", own);
-            return false;
         }
     }
 
