@@ -1,14 +1,15 @@
 # Server Control Interface (Jellyfin 12.x plugin)
 
 Admin control of a Jellyfin server from its dashboard, in seven parts. **Restarting**: you choose when Jellyfin
-restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
-is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
-message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
-log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow,
-each error with its exception. **Updates**: what is newer than what you have, Jellyfin and plugins, and a button to
-install each plugin's. **Settings backups**: copies of Jellyfin's, your libraries' and your plugins' settings, made
-before each plugin install, at each stop and every day. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
-Only administrators see any of it (but the maintenance screen).
+restarts, without cutting anyone off by surprise, a card in the corner tells you when it's back, and what plays goes
+on through it. **Sessions**: who is playing what, how the server delivers it and why it converts, with the server's
+load, and a way to stop playback or message everyone. **Server health**: what needs a look, from full disks to missing
+library folders and errors in the log, and a card on the dashboard when something turns bad. **Server log**:
+Jellyfin's log to search, filter and follow, each error with its exception. **Updates**: what is newer than what you
+have, Jellyfin and plugins, and a button to install each plugin's. **Settings backups**: copies of Jellyfin's, your
+libraries' and your plugins' settings, made before each plugin install, at each stop and every day. **Maintenance
+mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message. Only
+administrators see any of it (but the maintenance screen).
 
 ## Install
 
@@ -31,7 +32,7 @@ recordings are running, and which plugins are waiting for the restart. Then you 
 
 | When | What happens |
 |---|---|
-| **Now** | Restarts straight away. With someone watching, the button says how many streams it stops. |
+| **Now** | Restarts straight away. With someone watching, the button says how many streams it interrupts. |
 | **When nobody is watching** | Waits until nothing has played, no task has run and Live TV has recorded nothing for 30 seconds, then restarts. |
 | **In a few minutes, warning viewers** | Shows "Jellyfin restarts in 5 minutes." and your message on every screen, again a minute before, then restarts. |
 | **At a set time** | Restarts at that time today, or tomorrow if it has passed. Viewers are warned 5 minutes before, and again a minute before. |
@@ -61,7 +62,8 @@ and the card still follows them.
 Every restart is followed in a corner card, whoever started it: this dialog, Jellyfin's own button, another
 administrator, a plugin install, or `docker restart`. The card shows four stages:
 
-1. **Shutting down**: Jellyfin has said it is restarting; playback and tasks stop.
+1. **Shutting down**: Jellyfin has said it is restarting; tasks stop, and what plays is interrupted
+   (*Playback during a restart*).
 2. **Offline**: the server doesn't answer, or a reverse proxy answers that it is gone. A timer runs.
 3. **Starting**: Jellyfin answers with its "Server is loading" page.
 4. **Back**: the server answers as a new start. Each start gets its own id from the plugin, so a server that never
@@ -71,11 +73,11 @@ Once Jellyfin is back, the card says how long the restart took (the server's own
 stop). It also names any plugin that failed to load, and any still waiting for another restart. It then reloads the
 page, so the page runs the server's current scripts, and shows the report again after the reload. Without a failure, the
 report goes after 20 seconds. While something plays in the page (a film, a song or an audiobook, playing or paused) or
-an e-book, comic or PDF is open in it, the card doesn't reload it: what is already loaded often plays on through a
-restart, and the reload would stop it. It has a *Reload now* button instead, goes after 20 seconds, failure or not, and
-shows again when you open another page with nothing playing. Behind an open reader it waits, and its 20 seconds start
-once you close that. When this plugin itself didn't load, the page isn't reloaded (the card would go with it) and the
-card says so until you press Done.
+an e-book, comic or PDF is open in it, the card doesn't reload it: what plays goes on through a restart (*Playback
+during a restart*), and the reload would stop it. It has a *Reload now* button instead, goes after 20 seconds, failure
+or not, and shows again when you open another page with nothing playing. Behind an open reader it waits, and its 20
+seconds start once you close that. When this plugin itself didn't load, the page isn't reloaded (the card would go
+with it) and the card says so until you press Done.
 
 While Jellyfin is down:
 - **The tab's title** follows the restart ("↻ Restarting 0:42 · Jellyfin", then "✓ Jellyfin is back"), so you can work
@@ -97,6 +99,32 @@ While Jellyfin is down:
   computer was asleep), the card says when it restarted.
 - **Down for a long time:** after 5 minutes down (offline, or starting again and again), the card asks the server
   every 10 seconds instead of every second, and leaving isn't held.
+
+## Playback during a restart
+
+Left to itself, Jellyfin waits up to 30 seconds, each time it stops, for a film or song it is still sending as it is
+(Direct Play), and refuses the players while it starts, which can stop a film for good. With this plugin:
+
+- **A restart takes seconds, not half a minute.** As Jellyfin stops, the files being sent are ended, and it stops at once.
+  This holds for every way it stops: this plugin's dialog, Jellyfin's own button, an update, or `docker stop`, which gives
+  Jellyfin 10 seconds and then kills it.
+- **The players go on.** What is already loaded plays on meanwhile. As soon as Jellyfin starts, a player that asks for
+  the rest, or how to play an item, waits a few seconds for its answer instead of being refused.
+
+What it doesn't cover:
+- A download is cut off as Jellyfin stops, even one that the 30 seconds would have been enough for. The browser may offer
+  to resume it. An e-book, comic or PDF still being loaded is cut off too: open it again.
+- A Live TV channel, or a conversion sent as one file, still holds the stop up for as long as 30 seconds: neither could
+  be taken up again. So can an upload or a deletion. The files are sent on for as long, so their players don't run dry
+  meanwhile.
+- A converted film (HLS) can still stop for good in jellyfin-web: a piece being made as Jellyfin stops is refused with an
+  error. Web Client Fixes has the player ask again.
+- Behind a reverse proxy, the proxy answers for Jellyfin while it is offline, often with an error (502) that stops a
+  browser's player. In jellyfin-web, Web Client Fixes has it wait that out.
+- An app decides for itself whether it asks again after a lost connection. Checked: jellyfin-web in Chromium.
+- A player that asks before Jellyfin answers through the plugin (for about 0.1 seconds of a restart, longer when the whole
+  process starts, as after `docker restart`) is refused as before. Web Client Fixes has jellyfin-web's players wait that
+  out.
 
 ## Settings
 
@@ -351,6 +379,11 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   `Backups/{id}` (DELETE), `Backups/{id}/File`, `Backups/Upload` (POST, a copy's zip as base64 text), `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
+- Playback through a restart (*Playback during a restart*) is a check in front of Jellyfin's own request handling too:
+  the start of each request's path. A stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download` or
+  `File`, which a download and an open e-book ask for) whose answer says `Accept-Ranges: bytes` is ended once the host
+  says it stops and no other request is under way. These requests, and those for `PlaybackInfo`, wait for Jellyfin's
+  start to be complete, for 30 seconds at most.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
   `X-Sci-Maintenance`, with when maintenance began) unless it is an administrator's, an API key's, from a device
@@ -410,9 +443,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 ```
 
 Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script injection, the load and session words,
-the disk levels, the log grouping, the health findings, what counts as an update, and the settings backup) and `tests/js` (the page script in
-jsdom against a fake server that restarts, the settings page, and the Sessions, Server health, Server log, Updates
-and Settings backups pages).
+the disk levels, the log grouping, the health findings, what counts as an update, playback through a restart, and the
+settings backup) and `tests/js` (the page script in jsdom against a fake server that restarts, the settings page, and
+the Sessions, Server health, Server log, Updates and Settings backups pages).
 
 In a real Jellyfin, with this plugin alone:
 
@@ -423,6 +456,7 @@ trap "./tools/live-server.sh stop" EXIT
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
+node ServerControlInterface/tools/live-playback.js
 node ServerControlInterface/tools/live-pages.js out
 node ServerControlInterface/tools/live-updates.js out
 node ServerControlInterface/tools/live-backups.js out
@@ -451,12 +485,16 @@ when maintenance mode is already on). 0.3.1.0's medians in the cloud container, 
 on first visits in four runs of five (12.1 ms in the fifth, the container's noise) and 1.6-2.1 ms on reloads; with
 maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (five runs).
 
-The seven live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
+The eight live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
 a device of their own, the shared films, and signing in through the web client.
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
 after it, and saves screenshots.
+
+`live-playback.js` plays a film of its own (300 MB, made once with ffmpeg) in a browser and restarts Jellyfin twice. It
+checks that Jellyfin is back within 15 seconds, that the film plays on without standing still, and that `PlaybackInfo`,
+asked as Jellyfin starts, waits for its answer.
 
 `live-shutdown.js` uses the dashboard's Shut down button. On a phone, the form opens instead of Jellyfin's confirm,
 Cancel leaves the server up, and Restart instead restarts it from the Restart dialog. On a desktop, Shut down stops

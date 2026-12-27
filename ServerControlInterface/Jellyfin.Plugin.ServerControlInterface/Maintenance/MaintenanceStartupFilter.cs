@@ -113,7 +113,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     private async Task<Answer> AnswerAsync(HttpContext context)
     {
         var request = context.Request;
-        var path = MaintenanceRules.Relative((request.PathBase + request.Path).Value ?? "/", _baseUrl);
+        var path = MaintenanceRules.Relative(request, _baseUrl);
         if (MaintenanceRules.AlwaysOpen(request.Method, path))
         {
             return Answer.Pass;

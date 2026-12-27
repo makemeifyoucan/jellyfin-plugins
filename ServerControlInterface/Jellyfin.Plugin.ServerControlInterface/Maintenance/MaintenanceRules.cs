@@ -19,6 +19,9 @@ public static class MaintenanceRules
     public static readonly TimeSpan LongestUntil = TimeSpan.FromDays(7);
 
     /// <summary>The request's path without Jellyfin's BaseUrl (the middleware runs before Jellyfin removes it).</summary>
+    public static string Relative(HttpRequest request, string? baseUrl) => Relative((request.PathBase + request.Path).Value ?? "/", baseUrl);
+
+    /// <summary>A path without Jellyfin's BaseUrl.</summary>
     public static string Relative(string path, string? baseUrl)
     {
         var b = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
@@ -93,7 +96,7 @@ public static class MaintenanceRules
             && Guid.TryParse(p.AsSpan(Head.Length, p.Length - Head.Length - Tail.Length), out var id) ? id : null;
     }
 
-    private static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
+    internal static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
 
     /// <summary>
     /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item under the

@@ -3264,7 +3264,7 @@ run(async () => {
     // ---------------- the dialog
     {
         // The dialog's own answer is newer than the shared one when a look sent after it failed (only the latest look's
-        // answer is kept): what Now stops is said from the dialog's, as the list of who is watching above it.
+        // answer is kept): what Now interrupts is said from the dialog's, as the list of who is watching above it.
         const server = makeServer();
         const t = await open({ server });
         await until(() => statusReads(server) > 0);
@@ -3278,7 +3278,7 @@ run(async () => {
         await until(() => /Sam/.test(t.dialog().textContent), 1000);
         t.click(t.dialog().querySelector('[data-mode="now"]'));
         const go = t.dialog().querySelector('[data-act="go"]').textContent;
-        check('dialog: what Now stops, from its own answer when a look sent after it failed', go === 'Restart now, stopping 1 stream' && /Stops 1 stream/.test(t.dialog().textContent),
+        check('dialog: what Now interrupts, from its own answer when a look sent after it failed', go === 'Restart now, interrupting 1 stream' && /Interrupts 1 stream. It may not go on by itself./.test(t.dialog().textContent),
             go + ' / ' + t.dialog().textContent.slice(0, 200));
         t.dialog().querySelector('[data-act="cancel"]') && t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);
@@ -3302,7 +3302,7 @@ run(async () => {
         await shut(t);
     }
     {
-        // A look sent after the dialog's own and kept is newer: what Now stops is said from that one.
+        // A look sent after the dialog's own and kept is newer: what Now interrupts is said from that one.
         const server = makeServer();
         const t = await open({ server });
         await until(() => statusReads(server) > 0);
@@ -3313,7 +3313,7 @@ run(async () => {
         await t.w.ServerControlInterface.refresh();
         t.click(t.dialog().querySelector('[data-mode="now"]'));
         const go = t.dialog().querySelector('[data-act="go"]').textContent;
-        check('dialog: what Now stops, from a look kept after its own', go === 'Restart now, stopping 1 stream' && /Stops 1 stream/.test(t.dialog().textContent),
+        check('dialog: what Now interrupts, from a look kept after its own', go === 'Restart now, interrupting 1 stream' && /Interrupts 1 stream. It may not go on by itself./.test(t.dialog().textContent),
             go + ' / ' + t.dialog().textContent.slice(0, 200));
         t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);
@@ -3331,7 +3331,7 @@ run(async () => {
         check('watching: names running tasks', /Scan media library \(60%\)/.test(t.dialog().textContent));
         check('watching: a warning first is picked', t.dialog().querySelector('[data-mode="countdown"]').getAttribute('aria-checked') === 'true');
         t.click(t.dialog().querySelector('[data-mode="now"]'));
-        check('watching: Now says it stops the stream', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now, stopping 1 stream');
+        check('watching: Now says it interrupts the stream', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now, interrupting 1 stream');
         // Keyboard: arrows move the choice, Escape closes.
         const radio = t.dialog().querySelector('[data-mode="now"]');
         radio.focus();
