@@ -4236,14 +4236,17 @@ run(async () => {
             t.w.close();
         }
         {
-            // The page's own clock (performance.now) counts in fractions of a millisecond, and the time away is read
-            // from it too: the server takes whole milliseconds only, and would answer anything else with an error,
-            // which reads as no answer, for the whole five minutes.
+            // The page's own clock (performance.now) counts in fractions of a millisecond, and the player's clock
+            // (hub.clock), which the time away is read from, takes them on at a set back: the server takes whole
+            // milliseconds only, and would answer anything else with an error, which reads as no answer, for the
+            // whole five minutes.
             let n = 0;
             const t = await brokenOff(NO, { set: t => { t.w.performance.now = (now => () => now() + (n += 0.3))(t.w.performance.now.bind(t.w.performance)); } });
-            await wait(16000);
+            await wait(5000);
+            t.later(-60000);
+            await wait(11000);
             const ms = t.asked.length === 1 ? /pausedMs=([^&]*)/.exec(t.asked[0].url)[1] : null;
-            check('a stream broke off, the page\'s clock between whole milliseconds: the question carries whole milliseconds', /^\d+$/.test(ms) && +ms >= 15000 && +ms < 17000, ms);
+            check('a stream broke off, the clock set back, the page\'s own between whole milliseconds: the question carries whole milliseconds', /^\d+$/.test(ms) && +ms >= 15000 && +ms < 17000, ms);
             t.w.close();
         }
         {

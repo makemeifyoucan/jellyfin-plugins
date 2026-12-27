@@ -4,7 +4,7 @@
 // npm ci (once, at the repository root), then: node tests/js/player.test.js
 // First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
 // clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time). setup()'s own clock (t.clock) still holds its
-// window's Date.now and the timers of a second or more.
+// window's Date.now and performance.now, and the timers of a second or more.
 const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
@@ -2736,7 +2736,7 @@ run(async () => {
         // Date.now() plus how far the device's clock has gone back so far. It never goes back, moves on at the real
         // rate after a set back, and passes a jump forward through.
         let back = 0;
-        const t = await setup({ beforeLoad: w => { const real = w.Date.now; w.Date.now = () => real() - back; } });
+        const t = await setup({ beforeLoad: w => { const real = w.Date.now; w.Date.now = () => Math.floor(real()) - back; } });
         const start = t.w.Date.now();
         const clock = () => (typeof t.hub.clock === 'function' ? t.hub.clock() : NaN); // a FAIL, not a crash, without it
         const c0 = clock();
@@ -2771,6 +2771,18 @@ run(async () => {
         t.clock(4000);
         const c10 = clock();
         check('hub.clock: the time that passed unread before a set back isn\'t lost', c8 === c7 + 10 * 60000 && c9 === c8 + 1000 && c10 === c9 + 4000, { c7, c8, c9, c10 });
+        // Date.now() counts whole milliseconds and performance.now() fractions: read often, at any moments, the clock
+        // still runs at the real rate (one that took the longer of the two at each reading would run ahead).
+        t.clock(0.1);
+        const c11 = clock();
+        for (let i = 0; i < 1000; i++) {
+            t.clock(0.8);
+            clock();
+            t.clock(0.2);
+            clock();
+        }
+        const c12 = clock();
+        check('hub.clock: read twice a millisecond for a second, it has moved on a second', Math.abs(c12 - c11 - 1000) <= 1, c12 - c11);
         done(t, 'hub.clock');
     }
     {

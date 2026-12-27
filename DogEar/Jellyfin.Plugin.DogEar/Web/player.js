@@ -83,14 +83,16 @@
     hub.page = PAGE;
 
     // The page's clock for the times both scripts compare: Date.now() plus how far the device's clock went back so far,
-    // so a set back stretches no wait; a jump forward passes. How far it went back is told by performance.now(), which
-    // a set back doesn't move: since the last reading at least that much time has passed, however long ago that was
-    // (nobody reads the clock while a book just plays). Not performance.now() alone, which stops with a suspended
-    // page. Its answers can carry a fraction of a millisecond.
+    // so a set back stretches no wait; a jump forward passes. A set back shows when the clock would go back, or stay
+    // over a second behind the time performance.now() says has passed since the last reading, however long ago that
+    // was (nobody reads the clock while a book just plays); the clock then goes on from that reading by that time.
+    // Over a second, as Date.now() counts whole milliseconds and performance.now() fractions, or steps of its own:
+    // following the longer of the two at each reading, the clock would run ahead. Not performance.now() alone, which
+    // stops with a suspended page. Its answers can carry a fraction of a millisecond.
     var clockBack = 0, clockLast = 0, clockRun = 0;
     hub.clock = function () {
         var now = Date.now() + clockBack, run = performance.now(), least = clockLast + run - clockRun;
-        if (now < least) {
+        if (now < clockLast || now < least - 1000) {
             clockBack += least - now;
             now = least;
         }
