@@ -2042,7 +2042,7 @@ foreach (var (what, where) in new[] { ("a library of photos below it", "photos/2
 }
 
 cfPicked = CfUsed("beside a library", "a.jpg");
-cfLibraries = [cfPicked + " of photos", "/mnt" + cfPicked + "/films"];
+cfLibraries = [string.Empty, cfPicked + " of photos", "/mnt" + cfPicked + "/films"];
 CfTask();
 Check("cache-folder: a library beside the cache, or with its path in the middle of its own, changes nothing", CfLeft(cfPicked).Length == 0 && cfInUse == cfPicked, cfInUse);
 cfLibraries = [];
@@ -2095,6 +2095,11 @@ cfPicked = CfFolder("an empty disk");
 Directory.CreateDirectory(Path.Combine(cfPicked, "lost+found"));
 await CfPick(cfPicked);
 Check("cache-folder: an empty folder picked is used as it is, a disk's lost+found aside", cfInUse == cfPicked, cfInUse);
+cfPicked = CfFolder("a library/empty");
+cfLibraries = [Path.Combine(cfRoot, "a library")];
+await CfPick(cfPicked);
+cfLibraries = [];
+Check("cache-folder: an empty folder in a library picked: its own folder in it, which scans skip, is what is saved", cfInUse == CacheFolder.Own(cfPicked), cfInUse);
 cfPicked = CfFolder("an old cache", [.. cfOurs, ".jellyfin-cache"]);
 await CfPick(cfPicked);
 Check("cache-folder: a folder that was the cache before is picked as any other", cfInUse == CacheFolder.Own(cfPicked), cfInUse);
