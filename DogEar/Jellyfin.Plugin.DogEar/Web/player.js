@@ -172,7 +172,7 @@
         var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
-        var leftAt = 0;           // when the listener last paused, or picked a place while paused (hub.leftAt)
+        var leftAt = 0;           // when the listener last paused, or picked a place while paused (hub.leftAt), by hub.clock
         var rewinds = false;      // whether that break brings a smart rewind: the file heard, and no place picked since
         var heard = false;        // the file has played (kept from one of its streams to the next)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
@@ -307,7 +307,7 @@
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
-                if (!startSeek) { rewinds = false; leftAt = leftAt && Date.now(); } // as in seeking
+                if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
                 startSeek = false;
             });
             el.addEventListener('seeked', function () {
@@ -328,7 +328,7 @@
         // A stream that broke off was left as it did, not at the Pause that follows (the listener's, or DogEar's as it
         // gives up asking for it): a Play soon after still asks where the book is.
         function notePaused() {
-            leftAt = (brokenOff && brokenOff.stream === opts && hub.brokeOff() && brokenOff.left) || Date.now();
+            leftAt = (brokenOff && brokenOff.stream === opts && hub.brokeOff() && brokenOff.left) || hub.clock();
             rewinds = heard;
             startPaused = true;
         }
@@ -350,7 +350,7 @@
         // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). At the
         // element's play, so every way of resuming gets it; none after a seek asked while paused (seeking).
         function rewindAfterPause() {
-            var away = rewinds ? Date.now() - leftAt : 0;
+            var away = rewinds ? hub.clock() - leftAt : 0;
             rewinds = false;
             leftAt = 0;
             var secs = away && opts ? tellDogEar('rewindSeconds', away) : 0;
@@ -425,9 +425,11 @@
         // whatever the failure.
         function broke() {
             var at = placeMs();
-            // left: when the sound stopped. A new stream that fails before it starts leaves that as it was; one that
-            // starts ends it (started).
-            brokenOff = { at: hub.clock(), stream: opts, left: (brokenOff && brokenOff.left) || Date.now() };
+            // left: when the sound stopped, by hub.clock as every time here: at the listener's Pause, for a book that
+            // stands paused. A new stream that fails before it starts leaves that as it was; one that starts ends it
+            // (started).
+            var now = hub.clock();
+            brokenOff = { at: now, stream: opts, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 uncounted();
             }
@@ -646,7 +648,7 @@
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
             rewinds = false; // here too: a new stream fires no 'seeking'
-            leftAt = leftAt && Date.now();
+            leftAt = leftAt && hub.clock();
         }
 
         // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
@@ -2325,7 +2327,7 @@
         // start's, or takes a kept one (Pause after Next).
         function startsPaused(change) {
             startPaused = change ? startPaused || kept() : kept();
-            leftAt = startPaused ? (change && leftAt) || Date.now() : 0;
+            leftAt = startPaused ? (change && leftAt) || hub.clock() : 0;
             pauseNext = change && pauseNext;
             return startPaused;
         }

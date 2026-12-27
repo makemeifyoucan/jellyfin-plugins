@@ -2911,7 +2911,7 @@
             return true;
         }
         waitingPlay = null;
-        var awayMs = Date.now() - leftAt, pm = localPlayer(), file = playingId();
+        var awayMs = hub.clock() - leftAt, pm = localPlayer(), file = playingId();
         var justAnswered = answered.leftAt === leftAt && elapsed(answered.at) < LONG_PAUSE_MS, known = leftAt === wentOn;
         if ((awayMs < LONG_PAUSE_MS && !known) || justAnswered || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
             || planPending() || endHandled(state.detail) || remoteDogEar()) {
@@ -3048,9 +3048,10 @@
         tickSoon();
     }
 
-    // The player's stream broke off (hub.streamLost), of a file that has played here, the sound stopped at left (by the
-    // device's clock). Answers whether the break is DogEar's: the player then keeps from jellyfin-web what it would
-    // stop the book for. Not in a SyncPlay group, whose devices go on together, nor of a file DogEar doesn't follow.
+    // The player's stream broke off (hub.streamLost), of a file that has played here, the sound stopped at left (by
+    // hub.clock: at the listener's Pause, for a book that stood paused). Answers whether the break is DogEar's: the
+    // player then keeps from jellyfin-web what it would stop the book for. Not in a SyncPlay group, whose devices go
+    // on together, nor of a file DogEar doesn't follow.
     // DogEar asks for it (a record stands), unless the book stands paused (the player says so: hub.brokeOff), by the
     // listener or given up on: that one waits for a Play, which asks.
     // A break of the stream that ended the last one, under a minute after its start and with nothing asked for
@@ -3066,9 +3067,8 @@
             return false;
         }
         if (hub.brokeOff()) {
-            var now = hub.clock(), away = Math.max(0, Date.now() - left), b = lostBefore;
-            var same = !!b && !askedSince(b) && now - b.back < LOST_SAME_MS;
-            var r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: now - away,
+            var now = hub.clock(), b = lostBefore, same = !!b && !askedSince(b) && now - b.back < LOST_SAME_MS;
+            var r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: left,
                 at: same ? now - (b.back - b.at) : now, tries: same ? b.tries : 0, told: same && b.told };
             countPicks(r);
             diag('stream lost');

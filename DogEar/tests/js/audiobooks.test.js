@@ -3970,6 +3970,39 @@ run(async () => {
             t.w.close();
         }
         {
+            // Paused for ten minutes, then the paused book's stream breaks off with the server away, and Play 10 s on:
+            // the sound stopped at the Pause, so every question is about the time since then, the reconnect's too.
+            const t = await playing(NONE);
+            t.pm.playPause();
+            await wait(10 * 60000);
+            t.pm.hold('changeInfo');
+            t.media.fail(t.a, 2);
+            await wait(10000);
+            t.pm.playPause();
+            await wait(40000);
+            const ms = t.asked.map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
+            check('a paused book\'s stream broke off, then Play with the server away: every question covers the time since the Pause', ms.length >= 3
+                && ms.every(m => m >= 10 * 60000 && m < 11 * 60000) && t.player.paused() === false, { ms, paused: t.player.paused() });
+            t.w.close();
+        }
+        {
+            // A Pause on a stream that broke off, the device's clock set back ten minutes while it stands paused, and
+            // Play 56 s after the break with the server away: the questions still cover the time since the sound stopped.
+            const t = await brokenOff(NONE);
+            await wait(16000);
+            t.pm.playPause();
+            await wait(1000);
+            t.later(-10 * 60000);
+            await wait(39000);
+            const before = t.asked.length;
+            t.pm.playPause();
+            await wait(40000);
+            const ms = t.asked.slice(before).map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
+            check('a stream broke off, a Pause, the clock set back, then Play with the server away: every question covers the time since the sound stopped', ms.length >= 3
+                && ms.every(m => m >= 56000 && m < 2 * 60000) && t.player.paused() === false, { ms, paused: t.player.paused() });
+            t.w.close();
+        }
+        {
             // Many runs of what can happen while a book reconnects, in a random order: the server answering or not, saying
             // the book didn't move, jellyfin-web's requests held or let through, new streams that play, fail as they
             // start or wait for a tap, "online", a press on Play/Pause, another break, a minute's jump of the clock.
@@ -4365,6 +4398,19 @@ run(async () => {
             return Object.assign(t, { a, at, was: at(), plays: () => posted(t.calls, `Audiobooks/Books/${credits ? 'book5' : 'book2'}/Play`).length });
         };
 
+        {
+            // The device's clock set back ten minutes during a pause of a minute: Play still asks where the book is, about
+            // the whole minute (dogear-bug-play-after-pause-clock-set-back).
+            const t = await paused(NO, { away: 0 });
+            await wait(60000);
+            t.later(-10 * 60000);
+            t.pm.unpause();
+            await wait(2000);
+            const ms = t.asked.map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
+            check('Play after a pause of a minute, the clock set back in it: the server is asked about the whole pause, and the book plays on', ms.length === 1
+                && ms[0] >= 60000 && ms[0] < 65000 && t.a.paused === false, { ms, paused: t.a.paused });
+            t.w.close();
+        }
         for (const fails of [false, true]) {
             // A jump made while paused, the way back from it still open: over once the book goes on where another device got to,
             // still there when that start fails.
