@@ -41,7 +41,8 @@ JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Je
 ./tools/live-server.sh stop
 ```
 
-A live check runs inside the lock (*The lock*), the server started and stopped there, from the repository's root:
+A live check runs inside the lock (*The lock*), from the repository's root; the `trap` stops its server however it
+ends:
 `flock -o "$(tools/lock-path.sh)" bash -c \
 'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>;
 ./tools/live-server.sh && node tools/live-pages.js <out-dir>'`.
@@ -100,12 +101,12 @@ A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the pl
   while all of these hold:
   - that player is still the current one;
   - it has nothing loaded (playbackManager's `currentItem` is empty for it);
-  - no play under way that is bound for it has reached jellyfin-web's `onPlaybackChanging`. Past its stop there, a play
-    is loading its item into that player (playbackmanager.js v12.4 line 3635). A play that hasn't reached it is no
-    reason to wait: it would throw there on the empty player (line 3617), so dropping the player first lets it play.
-- Both plugins drop Jellyfin's audio player when it is left that way: DogEar when a book's start never comes
-  (`DogEar/CLAUDE.md` *DogEar's code*), Web Client Fixes in its stale-player fix for the Android app, which leaves other
-  plugins' players alone. Each does so only while that player is still current, so either can go first.
+  - no play under way that is bound for it has reached jellyfin-web's `onPlaybackChanging`: past its stop there, a play
+    is loading its item into that player (playbackmanager.js v12.4 line 3635). One that hasn't is no reason to wait: it
+    would throw there on the empty player (line 3617).
+- Both plugins drop Jellyfin's audio player when it is left that way, and either can go first: DogEar when a book's
+  start never comes, Web Client Fixes in its stale-player fix for the Android app, which leaves other plugins' players
+  alone.
 - While its book starts, DogEar may pass on a command meant for the book (a Pause, a seek, a Stop) naming its own player
   (which, and when: `DogEar/CLAUDE.md` *DogEar's code*).
 - Neither plugin looks for the other, and either can load first. These functions stay wrapped by both: `Events.trigger`;
@@ -139,7 +140,6 @@ A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the pl
 - Anything else, starting `tools/live-server.sh` included, goes inside `flock -o "$(tools/lock-path.sh)" bash -c '…'`,
   run from the repository's root. Always `-o`. Scripts run inside it don't wait for it again. Where there is no lock to
   take (no flock, outside git), `flock` fails.
-- A live check stops its server however it ends: the `trap` in *Common commands*.
 - Run them in the background with a long timeout (a full build can take over 30 minutes with the wait).
 
 ## Several agents at once
@@ -177,10 +177,10 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
-- As each job starts (a fix: once the bug is seen), research example code on the internet: how other projects solve the
-  same problem. Never for a list of jobs ahead.
-- Use the examples as evidence for or against a patch, a rewrite, or leaving the code as it is. Link the ones that
-  counted in the job's item (with no item, in the commit message), with what each shows, or say that none helped.
+- As each job starts (a fix: once the bug is seen), and never for a list of jobs ahead, look on the internet for how
+  other projects solve the same problem: evidence for a patch, a rewrite, or leaving the code as it is.
+- Link the examples that counted in the job's item (with no item, in the commit message), with what each shows, or say
+  that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
   is of the plugin's own code: a fix still touches as little of Jellyfin as it can.
 - A rewrite rests on what the code or the player really reports, or on what was seen live, never on a guess.
@@ -236,13 +236,13 @@ changes):
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- A plugin's scripts reach devices without their comments and the white space around each line: the build
-  strips each one a plugin embeds (`tools/strip.js`), and it is sent as it is embedded, never stripped again
-  (`tools/check-embedded.js <Folder>` checks the built DLL). So only a script's opening `/* */` comment may span
-  lines: no string or template literal text, and no other comment. Every build that runs the tests checks it
-  (`tools/check-served.js <Folder>`).
+- The build strips each script a plugin embeds of its comments and the white space around each line, and the plugin
+  sends it as embedded, never stripped again (README *Build*). So only a script's opening `/* */` comment may span
+  lines: no string or template literal text, and no other comment. Every build that runs the tests checks all but the
+  sending.
 - Over 500 lines: a test enforces its size as devices get it (compressed) and its list of wraps. Over 2,000 lines: also
-  its start-up time (`tools/live-start.js`). Raise a budget only on purpose, and say why in the commit.
+  its start-up time (`tools/live-start.js`). When a budget fails, make the change cheaper first. Raise one (a wrap added
+  to the list does) only on purpose, and say why in the commit.
 - Server code on every request returns after one check when its feature is off.
 
 **When to do what:**
@@ -314,15 +314,14 @@ changes):
   `../jellyfin/`, and the Jellyfin 12.4 server in `/tmp/jellyfin-live`. Its network allows GitHub and Jellyfin's
   download mirrors.
 - In the Default environment these are missing: tell the user.
-- The environment's setup script clones Jellyfin's source when a container is built, so an older container can hold
-  other versions: `jellyfin-web` (github.com/jellyfin/jellyfin-web) and `jellyfin-server` (github.com/jellyfin/jellyfin,
-  not jellyfin-server) belong at `v12.4`, `jellyfin-android` at the highest `vX.Y.Z` tag (`git ls-remote --tags --refs
-  https://github.com/jellyfin/jellyfin-android 'v*'`).
-- Clone a copy whose `describe` names another tag, or none, again at its tag, from the repository's root:
+- An older container can hold other versions of Jellyfin's source: `jellyfin-web` (github.com/jellyfin/jellyfin-web) and
+  `jellyfin-server` (github.com/jellyfin/jellyfin, not jellyfin-server) belong at `v12.4`, `jellyfin-android` at the
+  highest `vX.Y.Z` tag (`git ls-remote --tags --refs https://github.com/jellyfin/jellyfin-android 'v*'`).
+- A copy whose `describe` names another tag, or none: clone it again, from the repository's root:
   `rm -rf ../jellyfin/<dir> && git -c advice.detachedHead=false clone -q --depth 1 --branch <tag>
   https://github.com/jellyfin/<repository> ../jellyfin/<dir>`.
-- Only the user can change the script (the environment's settings): moving to a new Jellyfin changes its `V` (now
-  `12.4`), and the versions named in this section, too.
+- Moving to a new Jellyfin changes the versions named in this section, and `V` (now `12.4`) in the environment's setup
+  script, which only the user can change.
 - Tests and live checks run on the current stable Jellyfin. When a new one ships, the All plugins conversation moves
   everything to it.
 - Refused requests to `www.gstatic.com` and metadata providers in live checks are expected.

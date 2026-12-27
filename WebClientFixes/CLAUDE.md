@@ -25,8 +25,8 @@ The repository's `CLAUDE.md` applies in full. This file adds Web Client Fixes' o
 - **Its ledger entry** (root *The bug ledger*): `chosen` while the fix is under way; a `web-<slug>` entry is folded
   into `fix-<id>`.
 
-The changelog line gives the script's size as devices get it (stripped by the build, then
-Brotli), to the nearest KB: the server tests print it on every build.
+The changelog line gives the script's size as devices get it, to the nearest KB: the server tests print it on every
+build.
 
 ## Web Client Fixes' code
 
@@ -41,9 +41,8 @@ Brotli), to the nearest KB: the server tests print it on every build.
 
 ## The guards
 
-The root's *Scripts every device loads* budgets for `fixes.js`: its size, its start-up time and its wraps. README *Build
-and test* has the numbers and what each checks. When one fails, make the change cheaper first. A new wrap, or a fix
-joining a chain, in the recorded list raises that budget: only on purpose, and say why in the commit.
+README *Build and test* has the numbers of `fixes.js`'s budgets (the root's *Scripts every device loads*) and what each
+checks. A fix joining a chain in the recorded list of wraps raises that budget, as a new wrap does.
 
 ## When to do what
 
