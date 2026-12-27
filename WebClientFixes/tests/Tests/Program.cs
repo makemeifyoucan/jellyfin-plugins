@@ -1599,6 +1599,10 @@ using (var ufHttp = new HttpClient())
     Check("unflagged-sound: a source handed out again isn't marked for the next user, who can't have it converted", ufCachedOne == "v1:converted:1" && ufCachedOther == "v1:direct:1", $"{ufCachedOne} {ufCachedOther}");
     var ufOtherTrack = await UfAsk(UfFilm("other track", "ac3,aac"), new { audioStreamIndex = 2 });
     Check("unflagged-sound: another track than the server's pick named, without its version: not converted to the pick", ufOtherTrack == "v1:direct:1", ufOtherTrack);
+    ufWorld.Track = 2;
+    var ufMinusNamed = await UfAsk(ufSecond, new { audioStreamIndex = -1, mediaSourceId = "v1" });
+    ufWorld.Track = null;
+    Check("unflagged-sound: a track of -1 with the version named: the first, as Jellyfin has it (not its pick), is the one checked", ufMinusNamed == "v1:direct:1", ufMinusNamed);
     var ufNoSuchTrack = await UfAsk(plain, new { audioStreamIndex = 2 });
     Check("unflagged-sound: a track named that the video doesn't have (the last episode's): the pick is checked", ufNoSuchTrack == "v1:converted:1", ufNoSuchTrack);
     var ufMp4Only = MediaInfoController.Browser();

@@ -40,7 +40,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// takes no converted video, or not as that source needs it, an opened stream whose provider says it can't be converted, and
 /// an app that names another of the video's tracks than the server's pick, without its version. One case is converted
 /// though the app asked for none (enableTranscoding): a channel it opens in a request of its own, as LiveStreams/Open has
-/// no such word.
+/// no such word. And a track of -1 with its version named plays the first track, not the user's language, as with no plugin
+/// (StreamBuilder.cs 665, MediaSourceInfo.cs 175-205): its sound is checked. Not seen from an app for a film.
 /// Not checked after an upgrade: the request looks the same on a Jellyfin that fixed it. Stepped in counts the videos
 /// converted for their sound alone.
 /// </summary>
