@@ -6237,6 +6237,22 @@ midAsked = OwedAsked();
 await midTracker.MigrateAsync();
 Check("a cover given by address during a scan, of a kind DogEar keeps no copy of: its address is asked again",
     owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked + 1 && MidOwed() == "nothing", $"{OwedState()} asked {OwedAsked() - midAsked}");
+// The same address set again while the pass downloads it, a scan having started: owed again, and still not the older one.
+OwedRename($"{Root}/Owed Author/Owed (15)");
+midImages = savedImages.Count;
+midGate = imageHosts.Hold();
+midDownloading = midTracker.MigrateAsync();
+await Task.WhenAny(imageHosts.Waiting.Task, midDownloading);
+imageHosts.Gate = null;
+scanRunning = true;
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+midGate.SetResult();
+await midDownloading;
+scanRunning = false;
+var midWritten = savedImages.Count - midImages;
+await midTracker.MigrateAsync();
+Check("a cover set again from the same address during a scan, while a renamed book's is downloaded from it: the older download isn't written over it, and the cover is put on again after the scan",
+    midWritten == 1 && savedImages.Count == midImages + 2 && MidOwed() == "nothing", $"{midWritten} {savedImages.Count - midImages} {OwedState()}");
 imageHosts.Image = ImageHosts.Jpeg;
 
 // A folder above the book refreshed outside a scan (Jellyfin's real-time monitoring, or "Refresh metadata" there).

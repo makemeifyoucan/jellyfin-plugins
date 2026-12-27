@@ -335,14 +335,15 @@ public sealed partial class BookService
                 reason = ItemUpdateType.MetadataEdit;
             }
 
-            // Not over a cover set (RememberCover), or taken away by an Identify, since the caller read the record.
-            var sameCover = now is not null && now.Owed.HasFlag(RecordParts.Cover) && now.CoverFile == o.CoverFile && now.CoverUrl == o.CoverUrl;
-            if (copy is not null && sameCover)
+            // Not once a cover set since the caller read the record (RememberCover), or an Identify's, has taken its place;
+            // nor when more is owed since (a new mark: Owe), the next pass putting all of it on.
+            var coverOwed = now?.PutBackSince == o.PutBackSince && now?.Owed.HasFlag(RecordParts.Cover) == true;
+            if (copy is not null && coverOwed)
             {
                 await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
                 reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
             }
-            else if (downloaded is { } image && sameCover)
+            else if (downloaded is { } image && coverOwed)
             {
                 await _covers.SaveAsync(item, image).ConfigureAwait(false);
                 reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
@@ -437,6 +438,7 @@ public sealed partial class BookService
                 copy = o.CoverFile; // the match's cover replaced it: the copy would only take up space
                 o.CoverFile = null;
                 o.CoverUrl = null;
+                o.Owed &= ~RecordParts.Cover;
             }
 
             return o;
