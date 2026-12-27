@@ -92,12 +92,13 @@ static class Playback
         var server = await StartAsync(root, () => Volatile.Read(ref ready));
         using var http = new HttpClient();
         var stream = http.GetAsync(server.Url + $"/Videos/{Item}/stream.mp4?convert");
+        var book = http.GetAsync(server.Url + $"/Items/{Item}/Download?convert"); // how jellyfin-web opens an e-book
         var info = http.PostAsync(server.Url + $"/Items/{Item}/PlaybackInfo", null);
         var other = await http.GetAsync(server.Url + "/Else");
         await Task.Delay(500);
-        var waited = !stream.IsCompleted && !info.IsCompleted;
+        var waited = !stream.IsCompleted && !book.IsCompleted && !info.IsCompleted;
         Volatile.Write(ref ready, true);
-        var answers = await Task.WhenAll(stream, info);
+        var answers = await Task.WhenAll(stream, book, info);
         check("playback: while Jellyfin starts, a player's requests wait and are then answered; any other gets its 503 at once",
             waited && other.StatusCode == HttpStatusCode.ServiceUnavailable && answers.All(a => a.StatusCode == HttpStatusCode.OK),
             $"waited={waited} other={(int)other.StatusCode} {string.Join(",", answers.Select(a => (int)a.StatusCode))}");

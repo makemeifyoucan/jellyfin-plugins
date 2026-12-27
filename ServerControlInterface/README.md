@@ -374,9 +374,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Playback through a restart is a check in front of Jellyfin's own request handling too: the start of each request's
   path. The plugin remembers the requests for a stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download`
-  or `File`) while they are answered. When the host says it stops, those answered with `Accept-Ranges: bytes` are ended,
+  or `File`, which a download and an open e-book ask for) while they are answered. When the host says it stops, those answered with `Accept-Ranges: bytes` are ended,
   so their players can ask for the rest. Any other request (an upload, a deletion) keeps the host's 30 seconds. Until
-  Jellyfin says its start is complete, a stream's request, or one for `PlaybackInfo`, waits, for 30 seconds at most.
+  Jellyfin says its start is complete, these wait, and those for `PlaybackInfo`, for 30 seconds at most.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
   `X-Sci-Maintenance`, with when maintenance began) unless it is an administrator's, an API key's, from a device

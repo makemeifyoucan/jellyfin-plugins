@@ -84,7 +84,7 @@ public sealed class PlaybackThroughRestart : IStartupFilter, IHostedService, IDi
 
     private async Task PassAsync(HttpContext context, RequestDelegate rest, PlaybackRequest kind)
     {
-        if (kind != PlaybackRequest.Download && !_host.CoreStartupHasCompleted)
+        if (!_host.CoreStartupHasCompleted)
         {
             await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
         }
