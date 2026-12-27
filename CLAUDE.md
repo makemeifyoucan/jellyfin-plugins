@@ -178,7 +178,8 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
 - As each job starts (a fix: once the bug is seen), and never for a list of jobs ahead, look on the internet for how
-  other projects solve the same problem: evidence for a patch, a rewrite, or leaving the code as it is.
+  other projects solve the same problem: evidence for a patch, a rewrite, or leaving the code as it is. What you
+  choose may combine examples with your own ideas.
 - Link in the job's item (with no item, in the commit message) the examples that counted, with what each shows, or say
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
