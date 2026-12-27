@@ -3278,7 +3278,7 @@ run(async () => {
         await until(() => /Sam/.test(t.dialog().textContent), 1000);
         t.click(t.dialog().querySelector('[data-mode="now"]'));
         const go = t.dialog().querySelector('[data-act="go"]').textContent;
-        check('dialog: what Now interrupts, from its own answer when a look sent after it failed', go === 'Restart now, interrupting 1 stream' && /Interrupts 1 stream: a player/.test(t.dialog().textContent),
+        check('dialog: what Now interrupts, from its own answer when a look sent after it failed', go === 'Restart now, interrupting 1 stream' && /Interrupts 1 stream. It may not go on by itself./.test(t.dialog().textContent),
             go + ' / ' + t.dialog().textContent.slice(0, 200));
         t.dialog().querySelector('[data-act="cancel"]') && t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);
@@ -3313,7 +3313,7 @@ run(async () => {
         await t.w.ServerControlInterface.refresh();
         t.click(t.dialog().querySelector('[data-mode="now"]'));
         const go = t.dialog().querySelector('[data-act="go"]').textContent;
-        check('dialog: what Now interrupts, from a look kept after its own', go === 'Restart now, interrupting 1 stream' && /Interrupts 1 stream: a player/.test(t.dialog().textContent),
+        check('dialog: what Now interrupts, from a look kept after its own', go === 'Restart now, interrupting 1 stream' && /Interrupts 1 stream. It may not go on by itself./.test(t.dialog().textContent),
             go + ' / ' + t.dialog().textContent.slice(0, 200));
         t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);

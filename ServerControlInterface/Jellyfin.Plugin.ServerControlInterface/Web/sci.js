@@ -2006,7 +2006,7 @@
             return;
         }
         d.part['desc-now'].textContent = watching
-            ? 'Interrupts ' + plural(watching, 'stream', 'streams') + ': a player with enough loaded plays on.'
+            ? 'Interrupts ' + plural(watching, 'stream', 'streams') + '. ' + (watching === 1 ? 'It' : 'Some') + ' may not go on by ' + (watching === 1 ? 'itself.' : 'themselves.')
             : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
         var minutes = dialogMinutes(d);
         var when = nextTime(d.part.time.value);
