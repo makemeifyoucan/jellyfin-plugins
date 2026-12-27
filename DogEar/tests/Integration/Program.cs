@@ -5637,6 +5637,22 @@ await renames.MigrateAsync();
 imageHosts.Missing = null;
 Check("a renamed book whose cover's address answers 404: the edit put back without the cover, the address not asked again, the cover's record kept",
     OwedState() == "[Kept.] [Kept genre] cover False owed False" && OwedAsked() == owedAskedBefore + 1 && overrides.Get(owedDir)?.CoverUrl == OwedUrl, $"{OwedState()} asked {OwedAsked() - owedAskedBefore}");
+// A cover's address that doesn't answer at the rename and does a moment later: asked again by itself too (it waited for
+// the next change in the library, which may be days away).
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+RenameTracker.RetryAfter = TimeSpan.FromMilliseconds(150);
+var owedByItself = Tracker();
+await owedByItself.StartAsync(default);
+OwedRename($"{Root}/Owed Author/Owed (5) again");
+imageHosts.Hanging = OwedHost;
+owedAskedBefore = OwedAsked();
+index.GetBooks(); // built again, and the pass that follows it asks the address, which doesn't answer
+for (var i = 0; i < 250 && OwedAsked() == owedAskedBefore; i++) { await Task.Delay(20); }
+imageHosts.Hanging = null;
+for (var i = 0; i < 1500 && OwedState() != OwedBack; i++) { await Task.Delay(20); }
+await owedByItself.StopAsync(default);
+RenameTracker.RetryAfter = owedRetry;
+Check("a renamed book whose cover's address doesn't answer: asked again by itself, and the cover put back once it answers", OwedState() == OwedBack && OwedAsked() >= owedAskedBefore + 2, $"{OwedState()} asked {OwedAsked() - owedAskedBefore}");
 // A match picked meanwhile forgets the edit and brings its own cover: nothing of the record's is owed any more.
 OwedRename($"{Root}/Owed Author/Owed (6)");
 failItemSaveOf = owedFolder.Id;

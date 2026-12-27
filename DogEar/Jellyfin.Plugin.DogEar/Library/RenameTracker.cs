@@ -56,8 +56,8 @@ public sealed class RenameTracker : IHostedService
     // again. Under _gate.
     private bool _unread;
 
-    // Whether Jellyfin couldn't take, in this pass, an edit or a cover owed to a book's item (PutBackOwedAsync): the pass
-    // is made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
+    // Whether an edit or a cover owed to a book's item couldn't be put on it in this pass (PutBackOwedAsync): the pass is
+    // made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
     private bool _owedLeft;
 
     // The items Jellyfin has made (OnItemAdded) that no pass has yet found to be a book's own, kept for a day. One made
@@ -75,7 +75,7 @@ public sealed class RenameTracker : IHostedService
     // Jellyfin stops: nothing more is looked at.
     private volatile bool _stopped;
 
-    /// <summary>Gets or sets how long after a pass that Jellyfin failed (<see cref="_unread"/>, <see cref="_owedLeft"/>) the next one comes.</summary>
+    /// <summary>Gets or sets how long after a pass that left something undone (<see cref="_unread"/>, <see cref="_owedLeft"/>) the next one comes.</summary>
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -629,7 +629,7 @@ public sealed class RenameTracker : IHostedService
     // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
     // convert (M4bCombiner.MoveEditsAsync), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
     // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
-    // is away. True when Jellyfin couldn't take one (_owedLeft).
+    // is away. True when one couldn't be (_owedLeft).
     private async Task<bool> PutBackOwedAsync(Dictionary<string, Book> books)
     {
         var left = false;
@@ -648,9 +648,9 @@ public sealed class RenameTracker : IHostedService
             {
                 // It takes no token, so nothing it throws is this pass being cancelled: a cover address that hits
                 // HttpClient's timeout (a TaskCanceledException) is a failure like any other, and the pass goes on.
-                // What Jellyfin refused (its database busy) is tried again in a minute; a cover's address that didn't
-                // answer, at the next pass a change in the library brings, or the first after a start.
-                left |= ex is not (System.Net.Http.HttpRequestException or OperationCanceledException);
+                // Whatever failed (Jellyfin's database busy, a cover's address that didn't answer), the pass is made
+                // again in a minute: an address that has timed out twice by then isn't asked for a while (DownHosts).
+                left = true;
                 _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved: it tries again", book.Title);
             }
         }
