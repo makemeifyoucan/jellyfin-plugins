@@ -5410,6 +5410,81 @@ Check("a renamed book's old folder left behind with something else in it: the ed
 overrides.Set(leftBehind, new BookOverride());
 Directory.Delete(leftBehind, true);
 
+// ---------- a description and genres emptied in the edit dialog of a book of several files stay empty
+// (dogear-bug-edits-not-put-back, case 1). Jellyfin reads both from the files' tags and nothing for the folder
+// (AudioFileProber.cs v12.4 lines 412 and 430), so the book's page shows its first file's. Seen live on 12.4: the dialog
+// showed both as empty, and emptied and saved they still showed on the page.
+var tagDir = $"{Root}/Tag Author/Tagged";
+var tagParts = new[] { UpPart(tagDir, "01.m4a", 43_000_001), UpPart(tagDir, "02.m4a", 43_000_002) };
+tagParts[0].Overview = "From the file's tag.";
+tagParts[0].Genres = new[] { "Fantasy" };
+var tagFolder = FolderAt(tagDir);
+folders.Add(tagFolder);
+allItems.AddRange(tagParts);
+index.Invalidate();
+Book TagBook() => index.GetBook(tagFolder.Id)!; // ! : in the library throughout
+string TagShown()
+{
+    var (d, e) = (svc.ToDetail(TagBook(), user), svc.GetEditInfo(TagBook()));
+    return $"page [{d.Overview}] [{string.Join(",", d.Genres)}] card [{string.Join(",", svc.ToSummary(TagBook(), user).Genres)}] dialog [{e.Overview}] [{string.Join(",", e.Genres)}]";
+}
+// What the dialog shows, sent back as its Save does, with a change or two.
+EditRequest TagSave(Action<EditRequest> change)
+{
+    var e = svc.GetEditInfo(TagBook());
+    var req = new EditRequest { Title = e.Title, Author = e.Author, Series = e.Series, SeriesIndex = e.SeriesIndex, Year = e.Year, Overview = e.Overview, Genres = e.Genres, Narrators = e.Narrators, Publisher = e.Publisher, Asin = e.Asin };
+    change(req);
+    return req;
+}
+const string TagFiles = "page [From the file's tag.] [Fantasy] card [Fantasy] dialog [From the file's tag.] [Fantasy]", TagNone = "page [] [] card [] dialog [] []";
+Check("a book of several files: the edit dialog shows the description and genres its page shows, its first file's", TagShown() == TagFiles, TagShown());
+// A record of 0.11.0.0, whose dialog showed both as empty and saved them so: the files' still show.
+overrides.Set(tagDir, new BookOverride { Title = "Tagged, as 0.11 saved it", HasItemEdits = true, Genres = Array.Empty<string>(), Narrators = Array.Empty<string>() });
+index.Invalidate();
+Check("a book of several files edited in 0.11.0.0, which kept its description and genres as none: its files' still show", TagShown() == TagFiles, TagShown());
+overrides.Set(tagDir, new BookOverride());
+await svc.EditAsync(TagBook(), TagSave(r => r.Title = "Tagged, renamed"), default);
+Check("a book of several files: another field saved, the description and genres stay, and Jellyfin's folder has them too",
+    TagShown() == TagFiles && tagFolder.Overview == "From the file's tag." && tagFolder.Genres is ["Fantasy"] && overrides.Get(tagDir) is { OverviewEmptied: false, GenresEmptied: false },
+    $"{TagShown()} folder [{tagFolder.Overview}] [{string.Join(",", tagFolder.Genres)}]");
+await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = ("  ", Array.Empty<string>())), default);
+Check("a book of several files: a description and genres emptied in the dialog stay empty, on its page, its card and in the dialog",
+    TagShown() == TagNone && overrides.Get(tagDir) is { OverviewEmptied: true, GenresEmptied: true, Overview: null }, TagShown());
+await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
+Check("a book of several files: emptied, they stay empty through a later save of the dialog", TagShown() == TagNone, TagShown());
+// Renamed: Jellyfin makes the folder and its files again, with the files' tags, and the edit follows.
+var tagNewDir = $"{Root}/Tag Author/Tagged (2020)";
+var tagMoved = new[] { UpPart(tagNewDir, "01.m4a", 43_000_001), UpPart(tagNewDir, "02.m4a", 43_000_002) };
+tagMoved[0].Overview = "From the file's tag.";
+tagMoved[0].Genres = new[] { "Fantasy" };
+allItems.RemoveAll(i => tagParts.Contains(i));
+folders.Remove(tagFolder);
+tagFolder = FolderAt(tagNewDir);
+folders.Add(tagFolder);
+allItems.AddRange(tagMoved);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("a book of several files: emptied, they stay empty when the book is renamed",
+    TagShown() == TagNone && overrides.Get(tagNewDir) is { OverviewEmptied: true, GenresEmptied: true } && tagFolder.LockedFields.Contains(MetadataField.Overview), TagShown());
+await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = ("Typed.", new[] { "Epic" })), default);
+Check("a book of several files: a description and genres typed after they were emptied show",
+    TagShown() == "page [Typed.] [Epic] card [Epic] dialog [Typed.] [Epic]" && overrides.Get(tagNewDir) is { OverviewEmptied: false, GenresEmptied: false }, TagShown());
+await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = (null, null)), default);
+// Identify writes the match's own and forgets the edit: where the match has none, the files' show again.
+svc.ForgetItemEdits(TagBook(), coverReplaced: false);
+tagFolder.LockedFields = Array.Empty<MetadataField>();
+index.Invalidate();
+Check("a book of several files: a match forgets what an edit emptied, as the rest of the edit",
+    overrides.Get(tagNewDir) is { HasItemEdits: false, OverviewEmptied: false, GenresEmptied: false } && TagShown() == TagFiles, TagShown());
+// A book that is its one file has its description on its own item: emptied, there is none.
+silver.Overview = "From the file itself.";
+index.Invalidate();
+var silverNow = index.FindByAnyId(silver.Id)!; // ! : in the library
+await svc.EditAsync(silverNow, new EditRequest { Title = "Spinning Silver", Author = "Naomi Novik" }, default);
+index.Invalidate();
+Check("a book of one file: its description emptied in the dialog is gone from its item, and no file's is shown in its place",
+    silver.Overview is null && svc.ToDetail(index.FindByAnyId(silver.Id)!, user).Overview is null && overrides.Get(silverNow.Key) is { OverviewEmptied: false }, $"[{silver.Overview}]");
+
 // Jellyfin can't save one file's played mark: the rest get theirs, and the finish is in the history.
 listening.Add(user.Id, upNow.Id, DateTime.UtcNow.AddMinutes(-25), DateTime.UtcNow.AddMinutes(-5)); // heard again since its last finish
 var finishesBefore = listening.TimesFinished(user.Id, upNow.Id);

@@ -31,7 +31,17 @@ public sealed class BookOverride
 
     public string? Overview { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the edit emptied the description the book's files give: a book of several
+    /// files shows its first file's where its own item has none (BookService.OverviewOf). Not in records of 0.11.0.0
+    /// and earlier, whose dialog showed that description as empty: theirs still shows.
+    /// </summary>
+    public bool OverviewEmptied { get; set; }
+
     public string[]? Genres { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the edit emptied the genres the book's files give, as <see cref="OverviewEmptied"/>.</summary>
+    public bool GenresEmptied { get; set; }
 
     public string[]? Narrators { get; set; }
 

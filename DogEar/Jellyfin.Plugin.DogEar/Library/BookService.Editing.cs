@@ -38,7 +38,9 @@ public sealed partial class BookService
     /// <summary>
     /// What the edit dialog shows, and sends back whole at Save. So narrators Jellyfin can't give now (its database busy) are
     /// a failure here, not none, which Save would keep; and a book of several files has only the edit's own, as Jellyfin
-    /// keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line 3738).
+    /// keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line 3738). Its description and
+    /// genres are the ones its page shows, its files' where its own item has none (<see cref="OverviewOf"/>): shown
+    /// as empty, they couldn't be changed or emptied, and Save kept them as none.
     /// </summary>
     public EditInfoDto GetEditInfo(Book book)
     {
@@ -53,8 +55,8 @@ public sealed partial class BookService
             Series = book.Series,
             SeriesIndex = book.SeriesIndex,
             Year = book.Year,
-            Overview = rep.Overview,
-            Genres = rep.Genres ?? Array.Empty<string>(),
+            Overview = OverviewOf(book),
+            Genres = GenresOf(book),
             Publisher = rep.Studios?.FirstOrDefault(),
             Narrators = rep.SupportsPeople
                 ? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray()
@@ -112,6 +114,10 @@ public sealed partial class BookService
         o.HasItemEdits = true;
         o.Overview = Trimmed(req.Overview);
         o.Genres = Names(req.Genres);
+        // Emptied, what the book's files give stays empty; left empty on a book whose files give none, what they are
+        // given later still shows (as the year above).
+        o.OverviewEmptied = o.Overview is null && FilesOverview(book) is not null;
+        o.GenresEmptied = o.Genres.Length == 0 && FilesGenres(book).Length > 0;
         o.Narrators = Names(req.Narrators); // each whole: a name can hold a comma, and the dialog splits those typed
         o.Publisher = Trimmed(req.Publisher);
         o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
@@ -214,7 +220,9 @@ public sealed partial class BookService
 
             o.HasItemEdits = false;
             o.Overview = null;
+            o.OverviewEmptied = false;
             o.Genres = null;
+            o.GenresEmptied = false;
             o.Narrators = null;
             o.Publisher = null;
             o.Asin = null;

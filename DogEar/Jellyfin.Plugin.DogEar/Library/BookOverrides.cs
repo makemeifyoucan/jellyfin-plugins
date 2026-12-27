@@ -91,6 +91,18 @@ public sealed class BookOverrides : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether the book's edit emptied the description and the genres its files give (<see cref="BookOverride.OverviewEmptied"/>).
+    /// Only the two are read, as <see cref="GetNarrators"/> reads only the narrators.
+    /// </summary>
+    public (bool Overview, bool Genres) Emptied(string key)
+    {
+        lock (_lock)
+        {
+            return _items.TryGetValue(key, out var o) ? (o.OverviewEmptied, o.GenresEmptied) : (false, false);
+        }
+    }
+
     public void Set(string key, BookOverride value)
     {
         lock (_lock)

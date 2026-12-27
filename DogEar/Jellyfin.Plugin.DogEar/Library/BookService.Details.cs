@@ -111,7 +111,7 @@ public sealed partial class BookService
         var detail = new BookDetailDto { Book = ToSummary(book, user, rp) };
         var rep = book.Representative;
 
-        detail.Overview = rep.Overview ?? book.Files.Select(f => f.Overview).FirstOrDefault(o => !string.IsNullOrWhiteSpace(o));
+        detail.Overview = OverviewOf(book);
         detail.Genres = GenresOf(book);
         detail.ProviderIds = new Dictionary<string, string>(rep.ProviderIds ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
 
@@ -248,8 +248,26 @@ public sealed partial class BookService
         return dto;
     }
 
-    private static string[] GenresOf(Book book) =>
-        book.Representative.Genres?.Length > 0 ? book.Representative.Genres : book.Files[0].Genres ?? Array.Empty<string>();
+    // A book's description and genres: its own item's, else its files'. A book of several files is a folder to Jellyfin,
+    // which reads a description from an audiobook file's tags and the genres from any audio file's
+    // (MediaBrowser.Providers/MediaInfo/AudioFileProber.cs v12.4 lines 412 and 430), and nothing for the folder. Not
+    // the files' once an edit has emptied them (BookOverride.OverviewEmptied): they would come back.
+    private string? OverviewOf(Book book) =>
+        book.Representative.Overview ?? (_overrides.Emptied(book.Key).Overview ? null : FilesOverview(book));
+
+    private string[] GenresOf(Book book) =>
+        book.Representative.Genres?.Length > 0 ? book.Representative.Genres
+        : _overrides.Emptied(book.Key).Genres ? Array.Empty<string>() : FilesGenres(book);
+
+    // What the files give a book whose own item isn't one of them: none for a book that is its one file, whose item has
+    // them itself.
+    private static string? FilesOverview(Book book) =>
+        ItemIsAFile(book) ? null : book.Files.Select(f => f.Overview).FirstOrDefault(o => !string.IsNullOrWhiteSpace(o));
+
+    private static string[] FilesGenres(Book book) =>
+        ItemIsAFile(book) ? Array.Empty<string>() : book.Files[0].Genres ?? Array.Empty<string>();
+
+    private static bool ItemIsAFile(Book book) => book.IndexOf(book.Representative.Id) >= 0;
 
     private static ProgressDto ToProgressDto(ResumePoint rp, int? chapterIndex) => new()
     {
