@@ -51,9 +51,9 @@ const { run, underLock, runBehind, waited, holdLock, hold, release, lockFree, un
 
 const helper = path.join(repo, 'tools', 'build-lock.sh');
 // The helper's functions, under the shell options of the scripts that source it.
-const sourced = (script) => ['-c', `set -euo pipefail; . "${helper}"; ${script}`];
+const sourced = (script) => ['bash', '-c', `set -euo pipefail; . "${helper}"; ${script}`];
 function bash(script, opts) {
-    const r = run(['bash', ...sourced(script)], opts);
+    const r = run(sourced(script), opts);
     return { ...r, out: r.out.trim() };
 }
 // Runs a command that shouldn't wait, while another holds the lock. `held`: the lock was still held when it ended.
@@ -144,7 +144,7 @@ r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock -n 9; bash -c '. "${helper}"; b
 check('held: not by a parent whose flock -n was refused', r.out.trim() === 'free', r);
 release(h);
 // The waiting message names the holder (flock(1), under flock -o), by its path alone: no /proc/locks key to fall back on.
-r = runBehind(['bash', ...sourced(`build_lock_key() { return 1; }; build_lock_take "${LOCK}" true`)]);
+r = runBehind(sourced(`build_lock_key() { return 1; }; build_lock_take "${LOCK}" true`));
 check('take: names the holder by its path, flock(1) under flock -o',
     waited(r) && r.err.includes(`held by pid ${r.holder} in `), r);
 // With no holder to name (another user's, say): it says it waits, without one. A stand-in flock -n finds the lock taken
@@ -162,7 +162,7 @@ const ppid = (pid) => {
 };
 const children = () => fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p) && ppid(p) === String(h.pid)).length;
 const shared = until(() => children() >= 2);
-r = runBehind(['bash', ...sourced(`build_lock_take "${LOCK}" true`)], {}, h);
+r = runBehind(sourced(`build_lock_take "${LOCK}" true`), {}, h);
 check('take, held by a shell\'s two descriptors: names the shell alone, once, with its folder and command',
     shared && namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
     !r.err.includes('No such file'), { shared, ...r });
@@ -172,7 +172,7 @@ check('take, held by a shell\'s two descriptors: names the shell alone, once, wi
 const key = bash(`build_lock_key "${LOCK}"`).out;
 h = holdLock();
 const keyed = fs.readFileSync('/proc/locks', 'utf8').split('\n').some((l) => l.trim().split(/\s+/)[5] === key);
-r = runBehind(['bash', ...sourced(`find() { :; }; build_lock_take "${LOCK}" true`)], {}, h);
+r = runBehind(sourced(`find() { :; }; build_lock_take "${LOCK}" true`), {}, h);
 check('take, none found by path: names the holder /proc/locks names', keyed
     ? waited(r) && r.err.includes(`held by pid ${r.holder} in `) : r.err === `waiting for the build lock (${LOCK})\n`,
 { keyed, ...r });
@@ -267,9 +267,11 @@ const leftBehind = () => fs.readdirSync('/proc').filter((p) => {
     try { return /^\d+$/.test(p) && fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes(selfWaiter); } catch { return false; }
 });
 r = run(['bash', '-c', 'bash "$1"; true', 'bash', selfWaiter], { seconds: 2 });
-check('a script that waits for itself: ended at the time limit, nothing left running', r.status === null &&
-    until(() => leftBehind().length === 0), { left: leftBehind(), ...r });
-for (const pid of leftBehind()) process.kill(pid, 'SIGKILL');
+let left;
+const gone = until(() => (left = leftBehind()).length === 0);
+check('a script that waits for itself: ended at the time limit, nothing left running', r.status === null && gone,
+    { left, ...r });
+for (const pid of left) process.kill(pid, 'SIGKILL');
 
 console.log(`build-lock: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

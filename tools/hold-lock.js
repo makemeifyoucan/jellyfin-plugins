@@ -33,11 +33,11 @@ function lockHolder({ lock, cwd, env }) {
     const lockFree = () => spawnSync('flock', ['-n', lock, 'true']).status === 0;
 
     // By timeout(1), not spawnSync's own time limit, which ends only the process it started: a script that waits for
-    // itself would stay behind, in line for the lock ahead of the next run. stdio[3], for runBehind, is empty here.
+    // itself would stay behind, in line for the lock ahead of the next run.
     function run(args, opts = {}) {
         const r = spawnSync('timeout', ['-s', 'KILL', String(opts.seconds || 20), ...args], { cwd: opts.cwd || cwd,
-            encoding: 'utf8', env: { ...env, ...opts.env }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
-        return { status: r.status, out: r.stdout, err: r.stderr, fd3: r.output && r.output[3] };
+            encoding: 'utf8', env: { ...env, ...opts.env } });
+        return { status: r.status, out: r.stdout, err: r.stderr };
     }
     const underLock = (args, opts) => run(['flock', '-o', lock, ...args], opts);
 
@@ -59,18 +59,19 @@ function lockHolder({ lock, cwd, env }) {
 
     // The holder lets go once the command waits: once its process, by then the flock(1) build_lock_take ends in, its
     // messages said, is listed in /proc/locks as blocked by a lock ("->": this one, the only one held here). Or once it
-    // has ended, or after 15 s. The command's errors go through descriptor 3, apart from the waiting shell's own.
+    // has ended, or after 15 s. The waiting shell's own errors are dropped, so `err` has only the command's.
     function runBehind(args, opts = {}, h = holdLock()) {
-        const r = run(['bash', '-c', `"$@" 2>&3 3>&- & pid=$!
+        const r = run(['bash', '-c', `"$@" & pid=$!
+            exec 2> /dev/null
             for ((i = 0; i < 1500; i++)); do
                 ! grep -q -- "-> FLOCK .* $pid " /proc/locks || { echo WAITING; break; }
-                read -r _ 2> /dev/null < /proc/$pid/comm || break
+                read -r _ < /proc/$pid/comm || break
                 sleep 0.01
             done
             kill -KILL -- -${h.pid}
             wait $pid`, 'bash', ...args], { seconds: 60, ...opts });
         release(h);
-        return { status: r.status, out: r.out.replace(/^WAITING\n/, ''), err: r.fd3,
+        return { status: r.status, out: r.out.replace(/^WAITING\n/, ''), err: r.err,
             waiting: r.out.startsWith('WAITING\n'), holder: h.pid };
     }
 
