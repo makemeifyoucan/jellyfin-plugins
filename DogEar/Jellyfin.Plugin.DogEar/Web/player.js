@@ -172,7 +172,7 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {at, stream, play}: the last stream cut short or failed, when, a Play since (awaitOrRetryStream)
+        var brokenOff = null;     // {at, stream, play, again}: the last stream cut short or failed, when, a Play since, asked for again (awaitOrRetryStream)
         var failing = false;      // while jellyfin-web is told of an error (fail)
         var rate = 1;
         var userVolume = 1;       // the listener's volume (0-1, on the element's scale)
@@ -368,7 +368,10 @@
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured. So can a
             // transcode's: a retry that finds nothing more to play, in the file's second half, is at its end.
             var full = direct() && elementSeconds() ? el.currentTime >= el.duration - 1 : nearEnd(at);
-            if (!full && retryPlayed(at) >= 2000) { // cut short: an error, jellyfin-web's to answer with a new stream from here
+            // Cut short: an error, jellyfin-web's to answer with a new stream from here. So is a stream asked for later
+            // (awaitOrRetryStream) that ends at once: the server was away, and may be again; its own retry then counts as
+            // any other (dogear-bug-broken-stream-silent).
+            if (!full && (retryPlayed(at) >= 2000 || (brokenOff && brokenOff.again))) {
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
                 cutShort = at;
                 broke();
@@ -996,6 +999,7 @@
             if (wait <= 0) {
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
+                cut.again = true; // see ended
                 uncounted();
                 fail('NETWORK_ERROR');
             } else if (!cut.play) {

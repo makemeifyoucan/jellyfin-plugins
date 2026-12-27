@@ -1783,6 +1783,29 @@ run(async () => {
         done(u, 'a first stream fails');
     }
     {
+        // Cut far from the end, the retry's request never answered (the server away), and the stream asked for 15 s on
+        // ends at once: the server may be away again, so it is a break, not the file's end, which would skip the rest.
+        // The retry that follows it counts as any other: ending at once too, it is the file's end.
+        const { t, el, g } = await cutShortWithRetryHeld();
+        t.clock(16000);
+        t.pm.unpause();
+        await turns();
+        g.release();
+        await turns();
+        const plays = t.player.paused() === false && t.hub.position() === 20 * MIN, errors = t.pm.errors.length;
+        t.media.advance(el, 0.5);
+        t.media.finish(el);
+        await turns();
+        check('cut short, asked for again 15 s on, and that stream ends at once: a break, not the file\'s end', plays && t.rec.ended.length === 0
+            && t.pm.errors.length === errors + 1 && last(t.pm.errors).retried === true && t.hub.item() !== null, { plays, ended: t.rec.ended, errors: t.pm.errors.length - errors });
+        t.media.advance(el, 0.5);
+        t.media.finish(el);
+        await turns();
+        check('cut short, asked for again, that stream ends at once, and so does its retry: the file\'s end', t.rec.ended.length === 1 && t.rec.ended[0].full === false,
+            t.rec.ended);
+        done(t, 'cut short, a stream asked for again ends at once');
+    }
+    {
         // Stopped after a cut and started again there: a new start, no retry of the old stream, so another cut is retried
         // too rather than taken for the file's end.
         const { t, el } = await cutShortWithRetryHeld();
