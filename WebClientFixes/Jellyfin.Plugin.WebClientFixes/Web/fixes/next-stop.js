@@ -570,7 +570,7 @@ function finishDropped(streamInfo) {
         return i === m.next || (!!i && !!i.Id && i.Id === m.next.Id); // a web trailer has no Id
     });
     if (its && currentPlayer(foundPm) === player && !player.streamInfo && listening(player, 'stopped')) {
-        dropped = gap = null;
+        dropped = gap = move = null;
         handStopped(player);
     }
 }

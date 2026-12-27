@@ -1467,24 +1467,29 @@ test('next-stop', async check => {
     //   is asked about (asked), or a film picked instead of it as its file loads: it doesn't play;
     // - the film picked again, after such a Stop, as the first of an album or a season (whose own Id the pick names);
     // - a book in another plugin's player picked instead, and a Stop naming no player: passed on as it came.
-    const refused = async (fixes, second) => {
-        const t = await nextStops(fixes, 'audio', { precheck: true, registered: true });
+    // Each also with the film a web trailer (no Id) or for the Android app's own player (above), where the test can.
+    const refused = async ([fixes, kind], second) => {
+        const t = await nextStops(fixes, 'audio', { precheck: true, registered: true, appVideo: kind === 'app' });
         t.bar = t.audio;
         t.w.Events.on(t.pm, 'playerchange', (e, player) => { t.bar = player; });
-        await t.pick(filmItem('film9')); await t.precheck(); await t.stop();
-        await t.pick(second); await t.fade(); await t.fetch();
-        t.how = fixes + ' ' + second.Id;
+        const film = filmItem('film9');
+        await t.pick(film); await t.precheck(); await t.stop();
+        if (kind === 'trailer') { delete film.Id; }
+        await t.pick(second); await t.fade();
+        for (let i = 0; i < 3 && t.pm.held('playbackInfo'); i++) { await t.fetch(); }
+        t.how = `${fixes} ${kind} ${second.Id}`;
         return t;
     };
     const went = t => `${t.how}: ${nextStopDetail(t)} plays ${t.audio.plays},${t.video.plays},${t.book.plays} counted ${appliedCount(t.w, 'next-stop')} failed ${t.w.__webClientFixes.failed}`;
-    const each = async run => (await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].map(run))).flat().filter(Boolean);
+    const on = kind => ['f=next-stop', 'f=next-stop,skipped-load'].map(fixes => [fixes, kind]);
+    const each = async (run, ...kinds) => (await Promise.all(kinds.flatMap(on).map(run))).flat().filter(Boolean);
     const asked = (fixes, named) => refused(fixes, songItem('song3')).then(async t => {
         await t.step(() => t.pm.stop(named ? t.bar : undefined));
         await t.precheck();
         if (t.pm.held('playbackInfo')) { await t.fetch(); }
         return t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 2 ? '' : named + ' ' + went(t);
     });
-    let wrong = await each(f => Promise.all([asked(f, true), asked(f, false)]));
+    let wrong = await each(f => Promise.all([asked(f, true), asked(f, false)]), 'film', 'trailer', 'app');
     check('next-stop: ...a second Stop once the film is refused, before the song reaches its player: the song doesn\'t play, Jellyfin has stopped, each Stop counted', !wrong.length, wrong.join(' | '));
     wrong = await each(async f => {
         const t = await refused(f, filmItem('film3'));
@@ -1494,7 +1499,7 @@ test('next-stop', async check => {
         t.loading().forEach(el => t.media.metadata(el, 180));
         await t.step();
         return under && t.stopped() ? '' : went(t);
-    });
+    }, 'film', 'trailer');
     check('next-stop: ...a film picked instead, a Stop naming no player as its file loads: it doesn\'t play', !wrong.length, wrong.join(' | '));
     wrong = await each(async f => {
         const t = await refused(f, songItem('song3'));
@@ -1504,7 +1509,7 @@ test('next-stop', async check => {
         await t.step(() => { t.pm.play({ items: [season] }).catch(() => {}); Object.assign(season, filmItem('film9')); });
         await t.precheck(); await t.fetch();
         return t.video.plays === 1 ? '' : went(t);
-    });
+    }, 'film');
     check('next-stop: ...the film picked again after that Stop, as the first of its season: it plays', !wrong.length, wrong.join(' | '));
     wrong = await each(async f => {
         const t = await refused(f, songItem('book3'));
@@ -1512,7 +1517,7 @@ test('next-stop', async check => {
         const audio = countStops(t.audio);
         await t.stop();
         return t.book.plays === 1 && !audio() ? '' : audio() + ' ' + went(t);
-    });
+    }, 'film', 'trailer', 'app');
     check('next-stop: ...a book in another plugin\'s player picked instead, a Stop naming no player: Jellyfin\'s audio player isn\'t named for it', !wrong.length, wrong.join(' | '));
 });
 test('next-stop', async check => {
