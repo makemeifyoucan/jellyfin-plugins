@@ -786,9 +786,8 @@ function connectionsOf(window) {
     }
     const clients = new Map();
     class ApiClient {
-        constructor(serverId) { this.server = { Id: serverId }; }
-        serverId() { return this.server.Id; }
-        serverInfo() { return this.server; }
+        constructor(serverId) { this.id = serverId; }
+        serverId() { return this.id; }
         stopActiveEncodings(playSessionId) { return connections.stopEncoding(playSessionId); } // apiClient.js 2043-2059
     }
     const connections = {
@@ -1287,13 +1286,12 @@ function makePlaybackManager(window, player, options) {
     // What the manager reads of a player: what the player tells itself, when it can (its own currentItem,
     // currentMediaSource, playMethod or playSessionId: 734-784), else its player data; with a list, through the
     // manager's methods (the header's table), which ask the same.
-    const told = (method, key) => p => (p[method] ? p[method]() : held(p, key));
     const dataOf = listed ? {
         item: p => pm.currentItem(p), source: p => pm.currentMediaSource(p), rate: p => pm.getPlaybackRate(p),
         ranges: p => pm.getBufferedRanges(p), method: p => pm.playMethod(p), session: p => pm.playSessionId(p)
     } : {
-        item: told('currentItem', 'item'), source: told('currentMediaSource', 'mediaSource'), method: told('playMethod', 'playMethod'),
-        session: told('playSessionId', 'playSessionId'),
+        item: ofPlayer('currentItem', 'item'), source: ofPlayer('currentMediaSource', 'mediaSource'), method: ofPlayer('playMethod', 'playMethod'),
+        session: ofPlayer('playSessionId', 'playSessionId'),
         rate: p => (p.getPlaybackRate ? p.getPlaybackRate() : null), ranges: p => (p.getBufferedRanges ? p.getBufferedRanges() : [])
     };
     // getPlayerState (2181-2244): for the item and the media source given, else the player's. One the manager keeps no
@@ -1786,7 +1784,7 @@ function makePlaybackManager(window, player, options) {
                     }
                 };
                 // A request that fails is a rejection nobody hears in 12.4; when the first one does, the change is never made.
-                apiClient.stopActiveEncodings(playSessionId).then(() => { set().then(after, after).catch(failedChange); }, failedChange);
+                apiClient.stopActiveEncodings(playSessionId).then(() => set().then(after, after)).catch(failedChange);
             } else {
                 set();
             }

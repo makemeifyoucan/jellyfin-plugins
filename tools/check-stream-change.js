@@ -21,6 +21,7 @@ let writes = 0, inOrder = 0;
 for (const file of fs.readdirSync(folder, { recursive: true })) {
     if (!file.endsWith('.js')) continue;
     const text = fs.readFileSync(path.join(folder, file), 'utf8');
+    if (!text.includes('isChangingStream')) continue;
     for (const { index } of text.matchAll(WRITE)) {
         writes++;
         console.log(`${file}: ${text.slice(Math.max(0, index - 20), index + 110).replace(/\s+/g, ' ')}`);
