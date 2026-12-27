@@ -529,13 +529,17 @@ function finishStop(g, player) {
     if (g.other || g.first || g.picked || !listening(player, 'stopped') || !window.Events || typeof window.Events.trigger !== 'function') {
         return false; // another plugin's player; a first item (nothing played); the user's pick goes on; or Jellyfin isn't listening (onPlaybackChanging's own stop, under way)
     }
+    handStopped(player);
+    return stopsWithoutNext > g.heard;
+}
+
+function handStopped(player) {
     if (!lateStart(player)) {
         player.streamInfo = null;
     }
     try {
         window.Events.trigger(player, 'stopped', [{ src: null }]);
     } catch (e) { /* Jellyfin's stop failed part way: as far as it got (the queue reset, playbackstop sent) */ }
-    return stopsWithoutNext > g.heard;
 }
 
 // A play of the next item, not started or withheld: playbackManager isn't to have it (the player's stream what plays
@@ -549,14 +553,17 @@ function letGo(g, player, streamInfo) {
     }
 }
 
-// The player item left current with no stream, its play refused after a Stop that a pick since has dropped (stopInMove's
-// wait, for the player's fade-out): let go of, as skipped-load does (its rule 8), or playbackManager throws there at
-// that pick (3617), which is lost. The gap still being the item's, nothing picked since has stopped anything; and it
-// stays open, for a Stop before that pick starts: the now-playing bar still names that player (usersStop).
-function freePlayer(item) {
+// item's play refused after a Stop that a pick since has dropped (stopInMove's wait, for the player's fade-out), the
+// player that item stopped still current and holding nothing: the Stop is carried out now. The pick then plays as with
+// nothing playing, a Stop before it starts included (stopFirst); left as it was, playbackManager throws there at that
+// pick (3617), which is lost.
+function finishDropped(item) {
     var current = currentPlayer(foundPm);
-    if (gap && gap.item === item && !gap.stopped && queuedPlayer(current) && !current.streamInfo) {
-        foundPm._currentPlayer = null;
+    if (queuedPlayer(current) && !current.streamInfo && listening(current, 'stopped')) {
+        if (gap && gap.item === item) {
+            gap = null;
+        }
+        handStopped(current);
     }
 }
 
@@ -573,7 +580,7 @@ function heldPlay(g, play, player, streamInfo) {
     try {
         letGo(g, player, streamInfo);
         if (!finishStop(g, player)) {
-            freePlayer(streamItem(streamInfo));
+            finishDropped(streamItem(streamInfo));
         }
         stepped(g, stopWords(g).kept);
     } catch (e) {

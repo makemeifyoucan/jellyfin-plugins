@@ -1443,19 +1443,62 @@ test('next-stop', async check => {
     check('next-stop: Stop as a song fades out for a film, then another song picked before that ends: the film doesn\'t play, the song does, and Stop stops it', runs.every(t => t.played3 && !t.src(t.audio) && !t.pm._currentPlayer && !t.w.__webClientFixes.failed.length), runs.map(t => t.played3 + ' ' + nextStopDetail(t)).join(' | '));
 });
 test('next-stop', async check => {
-    // The same, and a second Stop once the film is refused, before the song reaches its player: by the now-playing bar,
-    // which still names the audio player, or naming none. Neither plays, and Jellyfin has stopped (the queue reset).
-    const again = async (fixes, named) => {
+    // The same, as far as the film refused, and what follows before the song plays. Jellyfin has stopped by then, so all
+    // of it goes as with nothing playing:
+    // - a second Stop, by the now-playing bar (naming the player it shows: playerchange) or naming none, before the song
+    //   is asked about (asked), or a film picked instead of it as its file loads: it doesn't play;
+    // - the film picked again, after such a Stop, as the first of an album or a season (whose own Id the pick names);
+    // - a book in another plugin's player picked instead, and a Stop naming no player: passed on as it came.
+    const refused = async (fixes, second) => {
         const t = await nextStops(fixes, 'audio', { precheck: true, registered: true });
+        t.bar = t.audio;
+        t.w.Events.on(t.pm, 'playerchange', (e, player) => { t.bar = player; });
+        t.passed = [];
         await t.pick(filmItem('film9')); await t.precheck(); await t.stop();
-        await t.pick(songItem('song3')); await t.fade(); await t.fetch();
-        await t.step(() => t.pm.stop(named ? t.audio : undefined));
+        await t.pick(second); await t.fade(); await t.fetch();
+        t.how = fixes + ' ' + second.Id;
+        return t;
+    };
+    const went = t => `${t.how}: ${nextStopDetail(t)} plays ${t.audio.plays},${t.video.plays},${t.book.plays} counted ${appliedCount(t.w, 'next-stop')} failed ${t.w.__webClientFixes.failed}`;
+    const each = async run => (await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].map(run))).flat().filter(Boolean);
+    const asked = (fixes, named) => refused(fixes, songItem('song3')).then(async t => {
+        await t.step(() => t.pm.stop(named ? t.bar : undefined));
         await t.precheck();
         if (t.pm.held('playbackInfo')) { await t.fetch(); }
-        return t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 2 ? '' : `${fixes} ${named}: ${nextStopDetail(t)} plays ${t.audio.plays} counted ${appliedCount(t.w, 'next-stop')}`;
-    };
-    const wrong = (await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].flatMap(f => [again(f, true), again(f, false)]))).filter(Boolean);
+        return t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 2 ? '' : named + ' ' + went(t);
+    });
+    let wrong = await each(f => Promise.all([asked(f, true), asked(f, false)]));
     check('next-stop: ...a second Stop once the film is refused, before the song reaches its player: the song doesn\'t play, Jellyfin has stopped, each Stop counted', !wrong.length, wrong.join(' | '));
+    wrong = await each(async f => {
+        const t = await refused(f, filmItem('film3'));
+        await t.precheck(); await t.fetch();
+        const under = t.video.plays === 1;
+        await t.stop();
+        t.loading().forEach(el => t.media.metadata(el, 180));
+        await t.step();
+        return under && t.stopped() ? '' : went(t);
+    });
+    check('next-stop: ...a film picked instead, a Stop naming no player as its file loads: it doesn\'t play', !wrong.length, wrong.join(' | '));
+    wrong = await each(async f => {
+        const t = await refused(f, songItem('song3'));
+        await t.stop(); await t.precheck();
+        if (t.pm.held('playbackInfo')) { await t.fetch(); }
+        const season = { Id: 'season1', Type: 'Season', MediaType: 'Video', ServerId: 'srv' }; // the pick names it alone; its first item follows
+        await t.step(() => { t.pm.play({ items: [season] }).catch(() => {}); Object.assign(season, filmItem('film9')); });
+        await t.precheck(); await t.fetch();
+        return t.video.plays === 1 ? '' : went(t);
+    });
+    check('next-stop: ...the film picked again after that Stop, as the first of its season: it plays', !wrong.length, wrong.join(' | '));
+    wrong = await each(async f => {
+        const t = await refused(f, songItem('book3'));
+        await t.precheck(); await t.fetch();
+        const named = [], stop = t.pm.stop;
+        t.book.stop = function () { named.push('book'); return Promise.resolve(); };
+        t.audio.stop = function () { named.push('audio'); return Promise.resolve(); };
+        await t.step(() => { stop.call(t.pm); });
+        return t.book.plays === 1 && !named.length ? '' : named + ' ' + went(t);
+    });
+    check('next-stop: ...a book in another plugin\'s player picked instead, a Stop naming no player: Jellyfin\'s audio player isn\'t named for it', !wrong.length, wrong.join(' | '));
 });
 test('next-stop', async check => {
     // Stop pressed twice while the song playing fades out for a film picked: the second one waits as the first does
