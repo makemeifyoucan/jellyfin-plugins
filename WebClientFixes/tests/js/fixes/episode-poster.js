@@ -2,7 +2,8 @@
 'use strict';
 const { animateShown, appliedCount, appliedDetails, checks, checksOf, fixStyles, modeOf, setup, test, wait } = require('../shared');
 
-// Episodes as the server gives them: what of their show's has a picture. e4's show has none; e5 has its season's alone.
+// Episodes as the server gives them: what of their show's has a picture. e4's show has none; e5 has its season's alone;
+// own has a picture itself. alt is an episode's other version, which a list of ids leaves out.
 const POSTER = { SeriesId: 's1', SeriesPrimaryImageTag: 'tp', ParentPrimaryImageItemId: 'n1', ParentPrimaryImageTag: 'tn' };
 const EPISODES = {
     e1: POSTER,
@@ -10,6 +11,7 @@ const EPISODES = {
     e3: Object.assign({ SeriesThumbImageTag: 'tt', ParentBackdropItemId: 's1', ParentBackdropImageTags: ['tb'] }, POSTER),
     e4: { SeriesId: 's1', ParentBackdropImageTags: [] },
     e5: { SeriesId: 's1', ParentPrimaryImageItemId: 'n1', ParentPrimaryImageTag: 'tn' },
+    alt: POSTER, own: Object.assign({ ImageTags: { Primary: 'x' } }, POSTER),
     e6: Object.assign({ ParentThumbItemId: 'p1', ParentThumbImageTag: 'tpt' }, POSTER)
 };
 // A page with cards as cardBuilder draws them: draw([id, o]...) puts each in and sends its icon and its padder the
@@ -27,8 +29,9 @@ const cardsPage = async (fixes, opts = {}) => {
                 getItems: (user, o) => {
                     asked.push(o.Ids);
                     return opts.fails === 'request' ? Promise.reject(new Error('offline')) :
-                        held.then(() => ({ Items: o.Ids.split(',').filter(id => EPISODES[id]).map(id => Object.assign({ Id: id }, EPISODES[id])) }));
+                        held.then(() => ({ Items: o.Ids.split(',').filter(id => EPISODES[id] && id !== 'alt').map(id => Object.assign({ Id: id }, EPISODES[id])) }));
                 },
+                getItem: (user, id) => { asked.push(id); return EPISODES[id] ? held.then(() => Object.assign({ Id: id }, EPISODES[id])) : Promise.reject(new Error('404')); },
                 getScaledImageUrl: (id, o) => 'http://srv/Items/' + id + '/Images/' + o.type + '?tag=' + o.tag + '&maxWidth=' + o.maxWidth
             });
             w.Image = class {
@@ -47,12 +50,13 @@ const cardsPage = async (fixes, opts = {}) => {
         doc.querySelectorAll('.cardImageIcon, .cardPadder').forEach(el => animateShown(w, el));
         await wait(20);
     };
+    const again = async () => { doc.querySelectorAll('.cardImageIcon').forEach(el => animateShown(w, el)); await wait(20); }; // the page shown again
     const shown = () => [...doc.querySelectorAll('.cardImageContainer')].map(c => {
         const icon = c.querySelector('.cardImageIcon');
         const m = icon && icon.classList.contains('wcf-episode-picture') && /Items\/(\w+)\/Images\/(\w+)\?tag=(\w+)/.exec(icon.style.backgroundImage);
         return m ? m.slice(1).join(':') : (icon ? 'icon' : 'own');
     }).join();
-    return Object.assign(s, { asked, loads, release: () => { release(); return wait(20); }, draw, shown, count: () => appliedCount(w, 'episode-poster') });
+    return Object.assign(s, { asked, loads, release: () => { release(); return wait(20); }, draw, again, shown, count: () => appliedCount(w, 'episode-poster') });
 };
 const POSTER_OF_SHOW = 'http://srv/Items/s1/Images/Primary?tag=tp', ITS_OWN = 'http://srv/Items/e1/Images/Primary?tag=x';
 
@@ -69,7 +73,21 @@ test('episode-poster', async check => {
     check('episode-poster: a show without a picture: nothing counted', p.shown() === 'icon' && p.count() === 1);
     const many = await cardsPage(['episode-poster']);
     await many.draw(...Array.from({ length: 70 }, (x, i) => ['x' + i]));
-    check('episode-poster: many cards: 50 episodes a request', many.asked.map(a => a.split(',').length).join() === '50,20', many.asked.map(a => a.split(',').length).join());
+    check('episode-poster: many cards: 50 episodes a request', many.asked.slice(0, 2).map(a => a.split(',').length).join() === '50,20', many.asked.map(a => a.split(',').length).join());
+});
+test('episode-poster', async check => {
+    // Code review.
+    const p = await cardsPage('f=&c=episode-poster');
+    await p.draw(['e1', { shape: 'chapterCard overflowBackdrop' }]);
+    check('episode-poster: a scene\'s card on an episode\'s page (chaptercardbuilder.js) keeps its icon, and is no bug', p.shown() === 'icon' && !p.asked.length && !checks(p.posts).length, checksOf(p));
+    await p.draw(['own']);
+    check('episode-poster: an episode with a picture of its own, drawn as an icon for another reason: left alone, no bug', p.shown() === 'icon' && !checks(p.posts).length, checksOf(p));
+    await p.draw(['alt'], ['e4'], ['gone']);
+    check('episode-poster: an episode\'s other version, which the list leaves out, is asked for by itself; one the server hasn\'t stays', p.shown() === 's1:Primary:tp,icon,icon' && p.asked.slice(-3).join('|') === 'alt,e4,gone|alt|gone', p.shown() + ' ' + p.asked.join('|'));
+    const count = p.count(), asked = p.asked.length;
+    await p.draw(['e1']);
+    await p.again();
+    check('episode-poster: a page shown again: its filled cards aren\'t asked for or counted again', p.asked.length === asked + 1 && p.count() === count + 1, p.asked.length - asked + ' ' + (p.count() - count));
 });
 test('episode-poster', async check => {
     // React's cards show the icon for a moment before their picture (no API client in their first render).

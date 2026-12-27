@@ -39,15 +39,31 @@ function bareEpisode(icon) {
     bareIcons.push({ icon: icon, id: episodeOf(icon.closest('.card')) });
 }
 
+// The server leaves an episode's other versions out of a list asked for by id, though Continue Watching shows the one
+// played (BaseItemRepository.TranslateQuery.cs v12.4 798-811): what the list lacks is asked for by itself.
 function askEpisodes(icons) {
-    var api = window.ApiClient, ids = icons.map(function (bare) { return bare.id; }).join();
-    ignoreFailure(api.getItems(signedInUser(), { Ids: ids, EnableUserData: false }).then(function (result) {
-        attempt('episodes without a picture', fillEpisodes, [api, icons, result.Items]);
+    var api = window.ApiClient, user = signedInUser();
+    var filled = function (items) {
+        attempt('episodes without a picture', fillEpisodes, [api, icons, items]);
+    };
+    var ids = icons.map(function (bare) { return bare.id; });
+    ignoreFailure(api.getItems(user, { Ids: ids.join(), EnableUserData: false }).then(function (result) {
+        var found = result.Items.map(function (item) { return idOf(item.Id); });
+        filled(result.Items);
+        ids.filter(function (id, i) {
+            return found.indexOf(id) < 0 && ids.indexOf(id) === i;
+        }).forEach(function (id) {
+            ignoreFailure(api.getItem(user, id).then(function (item) { filled([item]); }));
+        });
     }));
 }
 
-// The picture of an episode's show for a wide card, as getScaledImageUrl takes it, with its item's id: null for none.
+// The picture of an episode's show for a wide card, as getScaledImageUrl takes it, with its item's id: null for none, or
+// where the episode has a picture itself (an icon for a moment, or for another reason).
 function showPicture(item) {
+    if (item.ImageTags && item.ImageTags.Primary) {
+        return null;
+    }
     var backdrops = item.ParentBackdropImageTags || [];
     var found = [
         [item.SeriesId, 'Thumb', item.SeriesThumbImageTag],
@@ -105,8 +121,10 @@ function drawnEpisode(padder) {
 }
 
 FIXES['episode-poster'] = function () {
-    var wide = '.card[class*="ackdropCard"][data-type="Episode"] '; // backdropCard, overflowBackdropCard
-    addStyle(wide + '.cardImageContainer > .cardImageIcon { animation: ' + EPISODE_BARE + ' 1ms; }\n' +
+    // backdropCard, overflowBackdropCard; not a scene's card on an episode's page (chaptercardbuilder.js). An icon that
+    // has its picture is left out: a page shown again starts its animations again.
+    var wide = '.card[class*="ackdropCard"][data-type="Episode"]:not(.chapterCard) ';
+    addStyle(wide + '.cardImageContainer > .cardImageIcon:not(.wcf-episode-picture) { animation: ' + EPISODE_BARE + ' 1ms; }\n' +
         '.cardImageIcon.wcf-episode-picture { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border-radius: inherit; ' +
         'background: center / cover no-repeat; color: transparent !important; }');
     onShown(EPISODE_BARE, bareEpisode);
