@@ -34,7 +34,7 @@ commands*.
 
 `tests/js/audiobooks.test.js` and `player.test.js` run on the shared virtual clock: read the header of
 `tools/virtual-clock.js` before you write a timing test. `player.test.js`'s `setup()` keeps its own clock (`t.clock`)
-for its window's `Date.now` and the timers of a second or more.
+for its window's `Date.now` and `performance.now`, and the timers of a second or more.
 - Wait with the suite's own helpers (`wait`, `waitFor`, `turns`, `t.clock`), for the page time the code needs: a margin
   for a busy machine buys nothing. A check that something did *not* happen still waits past the timer that would do it.
 - Run a new timing test under the switches too: `VCLOCK_FLIP=1`, `VCLOCK_LATE=1` and `5`, `VCLOCK_JITTER=3` and
@@ -49,6 +49,8 @@ for its window's `Date.now` and the timers of a second or more.
     (`scheduleWake`);
   - its settings' retry (`settingsFailed`): a page that never got them follows no book;
   - its one wait of a book's end at its skipped end credits (`queueBackOrStop`, 20 s at most);
+  - its asking for a book whose stream broke off (`lostSoon`, every 15 s while the break's record stands): a locked
+    phone's book comes back by itself;
   - `player.js`'s `watchSleep` (Android's sleeping sound path): don't change it without a device.
 
   Short waits that follow a press or a player's event (a start's timeout, say) run there as well. Nothing else runs on
@@ -114,6 +116,16 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   or more first asks the server whether its place moved elsewhere (another device, another tab of this one, a change by
   hand), and goes there if so. One rule, `waiting()`, says whether a held Play still counts: add no flags beside it.
   The page compares no places itself: a device that played on with no network is ahead of the server.
+- ***A stream that broke off*** (`audiobooks.js`, the section of that name; `player.js`'s `hub.lost`, `hub.askAgain`,
+  `endedOrBroke`, `failBreak`): the page asks, not the player: whether the book moved elsewhere, and only "not moved"
+  has the player report the break to jellyfin-web again. One record (`lost`) and one rule, `reconnecting()`, say
+  whether the break still counts: add no flags beside it. The record says what is shown and asked; what the stream
+  does is the player's to say (`hub.brokeOff`). When the sound stopped (`brokenOff.left`: the break, or the listener's
+  Pause for a book that stood paused) is noted once, and a place picked since doesn't move it: DogEar's own seeks
+  reach the player as the listener's do, and a question cut short misses a move elsewhere (tried and taken out,
+  2026-12-27). The book shows as playing meanwhile, with a message at the first try
+  and one at giving up (the user's decision, 2026-12-27). The player keeps from jellyfin-web what it would answer by
+  stopping the book. Two probes pin both sides ("random runs" in `player.test.js` and `audiobooks.test.js`).
 - **A device heard again after its reports stopped coming** (`PlaybackMonitor.Outdated`): where it stands is the book's
   place when no other play changed the book since it was last heard (it is ahead of the server). After another device
   played on, it isn't. What the device tells after that counts again (played on there, or a place picked): "last
