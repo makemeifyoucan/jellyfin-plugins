@@ -1766,12 +1766,12 @@ tfListing = () =>
 TfConvert();
 Check("transcode-folder: playback settings saved while the folder is looked at are kept", tfOptions.EncodingThreadCount == 3 && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept(), $"{tfOptions.EncodingThreadCount} {tfOptions.TranscodingTempPath}");
 tfPicked = TfFolder("empty libraries");
-Directory.CreateDirectory(Path.Combine(tfPicked, "Movies"));
+TfFolder("empty libraries/Movies");
 tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
 Check("transcode-folder: a folder with nothing but empty folders in it, which Jellyfin deletes too", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked), tfOptions.TranscodingTempPath);
 tfPicked = TfFolder("a disk of its own", tfOurs);
-Directory.CreateDirectory(Path.Combine(tfPicked, "lost+found"));
+TfFolder("a disk of its own/lost+found");
 tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
 Check("transcode-folder: a disk's lost+found isn't another's folder", tfOptions.TranscodingTempPath == tfPicked, tfOptions.TranscodingTempPath);

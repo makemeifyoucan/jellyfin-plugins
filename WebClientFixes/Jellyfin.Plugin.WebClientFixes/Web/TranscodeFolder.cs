@@ -110,8 +110,11 @@ public sealed partial class TranscodeFolder : IHostedService
 
     // Jellyfin's name for a transcode: an MD5 or a GUID, a segment's number, and the format (StreamingHelpers.cs 378-387,
     // DynamicHlsController.cs 1589 and 1607, LiveStream.cs 79); and its marker (BaseApplicationPaths.cs 101).
+    // An app may ask for a format not here: it only moves the transcodes, where taking any format could lose media.
     [GeneratedRegex(@"^(?:\.jellyfin-transcode|[0-9a-f]{32}(?:-?[0-9]+)?\.(?:m3u8|ts|m4s|mp4|mkv|webm|mov|avi|asf|wmv|mpg|mpeg|ogv|flv|3gp|aac|mp3|m4a|m4b|flac|ogg|oga|opus|wav|wma|ac3|eac3|vtt|pcm|m2ts|mts|m4v|mka|mp2|adts|dts|alac|caf|amr|wv|ape)(?:\.tmp)?)$")]
     private static partial Regex Transcode();
+
+    private static bool IsOwn(string folder) => Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + _own, StringComparison.Ordinal);
 
     // Raised before the setting is kept and written, with the object that will be (BaseConfigurationManager.cs 340). One that
     // can't be put right is kept as picked: it is looked at again before anything is deleted.
@@ -156,7 +159,7 @@ public sealed partial class TranscodeFolder : IHostedService
 
         if (instead.Length == 0)
         {
-            options.TranscodingTempPath = instead; // not saved: the folder may be back at the next start
+            options.TranscodingTempPath = string.Empty; // not saved: the folder may be back at the next start
             return;
         }
 
@@ -183,7 +186,7 @@ public sealed partial class TranscodeFolder : IHostedService
     // holds nothing to lose.
     private string? Instead(string? folder)
     {
-        if (string.IsNullOrWhiteSpace(folder) || Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + _own, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(folder) || IsOwn(folder))
         {
             return null;
         }
