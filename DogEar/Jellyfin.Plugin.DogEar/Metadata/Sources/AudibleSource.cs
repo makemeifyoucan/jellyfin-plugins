@@ -15,7 +15,9 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public sealed partial class AudibleSource : SourceBase
 {
-    private const string ProductGroups = "response_groups=contributors,product_desc,media,product_attrs,series,category_ladders&image_sizes=500,1024";
+    // publisher_summary, the whole description, comes with product_extended_attrs alone; without it there is only
+    // merchandising_summary, cut off after a line or two.
+    private const string ProductGroups = "response_groups=contributors,product_desc,media,product_attrs,product_extended_attrs,series,category_ladders&image_sizes=500,1024";
 
     public AudibleSource(IHttpClientFactory http, ILogger<AudibleSource> logger)
         : base(http, logger)
@@ -104,7 +106,7 @@ public sealed partial class AudibleSource : SourceBase
             Authors = r.Names("authors"),
             Narrators = r.Names("narrators"),
             Publisher = r.Str("publisherName"),
-            Description = TextMatch.HtmlToText(r.Str("summary") ?? r.Str("description")),
+            Description = TextMatch.HtmlToText(r.Str("summary")) ?? TextMatch.HtmlToText(r.Str("description")),
             ReleaseDate = Json.DateOf(r.Str("releaseDate")),
             Year = Json.YearOf(r.Str("releaseDate")),
             CoverUrl = r.Str("image"),
@@ -131,11 +133,13 @@ public sealed partial class AudibleSource : SourceBase
     }
 
     /// <summary>
-    /// Audible's chapter list for an ASIN (Audnexus). Times in ms.
+    /// Audible's chapter list for an ASIN (Audnexus). Times in ms. A chapter whose start can't be read starts where the one
+    /// before it ends, or at its start in seconds; with neither, it is left out.
     /// </summary>
     public async Task<IReadOnlyList<(long StartMs, string Title)>> GetChaptersAsync(string asin, CancellationToken ct)
     {
         var list = new List<(long, string)>();
+        double? lastEnd = null;
         using var doc = await GetJsonAsync($"https://api.audnex.us/books/{Q(asin.ToUpperInvariant())}/chapters?region={Region}", ct).ConfigureAwait(false);
         if (doc is null)
         {
@@ -144,14 +148,19 @@ public sealed partial class AudibleSource : SourceBase
 
         foreach (var ch in doc.RootElement.Arr("chapters"))
         {
-            if (ch.TryGetProperty("startOffsetMs", out var s) && s.TryGetInt64(out var ms))
+            if ((Offset(ch, "startOffsetMs") ?? lastEnd ?? Offset(ch, "startOffsetSec") * 1000) is { } start)
             {
-                list.Add((ms, ch.Str("title") ?? "Chapter " + (list.Count + 1).ToString(CultureInfo.InvariantCulture)));
+                lastEnd = start + Offset(ch, "lengthMs");
+                list.Add(((long)start, ch.Str("title") ?? "Chapter " + (list.Count + 1).ToString(CultureInfo.InvariantCulture)));
             }
         }
 
         return list;
     }
+
+    // A time of 0 or more (a number, or a string holding one) that fits a book: under 1e12 ms, 31 years.
+    private static double? Offset(JsonElement e, string name) =>
+        double.TryParse(e.Str(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d is >= 0 and < 1e12 ? d : null;
 
     private async Task<BookCandidate?> GetFromCatalogAsync(string asin, CancellationToken ct)
     {
@@ -183,7 +192,7 @@ public sealed partial class AudibleSource : SourceBase
             Year = Json.YearOf(p.Str("release_date") ?? p.Str("issue_date")),
             DurationMinutes = p.Int("runtime_length_min"),
             Language = p.Str("language"),
-            Description = TextMatch.HtmlToText(p.Str("publisher_summary") ?? p.Str("merchandising_summary"))
+            Description = TextMatch.HtmlToText(p.Str("publisher_summary")) ?? TextMatch.HtmlToText(p.Str("merchandising_summary"))
         };
 
         var series = p.Arr("series").FirstOrDefault();

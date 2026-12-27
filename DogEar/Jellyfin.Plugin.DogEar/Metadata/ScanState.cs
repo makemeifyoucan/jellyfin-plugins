@@ -11,9 +11,9 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 
 /// <summary>
 /// Remembers work that found nothing, so scans don't repeat it: books no source could match (retried after
-/// <see cref="RetryAfter"/>, or at once when their title or author changes) and files already checked for chapter
+/// <see cref="RetryAfter"/>, or at once when their title or author, or the settings they are searched with, change) and files already checked for chapter
 /// side-cars (checked again when the file, its folder or its side-car changes). Also the one-file books whose search
-/// failed, which are to be searched for again. Without this every library scan
+/// failed, which are to be searched for again, and those no source could match, once the settings change. Without this every library scan
 /// would search the web again for every unmatched book. Kept in plugins/configurations/Audiobooks/scan-state.json.
 /// </summary>
 public sealed class ScanState : IDisposable
@@ -35,7 +35,7 @@ public sealed class ScanState : IDisposable
         _save.ReadAgainWith<Data>(read => _data = Normalized(read));
     }
 
-    /// <summary>True when this exact book (key, title and author) was tried without result within the retry period.</summary>
+    /// <summary>True when this exact book (key, title and author, with the settings) was tried without result within the retry period.</summary>
     public bool TriedRecently(string bookKey)
     {
         lock (_lock)
@@ -81,6 +81,42 @@ public sealed class ScanState : IDisposable
         lock (_lock)
         {
             _data.SearchFailed[bookKey] = DateTime.UtcNow;
+            MarkDirty();
+        }
+    }
+
+    /// <summary>
+    /// The settings (<see cref="BookMetadataService.SearchSettings"/>) with which no source had this one-file book, by its
+    /// key; null when it was found, or nothing is known of it. A renamed book is searched for anew by Jellyfin, under its new
+    /// key, so its note isn't moved.
+    /// </summary>
+    public string? UnmatchedWith(string bookKey)
+    {
+        lock (_lock)
+        {
+            return _data.Unmatched.GetValueOrDefault(bookKey)?.Settings;
+        }
+    }
+
+    /// <summary>Notes that no source had the book with these settings; null: one had it.</summary>
+    public void NoteUnmatched(string bookKey, string? settings)
+    {
+        lock (_lock)
+        {
+            if (_data.Unmatched.GetValueOrDefault(bookKey)?.Settings == settings)
+            {
+                return;
+            }
+
+            if (settings is null)
+            {
+                _data.Unmatched.Remove(bookKey);
+            }
+            else
+            {
+                _data.Unmatched[bookKey] = new UnmatchedNote(settings, DateTime.UtcNow);
+            }
+
             MarkDirty();
         }
     }
@@ -175,16 +211,18 @@ public sealed class ScanState : IDisposable
         string.Join('\n', chapters.Select(c => c.StartPositionTicks.ToString(CultureInfo.InvariantCulture) + " " + c.Name));
 
     /// <summary>
-    /// Forgets books and files that are no longer in the library, so the file doesn't grow forever. Run after a full
-    /// pass over the library. A search that failed since <paramref name="listedAt"/>, when these books were listed, may be a
-    /// newer book's, and is kept.
+    /// Forgets books and files that are no longer in the library, and tries past <see cref="RetryAfter"/> (of a title or
+    /// settings since changed), so the file doesn't grow forever. Run after a full pass over the library. A search that
+    /// failed or found nothing since <paramref name="listedAt"/>, when these books were listed, may be a newer book's, and
+    /// is kept.
     /// </summary>
     public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds, DateTime listedAt)
     {
         lock (_lock)
         {
-            var removed = RemoveWhere(_data.Tried, t => !OfBook(t.Key, bookKeys))
+            var removed = RemoveWhere(_data.Tried, t => DateTime.UtcNow - t.Value >= RetryAfter || !OfBook(t.Key, bookKeys))
                 + RemoveWhere(_data.SearchFailed, f => f.Value < listedAt && !bookKeys.Contains(f.Key))
+                + RemoveWhere(_data.Unmatched, u => u.Value.At < listedAt && !bookKeys.Contains(u.Key))
                 + new[] { _data.Chapters, _data.Imported, _data.LikeSidecar }.Sum(byFile => RemoveWhere(byFile, f => !fileIds.Contains(f.Key)));
             if (removed > 0)
             {
@@ -198,7 +236,7 @@ public sealed class ScanState : IDisposable
     private static int RemoveWhere<TKey, TValue>(Dictionary<TKey, TValue> from, Func<KeyValuePair<TKey, TValue>, bool> gone)
         where TKey : notnull => from.Where(gone).ToList().Count(entry => from.Remove(entry.Key));
 
-    // An attempt is "<book key>|<title>|<author>" (BookProcessor), and a folder name can hold '|' itself: any '|' may end
+    // An attempt is "<book key>|<title>|<author>|<settings>" (BookProcessor), and a folder name can hold '|' itself: any '|' may end
     // the book key.
     private static bool OfBook(string attempt, ICollection<string> bookKeys)
     {
@@ -228,6 +266,16 @@ public sealed class ScanState : IDisposable
         data.Imported ??= new();
         data.LikeSidecar ??= new();
         data.SearchFailed ??= new();
+        data.Unmatched ??= new();
+
+        // 0.11.0.0 and earlier read every side-car as UTF-8, and imported a letter of an older encoding as U+FFFD: those files
+        // are looked at again (SidecarText reads them now). Here, once for each start: one that stays so isn't read at
+        // every scan.
+        foreach (var file in data.Imported.Concat(data.LikeSidecar).Where(f => f.Value.Contains('\uFFFD', StringComparison.Ordinal)))
+        {
+            data.Chapters.Remove(file.Key);
+        }
+
         return data;
     }
 
@@ -245,5 +293,10 @@ public sealed class ScanState : IDisposable
 
         // The keys of the books a search failed for, and when (SearchFailed).
         public Dictionary<string, DateTime> SearchFailed { get; set; } = new();
+
+        // The one-file books no source had, by key (UnmatchedWith).
+        public Dictionary<string, UnmatchedNote> Unmatched { get; set; } = new();
     }
+
+    private sealed record UnmatchedNote(string Settings, DateTime At);
 }

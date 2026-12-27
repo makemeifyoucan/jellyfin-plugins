@@ -90,6 +90,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return result;
         }
 
+        var settings = BookMetadataService.SearchSettings;
         // A stored match that couldn't be asked throws, on to Jellyfin: it then keeps what the item has, and tries again at
         // its next refresh, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines
         // 188-191 and 902-906). So would a thinner one, such as the search's own copy of the match, erase what it lacks.
@@ -105,6 +106,12 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         if (key is not null && !answered && string.IsNullOrWhiteSpace(c?.Description))
         {
             _state.MarkSearchFailed(key);
+        }
+
+        // Nor does Jellyfin ask again for a book no source has, so BookProcessor does once the settings are others.
+        if (key is not null && (answered || c is not null))
+        {
+            _state.NoteUnmatched(key, c is null ? settings : null);
         }
 
         if (c is null)

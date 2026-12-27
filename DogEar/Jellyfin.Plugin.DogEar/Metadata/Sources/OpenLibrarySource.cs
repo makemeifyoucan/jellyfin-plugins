@@ -15,6 +15,10 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 public sealed class OpenLibrarySource : SourceBase
 {
     private const string Fields = "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,subject,publisher";
+    private const string WorksPath = "/works/";
+
+    // A work merged more than once is followed from one to the next.
+    private const int MaxRedirects = 3;
 
     public OpenLibrarySource(IHttpClientFactory http, ILogger<OpenLibrarySource> logger)
         : base(http, logger)
@@ -35,9 +39,12 @@ public sealed class OpenLibrarySource : SourceBase
 
     /// <summary>
     /// The work's record, completed from the search index: the record itself has no authors, publisher or ISBN, and a
-    /// match chosen in Identify or stored on a book is read back from here.
+    /// match chosen in Identify or stored on a book is read back from here. A work merged into another is answered as that
+    /// one, with its id; a deleted one as no record.
     /// </summary>
-    public override async Task<BookCandidate?> GetAsync(string id, CancellationToken ct)
+    public override Task<BookCandidate?> GetAsync(string id, CancellationToken ct) => GetAsync(id, MaxRedirects, ct);
+
+    private async Task<BookCandidate?> GetAsync(string id, int redirectsLeft, CancellationToken ct)
     {
         var indexing = IndexedAsync(id, ct);
         using var doc = await GetJsonAsync($"https://openlibrary.org/works/{Q(id)}.json", ct).ConfigureAwait(false);
@@ -47,7 +54,18 @@ public sealed class OpenLibrarySource : SourceBase
             return null;
         }
 
+        // Open Library answers these 200, as records with nothing of the book in them.
         var r = doc.RootElement;
+        switch (r.Obj("type")?.Str("key"))
+        {
+            case "/type/redirect":
+                return redirectsLeft > 0 && r.Str("location") is { } to && to.StartsWith(WorksPath, StringComparison.Ordinal)
+                    ? await GetAsync(to[WorksPath.Length..], redirectsLeft - 1, ct).ConfigureAwait(false)
+                    : null;
+            case "/type/delete":
+                return null;
+        }
+
         string? description = null;
         if (r.TryGetProperty("description", out var d))
         {
@@ -61,7 +79,7 @@ public sealed class OpenLibrarySource : SourceBase
             Id = id,
             Title = r.Str("title") ?? string.Empty,
             Subtitle = r.Str("subtitle"),
-            Description = description,
+            Description = string.IsNullOrWhiteSpace(description) ? null : description,
             Year = Json.YearOf(r.Str("first_publish_date")),
             Genres = r.Strings("subjects").Take(5).ToList(),
             CoverUrl = CoverUrl(cover)
@@ -99,7 +117,7 @@ public sealed class OpenLibrarySource : SourceBase
         return new BookCandidate
         {
             Source = Name,
-            Id = key.Replace("/works/", string.Empty, StringComparison.Ordinal),
+            Id = key.Replace(WorksPath, string.Empty, StringComparison.Ordinal),
             Title = t,
             Subtitle = d.Str("subtitle"),
             Authors = d.Strings("author_name").ToList(),

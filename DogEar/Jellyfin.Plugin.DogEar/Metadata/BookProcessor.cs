@@ -76,16 +76,18 @@ public sealed class BookProcessor
     /// <summary>
     /// Multi-file books are plain folders, which Jellyfin's AudioBook providers never see. Single-file books are left
     /// to the normal pipeline (enable the "DogEar" fetcher on the library), but for one whose search there failed because a
-    /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>): it is looked up again here until the sources answer,
+    /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>), or found nothing with other settings
+    /// (<see cref="ScanState.UnmatchedWith"/>): it is looked up again here until the sources answer,
     /// and only what it lacks is filled in (and its title, with "Use online titles" on, as for any book): nothing tells what its tags gave from what was edited, or another provider's.
     /// Known limit: so a tag's genre and author stay until a refresh in Jellyfin that replaces all metadata.
     /// </summary>
     public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
     {
         var item = book.Representative;
+        var settings = BookMetadataService.SearchSettings;
         // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it, and one whose library has had
         // DogEar switched off.
-        if (item.IsLocked || (item is not Folder && (!_state.SearchFailed(book.Key) || !_metadata.FetchesFor(item))))
+        if (item.IsLocked || (item is not Folder && (!AskAgain(book, settings) || !_metadata.FetchesFor(item))))
         {
             return false;
         }
@@ -102,8 +104,9 @@ public sealed class BookProcessor
             return false;
         }
 
-        // A book that found nothing last time is left alone for a while (unless its title or author changed).
-        var attempt = book.Key + "|" + book.Title + "|" + book.Author;
+        // A book that found nothing last time is left alone for a while (unless its title or author, or the settings it is
+        // searched with, changed).
+        var attempt = string.Join('|', book.Key, book.Title, book.Author, settings);
         if (!overwrite && (_state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _)))
         {
             return false;
@@ -148,14 +151,27 @@ public sealed class BookProcessor
         {
             _state.MarkTried(attempt, complete);
             _state.ClearSearchFailed(book.Key);
+            if (item is not Folder)
+            {
+                _state.NoteUnmatched(book.Key, c is null ? settings : null);
+            }
         }
         else
         {
             _unasked.Set(attempt, true);
+            if (item is not Folder)
+            {
+                // One looked up for new settings alone: what was found has given it a match, so only this has it asked again.
+                _state.MarkSearchFailed(book.Key);
+            }
         }
 
         return c is not null;
     }
+
+    // Whether a one-file book is to be looked up again: its last search failed, or found nothing with other settings.
+    private bool AskAgain(Book book, string settings) => _state.SearchFailed(book.Key)
+        || (!book.Representative.HasProviderId(ProviderKeys.Match) && _state.UnmatchedWith(book.Key) is { } before && before != settings);
 
     // The book's best match (null: none), and whether every source answered; null when the match it has couldn't be asked.
     private async Task<(BookCandidate? Best, bool Answered)?> FindMatchAsync(Book book, string attempt, CancellationToken ct)
@@ -208,18 +224,19 @@ public sealed class BookProcessor
                 continue;
             }
 
-            // Already looked, and neither the file, its folder (a side-car added), its side-cars nor the ASIN changed since.
-            var withoutSidecars = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
-            var stamp = withoutSidecars + SidecarTimes(file.Path, book.Files.Count == 1);
+            // Already looked, and neither the file, its folder (a side-car added), its side-cars, the ASIN nor the region it is
+            // asked in changed since.
+            var folderTime = FolderTime(folderTimes, file.Path);
+            var stamp = ChapterStamp(file, folderTime, bookAsin + AskedRegion(bookAsin)) + SidecarTimes(file.Path, book.Files.Count == 1);
             var look = file.Id + "|" + stamp;
             if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
                 continue;
             }
 
-            // A version up to 0.10.0.0 looked at the file with this side-car beside it: its stamps don't name side-cars,
-            // and one added since would have moved the folder's time.
-            var readByEarlier = _state.ChaptersChecked(file.Id, withoutSidecars);
+            // A version up to 0.10.0.0 looked at the file with this side-car beside it: its stamps don't name side-cars
+            // (nor the region), and one added since would have moved the folder's time.
+            var readByEarlier = _state.ChaptersChecked(file.Id, ChapterStamp(file, folderTime, bookAsin));
             try
             {
                 await FillFileChaptersAsync(book, fi, bookAsin, readByEarlier, ct).ConfigureAwait(false);
@@ -340,6 +357,12 @@ public sealed class BookProcessor
     private static string ChapterStamp(BaseItem file, long folderTicks, string? asin) =>
         string.Join(':', folderTicks, file.DateModified.Ticks, file.RunTimeTicks ?? 0, asin ?? string.Empty, Plugin.Config.ReadSidecarChapters, Plugin.Config.UseAudibleChapters);
 
+    // The region Audible's chapters are asked in, for the stamp, after the ASIN. Left out where it changes nothing (no ASIN,
+    // Audible's chapters off) and for the default, so those files' stamps from before it counted stand, and they aren't
+    // looked at (nor Audible asked) again.
+    private static string AskedRegion(string? asin) =>
+        Plugin.Config.UseAudibleChapters && !string.IsNullOrWhiteSpace(asin) && Regions.Code != Regions.Default ? "@" + Regions.Code : string.Empty;
+
     private static long FolderTime(Dictionary<string, long> seen, string filePath)
     {
         var dir = Path.GetDirectoryName(filePath) ?? string.Empty;
@@ -459,7 +482,7 @@ public sealed class BookProcessor
                     continue;
                 }
 
-                var text = File.ReadAllText(path);
+                var text = SidecarText.Read(path);
                 var parsed = path.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)
                     ? ChapterFileParser.ParseCue(text)
                     : ChapterFileParser.ParseText(text);
