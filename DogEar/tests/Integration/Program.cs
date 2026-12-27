@@ -5232,7 +5232,7 @@ async Task<string?> RandomPlays(int seed)
     DateTime[] heardAt = { stoppedNow, stoppedNow };
     bool[] playing = { true, true };
     double?[] place = { null, null };
-    double? book = null;
+    var book = 0.0; // the first event is always the place
     var next = 6.0;
     var trace = new List<string>();
     const int Events = 12;
@@ -5247,7 +5247,11 @@ async Task<string?> RandomPlays(int seed)
         var unheard = playing[d] && stoppedNow - heardAt[d] > TimeSpan.FromSeconds(30);
         if (!((repeats || unheard) && changed[1 - d] > (repeats ? recorded[d] : heard[d])))
         {
-            changed[d] = book == at ? changed[d] : n;
+            if (book != at)
+            {
+                changed[d] = n;
+            }
+
             (book, recorded[d]) = (at, n);
         }
 
@@ -5263,9 +5267,7 @@ async Task<string?> RandomPlays(int seed)
         }
 
         trace.Add($"{devices[d].PlayId} +{gap}s {(n == Events ? "stops" : paused ? "paused" : "plays")} at {at:0.0}");
-        var now = svc.GetResume(relisten, user);
-        var want = book is double minutes ? TimeSpan.FromMinutes(minutes).Ticks : -1;
-        if ((now.IsStarted ? now.PositionTicks : -1) != want)
+        if (svc.GetResume(relisten, user) is not { IsStarted: true, IsFinished: false, FileIndex: 1, PositionTicks: var ticks } || ticks != TimeSpan.FromMinutes(book).Ticks)
         {
             return $"run {seed}: {string.Join("; ", trace)}: the place is {PlaceNow()}, not {book:0.0}";
         }

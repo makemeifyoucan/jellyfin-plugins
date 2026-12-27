@@ -182,7 +182,7 @@ public sealed partial class PlaybackMonitor
         if (string.IsNullOrEmpty(e.PlaySessionId)
             || PageOf(e.PlaySessionId) is not null
             || e.Session is not { } session
-            || last is not { At: var heard }
+            || last is not { At: var lastAt }
             || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
         {
             return null;
@@ -190,7 +190,7 @@ public sealed partial class PlaybackMonitor
 
         var since = known.Files.Where(f => f.Id != e.Item.Id)
             .Select(f => _plays.TryGet((user.Id, session.Id, f.Id), out var play) ? play.StartedUtc : default)
-            .Where(at => at > heard && DateTime.UtcNow - at < LateStopWindow)
+            .Where(at => at > lastAt && DateTime.UtcNow - at < LateStopWindow)
             .DefaultIfEmpty().Min();
         return since == default ? null : since.AddTicks(-1);
     }
@@ -315,10 +315,10 @@ public sealed partial class PlaybackMonitor
         e.IsPaused && last is { } own && e.Session is { PlayState.IsPaused: false, LastPlaybackCheckInPositionTicks: long checkedIn }
         && checkedIn != own.Ticks && pos - checkedIn is > 0 and var on && on % TimeSpan.TicksPerSecond == 0;
 
-    // Whether the book was changed since a play's last recorded place (or since `since`), by another device's play, by
-    // one in another page of its device (when both name theirs) or, with byHand, by hand.
-    private bool ChangedSince(LastPlace last, User user, Book book, SessionInfo session, bool byHand, DateTime? since = null) =>
-        _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), since ?? last.At, session.DeviceId, byHand, last.Page);
+    // Whether the book was changed since then, by another device's play than `last`'s, by one in another page of its
+    // device (when both name theirs) or, with byHand, by hand.
+    private bool ChangedSince(LastPlace last, User user, Book book, SessionInfo session, bool byHand, DateTime since) =>
+        _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), since, session.DeviceId, byHand, last.Page);
 
     // Whether a Stop is Jellyfin's idle check's for a play that never gave a place: its app started the file with none and
     // was gone before its first report. Jellyfin takes such a Stop for a completion (SessionManager.cs v12.4 lines
@@ -461,11 +461,14 @@ public sealed partial class PlaybackMonitor
     // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere);
     // null for a file with a record. Picked: where in the file the listener picked, as a page told (BookService.NotePick),
     // until the file has a place of its own (TakesPlace). Page: the page that plays it, when its play names one (PageOf).
-    // At: when a place of this play was last recorded, or it started; Heard: when its start or its last report was
-    // handled, recorded or not; both as the store dates places. Playing: the same moment as Heard, by ListeningClock, if
-    // the play said it plays then (a start tells no pause: SessionManager.cs v12.4 lines 802-814); null after a report
-    // that said paused.
-    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime Heard, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null, string? Page = null, DateTime? Playing = null);
+    // At: when a place of this play was last recorded, or it started. Playing: when its start or its last report was
+    // handled, by ListeningClock, if the play said it plays then (a start tells no pause: SessionManager.cs v12.4 lines
+    // 802-814); null after a report that said paused.
+    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null, string? Page = null, DateTime? Playing = null)
+    {
+        // When its start or its last report was handled, as the store dates places: At, until a report isn't recorded.
+        public DateTime Heard { get; init; } = At;
+    }
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

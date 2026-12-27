@@ -229,8 +229,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 var picked = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
                 pick ??= picked;
-                var now = DateTime.UtcNow;
-                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, now, now, played ? now : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()));
+                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()));
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -357,8 +356,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            var now = DateTime.UtcNow;
-            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, now, now, last?.MarkedAtStart, null, Page: page, Playing: playing));
+            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing));
         }
     }
 
@@ -369,7 +367,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     private bool TakesPlace(PlaybackProgressEventArgs e, User user, ref Book? book, ref TrackedPosition? record, LastPlace? last)
     {
         if (last is not { Picked: { } picked } play || e.Session is not { } session
-            || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known || ChangedSince(play, user, known, session, byHand: true))
+            || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known || ChangedSince(play, user, known, session, byHand: true, play.At))
         {
             return false;
         }
