@@ -123,13 +123,16 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether an episode's intro and other segments are forgotten as it stops, so that the next episode isn't skipped by them (jellyfin-web #8588).</summary>
     public bool FixOldSegments { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the next-episode box waits for an episode's outro where the server has it marked, instead of showing at a fixed time before the end (jellyfin-web #8977).</summary>
+    public bool FixNextEpisodeBox { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a song or video that something else was picked over while it still loaded is kept from playing once it arrives, instead of replacing the later pick or playing along with it (not reported).</summary>
     public bool FixSkippedLoad { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether Stop pressed while jellyfin-web moves on to the next item in the queue (a song, chapter or episode ending with another after it, Next, or another item picked) stops playback, instead of being lost while the next item plays (not reported).</summary>
     public bool FixNextStop { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether an item with a saved place, stopped or left while it still loads, is reported stopped at that place, instead of at 0:00, which the server keeps as its new place (not reported).</summary>
+    /// <summary>Gets or sets a value indicating whether a film or audiobook stopped or left while it still loads keeps its place on the server, instead of going back to the 0:00 Jellyfin reports for it (not reported).</summary>
     public bool FixLoadingPlace { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether a stream change made while a new item's first stream loads (a seek in a transcode, a quality, audio or subtitle change) asks for that item's audio and subtitle tracks, instead of the previous item's (not reported).</summary>
