@@ -1,6 +1,6 @@
-// Checks that a plugin's shipped scripts stay the same code when served without their comments:
-// node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
-// tools/check-organization.js.
+// Checks a plugin's shipped scripts whole, as devices run them: they stay the same code served without their comments,
+// their parts are whole statements, and no name is declared twice in a function. node tools/check-served.js <Folder>:
+// build.sh runs it for each plugin it builds and tests, after tools/check-organization.js.
 //
 // A plugin's device scripts reach devices without the /* */ block each opens with, // comments, blank
 // lines, and the white space around each line, by the rule of strip() in tools/strip.js: the build strips each
@@ -19,6 +19,10 @@
 // - Stripped once: strip() of the stripped script is the stripped script (a script is sent as the build
 //   embedded it, never stripped again).
 // - Parts: no statement goes on past the edge of one.
+// - Names: none is declared twice in one function (or at the script's top) by a var, a function or a parameter. Parts
+//   share the function they are included in, and the browser takes a second function of a name in silence, for what
+//   called the first too. (Two of a name where one is a let, const or class don't parse.) ESLint's no-redeclare
+//   is the same rule, on one file at a time.
 // It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; in the part's own
 // file, for one in a part), and a line for the plugin: its scripts' sizes, whole and stripped, and how many //
 // comments the strip leaves in each (after code only a parser could read: uncommented() in tools/strip.js).
@@ -154,18 +158,19 @@ function check(text, lineOf = line => line) {
     return { findings: findings.sort((a, b) => a.line - b.line), stripped, left };
 }
 
+// The nodes right under a node, in the script's order.
+const children = node => Object.values(node).flat().filter(child => child && typeof child.type === 'string');
+
 // Where a statement goes on past the edge of a part of the script: one with no semicolon goes on with what comes next, a
 // bracket as a call, though each file parses by itself. A part is whole statements when the innermost block around it (or
 // the script) has none that is both in it and out. src: whole()'s; a finding for each such statement.
 function overEdges(src, ast) {
     const blocks = [];
     const visit = node => {
-        if (node && typeof node === 'object') {
-            if (node.type === 'Program' || node.type === 'BlockStatement') {
-                blocks.push(node);
-            }
-            Object.values(node).forEach(visit); // an array of nodes too
+        if (node.type === 'Program' || node.type === 'BlockStatement') {
+            blocks.push(node);
         }
+        children(node).forEach(visit);
     };
     visit(ast);
     const parts = new Map(); // each part's file: where its lines start and end in the text
@@ -185,6 +190,64 @@ function overEdges(src, ast) {
                 + ' semicolon' }));
     }
     return [...found.values()];
+}
+
+// The identifiers a declared name or pattern holds: a, { b, c: d = 1 }, [e, ...f].
+function declared(pattern) {
+    switch (pattern && pattern.type) {
+    case 'Identifier':
+        return [pattern];
+    case 'ObjectPattern':
+        return pattern.properties.flatMap(p => declared(p.type === 'Property' ? p.value : p));
+    case 'ArrayPattern':
+        return pattern.elements.flatMap(declared); // a gap is null
+    case 'AssignmentPattern':
+        return declared(pattern.left);
+    case 'RestElement':
+        return declared(pattern.argument);
+    default:
+        return []; // null
+    }
+}
+
+// Names declared twice in one function, or at the script's top: a finding at each declaration after the first, which it
+// names. A function in a block (an if's, say) counts as the function's own: code that isn't strict puts it there. Strict
+// code keeps it to the block, where a name of its own costs nothing. src: whole()'s.
+function declaredTwice(src, ast) {
+    const lineOf = lineFinder(src.text);
+    const found = [];
+    const checkScope = scope => {
+        const names = (scope.params || []).flatMap(declared);
+        const inner = [];
+        const visit = node => {
+            if (/Function/.test(node.type) || node.type === 'StaticBlock') {
+                inner.push(node);
+                if (node.type === 'FunctionDeclaration') {
+                    names.push(node.id);
+                }
+                return;
+            }
+            if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+                names.push(...node.declarations.flatMap(d => declared(d.id)));
+            }
+            children(node).forEach(visit);
+        };
+        children(scope).forEach(visit);
+        const first = new Map(); // name -> its first declaration
+        for (const id of names) {
+            const before = first.get(id.name);
+            if (before) {
+                const { file, line } = src.at(lineOf(before.start));
+                found.push({ line: lineOf(id.start), text: `"${id.name}" is declared a second time in one function, first`
+                    + ` at ${file}:${line}: rename one` });
+            } else {
+                first.set(id.name, id);
+            }
+        }
+        inner.forEach(checkScope);
+    };
+    checkScope(ast);
+    return found;
 }
 
 // ---------------------------------------------------------------- running it
@@ -213,10 +276,10 @@ function main(args) {
         }
         try {
             // Whole, as devices run it: check-organization.js parses each part by itself, which passes two that declare
-            // one name.
+            // one name (for a let, const or class, a SyntaxError here).
             const ast = acorn.parse(src.text, { ecmaVersion: 'latest' });
             result = check(src.text, line => src.at(line).line);
-            result.findings.push(...overEdges(src, ast));
+            result.findings.push(...overEdges(src, ast), ...declaredTwice(src, ast));
         } catch (e) {
             if (!(e instanceof SyntaxError)) {
                 throw e; // the tool's own failure: its stack, exit 2
