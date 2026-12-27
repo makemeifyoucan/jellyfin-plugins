@@ -15,7 +15,7 @@
 //    plugin's to end. It only counts, in step 2, as something picked after the older plays. With no such player there
 //    (DogEar's didn't load), nothing reads the mark once the call has returned: the play is numbered as any other. A fix that holds a play
 //    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
-//    (keepPlayNumber).
+//    (keepPlayNumber); next-stop keeps one for each press of Next, Previous or a queue's entry, beside that play.
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
