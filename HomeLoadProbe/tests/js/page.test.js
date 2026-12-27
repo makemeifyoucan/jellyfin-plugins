@@ -47,7 +47,7 @@ async function open(samples, opts = {}) {
 
 run(async () => {
     {
-        const { doc, shown, errors } = await open([good('Desktop', 900, true), good('Desktop', 800, false)]);
+        const { w, doc, shown, errors } = await open([good('Desktop', 900, true), good('Desktop', 800, false)]);
         const summary = doc.querySelector('#hlpSummary').textContent;
         check('reports: summary per device, with and without DogEar', /with/.test(summary) && /without/.test(summary) && /0\.90/.test(summary) && /0\.80/.test(summary), summary.slice(0, 200));
         check('reports: what DogEar adds', /\+0\.10|0\.10/.test(doc.querySelector('#hlpDiff').textContent), doc.querySelector('#hlpDiff').textContent.slice(0, 200));
@@ -61,6 +61,12 @@ run(async () => {
             'DogEar,Cache,Loads,First paint,First row,Home complete,Largest paint,DogEar rows,Busy,Requests', rows.map(r => r.innerHTML.slice(0, 200)).join(' / '));
         check('1.0.4 page: an empty cell is marked, so phones hide it (DogEar rows, without DogEar)', without && withRow &&
             [...without.querySelectorAll('.hlpEmpty .hlpLabel')].map(l => l.textContent).join() === 'DogEar rows' && !withRow.querySelector('.hlpEmpty'));
+        // The look Jellyfin's dashboard has: every part in its panel, the results before how to compare (phones show them in this order).
+        const page = doc.querySelector('#HomeLoadProbePage');
+        check('look: every table and the settings are in Jellyfin\'s panel', [...page.querySelectorAll('table, .hlpItem')].every(x => x.closest('.paperList')) && page.querySelectorAll('.paperList table').length === 3);
+        check('look: the results come before how to compare', !!(doc.querySelector('#hlpRecent').compareDocumentPosition(doc.querySelector('.hlpHow')) & w.Node.DOCUMENT_POSITION_FOLLOWING));
+        check('look: a load without DogEar is faded, one with it isn\'t', without.cells[1].querySelector('.hlpNothing') && !withRow.cells[1].querySelector('.hlpNothing'));
+        check('look: in the latest measurements the device and DogEar\'s requests take a line each, the requests named', doc.querySelectorAll('#hlpRecent .hlpLine.hlpBare').length === 2 && doc.querySelectorAll('#hlpRecent .hlpLine:not(.hlpBare)').length === 2 && !doc.querySelector('#hlpSummary .hlpLine'));
         check('1.0.4 page: colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(html) &&
             (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
     }
@@ -99,7 +105,9 @@ run(async () => {
     }
     {
         const { doc, shown, errors } = await open([]);
+        check('page: Clear and Download show the keyboard\'s focus', /\.button-flat:focus \{ background: [^;]+; color: /.test(doc.querySelector('style').textContent));
         check('no reports: says so', /No measurements yet/.test(doc.querySelector('#hlpSummary').textContent) && errors.length === 0);
+        check('no reports: no headings over nothing', doc.querySelectorAll('.hlpBlock h4').length === 0 && doc.querySelector('#hlpDiff').innerHTML === '' && doc.querySelector('#hlpRecent').innerHTML === '');
         doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
         await wait(50);
         check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
