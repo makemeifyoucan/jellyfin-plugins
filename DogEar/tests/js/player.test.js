@@ -123,7 +123,7 @@ async function setup(o = {}) {
     answerCanPlayType(w, WITH_AAC);
     const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [] };
     const hub = w.__dogearPlayer = {
-        streamLost: left => rec.lost.push(left),
+        streamLost: left => { rec.lost.push(left); return !rec.declines; }, // DogEar asks for the break (rec.declines: it doesn't)
         rateChosen: r => rec.rateChosen.push(r),
         ended: info => rec.ended.push(info),
         seeked: info => rec.seeked.push(info),
@@ -1894,6 +1894,34 @@ run(async () => {
             && t.pm.errors.length === 3 && t.hub.brokeOff() === false && t.player.paused() === false && !/allowaudiostreamcopy=false/i.test(t.el().src),
         { stops, errors: t.pm.errors.length, src: t.el().src.slice(-80) });
         done(t, 'three breaks under a minute each');
+    }
+    for (const how of ['three breaks, each under a minute of play', 'cut short, and the retry fails as it starts']) {
+        // The same two when DogEar doesn't ask for the break (a SyncPlay group, a book its page doesn't follow, no
+        // page): the player keeps nothing from jellyfin-web, which stops the book with its error, as without DogEar's
+        // asking. Nothing else would ever ask.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        let stops = 0;
+        t.deps.events.on(t.pm, 'playbackerror', () => { stops++; });
+        t.rec.declines = true;
+        await t.pm.play({ items: [A] });
+        await turns();
+        if (how === 'three breaks, each under a minute of play') {
+            for (let i = 0; i < 3; i++) {
+                t.media.advance(t.el(), 30);
+                t.media.fail(t.el(), 2);
+                await turns();
+            }
+        } else {
+            t.media.advance(t.el(), 0.5);
+            t.media.advance(t.el(), 1199.5);
+            t.media.playRejects = 'NotSupportedError';
+            t.media.finish(t.el());
+            await turns();
+        }
+        check(`${how}, a break DogEar doesn't ask for: jellyfin-web is told, and stops the book with its error`, stops === 1 && t.pm.errors.length === 3
+            && t.rec.lost.length > 0, { stops, errors: t.pm.errors.length, lost: t.rec.lost.length });
+        t.w.close();
     }
     {
         // jellyfin-web's two retries, over many runs of breaks in a random order (a stream that breaks as it plays, after

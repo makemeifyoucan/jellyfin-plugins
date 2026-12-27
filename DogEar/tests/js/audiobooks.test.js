@@ -4134,6 +4134,89 @@ run(async () => {
             check('a stream broke off, the browser back online: the book plays on', !t.player.paused() && t.hub.brokeOff() === false, t.player.paused());
             t.w.close();
         }
+        {
+            // A break the page doesn't ask for (a SyncPlay group): the player keeps nothing from jellyfin-web, which
+            // answers a new stream that fails as it starts as it does without DogEar's asking, with its error.
+            const t = await brokenOff(NO, { set: t => { t.pm.syncPlayEnabled = true; t.media.playRejects = 'NotSupportedError'; } });
+            let stops = 0;
+            t.hub.deps.events.on(t.pm, 'playbackerror', () => { stops++; });
+            t.back();
+            await wait(3000);
+            check('a stream broke off in a SyncPlay group, its new stream failing as it starts: jellyfin-web is answered, and ends the book with its error', stops === 1
+                && playingItem(t) !== MULTI_IDS[1], { stops, errors: t.pm.errors.length, playing: playingItem(t) });
+            t.w.close();
+        }
+        {
+            // The new stream loads, and the browser pauses the element itself (a call, the headphones unplugged): the
+            // book is paused, shown so, and the asking is over.
+            const t = await brokenOff(NO, { screen: true });
+            const button = () => t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className;
+            await wait(16000);
+            t.slow = true;
+            t.back();
+            await wait(1000);
+            const loading = t.hub.brokeOff() === false && t.a.paused === false;
+            let pauses = 0;
+            t.hub.deps.events.on(t.player, 'pause', () => { pauses++; });
+            t.a.pause();
+            await wait(2000);
+            const asked = t.asked.length, errors = t.pm.errors.length;
+            check('a stream broke off, its new stream paused by the browser as it loads: the book is shown as paused, and jellyfin-web told once', loading
+                && /play_circle_filled/.test(button()) && t.player.paused() === true && pauses === 1, { loading, button: button(), paused: t.player.paused(), pauses });
+            await wait(40000);
+            check('a stream broke off, its new stream paused by the browser as it loads: nothing more is asked', t.asked.length === asked && t.pm.errors.length === errors,
+                { asked: t.asked.length - asked, errors: t.pm.errors.length - errors });
+            t.w.close();
+        }
+        {
+            // The new stream is refused until a tap: jellyfin-web, told that the book plays while it was asked for, is
+            // told of the pause (its bar, the lock screen and the notification go by what it was told).
+            const t = await brokenOff(NO, { set: t => { t.media.playRejects = 'NotAllowedError'; } });
+            const told = [];
+            for (const name of ['pause', 'unpause']) {
+                t.hub.deps.events.on(t.player, name, () => told.push(name));
+            }
+            await wait(16000);
+            t.back();
+            await wait(2000);
+            check('a stream broke off, its new stream refused until a tap: jellyfin-web is told of the pause', t.player.paused() === true && told[told.length - 1] === 'pause', told);
+            t.w.close();
+        }
+        {
+            // Streams that start and break off again seconds in (a proxy that cuts them, a conversion that fails at one
+            // spot), the server answering all along: one break as far as the tries, the five minutes and the message go.
+            // The book is given up on, where jellyfin-web alone would have stopped it at the third break.
+            const t = await brokenOff(NO);
+            const toasts = [];
+            new t.w.MutationObserver(() => { const now = t.toasts(); if (now && now !== toasts[toasts.length - 1]) { toasts.push(now); } }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
+            t.back();
+            for (let i = 0; i < 60 && !t.player.paused(); i++) {
+                await wait(5000);
+                if (!t.a.paused && !t.hub.brokeOff()) {
+                    t.media.fail(t.a, 2);
+                    t.a.pause();
+                }
+            }
+            check('a stream broke off, each new stream breaking off seconds in: given up on after three asks, with one message of each kind', t.player.paused() === true
+                && playingItem(t) === MULTI_IDS[1] && toasts.join('|') === LOST + '|' + STILL && t.pm.errors.length < 12, { paused: t.player.paused(), toasts, errors: t.pm.errors.length });
+            t.w.close();
+        }
+        {
+            // The device's clock set back while the book is away (a phone correcting its time as the network returns):
+            // the five minutes don't end at once, and the question still carries a time the server can read.
+            const t = await brokenOff(NONE);
+            await wait(20000);
+            t.later(-10 * 60000);
+            await wait(15000);
+            const stands = t.player.paused() === false && !t.toasts().includes(STILL);
+            const ms = /pausedMs=([^&]*)/.exec(t.asked[t.asked.length - 1].url)[1];
+            t.answer = NO;
+            t.back();
+            await wait(17000);
+            check('a stream broke off, the clock set back meanwhile: the book isn\'t given up on, the question carries a time, and the book plays as the server answers', stands
+                && /^\d+$/.test(ms) && t.a.paused === false && t.player.paused() === false, { stands, ms, paused: t.a.paused });
+            t.w.close();
+        }
         for (const [name, set] of [
             ['with no network', t => Object.defineProperty(t.w.navigator, 'onLine', { value: false, configurable: true })],
             ['in a SyncPlay group', t => { t.pm.syncPlayEnabled = true; }]]) {
