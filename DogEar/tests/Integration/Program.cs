@@ -6270,7 +6270,22 @@ var midDone = await midReapply;
 Check("an edit saved during a scan, while a renamed book's cover is downloaded: the cover is put on, and the edit, still owed, waits for another pass",
     !midDone && savedImages.Count == midImages + 1 && owedFolder.HasImage(ImageType.Primary, 0) && MidOwed().Contains("Edit"), $"{midDone} {savedImages.Count - midImages} {MidOwed()} {OwedState()}");
 await midTracker.MigrateAsync();
-await svc.EditAsync(OwedBook(), MidEdit("Both."), default); // as the tests below expect it
+// A cover set in 0.11.0.0 (no id), replaced by an Identify's while it is downloaded, and the book then edited: a new record,
+// with no cover and no id either.
+overrides.Set(owedDir, new BookOverride { CoverUrl = OwedUrl });
+AllOwed(owedDir);
+midImages = savedImages.Count;
+midGate = imageHosts.Hold();
+midReapply = svc.ReapplyAsync(OwedBook(), overrides.Get(owedDir)!); // ! : just marked
+await Task.WhenAny(imageHosts.Waiting.Task, midReapply);
+imageHosts.Gate = null;
+overrides.Set(owedDir, new BookOverride()); // an empty record goes
+await svc.EditAsync(OwedBook(), MidEdit("Both."), default); // the tests below expect this one
+midGate.SetResult();
+await midReapply;
+Check("a cover of 0.11.0.0 replaced by an Identify's while a renamed book's is downloaded, and the book edited then: the old one isn't put over the match's",
+    savedImages.Count == midImages && owedFolder.Overview == "Both." && MidOwed() == "nothing", $"{savedImages.Count - midImages} {MidOwed()} {OwedState()}");
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default); // and a cover
 imageHosts.Image = ImageHosts.Jpeg;
 
 // A folder above the book refreshed outside a scan (Jellyfin's real-time monitoring, or "Refresh metadata" there).

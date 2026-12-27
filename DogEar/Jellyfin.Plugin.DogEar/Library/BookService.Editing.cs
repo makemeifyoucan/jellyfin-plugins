@@ -338,7 +338,7 @@ public sealed partial class BookService
             }
 
             // Not over a cover set since the caller read the record, or an Identify's.
-            var sameCover = now is not null && now.CoverId == o.CoverId;
+            var sameCover = now is { HasOwnCover: true } && now.CoverId == o.CoverId;
             if (copy is not null && sameCover)
             {
                 await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
