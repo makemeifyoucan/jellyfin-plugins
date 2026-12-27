@@ -101,6 +101,8 @@ static class LateStopTests
         Back("when an earlier play of it had been stopped before its Start", "next", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Start(First, "a2"); s.Start(Next, null); s.Stop(First, "a2"); });
         Back("when it plays again after it ran out, which jellyfin-web stops twice", "next", s => { s.Start(Next, null); s.Stop(Next, null); s.Stop(Next, null); s.Start(First, "a"); s.Start(Next, null); s.Stop(First, "a"); });
 
+        Back("and stays as it starts again, though a Stop like that Start's own was kept from before", "next", s => { s.Start(Next, null); s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, "b"); s.Stop(First, "a"); s.Start(Next, null); });
+
         // One of Jellyfin's 1 s ticks for the item before, under way as the next one started: it shows that item, until the
         // next item's own tick.
         var tick = newSession();

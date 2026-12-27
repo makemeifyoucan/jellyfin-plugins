@@ -66,14 +66,17 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         var playId = KeptId.Of(eventArgs.PlaySessionId);
         lock (_lock)
         {
-            var putBack = Unfollow(session, eventArgs.Item);
+            Unfollow(session, eventArgs.Item);
             if (eventArgs.Item is { } item)
             {
                 var play = new Play(item, playId);
-                play.Remember(session, putBack);
                 if (_otherStops.TryTake((session, item.Id, playId)))
                 {
                     play.GiveUp(session);
+                }
+                else
+                {
+                    play.Remember(session);
                 }
 
                 _plays.Add(session, play);
@@ -160,38 +163,40 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     }
 
     // Jellyfin handles a request some milliseconds before its consumers. A late Stop between the two puts back an item that
-    // no longer plays, so it is taken away again here, unless it is the one that plays now: then, whether the session shows
-    // it only because it was put back, for the new play to answer for.
-    private bool Unfollow(SessionInfo session, BaseItem? playing)
+    // no longer plays, so it is taken away again here, unless it is the one that plays now.
+    private void Unfollow(SessionInfo session, BaseItem? playing)
     {
-        if (!_plays.Remove(session, out var play))
+        if (_plays.Remove(session, out var play) && play.Item.Id != playing?.Id)
         {
-            return false;
+            play.TakeAway(session);
         }
-
-        if (play.Item.Id == playing?.Id)
-        {
-            return play.ShownAgain(session);
-        }
-
-        play.TakeAway(session);
-        return false;
     }
 
-    // Jellyfin notes when each Start and each report of the app came, not its own ticks between them (SessionManager.cs
-    // lines 433-436): the time its idle check goes by. The wait holds no play, only its session: a play has text of the
-    // client's own, at any length, and goes as its session starts another or stops it.
+    // Takes away what was just put back, if the session still shows it then and its app reported nothing. Jellyfin notes when
+    // each Start and each report of the app came, not its own ticks between them (SessionManager.cs lines 433-436): the time
+    // its idle check goes by. The wait keeps nothing alive but the session: the play and the shown item have text of the
+    // client's own, at any length, and the session holds the item for as long as it shows it.
     private async Task TakeAwayUnlessReportedAsync(SessionInfo session)
     {
         var lastReport = session.LastPlaybackCheckIn;
+        var putBack = new WeakReference(session.NowPlayingItem);
         await Task.Delay(ReportLimit).ConfigureAwait(false);
         lock (_lock)
         {
-            if (session.LastPlaybackCheckIn == lastReport && _plays.TryGetValue(session, out var play) && play.TakeAway(session))
+            if (session.LastPlaybackCheckIn == lastReport && session.NowPlayingItem is { } shown && ReferenceEquals(shown, putBack.Target))
             {
-                _logger.LogDebug("No report of {Item} from {Device} since it was put back: taken away again", play.Item.Name, session.DeviceName);
+                _logger.LogDebug("No report of {Item} from {Device} since it was put back: taken away again", session.FullNowPlayingItem?.Name, session.DeviceName);
+                Clear(session);
             }
         }
+    }
+
+    // As Jellyfin does (SessionManager.cs lines 466-478).
+    private static void Clear(SessionInfo session)
+    {
+        session.NowPlayingItem = null;
+        session.FullNowPlayingItem = null;
+        session.PlayState = new PlayerStateInfo();
     }
 
     /// <summary>An item that started, and what its session showed of it last.</summary>
@@ -216,13 +221,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         public bool IsOf(BaseItem? stopped, string? playId) => stopped?.Id == Item.Id || (!string.IsNullOrEmpty(_id) && playId == _id);
 
         // Jellyfin updates the state it holds in place, and makes a new one only as it clears the session.
-        // putBack: the session shows it only because it was put back, for the play of it before this one.
-        public void Remember(SessionInfo session, bool putBack = false)
+        public void Remember(SessionInfo session)
         {
             if (!_givenUp && session.NowPlayingItem is { } shown && shown.Id == Item.Id)
             {
                 _shown = (shown, session.PlayState, session.PlaylistItemId);
-                _putBack |= putBack;
             }
         }
 
@@ -257,21 +260,13 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             return true;
         }
 
-        /// <summary>Whether the session shows what was put back.</summary>
-        public bool ShownAgain(SessionInfo session) => _putBack && _shown is { } last && ReferenceEquals(session.NowPlayingItem, last.Item);
-
-        /// <summary>Clears the session as Jellyfin does (SessionManager.cs lines 466-478), if it shows what was put back.</summary>
-        public bool TakeAway(SessionInfo session)
+        /// <summary>Clears the session, if it shows what was put back.</summary>
+        public void TakeAway(SessionInfo session)
         {
-            if (!ShownAgain(session))
+            if (_putBack && _shown is { } last && ReferenceEquals(session.NowPlayingItem, last.Item))
             {
-                return false;
+                Clear(session);
             }
-
-            session.NowPlayingItem = null;
-            session.FullNowPlayingItem = null;
-            session.PlayState = new PlayerStateInfo();
-            return true;
         }
     }
 }
