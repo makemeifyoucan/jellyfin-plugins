@@ -307,8 +307,8 @@ function keepAudioTrack(wait) {
 // - with next-stop off, a Stop so soon after a Next that no player is chosen yet: its message comes.
 var NEXT_WAITS_FOR = 300000;
 // The last move, until its request is answered: { item, player, at, drop: lets go of its request, once it is asked for
-// (in this turn), waits: its request has failed, ask: asks again, picks: the picks on their way, { at } each, over: a
-// Stop came }
+// (in this turn), waits: its request has failed, ask: asks again, picks: when each pick on
+// its way was made, over: a Stop came }
 var heldMove = null;
 var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
 
@@ -433,7 +433,7 @@ function waitForItem(move, first, send, resolve) {
         clearTimeout(silence);
         if (away && move.over) {
             endMoveWait(foundPm);
-        } else if (!away && move.waits && move.picks.some(function (pick) { return Date.now() - pick.at < PLAY_SETTLES; })) {
+        } else if (!away && move.waits && move.picks.some(function (at) { return Date.now() - at < PLAY_SETTLES; })) {
             move.at += ASK_EVERY; // not the server's time
             clearTimeout(timer);
             timer = setTimeout(ask, ASK_EVERY);
@@ -512,14 +512,14 @@ function playWhileHeld(pm, options, play) {
         return Promise.reject(new Error('the queue waits for the server'));
     }
     var picked = options && options.items && options.items[options.startIndex || 0];
-    var picks = heldMove.picks, pick = { at: Date.now() };
-    picks.push(pick);
+    var picks = heldMove.picks, at = Date.now();
+    picks.push(at);
     if (picked && !picked.Id) { // a web trailer
         attempt('playbackManager.play', endMoveWait, [pm]);
     }
-    var plays = play(), settled = function () { picks.splice(picks.indexOf(pick), 1); };
-    Promise.resolve(plays).then(settled, settled); // a photo, a pick that failed
-    return plays;
+    return afterSettling(play, function () { // a photo's play too, or a pick's that failed
+        picks.splice(picks.indexOf(at), 1);
+    });
 }
 
 function hookNextItem(pm) {

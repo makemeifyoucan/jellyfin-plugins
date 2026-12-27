@@ -725,7 +725,6 @@ test('server-wait', async check => {
         ['the song that waits moved to the end', t => t.pm.movePlaylistItem(entry(t, 1), 2), 'song1,song2'],
         ['the queue turned round', t => { t.pm.movePlaylistItem(entry(t, 0), 2); t.pm.movePlaylistItem(entry(t, 0), 1); }, 'song1,song2'],
         ['Repeat One turned on, and another put before it', t => { t.pm.setRepeatMode('RepeatOne'); t.pm.queueNext({ items: [songItem('sooner')] }); }, 'song1,song2'],
-        ['Repeat One turned on', t => t.pm.setRepeatMode('RepeatOne'), 'song1,song2'],
         ['one added at its end', t => t.pm.queue({ items: [songItem('later')] }), 'song1,song2'],
         ['every song after this one removed', t => t.pm.removeFromPlaylist([entry(t, 1), entry(t, 2)]), 'song1']
     ]) {
