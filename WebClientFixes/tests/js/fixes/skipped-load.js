@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, firstStop, followed, introTwice, jellyfinPlayback, shiftClock, songItem, test, THEME_PLAY, until, wait
+    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, sheetHeld, shiftClock, songItem, test, THEME_PLAY, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -697,25 +697,18 @@ test('skipped-load', async check => {
 test('skipped-load', async check => {
     // A film's Play pressed twice on its page, the server having an intro for it. The page hands over its one item at
     // both presses (itemDetails v12.4 1973-1976), and an intro has its play's number from that item alone
-    // (playbackmanager.js 2353, 2357): each press is handed a copy of the item, so that its intro reads its own. The
-    // older press's intro is refused, whichever is asked about first; one intro plays, and a Stop ends it. Both
-    // presses reach the video player before it has an element (the page's first <video> waits for a style sheet,
-    // htmlVideoPlayer/plugin.js v12.4 1803-1806): handed both, it makes two, and the Stop ends one (seen live on 12.4
-    // with no plugin, and with one number for both presses).
+    // (playbackmanager.js 2353, 2357): each press is handed a copy of the item, so that its intro reads its own
+    // (shared: a number for each play, step 1). The older press's intro is refused, whichever is asked about first; one
+    // intro plays, and a Stop ends it. Both presses are on their way before the video player has an element: handed
+    // both, it makes two, and the Stop ends one.
     const twice = async (fixes, newerFirst) => {
-        let sheet = null;
-        const slow = p => { const play = p.video.play, waits = new Promise(resolve => { sheet = resolve; }); p.video.play = function (s) { return waits.then(() => play.call(this, s)); }; return [p.audio, p.video]; };
-        const t = await firstStop(fixes, { slow: true, film: true, registered: true, players: slow, pm: { intros: () => [filmItem('film0')] } });
-        t.pm.hold('precheck');
-        t.pm.play({ items: [t.item] }).catch(() => {});
-        await until(() => t.pm.held('precheck') > 0, 30000);
+        const sheet = sheetHeld(), t = await introFilm(fixes, { players: sheet.players });
+        await heldBeforeAsked(t);
         if (newerFirst) { t.pm.unhold('precheck'); } // the second press is asked about first
         t.pm.play({ items: [t.item] }).catch(() => {});
         await until(() => t.pm.held('precheck') + t.pm.held('playbackInfo') > 1, 30000);
-        t.pm.unhold('precheck');
-        while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
-        while (t.pm.held('playbackInfo')) { await t.fetched(); }
-        sheet(); await t.arriveAll();
+        await letOn(t);
+        sheet.come(); await t.arriveAll();
         const videos = () => Array.from(t.w.document.querySelectorAll('video'));
         t.once = `started ${t.startedItems()} videos ${videos().length} playing ${videos().filter(el => !el.paused).length} skipped ${appliedCount(t.w, 'skipped-load')}`;
         await t.pm.stop(); await followed(); await t.arriveAll();
@@ -728,10 +721,9 @@ test('skipped-load', async check => {
     check('skipped-load: ...the page\'s own item is left as it was handed over', runs.every(t => t.item.playOptions === undefined), runs.map(t => JSON.stringify(t.item.playOptions)).join(' | '));
     // From a place (Resume), no intro is asked for (getIntros, 265-270): the item is handed on as it is, each press's
     // options taking the last one's place on it (2353), which loading-place tells an opening by.
-    const resumed = await firstStop('f=skipped-load', { film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+    const resumed = await introFilm('f=skipped-load', { slow: false });
     await resumed.pick(resumed.item, { startPositionTicks: 600000000 });
-    while (resumed.pm.held('playbackInfo')) { await resumed.fetched(); }
-    await resumed.arriveAll();
+    await letOn(resumed); await resumed.arriveAll();
     check('skipped-load: ...a film played from a place is handed on as it is: its item is the one its player is handed', resumed.startedItems() === 'film1' && resumed.pm.streamInfos.length === 1 && resumed.pm.streamInfos[0].item === resumed.item && !!resumed.item.playOptions,
         `started ${resumed.startedItems()} handed ${resumed.pm.streamInfos.length} same ${resumed.pm.streamInfos[0] && resumed.pm.streamInfos[0].item === resumed.item}`);
 });
@@ -1020,12 +1012,10 @@ test('skipped-load', async check => {
     // The fourth final round. The page's first film, whose <video> waits for a style sheet (htmlVideoPlayer/plugin.js
     // v12.4 1803-1806), then a song; the sheet comes while the song is fetched. The film never begins to play, or it
     // would open the video page.
-    let sheet = null;
-    const slow = p => { const play = p.video.play, waits = new Promise(resolve => { sheet = resolve; }); p.video.play = function (s) { return waits.then(() => play.call(this, s)); }; return [p.audio, p.video]; };
-    const t = await skips('f=skipped-load', { players: slow });
+    const sheet = sheetHeld(), t = await skips('f=skipped-load', { players: sheet.players });
     await t.pickHeld('file', film1); const none = !t.video._mediaElement && !t.loading().length;
     await t.pickHeld('info', song3); t.pm.unhold('playbackInfo');
-    t.media.defaultDuration = undefined; sheet(); await until(() => t.loading().length, 9000);
+    t.media.defaultDuration = undefined; sheet.come(); await until(() => t.loading().length, 9000);
     let began = 0; const el = t.loading()[0]; if (el) { el.addEventListener('playing', () => { began++; }); }
     await t.info(); await t.file('song3'); await until(() => t.now() === 'song3', 9000); await followed();
     await t.file('film1'); await wait(1500);

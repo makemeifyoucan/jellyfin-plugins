@@ -132,13 +132,14 @@ function withPlayNumber(n, make) {
     }
 }
 
-// Step 1: a play 12.4 may ask the intros of goes on with a copy of its item, the first handed over (getIntros,
-// 265-270: a video, played from its start; the user's setting is read only then).
+// Step 1: the copy of its item, the first handed over, for a play 12.4 may ask the intros of. What else 12.4 goes by
+// (the user's setting, a channel, a recording in progress: 250-264, 266) only leaves a copy nothing needed.
 function ownItem(options) {
     var items = options.items, first = Array.isArray(items) && items[0];
     if (first && first.MediaType === 'Video' && !options.startPositionTicks && !options.startIndex &&
         options.fullscreen !== false) {
-        options.items = [copyOf(first)].concat(items.slice(1));
+        options.items = items.slice();
+        options.items[0] = copyOf(first);
     }
 }
 
