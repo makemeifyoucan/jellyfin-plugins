@@ -296,9 +296,11 @@ list of switches, Home Load Probe's for a short form with results, Server Contro
   `detailTableHeaderCell` and `detailTableBodyCell`. A notice is an `infoBanner`, quiet text `secondaryText`, a link
   `button-link`.
 - **Panels.** Each part of a page is a heading and, under it, a panel: a `div` with Jellyfin's class `paperList`, right
-  in every theme, and padding of its own (`1em 1.25em`, `1em` at the sides on phones). Things in a panel are divided by
-  1px `--jf-palette-divider` lines. A long word breaks inside its panel (`overflow-wrap: break-word`; `anywhere` for a
-  path, a file name or a result), or it scrolls a phone's page sideways.
+  in every theme, and padding of its own (`1em 1.25em`, `1em` at the sides on phones). A check's verdict and the short
+  facts beside it have their heading inside the panel; a panel of filters, or with the one switch that governs the
+  others, has none. Things in a panel are divided by 1px `--jf-palette-divider` lines. A long word breaks inside its
+  panel (`overflow-wrap: break-word`; `anywhere` for a path, a file name or a result), or it scrolls a phone's page
+  sideways.
 - **Text colours.** A page's own text is Jellyfin's secondary colour: titles, labels and values take
   `--jf-palette-text-primary`, small print stays as it is, at .92em. A value with nothing to report ("never", "0",
   "Off") is faded with `opacity: .7`, since `secondaryText` quiets nothing where a theme's two colours are the same
@@ -317,8 +319,7 @@ list of switches, Home Load Probe's for a short form with results, Server Contro
   with its action button beside its heading: below them, or beside them from 75em wide when both are short enough to be
   seen together. A result that belongs to one switch sits beside that switch
   instead (*A long list of switches*, below).
-- **Fields.** A field a switch turns on goes under that switch, from its label's indent. A number's field is short
-  (8em to 16em), not as wide as the page.
+- **Fields.** A number's field is short (8em to 16em), not as wide as the page.
 - **Save stays in view** on a form many screens long (Web Client Fixes'): `position: sticky` at the bottom, on the
   page's ground (`--jf-palette-background-default`). That takes three things (copy them from that page): the page's
   `div[data-role=content]` is `overflow: visible`, since Jellyfin hides its overflow from 50em wide, which stops a
@@ -350,10 +351,11 @@ list of switches, Home Load Probe's for a short form with results, Server Contro
   front; a page that checks something slow asks once when opened and has a **Check again** button beside its heading.
 - **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
   about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Each starts with a Material icon in
-  its state's colour (error-light, warning, or success), beside words that say the same. The panel opens with the
-  verdict: a larger icon and a heading that counts them in words ("2 problems and 1 thing to look at"), or says "Nothing
-  wrong found" with nothing under it. While checking again, the icon goes back to the hourglass. The detail sections
-  follow, each with a faded line when it has nothing to show ("None failed the last time they ran.").
+  its state's colour (error-light or warning), beside words that say the same. The panel opens with the verdict: a
+  larger icon (success when nothing is wrong, the accent for news such as an update) and a heading that counts them in
+  words ("2 problems and 1 thing to look at"), or says "Nothing wrong found" with nothing under it. While checking
+  again, the icon goes back to the hourglass. The detail sections follow, each with a faded line when it has nothing to
+  show ("None failed the last time they ran.").
 - **A share of something** (a disk's use, the server's load, how far something has played): a 4px bar beside words that
   give the figure, so nothing is said by the bar alone. It shows the share used, also where the words give what is
   free. It is in the accent, or in the success, warning or error-light colour when the share means that.
