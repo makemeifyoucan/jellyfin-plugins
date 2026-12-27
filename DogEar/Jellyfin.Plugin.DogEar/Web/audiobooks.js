@@ -49,7 +49,7 @@
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
         hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = hub.giveUp = function () {};
-        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = hub.brokeOff = hub.askAgain = hub.lost = function () { return false; };
+        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
         hub.contextState = function () { return 'none'; };
         hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
         hub.picksSince = function () { return []; };
@@ -2874,11 +2874,16 @@
     // another item, a start of DogEar's, the book's end), or it is far too old. Not a place picked in the file.
     function waiting() {
         var p = waitingPlay;
-        if (p && (picksOver(p).since || planPending() || playingId() !== p.file || endHandled(state.detail)
-            || elapsed(p.at) > ELSEWHERE_LATE_MS)) {
+        if (p && (askedSince(p) || elapsed(p.at) > ELSEWHERE_LATE_MS)) {
             waitingPlay = null;
         }
         return waitingPlay;
+    }
+
+    // Whether anything was asked for since p was noted ({file, sent, starts}: countPicks), for its file: a Stop, another
+    // item, a start of DogEar's, the book's end. The one rule for a Play that waits and for a stream that broke off.
+    function askedSince(p) {
+        return picksOver(p).since || planPending() || playingId() !== p.file || endHandled(state.detail);
     }
 
     // The player's Play, from any control, the book left at that time (hub.leftAt): whether it waits here. A second one
@@ -2940,9 +2945,11 @@
         Object.keys(headers).forEach(function (name) { xhr.setRequestHeader(name, headers[name]); });
         xhr.timeout = waitMs || ELSEWHERE_WAIT_MS;
         xhr.onloadend = function () {
-            var moved = null;
+            var moved;
             try {
-                moved = xhr.status === 200 ? JSON.parse(xhr.responseText).Moved : null;
+                if (xhr.status === 200) {
+                    moved = JSON.parse(xhr.responseText).Moved;
+                }
             } catch (e) { /* not JSON: a proxy's page */ }
             done(moved === true, typeof moved === 'boolean');
         };
@@ -2987,10 +2994,9 @@
     // Stop, another item, a start of DogEar's, the book's end), and so do five minutes, by the clock: a page the phone
     // froze asks nothing hours later.
     function reconnecting() {
-        var r = lost;
-        if (r && (picksOver(r).since || planPending() || playingId() !== r.file || endHandled(state.detail))) {
+        if (lost && askedSince(lost)) {
             endLost();
-        } else if (r && elapsed(r.at) > LOST_MS) {
+        } else if (lost && elapsed(lost.at) > LOST_MS) {
             endLost(true);
         }
         return lost;
@@ -3020,7 +3026,7 @@
     // devices go on together.
     function streamLost() {
         var pm = localPlayer(), file = playingId();
-        if (reconnecting() || !state.detail || fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar()) {
+        if (reconnecting() || fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar()) {
             return;
         }
         var r = lost = { book: state.detail.Book.Id, file: file, at: Date.now(), tries: 0 };

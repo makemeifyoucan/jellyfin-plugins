@@ -99,7 +99,7 @@
     hub.fileLength = function () { return 0; };
     hub.rate = function () { return 1; };
     hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = hub.giveUp = noop;
-    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = hub.askAgain = hub.lost = function () { return false; };
+    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
     hub.contextState = function () { return 'none'; };
     hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
     hub.picksSince = function () { return []; };
@@ -426,7 +426,7 @@
         // - an empty retry: the file's end;
         // - any other new stream of a file that has played here (heard): the connection's doing, whatever the element
         //   calls it. Chromium reports a stream cut off or refused as it starts as not supported (seen live). Answered,
-        //   jellyfin-web would retry at once, twice, and then stop the book (`playbackmanager.js` 12.4 lines 1817 and
+        //   jellyfin-web would retry at once, twice, and then stop the book (playbackmanager.js 12.4 lines 1817 and
         //   3512-3529). So it is a break (the element's error has noted it, or will: onError), and DogEar asks again.
         function endedOrBroke(streamInfo, name) {
             var end = emptyRetry(name);

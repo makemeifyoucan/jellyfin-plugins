@@ -3709,6 +3709,32 @@ run(async () => {
         w.close();
     }
 
+    // The page's own requests (the Elsewhere question, by XMLHttpRequest) are answered by t.answer(xhr), 200 ms on (never,
+    // when it gives nothing: the request's own timeout), and t.later(ms) moves the page's clock on. For the two sections
+    // below.
+    const fakeElsewhere = (t, answer) => {
+        const { w } = t, asked = [];
+        let shift = 0;
+        const now = w.Date.now.bind(w.Date);
+        w.Date.now = () => now() + shift;
+        w.XMLHttpRequest = function () {
+            const xhr = this;
+            xhr.headers = {};
+            xhr.open = (m, url) => { xhr.method = m; xhr.url = url; };
+            xhr.setRequestHeader = (k, v) => { xhr.headers[k] = v; };
+            xhr.send = () => {
+                asked.push(xhr);
+                const a = t.answer(xhr);
+                setTimeout(() => {
+                    Object.assign(xhr, a ? { status: 200, responseText: typeof a === 'string' ? a : JSON.stringify(a) } : { status: 0, responseText: '' });
+                    xhr.onloadend();
+                }, a ? 200 : xhr.timeout);
+            };
+        };
+        return Object.assign(t, { answer, asked, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
+    };
+    const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
+
     // ---------------- a stream that broke off: the book goes on by itself once the server answers (dogear-bug-broken-stream-silent)
     {
         // The multi-file book's second file plays from 100 s, and its stream breaks off (a network error). jellyfin-web's
@@ -3716,24 +3742,7 @@ run(async () => {
         // requests are answered by answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout).
         const brokenOff = async (answer, { method = 'Transcode', set } = {}) => {
             const t = await setup('#/home', { __play: (p, q) => Object.assign(p, { StartIndex: 1, StartPositionTicks: 200 * TICKS }) });
-            const { w } = t, asked = [];
-            let shift = 0;
-            const now = w.Date.now.bind(w.Date);
-            w.Date.now = () => now() + shift;
-            w.XMLHttpRequest = function () {
-                const xhr = this;
-                xhr.headers = {};
-                xhr.open = (m, url) => { xhr.method = m; xhr.url = url; };
-                xhr.setRequestHeader = (k, v) => { xhr.headers[k] = v; };
-                xhr.send = () => {
-                    asked.push(xhr);
-                    const a = t.answer(xhr);
-                    setTimeout(() => {
-                        Object.assign(xhr, a ? { status: 200, responseText: typeof a === 'string' ? a : JSON.stringify(a) } : { status: 0, responseText: '' });
-                        xhr.onloadend();
-                    }, a ? 200 : xhr.timeout);
-                };
-            };
+            const { w } = fakeElsewhere(t, answer);
             const file = MULTI_IDS[1], a = await addAudio(w, file, 100, { method });
             await wait(1300);
             playTo(w, a, a.currentTime + 2);
@@ -3744,12 +3753,11 @@ run(async () => {
             t.media.fail(a, 2);
             a.pause(); // as Chromium does
             await turns();
-            return Object.assign(t, { a, asked, answer, later: ms => { shift += ms; }, back: () => { t.pm.unhold('changeInfo'); t.pm.release('changeInfo'); },
+            return Object.assign(t, { a, back: () => { t.pm.unhold('changeInfo'); t.pm.release('changeInfo'); },
                 at: () => (playingItem(t) === file ? Math.round(t.hub.position() / TICKS) : playingItem(t)),
-                plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length,
-                toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
+                plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length });
         };
-        const YES = () => ({ Moved: true }), NO = () => ({ Moved: false }), NONE = () => null;
+        const NONE = () => null;
         const LOST = 'Connection lost. The book goes on by itself when it is back.', STILL = 'Still no connection. Press Play to try again.';
 
         for (const method of ['Transcode', 'DirectPlay']) {
@@ -3906,24 +3914,7 @@ run(async () => {
         // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
         const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0, pmDelay, credits } = {}) => {
             const t = await setup('#/home', Object.assign({}, credits && SPLIT_ROUTES, credits && { 'Audiobooks/Books/book6': book6, __cfg: CFG16 }, pmDelay && { __pm: { delay: pmDelay } }, { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) }));
-            const { w } = t, asked = [];
-            let shift = 0;
-            const now = w.Date.now.bind(w.Date);
-            w.Date.now = () => now() + shift;
-            w.XMLHttpRequest = function () {
-                const xhr = this;
-                xhr.headers = {};
-                xhr.open = (m, url) => { xhr.method = m; xhr.url = url; };
-                xhr.setRequestHeader = (k, v) => { xhr.headers[k] = v; };
-                xhr.send = () => {
-                    asked.push(xhr);
-                    const a = answer(xhr);
-                    setTimeout(() => {
-                        Object.assign(xhr, a ? { status: 200, responseText: typeof a === 'string' ? a : JSON.stringify(a) } : { status: 0, responseText: '' });
-                        xhr.onloadend();
-                    }, a ? 200 : xhr.timeout);
-                };
-            };
+            const { w } = fakeElsewhere(t, answer);
             const file = (credits ? SPLIT_IDS : MULTI_IDS)[1], a = await addAudio(w, file, 100, { method });
             await wait(1300);
             if (credits) {
@@ -3931,12 +3922,10 @@ run(async () => {
             }
             t.pm.pause();
             await wait(1200);
-            shift = away;
+            t.later(away);
             const at = () => playingItem(t) === file ? Math.round(t.hub.position() / TICKS) : playingItem(t);
-            return Object.assign(t, { a, asked, at, later: ms => { shift += ms; }, was: at(), plays: () => posted(t.calls, `Audiobooks/Books/${credits ? 'book5' : 'book2'}/Play`).length,
-                toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
+            return Object.assign(t, { a, at, was: at(), plays: () => posted(t.calls, `Audiobooks/Books/${credits ? 'book5' : 'book2'}/Play`).length });
         };
-        const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
 
         for (const fails of [false, true]) {
             // A jump made while paused, the way back from it still open: over once the book goes on where another device got to,
