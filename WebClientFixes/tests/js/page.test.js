@@ -19,9 +19,8 @@ const STATUS = [
     { Id: 'stale-player', Enabled: true, Mode: 'Retired', Count: 0, VersionCount: 0, Reason: '<b>not markup</b>' }
 ];
 
-// A fix's row with nothing in its State, Stepped in and Last cells.
-const CELLS = ['wcfState', 'wcfCount', 'wcfLast'];
-const blank = r => CELLS.every(c => r.querySelector('.' + c).innerHTML === '');
+// A fix's row with nothing beside its switch.
+const blank = r => r.querySelector('.wcfResult').innerHTML === '';
 
 // status / config: 'ok' or 'fail'
 async function open(status, config) {
@@ -40,8 +39,17 @@ async function open(status, config) {
     s.q = id => w.document.getElementById(id);
     s.row = id => w.document.querySelector('.wcfFix[data-fix="' + id + '"]');
     s.summary = () => s.q('wcfSummary').innerHTML;
-    s.cell = (id, cls) => s.row(id).querySelector('.' + cls).innerHTML;
+    s.said = id => s.row(id).querySelector('.wcfResult').innerHTML;
     s.status = () => s.q('wcfFixes').innerHTML;
+    // The fixes Search and Show leave listed.
+    s.listed = () => [...w.document.querySelectorAll('.wcfGroup:not(.hide) .wcfFix:not(.hide)')].map(r => r.getAttribute('data-fix'));
+    s.find = (words, show) => {
+        s.q('wcfSearch').value = words;
+        s.q('wcfSearch').dispatchEvent(new w.Event('input', { bubbles: true }));
+        s.q('wcfShow').value = show;
+        s.change('wcfShow');
+        return s.listed().join();
+    };
     s.change = id => s.q(id).dispatchEvent(new w.Event('change', { bubbles: true }));
     s.save = async () => {
         s.q('WebClientFixesForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
@@ -58,44 +66,39 @@ run(async () => {
         const s = await open('ok', 'ok');
         check('page: switches show the stored settings (missing ones on)', s.q('FixStalePlayer').checked && !s.q('FixNowPlayingStop').checked && s.q('FixPauseKey').checked && s.q('AutoRetire').checked);
         check('page: a fix checked by clean passes shows its count, days and devices, of what the server says a check needs', /handled it 2 of 6 times, on 1 of 3 days, on 1 of 4 devices/.test(s.status()), s.status());
-        check('page: a check with reports from one ordinary user alone says who else it needs, and no other check does', /of 4 devices<\/small><br><small[^>]*>Still needs a report from an administrator or a second user<\/small>/.test(s.cell('pause-key', 'wcfState')) && !/Still needs/.test(s.cell('native-subtitles', 'wcfState')), s.cell('pause-key', 'wcfState'));
+        check('page: a check with reports from one ordinary user alone says who else it needs, and no other check does', /of 4 devices<\/small><br><small[^>]*>Still needs a report from an administrator or a second user<\/small>/.test(s.said('pause-key')) && !/Still needs/.test(s.said('native-subtitles')), s.said('pause-key'));
         check('0.11 page: the subtitle fix (checked by one look) says what it waits for (its Waiting, from the server), not a count', /Waiting for a video with subtitles in a Chromium browser on a computer/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
         check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
-        // 0.18: one table, each row a fix's switch beside what it is doing, found by the fix's id.
-        check('0.18 page: a fix\'s status shows in its switch\'s row', /checking until/.test(s.cell('pause-key', 'wcfState')) && /Retired/.test(s.cell('stale-player', 'wcfState')), s.row('pause-key').innerHTML);
-        check('0.18 page: a fix the server gave no status for leaves its cells empty', blank(s.row('nowplaying-stop')) && blank(s.row('home-empty')));
-        check('0.14 page: Stepped in on the version running, and in all since counting began', /3 on 12\.5\.0<br><small[^>]*>40 since /.test(s.status()), s.status());
-        check('0.14 page: a fix never stepped in: "never", not "since the server started"', /never<\/span>$/.test(s.cell('native-subtitles', 'wcfLast')) && !/since the server started/.test(s.status()), s.cell('native-subtitles', 'wcfLast'));
-        check('0.18 page: a fix that hasn\'t stepped in is faded, one that has isn\'t', /wcfMuted">0<\/span>/.test(s.cell('native-subtitles', 'wcfCount')) && /wcfMuted">never</.test(s.cell('native-subtitles', 'wcfLast')) &&
-            /^<span class="wcfLabel secondaryText">Stepped in<\/span>3 on /.test(s.cell('pause-key', 'wcfCount')), s.cell('native-subtitles', 'wcfCount'));
-        // 0.15: the State column at a glance, a dot beside Checking and Watching, labels for the phone layout.
-        check('0.15 page: a summary counts the fixes by state, after the Jellyfin version', s.summary() === 'Jellyfin 12.5.0 · 0 on, 2 checking, 1 retired', s.summary());
+        // A fix's row has its switch and what it is doing, found by the fix's id.
+        check('0.18 page: a fix\'s status shows in its switch\'s row', /checking until/.test(s.said('pause-key')) && /Retired/.test(s.said('stale-player')), s.row('pause-key').innerHTML);
+        check('0.18 page: a fix the server gave no status for says nothing', blank(s.row('nowplaying-stop')) && blank(s.row('home-empty')));
+        check('0.14 page: Stepped in on the version running, and in all since counting began', /^.*Stepped in 3 times on 12\.5\.0<span[^>]*>, 40 since /.test(s.said('pause-key')), s.said('pause-key'));
+        check('page: a fix that never stepped in doesn\'t say so, and isn\'t called on: its switch shows that', !/tepped in|never/.test(s.said('native-subtitles')) && !/>On</.test(s.status()), s.said('native-subtitles'));
+        // 0.15: the fixes at a glance, a dot beside Checking and Watching.
+        check('0.15 page: a summary counts the fixes by state, after the Jellyfin version', s.summary() === 'Jellyfin 12.5.0 · 0 on, 2 checking, 1 retired. 1 stepped in on this version: a fix with nothing beside it hasn\'t been needed yet.', s.summary());
         const rows = ['native-subtitles', 'pause-key', 'stale-player'].map(s.row);
         check('0.15 page: a fix being checked has the dot, a retired one doesn\'t', rows[0].querySelector('.wcfDot') && rows[1].querySelector('.wcfDot') && !rows[2].querySelector('.wcfDot'));
-        check('0.15 page: each value cell names its column (shown on phones)', [...rows[1].querySelectorAll('.wcfLabel')].map(l => l.textContent).join() === 'State,Stepped in,Last');
-        check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
+        check('0.15 page: when it last stepped in, then the device and app, then the detail', /<br><small[^>]*>Last [^<]+ · Living room · Jellyfin for webOS · keyCode 19<\/small>/.test(s.said('pause-key')), s.said('pause-key'));
         // Every fix's switch (AutoRetire, which governs them all, is the page's one other checkbox).
         const SWITCHES = ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixMkvSound', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixSidebarLinks', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixLandingTab', 'FixBookReader', 'FixListPick', 'FixDeletedRows', 'FixDeleteFolder', 'FixShuffleOrder', 'FixFilteredPlay', 'FixRepeatMode', 'FixLibraryFlash', 'FixBackPlace', 'FixRandomSort', 'FixGenresRefresh', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixVideoLandscape', 'FixDescriptionSelect', 'FixLetterBar', 'FixCardOverlay', 'FixNarrowBar', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixLateStop', 'FixStopAnswered', 'FixRemoteSessions', 'FixAudioFade', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair', 'FixUiLanguage', 'FixAudioRoute', 'FixHomeEmpty', 'FixAppNotification', 'FixStillWatching', 'FixDashboardLive', 'FixStreamSpeed', 'FixStreamStop', 'FixStreamEarly', 'FixServerWait', 'FixNextStop', 'FixEarlyTracks', 'FixUnflaggedSound', 'FixEarlyPause', 'FixNextTwice', 'FixNextRepeat', 'FixPlaylistTwice', 'FixOldSegments', 'FixSkippedLoad', 'FixLoadingPlace', 'FixKeepSignIn', 'FixMoviePosters', 'FixQueueSpace', 'FixSessionsHardware', 'FixLibraryAddScan', 'FixLibraryOptions'];
         check('0.15 page: every switch the script loads is on the page once, under a heading', SWITCHES.every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h4')));
-        // AutoRetire governs every fix: at the top, above the table, not a row of it.
-        check('0.18 page: Turn off fixes Jellyfin no longer needs is at the top, above the fixes, not in their table', s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('AutoRetire') && !s.q('AutoRetire').closest('table'));
-        const header = [...s.q('wcfFixes').querySelectorAll('thead th')].map(h => h.textContent).join();
-        check('0.18 page: the table\'s columns: Fix, State, Stepped in, Last', header === 'Fix,State,Stepped in,Last', header);
-        check('0.18 page: every row has its switch\'s cell, then the three result cells', [...s.w.document.querySelectorAll('.wcfFix')].every(r => ['wcfSwitch', ...CELLS].every((c, i) => r.cells[i] && r.cells[i].classList.contains(c)) && r.cells.length === 4));
+        // AutoRetire governs every fix: at the top, not one of their rows.
+        check('0.18 page: Turn off fixes Jellyfin no longer needs is at the top, above the fixes, not among them', s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('AutoRetire') && !s.q('AutoRetire').closest('#wcfFixes'));
+        check('page: every row has its switch, what it did and what it is about, in a panel', [...s.w.document.querySelectorAll('.wcfFix')].every(r => r.children.length === 3 && ['checkboxContainer', 'wcfResult', 'wcfAbout'].every((c, i) => r.children[i].classList.contains(c)) && r.closest('.paperList')));
+        check('page: each group says how many fixes it has', [...s.w.document.querySelectorAll('.wcfGroup')].every(g => g.querySelector('.wcfCount').textContent === g.querySelectorAll('.wcfFix').length + ' fixes'));
         // In the style and the script (the page's text has issue numbers such as #8900): any hex, rgb() or hsl() colour.
         const code = [...HTML.matchAll(/<(style|script)[^>]*>([\s\S]*?)<\/\1>/g)].map(m => m[2]).join('\n');
         const COLOUR = '#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\\b|(?:rgb|hsl)a?\\(';
         check('0.18 page: colours only from Jellyfin\'s theme (no inline colours, a colour only as a theme variable\'s fallback)', !/style="[^"]*color/.test(HTML) &&
             (code.match(new RegExp(COLOUR, 'g')) || []).length === (code.match(new RegExp('var\\(--jf-palette-[\\w-]+, (?:' + COLOUR + ')', 'g')) || []).length);
         check('0.15 page: the four new switches show (on by default)', ['FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition'].every(id => s.q(id).checked));
-        // A fix's row: under its device's heading, with a description and Details linking its issues (none: no link).
+        // A fix's row: under its device's heading, with what the user sees, then the cause with its issues' links (none: no link).
         const fixRow = (id, heading, issues) => {
-            const row = s.q(id).closest('.checkboxContainer');
-            return s.q(id).closest('.wcfGroup').querySelector('h4').textContent === heading && row.classList.contains('checkboxContainer-withDescription') &&
-                row.querySelector('.fieldDescription.checkboxFieldDescription') && row.querySelector('details.wcfMore > summary.button-link') &&
-                (issues.length ? issues.every(issue => row.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + issue + '"]')) : !row.querySelector('details a'));
+            const about = s.q(id).closest('.wcfFix').querySelector('.wcfAbout');
+            return s.q(id).closest('.wcfGroup').querySelector('h4').firstChild.data === heading && about.querySelector('summary[aria-label]') && about.children.length === 3 && [...about.children].slice(1).every(d => d.textContent.trim()) &&
+                (issues.length ? issues.every(issue => about.querySelector('a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + issue + '"]')) : !about.querySelector('a'));
         };
-        // The switches from later in 0.15 on: heading and issues (user-policy, audio-route, app-script-cache, app-notification, home-empty, stream-speed, stream-stop, stream-early, server-wait, next-stop, loading-place, early-tracks, early-pause, next-twice, skipped-load, audio-fade, late-stop, stop-answered, queue-space, sessions-hardware, library-add-scan and unflagged-sound weren't reported to Jellyfin:
+        // The switches from later in 0.15 on: heading and issues (user-policy, audio-route, app-script-cache, app-notification, home-empty, stream-speed, stream-stop, stream-early, server-wait, next-stop, loading-place, early-tracks, early-pause, next-twice, skipped-load, audio-fade, late-stop, stop-answered, queue-space, sessions-hardware and library-add-scan weren't reported to Jellyfin:
         // no link; stream-speed names jellyfin-android #1023, the app's own player's report, unlinked). Their order on the page is the catalogue's (the server tests check it).
         const ROWS = {
             FixAudioRoute: ['Android', []], FixAppAutoplay: ['Android', ['jellyfin-android/issues/2259']], FixAppBitrate: ['Android', ['jellyfin-android/issues/2227']], FixCastRejoin: ['Android', ['jellyfin-android/issues/459']],
@@ -103,7 +106,7 @@ run(async () => {
             FixMouseCursor: ['Phones', ['jellyfin-web/issues/8716']], FixVideoLandscape: ['Phones', ['jellyfin-web/issues/8974']], FixDescriptionSelect: ['Phones', ['jellyfin-web/issues/8285']], FixHomeEmpty: ['Phones', []], FixTvHeader: ['TVs', ['jellyfin-web/issues/8868']], FixTvGuideScroll: ['TVs', ['jellyfin-web/issues/5705']],
             FixMkvSound: ['Computers', ['jellyfin-web/pull/8823']], FixLetterBar: ['Computers', ['jellyfin-web/issues/8562']], FixCardOverlay: ['Computers', ['jellyfin-web/issues/8542']], FixNarrowBar: ['Computers', ['jellyfin-web/issues/8685']],
             FixKdeMediaKeys: ['Computers', ['jellyfin-web/issues/5208', 'jellyfin-web/issues/5087']], FixEpisodeEnd: ['Computers', ['jellyfin-desktop/issues/634']], FixQueueSpace: ['Computers', []],
-            FixPlayingFavorite: ['Every device', ['jellyfin/issues/14981']], FixLateStop: ['Every device', []], FixStopAnswered: ['Every device', []], FixRemoteSessions: ['Every device', ['jellyfin/issues/18286']], FixEarlyPause: ['Every device', []], FixNextTwice: ['Every device', []], FixNextRepeat: ['Every device', ['jellyfin-web/issues/7246']], FixPlaylistTwice: ['Every device', ['jellyfin-web/issues/8957']], FixOldSegments: ['Every device', ['jellyfin-web/pull/8588']], FixSkippedLoad: ['Every device', []], FixLoadingPlace: ['Every device', []], FixAudioFade: ['Every device', []], FixStillWatching: ['Every device', ['jellyfin-web/issues/8492']], FixSidebarLinks: ['Every device', []], FixUserPolicy: ['Every device', []], FixDashboardLive: ['Every device', ['jellyfin-web/issues/7561']], FixSessionsHardware: ['Every device', []], FixLibraryAddScan: ['Every device', []], FixLibraryOptions: ['Every device', ['jellyfin-web/issues/8955']], FixStreamSpeed: ['Every device', []], FixStreamStop: ['Every device', []], FixStreamEarly: ['Every device', []], FixServerWait: ['Every device', []], FixNextStop: ['Every device', []], FixEarlyTracks: ['Every device', []], FixUnflaggedSound: ['Every device', []], FixServerName: ['Every device', ['jellyfin-web/issues/8753']],
+            FixPlayingFavorite: ['Every device', ['jellyfin/issues/14981']], FixLateStop: ['Every device', []], FixStopAnswered: ['Every device', []], FixRemoteSessions: ['Every device', ['jellyfin/issues/18286']], FixEarlyPause: ['Every device', []], FixNextTwice: ['Every device', []], FixNextRepeat: ['Every device', ['jellyfin-web/issues/7246']], FixPlaylistTwice: ['Every device', ['jellyfin-web/issues/8957']], FixOldSegments: ['Every device', ['jellyfin-web/pull/8588']], FixSkippedLoad: ['Every device', []], FixLoadingPlace: ['Every device', []], FixAudioFade: ['Every device', []], FixStillWatching: ['Every device', ['jellyfin-web/issues/8492']], FixSidebarLinks: ['Every device', []], FixUserPolicy: ['Every device', []], FixDashboardLive: ['Every device', ['jellyfin-web/issues/7561']], FixSessionsHardware: ['Every device', []], FixLibraryAddScan: ['Every device', []], FixLibraryOptions: ['Every device', ['jellyfin-web/issues/8955']], FixStreamSpeed: ['Every device', []], FixStreamStop: ['Every device', []], FixStreamEarly: ['Every device', []], FixServerWait: ['Every device', []], FixNextStop: ['Every device', []], FixEarlyTracks: ['Every device', []], FixUnflaggedSound: ['Every device', ['jellyfin/issues/18123']], FixServerName: ['Every device', ['jellyfin-web/issues/8753']],
             FixUiLanguage: ['Every device', ['jellyfin/issues/18516', 'jellyfin-web/issues/8708']], FixMoviePosters: ['Every device', ['jellyfin-web/issues/8485']], FixCastRepair: ['Every device', ['jellyfin-android/issues/1842', 'jellyfin-web/issues/35']],
             FixParentalRefusal: ['Every device', ['jellyfin/issues/17740', 'jellyfin-web/issues/4447']], FixKeepSignIn: ['Every device', ['jellyfin-web/issues/8905']],
             FixDeletedRows: ['Every device', ['jellyfin/discussions/10700']], FixDeleteFolder: ['Every device', ['jellyfin/issues/18919']],
@@ -114,7 +117,7 @@ run(async () => {
             FixRepeatMode: ['Every device', ['jellyfin-web/issues/6908', 'jellyfin-web/issues/8595']], FixLibraryFlash: ['Every device', ['jellyfin-web/issues/8489']], FixBackPlace: ['Every device', ['jellyfin-android/issues/2157']], FixRandomSort: ['Every device', ['jellyfin-web/issues/8892']], FixGenresRefresh: ['Every device', ['jellyfin-web/issues/8993']]
         };
         const misplaced = Object.keys(ROWS).filter(id => !s.q(id).checked || !fixRow(id, ROWS[id][0], ROWS[id][1])).join();
-        check('0.15 page: the newer switches show (on by default), each under its device\'s heading, with a description and Details linking its issues', !misplaced, misplaced);
+        check('0.15 page: the newer switches show (on by default), each under its device\'s heading, with what the user sees, then the cause and its issues', !misplaced, misplaced);
         const lastInGroup = id => [...s.q(id).closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q(id).closest('.checkboxContainer');
         check('page: queue-space is the last switch under Computers', lastInGroup('FixQueueSpace'));
         check('page: keep-sign-in is the last switch under Every device', lastInGroup('FixKeepSignIn'));
@@ -122,11 +125,10 @@ run(async () => {
         // A switch changed and not yet saved says so in its row, and stops saying so when changed back.
         s.q('FixPauseKey').checked = false;
         s.change('FixPauseKey');
-        check('0.18 page: a switch turned off and not saved says it turns off when you save', /Turns off when you save/.test(s.cell('pause-key', 'wcfState')), s.row('pause-key').innerHTML);
+        check('0.18 page: a switch turned off and not saved says it turns off when you save', /Turns off when you save/.test(s.said('pause-key')), s.row('pause-key').innerHTML);
         s.q('FixNowPlayingStop').checked = true;
         s.change('FixNowPlayingStop');
-        const np = s.row('nowplaying-stop');
-        check('0.18 page: ...and one turned on, its State cell named, with no status of its own', /Turns on when you save/.test(np.innerHTML) && np.querySelector('.wcfState .wcfLabel') && s.cell('nowplaying-stop', 'wcfCount') === '', np.innerHTML);
+        check('0.18 page: ...and one turned on, with no status of its own', /Turns on when you save/.test(s.said('nowplaying-stop')), s.said('nowplaying-stop'));
         s.q('FixNowPlayingStop').checked = false;
         s.change('FixNowPlayingStop');
         check('0.18 page: ...changed back, it says nothing', blank(s.row('nowplaying-stop')), s.row('nowplaying-stop').innerHTML);
@@ -163,7 +165,7 @@ run(async () => {
         await wait(5);
         answers[0](STATUS);
         await wait(5);
-        check('0.18 page: an older status answer arriving last doesn\'t put back what a newer one changed', /On/.test(s.cell('stale-player', 'wcfState')) && !s.row('stale-player').querySelector('.wcfRestore'), s.row('stale-player').innerHTML);
+        check('0.18 page: an older status answer arriving last doesn\'t put back what a newer one changed', !/Retired/.test(s.said('stale-player')) && !s.row('stale-player').querySelector('.wcfRestore'), s.row('stale-player').innerHTML);
         // Shown again from Jellyfin's cache with a switch left unsaved, and the settings fail to load this time: Save
         // doesn't write the last visit's switches.
         s.q('FixPauseKey').checked = false;
@@ -207,7 +209,7 @@ run(async () => {
         await wait(5);
         answers[4]({ FixPauseKey: false });
         await wait(5);
-        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 5 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.cell('audio-fade', 'wcfState'));
+        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 5 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.said('audio-fade'));
         s.w.close();
     }
     {
@@ -218,6 +220,45 @@ run(async () => {
         check('0.11 page: ...and says it failed', /Couldn't load what the fixes are doing/.test(s.summary()) && s.q('wcfSummary').classList.contains('wcfError') && blank(s.row('pause-key')), s.summary());
         await s.save();
         check('0.11 page: ...and Save keeps the settings', s.saved.length === 1 && s.saved[0].FixStalePlayer === true && s.saved[0].FixPauseKey === true);
+        s.w.close();
+    }
+    {
+        // Search and Show list fewer fixes; Save still writes every switch.
+        const s = await open('ok', 'ok');
+        const all = s.w.document.querySelectorAll('.wcfFix').length;
+        check('search: every fix is listed at first', s.listed().length === all && s.q('wcfNone').textContent === '');
+        check('search: finds a fix by its name, whatever the case and order of the words', s.find('PAUSE remote\'s', '') === 'pause-key', s.listed().join());
+        check('search: finds one by what is under its arrow (an issue\'s number)', s.find('#8900', '') === 'stale-player', s.listed().join());
+        check('search: finds one by what it did (a device)', s.find('living room', '') === 'pause-key', s.listed().join());
+        check('search: finds a word whose apostrophe the iPhone\'s keyboard curled', s.find('can\u2019t be selected', '') === 'description-select' && s.find('remote\u2018s', '') === 'pause-key', s.listed().join());
+        s.find('living room', '');
+        const group = s.row('pause-key').closest('.wcfGroup');
+        check('search: a group says how many of its fixes are listed, one with none is hidden', group.querySelector('.wcfCount').textContent === '1 of ' + group.querySelectorAll('.wcfFix').length + ' fixes' && s.w.document.querySelectorAll('.wcfGroup:not(.hide)').length === 1, group.querySelector('.wcfCount').textContent);
+        check('search: nothing found says so', s.find('nosuchfix', '') === '' && s.q('wcfNone').textContent === 'No fix matches.');
+        check('show: the fixes that stepped in on this version', s.find('', 'stepped') === 'pause-key', s.listed().join());
+        check('show: the fixes being checked, watched or retired', s.find('', 'checked').split(',').sort().join() === 'native-subtitles,pause-key,stale-player', s.listed().join());
+        check('show: together with the search', s.find('subtitles', 'checked') === 'native-subtitles', s.listed().join());
+        s.w.ApiClient.getJSON = () => Promise.resolve([{ ...STATUS[2], Enabled: false }]);
+        s.find('', 'off');
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('show: a new status changes what is listed', s.listed().join() === 'stale-player', s.listed().join());
+        const answer = s.w.ApiClient.getJSON;
+        s.w.ApiClient.getJSON = () => Promise.reject(new Error('down'));
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('show: with no status to go by, every fix is listed', s.listed().length === all && s.q('wcfNone').textContent === '', s.listed().length);
+        s.w.ApiClient.getJSON = answer;
+        s.q('wcfRefresh').click();
+        await wait(5);
+        s.q('FixStalePlayer').checked = false;
+        s.change('FixStalePlayer');
+        check('show: a switch changed keeps its row where it is', s.listed().join() === 'stale-player' && /Turns off when you save/.test(s.said('stale-player')));
+        const enter = new s.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        s.q('wcfSearch').dispatchEvent(enter);
+        check('search: Enter doesn\'t save', enter.defaultPrevented);
+        await s.save();
+        check('search: Save writes every switch, the ones not listed too', s.saved.length === 1 && s.saved[0].FixStalePlayer === false && s.saved[0].FixPauseKey === true && Object.keys(s.saved[0]).length >= all + 2, JSON.stringify(s.saved[0]));
         s.w.close();
     }
     {

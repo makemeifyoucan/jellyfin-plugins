@@ -8,45 +8,104 @@
 <div id="SciHealthPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #SciHealthPage .sciIntro { margin: 0 0 2em; }
-        #SciHealthPage .sciGroup { margin-bottom: 2em; }
-        #SciHealthPage .sciGroup > .sectionTitle,
-        #SciHealthPage .sciHead > .sectionTitle { font-weight: 700; }
-        #SciHealthPage .sciGroup > .sectionTitle { margin: 0 0 1em; }
-        #SciHealthPage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
+        #SciHealthPage { --sciGap: 1.25em; }
+        #SciHealthPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #SciHealthPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #SciHealthPage .sciFindings { list-style: none; padding: 0; margin: 0 0 .5em; }
-        #SciHealthPage .sciFindings li { margin: 0 0 .6em; }
+        #SciHealthPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciHealthPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciHealthPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
+        #SciHealthPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; overflow-wrap: break-word; }
+        #SciHealthPage .sciGroup { margin: 0 0 2em; min-width: 0; }
+        #SciHealthPage .sciPanel p { margin: 0 0 .4em; }
+        #SciHealthPage .sciPanel p:last-child { margin-bottom: 0; }
+        #SciHealthPage .fieldDescription { padding-left: 0; font-size: .92em; }
+        #SciHealthPage .sciPanel + .fieldDescription { margin-top: .6em; }
+        #SciHealthPage .secondaryText { font-size: .92em; font-weight: 400; }
         #SciHealthPage .sciNothing { opacity: .7; }
         #SciHealthPage .sciError { color: var(--jf-palette-error-light, #f44336); }
         #SciHealthPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
             background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciHealthPage .sciPath { overflow-wrap: anywhere; }
+        #SciHealthPage .sciHead .raised,
+        #SciHealthPage .sciPanel .raised { margin: 0; padding: .6em 1em; }
+        #SciHealthPage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
+        #SciHealthPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        /* Jellyfin takes every button's outline and gives only the raised ones a look of their own with the focus. */
+        #SciHealthPage .sciPanel .button-flat:focus { background: var(--jf-palette-secondary-main, #00a4dc); color: var(--jf-palette-secondary-contrastText, #ffffff); }
+        #SciHealthPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
+        #SciHealthPage form .sciButtons { margin-top: .8em; }
+        /* Jellyfin's checkbox label is one line high: let a long one wrap. Its description starts below its words. */
+        #SciHealthPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #SciHealthPage .checkboxFieldDescription { padding-left: 2.6em; }
+        /* A state's icon: in the words' colour, or what it says. */
+        #SciHealthPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #SciHealthPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
+        #SciHealthPage .sciIcon.sciWarn { color: var(--jf-palette-warning-main, #f2b01e); }
+        #SciHealthPage .sciIcon.sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciHealthPage .sciIcon.sciNews { color: var(--jf-palette-primary-main, #00a4dc); }
+        #SciHealthPage .sciVerdict { display: flex; align-items: center; gap: .8em; }
+        #SciHealthPage .sciVerdict .sciIcon { font-size: 2.2em; }
+        #SciHealthPage .sciVerdict h3.sectionTitle { margin: 0; }
+        #SciHealthPage .sciFindings { list-style: none; padding: 0; margin: 0; }
+        #SciHealthPage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciHealthPage .sciFindings li:first-child { margin-top: .9em; }
+        #SciHealthPage .sciFindings li:last-child { padding-bottom: 0; }
+        #SciHealthPage .sciFindings li > :last-child { min-width: 0; overflow-wrap: anywhere; }
+        #SciHealthPage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
+        /* A share of something, under or over its words (they say the same). */
+        #SciHealthPage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciHealthPage .sciBar > div { height: 100%; border-radius: 2px; background: var(--jf-palette-primary-main, #00a4dc); }
+        #SciHealthPage .sciBar > .sciGood { background: var(--jf-palette-success-main, #66bb6a); }
+        #SciHealthPage .sciBar > .sciWarn { background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciHealthPage .sciBar > .sciBad { background: var(--jf-palette-error-light, #f44336); }
         #SciHealthPage .sciTable { overflow-x: auto; }
         #SciHealthPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
-        #SciHealthPage .sciTable .detailTableHeaderCell,
-        #SciHealthPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #SciHealthPage .sciTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; }
+        #SciHealthPage .sciTable .detailTableBodyCell { padding: .8em .8em .8em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciHealthPage .sciTable .detailTableBodyCell:last-child { padding-right: 0; }
         #SciHealthPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciHealthPage .sciTable table > tbody:first-child > tr:first-child { border-top: 0; }
+        @media all and (min-width: 40.01em) { #SciHealthPage .sciTable tbody tr:last-child > .detailTableBodyCell { padding-bottom: .2em; } }
         #SciHealthPage .sciTable p { margin: 0 0 .2em; }
-        #SciHealthPage .sciPath { overflow-wrap: anywhere; }
+        #SciHealthPage .sciTable .sciRowButtons { justify-content: flex-end; flex-wrap: nowrap; }
+        #SciHealthPage .sciTable form { max-width: 54em; font-weight: 400; }
         #SciHealthPage .sciLabel { display: none; }
+        #SciHealthPage .sciFacts .detailTableBodyCell { padding-top: .45em; padding-bottom: .45em; }
+        #SciHealthPage .sciFacts .detailTableBodyCell:first-child { color: inherit; width: 40%; }
+        /* Wide screens: two parts side by side, as on Jellyfin's dashboard. */
+        @media all and (min-width: 75em) {
+            #SciHealthPage .sciTwo { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.5em; align-items: start; }
+            #SciHealthPage .sciTwo > .sciWide { grid-column: 1 / -1; }
+        }
         /* Phones: each row becomes a block, with the column names beside the values. */
         @media all and (max-width: 40em) {
+            #SciHealthPage { --sciGap: 1em; }
             #SciHealthPage .sciTable thead { display: none; }
             #SciHealthPage .sciTable table,
             #SciHealthPage .sciTable tbody,
             #SciHealthPage .sciTable tr { display: block; }
-            #SciHealthPage .sciTable tbody tr { padding: .6em 0; }
-            #SciHealthPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #SciHealthPage .sciTable tbody tr { padding: .8em 0; }
+            #SciHealthPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
+            #SciHealthPage .sciTable tbody tr:last-child { padding-bottom: 0; }
+            #SciHealthPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; overflow-wrap: anywhere; }
             #SciHealthPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciHealthPage .sciTable .sciEmpty { display: none; }
-            #SciHealthPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
-            /* The server's facts stay two columns: a name and its value. */
+            #SciHealthPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
+            #SciHealthPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
+            /* Facts stay two columns: a name and its value. */
             #SciHealthPage .sciFacts table { display: table; }
             #SciHealthPage .sciFacts tbody { display: table-row-group; }
             #SciHealthPage .sciFacts tbody tr { display: table-row; }
             #SciHealthPage .sciFacts .detailTableBodyCell,
             #SciHealthPage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
         }
+        /* This page's own. */
+        #SciHealthPage .sciFolder { display: flex; flex-wrap: wrap; gap: 0 .8em; align-items: baseline; }
+        #SciHealthPage .sciFolder > :first-child { min-width: 7em; }
+        #SciHealthPage #sciStorage .sciMissing { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); margin-top: .9em; padding-top: .9em; }
+        @media all and (min-width: 40.01em) { #SciHealthPage #sciStorage .detailTableBodyCell:nth-child(2) { width: 45%; padding-right: 2.5em; } }
+        @media all and (min-width: 75em) { #SciHealthPage .sciServer { grid-column: 2; grid-row: 1; } }
     </style>
     <div data-role="content">
         <div class="content-primary">
@@ -57,30 +116,35 @@
             <p class="sciIntro">What needs a look: disks running low, library folders that aren't there, plugins and tasks that failed,
                 crashes, and errors in the server's log.</p>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle" id="sciVerdict">Checking…</h3>
-                <ul id="sciFindings" class="sciFindings"></ul>
-                <div id="sciChecked" class="fieldDescription"></div>
-            </div>
+            <!-- On a wide screen the server's facts sit beside the verdict (sciServer). -->
+            <div class="sciTwo">
+                <div class="sciGroup paperList sciPanel">
+                    <div class="sciVerdict"><span class="material-icons hourglass_empty sciIcon" id="sciMark" aria-hidden="true"></span><div>
+                            <h3 class="sectionTitle" id="sciVerdict">Checking…</h3>
+                            <div id="sciChecked" class="fieldDescription"></div>
+                    </div></div>
+                    <ul id="sciFindings" class="sciFindings"></ul>
+                </div>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle">Storage</h3>
-                <div id="sciStorage"></div>
-            </div>
+                <div class="sciGroup sciWide">
+                    <h3 class="sectionTitle">Storage</h3>
+                    <div id="sciStorage"></div>
+                </div>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle">Scheduled tasks that failed</h3>
-                <div id="sciTasks"></div>
-            </div>
+                <div class="sciGroup sciWide">
+                    <h3 class="sectionTitle">Scheduled tasks that failed</h3>
+                    <div id="sciTasks"></div>
+                </div>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle">Errors in the server's log</h3>
-                <div id="sciLog"></div>
-            </div>
+                <div class="sciGroup sciWide">
+                    <h3 class="sectionTitle">Errors in the server's log</h3>
+                    <div id="sciLog"></div>
+                </div>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle">Server</h3>
-                <div id="sciServer"></div>
+                <div class="sciGroup sciServer paperList sciPanel">
+                    <h3 class="sectionTitle">Server</h3>
+                    <div id="sciServer" class="sciFacts"></div>
+                </div>
             </div>
         </div>
     </div>
@@ -128,6 +192,17 @@
             var HARDWARE = { vaapi: 'VAAPI', qsv: 'Intel Quick Sync', nvenc: 'NVIDIA NVENC', amf: 'AMD AMF',
                 videotoolbox: 'VideoToolbox', rkmpp: 'Rockchip MPP', v4l2m2m: 'V4L2' };
 
+            // Jellyfin's own panel (paperList), as the parts of its dashboard are in.
+            function panel(html) { return '<div class="paperList sciPanel">' + html + '</div>'; }
+            // A Material icon, as Jellyfin draws them; the words beside it say the same.
+            function icon(name, look) { return '<span class="material-icons ' + name + ' sciIcon' + (look ? ' ' + look : '') + '" aria-hidden="true"></span>'; }
+            // A share in percent as a bar; the words beside it say the same.
+            function bar(share, look) {
+                return '<div class="sciBar" aria-hidden="true"><div' + (look ? ' class="' + look + '"' : '') + ' style="width: ' + Math.max(0, Math.min(100, share)).toFixed(1) + '%"></div></div>';
+            }
+            // The icon beside the verdict: the check still running without a name.
+            function mark(name, look) { q('sciMark').className = 'material-icons sciIcon ' + (name || 'hourglass_empty') + (look ? ' ' + look : ''); }
+
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
             function table(heads, rows) {
                 var named = heads.some(Boolean);
@@ -148,8 +223,10 @@
                 var warnings = findings.filter(function (f) { return level(f.Level) === 1; }).length;
                 q('sciVerdict').textContent = !findings.length ? 'Nothing wrong found'
                     : [errors ? plural(errors, 'problem', 'problems') : null, warnings ? plural(warnings, 'thing', 'things') + ' to look at' : null].filter(Boolean).join(' and ');
+                mark(errors ? 'error' : warnings ? 'warning' : 'check_circle', errors ? 'sciError' : warnings ? 'sciWarn' : 'sciGood');
                 q('sciFindings').innerHTML = findings.map(function (f) {
-                    return '<li>' + marked(level(f.Level), esc(f.Text)) + '</li>';
+                    var bad = level(f.Level) === 2;
+                    return '<li>' + icon(bad ? 'error' : 'warning', bad ? 'sciError' : 'sciWarn') + '<span' + (bad ? ' class="sciError"' : '') + '>' + esc(f.Text) + '</span></li>';
                 }).join('');
                 q('sciChecked').textContent = report.CheckedUtc ? 'Checked ' + when(report.CheckedUtc) + '.' : '';
             }
@@ -163,9 +240,10 @@
                         var pct = d.TotalBytes > 0 ? Math.round(d.FreeBytes / d.TotalBytes * 100) : null;
                         return [
                             esc('Disk ' + (i + 1)) + (d.StorageType ? '<p class="secondaryText">' + esc(d.StorageType) + '</p>' : ''),
-                            marked(level(d.Level), esc((free || '?') + (total ? ' of ' + total : '') + (pct !== null ? ' (' + pct + '%)' : ''))),
+                            marked(level(d.Level), esc((free || '?') + (total ? ' of ' + total : '') + (pct !== null ? ' (' + pct + '%)' : ''))) +
+                                (pct !== null ? bar(100 - pct, ['sciGood', 'sciWarn', 'sciBad'][level(d.Level)]) : ''),
                             list(d.Folders).map(function (f) {
-                                return '<p>' + esc(f.Label) + ' <span class="secondaryText sciPath">' + esc(f.Path) + '</span></p>';
+                                return '<p class="sciFolder"><span>' + esc(f.Label) + '</span> <span class="secondaryText sciPath">' + esc(f.Path) + '</span></p>';
                             }).join('')
                         ];
                     }));
@@ -173,9 +251,9 @@
                     html += '<p class="sciNothing">No disks reported.</p>';
                 }
                 var folders = function (title, look, those) {
-                    return !those.length ? '' : '<p class="' + look + '">' + title + '</p>' + those.map(function (f) {
+                    return !those.length ? '' : '<div class="sciMissing"><p class="' + look + '">' + title + '</p>' + those.map(function (f) {
                         return '<p class="' + look + '">' + esc(f.Label) + ' <span class="sciPath">' + esc(f.Path) + '</span></p>';
-                    }).join('');
+                    }).join('') + '</div>';
                 };
                 html += folders('Not there:', 'sciError', missing) + folders('Free space not known:', 'sciNothing', unmeasured);
                 if (report.StorageTimedOut) {
@@ -186,25 +264,26 @@
                 if (report.StorageError != null) {
                     html += '<p class="sciNothing">The storage check failed: the disks and library folders weren\'t checked.</p>';
                 }
-                html += '<div class="fieldDescription">The server\'s own folders need room for the database, images and conversions: a disk with any of them ' +
+                html = panel(html) + '<details class="fieldDescription"><summary class="button-link focusable">When a disk counts as low</summary>' +
+                    'The server\'s own folders need room for the database, images and conversions: a disk with any of them ' +
                     'is a problem under 2 GB free, and worth a look under 10 GB or 5% (for conversions on a Linux RAM disk, tmpfs: under a tenth and a quarter ' +
                     'of its size where those are less). A disk with only libraries is a problem under 1 GB, and worth a look ' +
-                    'under 5 GB.</div>';
+                    'under 5 GB.</details>';
                 q('sciStorage').innerHTML = html;
             }
 
             function drawTasks() {
                 var tasks = list(report.FailedTasks);
                 q('sciTasks').innerHTML = tasks.length
-                    ? table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
+                    ? panel(table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
                         return [esc(t.Name), esc(when(t.EndUtc)), t.Error ? '<span class="sciError">' + esc(t.Error) + '</span>' : ''];
-                    })) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
-                    : '<p class="sciNothing">None failed the last time they ran.</p>';
+                    }))) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
+                    : panel('<p class="sciNothing">None failed the last time they ran.</p>');
             }
 
             function drawLog() {
                 if (report.LogTimedOut) {
-                    q('sciLog').innerHTML = '<p>' + marked(1, 'The log wasn\'t read in time: the drive or share it is on may be slow, or not answering.') + '</p>';
+                    q('sciLog').innerHTML = panel('<p>' + marked(1, 'The log wasn\'t read in time: the drive or share it is on may be slow, or not answering.') + '</p>');
                     return;
                 }
                 var groups = list(report.LogErrors);
@@ -214,13 +293,13 @@
                     (report.LogNewestUtc ? 'The newest entry it read is from ' + esc(when(report.LogNewestUtc)) + '.'
                         : 'It found no entry to read: Jellyfin may log only errors, somewhere else or in another format, or the files can\'t be read.') + '</div>';
                 q('sciLog').innerHTML = (groups.length
-                    ? table(['Last', 'Times', 'Where', 'Message'], groups.map(function (g) {
+                    ? panel(table(['Last', 'Times', 'Where', 'Message'], groups.map(function (g) {
                         return [esc(when(g.LastUtc)), esc(String(g.Count)), esc(g.Source),
                             (g.Fatal ? '<span class="sciError">Fatal: </span>' : '') + esc(g.Message) +
                             (g.Exception ? '<p class="secondaryText">' + esc(g.Exception) + '</p>' : '')];
-                    })) + '<div class="fieldDescription">Alike errors together. Many come and go, a metadata site not answering for one; ' +
+                    }))) + '<div class="fieldDescription">Alike errors together. Many come and go, a metadata site not answering for one; ' +
                         'one that repeats is worth a look. Server log (in the side panel) has the whole log, to search and follow.</div>'
-                    : '<p class="sciNothing">None found.</p>') + read;
+                    : panel('<p class="sciNothing">None found.</p>')) + read;
             }
 
             function drawServer() {
@@ -234,12 +313,13 @@
                     ['Hardware acceleration', esc(hwWords || '')],
                     ['Crashes in 30 days', report.UncleanStarts ? marked(1, esc(String(report.UncleanStarts))) : '<span class="sciNothing">None</span>']
                 ];
-                q('sciServer').innerHTML = table(['', ''], rows.map(function (r) { return ['<span>' + esc(r[0]) + '</span>', r[1]]; })).replace('class="sciTable"', 'class="sciTable sciFacts"');
+                q('sciServer').innerHTML = table(['', ''], rows.map(function (r) { return ['<span>' + esc(r[0]) + '</span>', r[1]]; }));
             }
 
             function draw() {
                 if (!report) {
                     q('sciVerdict').textContent = 'Couldn\'t check the server';
+                    mark('error', 'sciError');
                     q('sciFindings').innerHTML = '';
                     q('sciChecked').textContent = '';
                     ['sciStorage', 'sciTasks', 'sciLog', 'sciServer'].forEach(function (id) { q(id).innerHTML = ''; });
@@ -255,6 +335,7 @@
             function check() {
                 var mine = ++checking, done = busy(q('sciCheck'));
                 q('sciVerdict').textContent = 'Checking…';
+                mark();
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Health')).then(function (r) {
                     return r && typeof r === 'object' ? r : null;
                 }, function () {

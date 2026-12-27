@@ -90,6 +90,8 @@ run(async () => {
         const { w, doc, shown, errors, close } = await open(full);
         const tiles = [...doc.querySelectorAll('#sciLoad > div')].map(t => t.textContent);
         check('load: five tiles in words', tiles.join('|') === 'Playing3|Converting1|Jellyfin CPU12%|Converting CPU61%|Memory free2.0 GB', tiles.join('|'));
+        const bars = [...doc.querySelectorAll('#sciLoad > div')].map(t => { const b = t.querySelector('.sciBar > div'); return b ? b.style.width : '-'; });
+        check('load: bars for the two CPU shares and the memory in use, none for the counts', bars.join() === '-,-,12%,61%,50%', bars.join());
         const note = doc.querySelector('#sciLoadNote').textContent;
         check('load: the note names cores, memory and the container limit', /all 8 cores/.test(note) && /Jellyfin uses 700 MB of memory, of 4\.0 GB \(the container's limit\)/.test(note) && /8\.0 Mbps in all/.test(note), note);
         const rows = [...doc.querySelectorAll('#sciPlaying tbody tr')];
@@ -97,6 +99,7 @@ run(async () => {
         const sam = rows[0].textContent;
         check('playing: who, device, app, over the internet', /Sam/.test(sam) && /Living room TV · Jellyfin Android TV 0\.18\.1/.test(sam) && /Over the internet/.test(sam), sam);
         check('playing: series and title, position of length', /The Show · Pilot/.test(sam) && /12:34 of 45:00/.test(sam), sam);
+        check('playing: a bar for how far it is, none without a length', rows[0].querySelector('.sciBar > div').style.width === '27.9%' && !rows[1].querySelector('.sciBar'), rows[0].cells[1].innerHTML);
         check('playing: converting in words, with a dot', !!rows[0].querySelector('.sciDot') && /Video HEVC 4K HDR10 → H\.264 1080p/.test(sam) && /Audio kept \(Dolby Digital Plus 5\.1\)/.test(sam), sam);
         check('playing: bitrate and the hardware acceleration setting', /8\.0 Mbps, hardware acceleration: Intel Quick Sync/.test(sam), sam);
         check('playing: reasons in words, with a tip for the bitrate limit', /Because /.test(sam) && !/VideoCodecNotSupported/.test(sam) && /internet streaming limit/.test(sam), sam);
@@ -421,6 +424,8 @@ run(async () => {
         const after = parts();
         check('refresh: a changed answer shows in every part', /Playing4/.test(doc.querySelector('#sciLoad').textContent) &&
             /12:39 of 45:00/.test(doc.querySelector('#sciPlaying').textContent) && /2h 0m ago/.test(doc.querySelector('#sciIdle').textContent), after.join(' | ').slice(0, 300));
+        check('refresh: the bar moves on with the position, the table left as it was', doc.querySelector('#sciPlaying .sciBar > div').style.width === '28.1%' && doc.querySelector('#sciPlaying table') === kept[1],
+            doc.querySelector('#sciPlaying .sciBar > div').outerHTML);
         await answer(new Error('500'));
         check('refresh failed: says so, the other parts emptied', /Couldn't load the sessions/.test(doc.querySelector('#sciPlaying').textContent) &&
             doc.querySelector('#sciLoad').innerHTML === '' && doc.querySelector('#sciIdle').innerHTML === '');
