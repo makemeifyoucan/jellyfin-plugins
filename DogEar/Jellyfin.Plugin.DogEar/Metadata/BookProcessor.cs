@@ -229,10 +229,11 @@ public sealed class BookProcessor
             var sidecars = SidecarTimes(file.Path, book.Files.Count == 1);
             var stamp = ChapterStamp(file, folderTime, bookAsin, region) + sidecars;
             var look = file.Id + "|" + stamp;
+            string Earlier() => ChapterStamp(file, folderTime, bookAsin); // as before the region counted, and side-cars
             // A stamp from before the region counted stands while a side-car can't be read, or Audible's chapters would take
             // the place of that side-car's.
             var checkedBefore = _state.ChaptersChecked(file.Id, stamp)
-                || (region.Length > 0 && sidecars.Contains(ScanState.Unknown, StringComparison.Ordinal) && _state.ChaptersChecked(file.Id, ChapterStamp(file, folderTime, bookAsin) + sidecars));
+                || (sidecars.Contains(ScanState.Unknown, StringComparison.Ordinal) && _state.ChaptersChecked(file.Id, Earlier() + sidecars));
             if (checkedBefore || _unasked.TryGet(look, out _))
             {
                 continue;
@@ -240,7 +241,7 @@ public sealed class BookProcessor
 
             // A version up to 0.10.0.0 looked at the file with this side-car beside it: its stamps don't name side-cars
             // (nor the region), and one added since would have moved the folder's time.
-            var readByEarlier = _state.ChaptersChecked(file.Id, ChapterStamp(file, folderTime, bookAsin));
+            var readByEarlier = _state.ChaptersChecked(file.Id, Earlier());
             try
             {
                 await FillFileChaptersAsync(book, fi, bookAsin, readByEarlier, ct).ConfigureAwait(false);

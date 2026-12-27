@@ -9170,7 +9170,7 @@ async Task<string> Corrected(string kind)
 var (carRelative, carBeside, carHeld, carUpdated, carOlder) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"), await Corrected("updated"), await Corrected("older"));
 // Side-cars in the code page of an older Windows, and in UTF-8 with a damaged letter. (The detector Jellyfin has for the
 // other code pages isn't beside this suite, as it may not be in a later Jellyfin: tests/Harness has it.)
-async Task<string> InOldLetters(string titles, byte[] bytes, bool importedBroken = false, bool beforeRecords = false, bool earliest = false)
+async Task<string> InOldLetters(string titles, byte[] bytes, string importedBroken = "")
 {
     var dir = Directory.CreateTempSubdirectory("abp-letters").FullName;
     File.WriteAllBytes(Path.Combine(dir, "book.chapters.txt"), bytes);
@@ -9180,17 +9180,14 @@ async Task<string> InOldLetters(string titles, byte[] bytes, bool importedBroken
     using (var state = new ScanState(at, NullLogger<ScanState>.Instance))
     {
         await new BookProcessor(MetaWith(new NotFoundHandler()), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance).FillChaptersAsync(book, default);
-        if (importedBroken)
+        if (importedBroken.Length > 0)
         {
             // As 0.11.0.0 left it: every odd letter U+FFFD, the file looked at.
             var broken = chapters[file.Id].Select(c => new ChapterInfo { StartPositionTicks = c.StartPositionTicks, Name = new string(c.Name!.Select(l => l > 127 ? '\uFFFD' : l).ToArray()) }).ToArray();
             chapters[file.Id] = broken;
-            if (earliest)
-            {
-                state.MarkChaptersImported(file.Id, []); // no record kept, and a stamp that says nothing of side-cars
-                state.MarkChaptersChecked(file.Id, EarlierStamp(dir, file, string.Empty));
-            }
-            else if (beforeRecords) { state.MarkChaptersImported(file.Id, []); state.MarkChaptersLikeSidecar(file.Id, broken); } else { state.MarkChaptersImported(file.Id, broken); }
+            state.MarkChaptersImported(file.Id, importedBroken == "on record" ? broken : []);
+            if (importedBroken == "before records") state.MarkChaptersLikeSidecar(file.Id, broken);
+            if (importedBroken == "never updated since") state.MarkChaptersChecked(file.Id, EarlierStamp(dir, file, string.Empty));
         }
     }
 
@@ -9205,9 +9202,9 @@ async Task<string> InOldLetters(string titles, byte[] bytes, bool importedBroken
 var western = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)!.GetBytes("00:00:00 Prologue – L’été\n00:10:00 Zwölf\n");
 var damaged = "00:00:00 Été à Genève?\n00:10:00 Deux\n"u8.ToArray();
 damaged[Array.IndexOf(damaged, (byte)'?')] = 0xE9;
-var letters = (await InOldLetters("Prologue – L’été,Zwölf", western), await InOldLetters("Prologue – L’été,Zwölf", western, importedBroken: true),
-    await InOldLetters("Prologue – L’été,Zwölf", western, importedBroken: true, beforeRecords: true), await InOldLetters("Été à Genève\uFFFD,Deux", damaged),
-    await InOldLetters("Prologue – L’été,Zwölf", western, importedBroken: true, earliest: true));
+var letters = (await InOldLetters("Prologue – L’été,Zwölf", western), await InOldLetters("Prologue – L’été,Zwölf", western, "on record"),
+    await InOldLetters("Prologue – L’été,Zwölf", western, "before records"), await InOldLetters("Été à Genève\uFFFD,Deux", damaged),
+    await InOldLetters("Prologue – L’été,Zwölf", western, "never updated since"));
 Check("side-car: one in Windows' older letters is read as it was written", letters.Item1 == "ok", letters.Item1);
 Check("side-car: ...and again after the update, where its letters were imported broken", (letters.Item2, letters.Item3, letters.Item5) == ("ok", "ok", "ok"), letters.ToString());
 Check("side-car: one in UTF-8 with a damaged letter loses that letter alone", letters.Item4 == "ok", letters.Item4);

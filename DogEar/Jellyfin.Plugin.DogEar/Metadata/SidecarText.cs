@@ -30,8 +30,7 @@ public static class SidecarText
     {
         try
         {
-            using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, throwOnInvalidBytes: true));
-            return reader.ReadToEnd();
+            return AsUtf8(bytes, new UTF8Encoding(false, throwOnInvalidBytes: true));
         }
         catch (DecoderFallbackException)
         {
@@ -43,24 +42,26 @@ public static class SidecarText
     }
 
     /// <summary>The text as 0.11.0.0 and earlier read every side-car: what isn't UTF-8 becomes U+FFFD.</summary>
-    public static string AsUtf8(byte[] bytes)
+    public static string AsUtf8(byte[] bytes) => AsUtf8(bytes, Encoding.UTF8);
+
+    // Or as its byte order mark says.
+    private static string AsUtf8(byte[] bytes, Encoding utf8)
     {
-        using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8);
+        using var reader = new StreamReader(new MemoryStream(bytes), utf8);
         return reader.ReadToEnd();
     }
 
     private static string FromCodePage(byte[] bytes)
     {
         var western = Western.GetString(bytes);
-        var guesses = Guesses(bytes);
         if (NotWestern(bytes))
         {
             // The likeliest that says so too: the detector can put Windows-1252 first, or a Mac or DOS code page.
-            return guesses.Select(g => (g.Encoding, Text: g.Encoding.GetString(bytes)))
+            return Guesses(bytes).Select(g => (g.Encoding, Text: g.Encoding.GetString(bytes)))
                 .FirstOrDefault(g => IsCentralOrTurkish(g.Encoding) || g.Text.Any(c => c >= '\u0370' && char.IsLetter(c))).Text ?? western;
         }
 
-        return guesses.FirstOrDefault() is { Encoding: { } first, Confidence: >= Sure } && IsCentralOrTurkish(first) && AccentedWords(western) >= ManyWords
+        return AccentedWords(western) >= ManyWords && Guesses(bytes).FirstOrDefault() is { Encoding: { } first, Confidence: >= Sure } && IsCentralOrTurkish(first)
             ? first.GetString(bytes)
             : western;
     }
@@ -106,10 +107,9 @@ public static class SidecarText
         (CharsetDetector.DetectFromBytes(bytes).Details ?? []).Where(d => d.Encoding is not null).OrderByDescending(d => d.Confidence)
             .Select(d => (Windows(d.Encoding), d.Confidence)).ToArray();
 
-    // The ISO alphabets, as the Windows code pages that extend them: with the quotes and dashes.
+    // The other alphabets of ISO, as the Windows code pages that extend them: with the quotes and dashes.
     private static Encoding Windows(Encoding found) => found.CodePage switch
     {
-        28591 or 28605 => Western,
         28592 => CodePage(1250),
         28595 => CodePage(1251),
         28597 => CodePage(1253),
