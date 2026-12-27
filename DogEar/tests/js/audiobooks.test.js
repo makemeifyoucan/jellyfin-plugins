@@ -4036,9 +4036,10 @@ run(async () => {
         }
         for (const when of ['before', 'after']) {
             // A place picked while the book stands paused with its stream broken off (paused before the break, or
-            // after), then Play with the server away: the place is the listener's own, so the reconnect's questions
-            // reach back to the pick alone, as a Play's does with no break. The server here says "moved" for any that
-            // reaches back over a minute: the book played elsewhere before the pick.
+            // after), then Play with the server away: the pick moves nothing in what the reconnect asks. The sound
+            // stopped when it did, and the book went on elsewhere since. Seeks of DogEar's own (the smart rewind, a
+            // credits skip) reach the player as the listener's do, and a question cut short by one would miss the
+            // move. The server here says "moved" for any question that reaches back over a minute.
             const t = await playing(NONE);
             if (when === 'before') {
                 t.pm.playPause();
@@ -4058,16 +4059,17 @@ run(async () => {
             await wait(20000);
             t.answer = xhr => ({ Moved: Number(new URL(xhr.url).searchParams.get('pausedMs')) > 60000 });
             await wait(10000); // a look the server answers
-            const ms = t.pausedMs(before);
+            const ms = t.pausedMs(before), stood = t.player.paused();
             t.back();
-            await wait(5000);
-            check(`a book paused ${when} its stream broke off, a place picked, then Play with the server away: the questions cover the time since the pick, and the book plays on from there`, ms.length >= 1 && ms.every(m => m >= 5000 && m < 60000)
-                && t.plays() === 0 && !t.player.paused() && t.at() >= 150 && t.at() < 160, { ms, plays: t.plays(), paused: t.player.paused(), at: t.at() });
+            t.pm.unpause();
+            await wait(3000);
+            check(`a book paused ${when} its stream broke off, a place picked, then Play with the server away: the questions still cover the time since the sound stopped, and Play goes where the book went on`,
+                ms.length >= 1 && ms.every(m => m >= 10 * 60000) && stood === true && t.plays() === 1 && !t.player.paused() && t.at() >= 200 && t.at() < 205, { ms, stood, plays: t.plays(), paused: t.player.paused(), at: t.at() });
             t.w.close();
         }
         for (const paused of [true, false]) {
-            // A place picked while the book reconnects (for a book that stood paused: after the Play, its question not
-            // answered): the listener's own as well, so the questions that follow reach back to the pick alone.
+            // So it is for a place picked while the book reconnects (for a book that stood paused: after the Play, its
+            // question not answered).
             const t = await playing(NONE);
             if (paused) {
                 t.pm.playPause();
@@ -4085,11 +4087,12 @@ run(async () => {
             await wait(5000);
             t.answer = xhr => ({ Moved: Number(new URL(xhr.url).searchParams.get('pausedMs')) > 60000 });
             await wait(25000); // a look the server answers
-            const ms = t.pausedMs(before);
+            const ms = t.pausedMs(before), stood = t.player.paused();
             t.back();
-            await wait(5000);
-            check(`a stream broke off${paused ? ', of a book paused before and played since' : ''}, a place picked while it reconnects: the questions cover the time since the pick, and the book plays on from there`,
-                ms.length >= 1 && ms.every(m => m >= 5000 && m < 60000) && t.plays() === 0 && !t.player.paused() && t.at() >= 150 && t.at() < 160, { ms, plays: t.plays(), paused: t.player.paused(), at: t.at() });
+            t.pm.unpause();
+            await wait(3000);
+            check(`a stream broke off${paused ? ', of a book paused before and played since' : ''}, a place picked while it reconnects: the questions still cover the time since the sound stopped, and Play goes where the book went on`,
+                ms.length >= 1 && ms.every(m => m >= (paused ? 10 * 60000 : 70000)) && stood === true && t.plays() === 1 && !t.player.paused() && t.at() >= 200 && t.at() < 205, { ms, stood, plays: t.plays(), paused: t.player.paused(), at: t.at() });
             t.w.close();
         }
         {

@@ -107,7 +107,7 @@
     hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = hub.giveUp = noop;
     hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
     hub.contextState = function () { return 'none'; };
-    hub.lastStop = hub.picks = hub.starts = hub.leftAt = hub.soundLeft = function () { return 0; };
+    hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
     hub.picksSince = function () { return []; };
     hub.picked = noop;
     hub.stoppedFor = function () { return ''; };
@@ -307,7 +307,7 @@
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
-                if (!startSeek) { placePicked(hub.clock()); }
+                if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
                 startSeek = false;
             });
             el.addEventListener('seeked', function () {
@@ -325,8 +325,8 @@
 
         // The listener's Pause: a new stream of the file (a seek's, a retry's: changeStream) comes paused too. No smart
         // rewind before the start has played: nothing was heard, and the server has stepped its place back already.
-        // A stream that broke off was left when its sound stopped (brokenOff.left: broke), not at the Pause that follows
-        // (the listener's, or DogEar's as it gives up asking for it): a Play soon after still asks where the book is.
+        // A stream that broke off was left as it did, not at the Pause that follows (the listener's, or DogEar's as it
+        // gives up asking for it): a Play soon after still asks where the book is.
         function notePaused() {
             leftAt = (brokenOff && brokenOff.stream === opts && hub.brokeOff() && brokenOff.left) || hub.clock();
             rewinds = heard;
@@ -348,7 +348,7 @@
         // ---- smart rewind
 
         // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). At the
-        // element's play, so every way of resuming gets it; none after a place picked while paused (placePicked).
+        // element's play, so every way of resuming gets it; none after a seek asked while paused (seeking).
         function rewindAfterPause() {
             var away = rewinds ? hub.clock() - leftAt : 0;
             rewinds = false;
@@ -426,8 +426,9 @@
         function broke() {
             var at = placeMs();
             // left: when the sound stopped, by hub.clock as every time here: at the listener's Pause, for a book that
-            // stands paused, or when a place was picked since (placePicked). A new stream that fails before it starts leaves
-            // that as it was; one that starts ends it (started).
+            // stands paused. A new stream that fails before it starts leaves that as it was; one that starts ends it
+            // (started). A place picked since doesn't move it: DogEar's own seeks (the smart rewind, a credits skip)
+            // come as the listener's do, and a question cut short by one would miss a move elsewhere.
             var now = hub.clock();
             brokenOff = { at: now, stream: opts, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
@@ -643,22 +644,12 @@
         }
 
         // A seek asked, to ms in the file (own: the element's own), from where the player is (where the seek before it
-        // goes, if one is on its way).
+        // goes, if one is on its way). One asked while paused is the place the listener picked: no smart rewind from it.
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
-            placePicked(seekTo.at); // here too: a new stream fires no 'seeking'
-        }
-
-        // A place picked, at that time: no smart rewind from it, and it is the listener's own: a pause counts from
-        // there, and so does a break whose sound isn't back (broke; hub.soundLeft), for a Play's question and for
-        // the ones DogEar asks while the book reconnects.
-        function placePicked(at) {
-            rewinds = false;
-            leftAt = leftAt && at;
-            if (brokenOff && brokenOff.left) {
-                brokenOff.left = at;
-            }
+            rewinds = false; // here too: a new stream fires no 'seeking'
+            leftAt = leftAt && seekTo.at;
         }
 
         // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
@@ -2574,7 +2565,6 @@
             return hub.brokeOff() && awaitOrRetryStream(true);
         };
         hub.leftAt = function () { return opts && el.paused ? leftAt : 0; };
-        hub.soundLeft = function () { return brokenOff ? brokenOff.left : 0; }; // 0: no break, or its sound is back
         hub.playOn = playOn;
         hub.seek = seekFile;
 
