@@ -1453,7 +1453,6 @@ test('next-stop', async check => {
         const t = await nextStops(fixes, 'audio', { precheck: true, registered: true });
         t.bar = t.audio;
         t.w.Events.on(t.pm, 'playerchange', (e, player) => { t.bar = player; });
-        t.passed = [];
         await t.pick(filmItem('film9')); await t.precheck(); await t.stop();
         await t.pick(second); await t.fade(); await t.fetch();
         t.how = fixes + ' ' + second.Id;
@@ -1492,13 +1491,28 @@ test('next-stop', async check => {
     wrong = await each(async f => {
         const t = await refused(f, songItem('book3'));
         await t.precheck(); await t.fetch();
-        const named = [], stop = t.pm.stop;
-        t.book.stop = function () { named.push('book'); return Promise.resolve(); };
-        t.audio.stop = function () { named.push('audio'); return Promise.resolve(); };
-        await t.step(() => { stop.call(t.pm); });
-        return t.book.plays === 1 && !named.length ? '' : named + ' ' + went(t);
+        const audio = countStops(t.audio);
+        await t.stop();
+        return t.book.plays === 1 && !audio() ? '' : audio() + ' ' + went(t);
     });
     check('next-stop: ...a book in another plugin\'s player picked instead, a Stop naming no player: Jellyfin\'s audio player isn\'t named for it', !wrong.length, wrong.join(' | '));
+});
+test('next-stop', async check => {
+    // A film stopped as it is fetched with nothing playing, then an album picked, and Next: the film's play, coming
+    // once the album's song has stopped for the next one, isn't that song's. Refused, with the album's queue kept.
+    const t = await firstStop('f=next-stop', { registered: true });
+    await t.pick(filmItem('film9'));
+    await t.pm.stop();
+    t.pm.unhold('playbackInfo'); // the film's answer stays held
+    t.pm.play({ items: [1, 2, 3].map(n => songItem('song' + n)) }).catch(() => {});
+    await until(() => t.startedItems() === 'song1', 30000);
+    t.pm.hold('playbackInfo'); t.pm.nextTrack();
+    await until(() => t.pm.held('playbackInfo') > 1, 30000);
+    await t.fetched(); // the film's, the oldest
+    const refused = t.startedItems() === 'song1' && !t.element();
+    await t.fetched(); await followed();
+    check('next-stop: a film stopped as it is fetched, its play coming as Next has stopped an album\'s song: the next song plays, the album\'s queue kept',
+        refused && t.startedItems() === 'song1,song2' && t.pm.playlist.length === 3, `${refused} queue ${t.pm.playlist.length} ${t.detail()}`);
 });
 test('next-stop', async check => {
     // Stop pressed twice while the song playing fades out for a film picked: the second one waits as the first does

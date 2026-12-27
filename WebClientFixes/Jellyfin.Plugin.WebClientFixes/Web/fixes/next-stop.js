@@ -556,13 +556,11 @@ function letGo(g, player, streamInfo) {
 // item's play refused after a Stop that a pick since has dropped (stopInMove's wait, for the player's fade-out), the
 // player that item stopped still current and holding nothing: the Stop is carried out now. The pick then plays as with
 // nothing playing, a Stop before it starts included (stopFirst); left as it was, playbackManager throws there at that
-// pick (3617), which is lost.
+// pick (3617), which is lost. Not in another item's gap: that one stopped the player, and its queue is to stay.
 function finishDropped(item) {
     var current = currentPlayer(foundPm);
-    if (queuedPlayer(current) && !current.streamInfo && listening(current, 'stopped')) {
-        if (gap && gap.item === item) {
-            gap = null;
-        }
+    if ((!gap || gap.item === item) && queuedPlayer(current) && !current.streamInfo && listening(current, 'stopped')) {
+        gap = null;
         handStopped(current);
     }
 }
@@ -579,7 +577,7 @@ function heldPlay(g, play, player, streamInfo) {
     }
     try {
         letGo(g, player, streamInfo);
-        if (!finishStop(g, player)) {
+        if (!finishStop(g, player) && g.picked) {
             finishDropped(streamItem(streamInfo));
         }
         stepped(g, stopWords(g).kept);
