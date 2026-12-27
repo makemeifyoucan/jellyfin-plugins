@@ -28,7 +28,7 @@ sealed class Descriptions : Shop
             string[] Each(string made) => oneFile ? [made] : [made, made];
             yield return t => t.Written($"its own item has, {how}", AudioFormat.Mp3, oneFile, b => (b.Representative.Overview, b.Representative.Genres) = ("The book's.", ["Epic"]), Each("The book's. | Epic"));
             yield return t => t.Written($"an edit emptied, {how}", AudioFormat.Mp3, oneFile, b => t.overrides.Set(b.Key, new BookOverride { HasItemEdits = true, OverviewEmptied = true, GenresEmptied = true }), Each(" | "));
-            yield return t => t.Written($"an edit still owed to its item has, {how}", AudioFormat.Aac, oneFile, b => t.overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited.", Genres = ["Edited"], PutBackSince = DateTime.UtcNow }), Each("Edited. | Edited"));
+            yield return t => t.Written($"an edit still owed to its item has, {how}", AudioFormat.Aac, oneFile, b => t.overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited.", Genres = ["Edited"], PutBackSince = DateTime.UtcNow, Owed = RecordParts.Edit }), Each("Edited. | Edited"));
         }
     }
 

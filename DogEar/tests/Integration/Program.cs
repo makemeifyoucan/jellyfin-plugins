@@ -6164,9 +6164,24 @@ midSaved = MidOwed();
 midLoaded.ImageInfos = Array.Empty<ItemImageInfo>();
 MidOverwrite();
 scanRunning = false;
+imageHosts.Missing = OwedHost; // the address can give another image by then, or none
+var midAsked = OwedAsked();
 await midTracker.MigrateAsync();
-Check("a cover given by address and an edit, both saved during a scan: both are put on the item again",
-    midSaved == "Edit, Cover" && owedFolder.Overview == "Both." && owedFolder.HasImage(ImageType.Primary, 0) && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+Check("a cover given by address and an edit, both saved during a scan: both are put on the item again, the cover as it was saved, its address not asked again",
+    midSaved == "Edit, Cover" && owedFolder.Overview == "Both." && owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked && MidOwed() == "nothing", $"{midSaved} | {OwedState()} asked {OwedAsked() - midAsked}");
+imageHosts.Missing = null;
+imageHosts.Image = new byte[] { 0, 0, 0, 0x1C, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66 }; // an AVIF one, which DogEar keeps no copy of
+scanRunning = true;
+MidLoad();
+midLoaded.ImageInfos = Array.Empty<ItemImageInfo>();
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+MidOverwrite();
+scanRunning = false;
+midAsked = OwedAsked();
+await midTracker.MigrateAsync();
+Check("a cover given by address during a scan, of a kind DogEar keeps no copy of: its address is asked again",
+    owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked + 1 && MidOwed() == "nothing", $"{OwedState()} asked {OwedAsked() - midAsked}");
+imageHosts.Image = ImageHosts.Jpeg;
 
 // A folder above the book refreshed outside a scan (Jellyfin's real-time monitoring, or "Refresh metadata" there).
 var midAuthor = FolderAt(Path.GetDirectoryName(owedDir)!); // ! : under the library's root
@@ -12365,6 +12380,8 @@ public sealed class ImageHosts
     public List<(string Url, double Seconds)> TimedOut { get; } = new();
     public string? Hanging { get; set; }
     public string? Missing { get; set; } // answers 404
+    public static readonly byte[] Jpeg = { 0xFF, 0xD8, 0xFF, 0xE0 };
+    public byte[] Image { get; set; } = Jpeg; // what each address gives, as an image/jpeg
     public TaskCompletionSource? Gate { get; set; }
     public TaskCompletionSource Waiting { get; private set; } = new();
     public TaskCompletionSource Hold()
@@ -12417,7 +12434,7 @@ public sealed class ImageHosts
                 await gate.Task.WaitAsync(cancellationToken);
             }
 
-            var image = request.RequestUri.Host == Huge ? new byte[(16 * 1024 * 1024) + 1] : new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 };
+            var image = request.RequestUri.Host == Huge ? new byte[(16 * 1024 * 1024) + 1] : hosts.Image;
             return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new System.Net.Http.ByteArrayContent(image) { Headers = { ContentType = new("image/jpeg") } }
