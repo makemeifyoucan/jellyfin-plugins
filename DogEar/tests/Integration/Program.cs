@@ -6170,6 +6170,13 @@ await midTracker.MigrateAsync();
 Check("a cover given by address and an edit, both saved during a scan: both are put on the item again, the cover as it was saved, its address not asked again",
     midSaved == "Edit, Cover" && owedFolder.Overview == "Both." && owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked && MidOwed() == "nothing", $"{midSaved} | {OwedState()} asked {OwedAsked() - midAsked}");
 imageHosts.Missing = null;
+// The copy kept of it lost later (only overrides.json restored from a backup): the address is all there is.
+File.Delete(CoverAt(overrides.Get(owedDir)?.CoverFile)!); // ! : kept above
+OwedRename($"{Root}/Owed Author/Owed (13)");
+midAsked = OwedAsked();
+await midTracker.MigrateAsync();
+Check("a renamed book's cover given by address during a scan, the copy kept of it gone: put back from its address",
+    owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked + 1 && MidOwed() == "nothing", $"{OwedState()} asked {OwedAsked() - midAsked}");
 imageHosts.Image = new byte[] { 0, 0, 0, 0x1C, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66 }; // an AVIF one, which DogEar keeps no copy of
 scanRunning = true;
 MidLoad();

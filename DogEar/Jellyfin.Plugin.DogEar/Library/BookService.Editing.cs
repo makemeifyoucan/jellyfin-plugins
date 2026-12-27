@@ -280,16 +280,17 @@ public sealed partial class BookService
         var copy = _overrides.CoverCopy(coverFile);
         (byte[] Image, string MimeType)? downloaded = null;
         var editOwed = o.EditOwed;
-        if (coverFile is not null)
+        if (copy is not null && !System.IO.File.Exists(copy))
         {
-            if (copy is null || !System.IO.File.Exists(copy))
-            {
-                // Nothing to try again with.
-                _logger.LogWarning("DogEar: the cover of '{Title}' can't be put back, as the copy kept of it ({Copy}) is gone: upload it again in the book's edit dialog", book.Title, coverFile);
-                copy = null;
-            }
+            copy = null;
         }
-        else if (!string.IsNullOrEmpty(coverUrl))
+
+        if (coverFile is not null && copy is null && string.IsNullOrEmpty(coverUrl))
+        {
+            // Nothing to try again with.
+            _logger.LogWarning("DogEar: the cover of '{Title}' can't be put back, as the copy kept of it ({Copy}) is gone: upload it again in the book's edit dialog", book.Title, coverFile);
+        }
+        else if (copy is null && !string.IsNullOrEmpty(coverUrl))
         {
             try
             {
