@@ -8,24 +8,25 @@
 // item's place. Seen live on 12.4 with no plugin: a film opened at 5:00 over another film or a theme video, then Stop,
 // Home or Back while its file loaded; and a film left at 6:40, picked again from the queue (3100), then Stop while its
 // file loaded.
-// Here an item that hasn't played has its stop reported as failed: from its player being handed it until that player
-// says 'playing', a state Jellyfin reads at 0 is marked Failed. The server leaves an item's place and played mark as
-// they are for a stop report marked Failed (SessionManager.cs v12.4 1178): seen live on 12.4, with reports posted by
-// hand. jellyfin-web never sets Failed, its reports are copies of that state's PlayState (79-104), and only a stop
-// report has a Failed for the server to read (PlaybackStopInfo.cs 60). So the page needs no place of its own for the
-// item: the one fetched with it is out of date once the item has played, and may be another version's.
-// Such a stop also says no position, where nothing but a stop report can be made of the state. The server tells its
-// plugins of a stop with its position, but not that it failed (1159-1173): one with none is a failed start to them
-// (DogEar's reads it so), one at 0:00 the item stopped at its beginning. Nothing but a stop is made of a state read
-// before the play is answered (no progress report until streamInfo.started, 3398 and 3780), unless the read names
-// its item: the start report's (3388), left alone.
-// A start or progress report keeps the position Jellyfin read: the server keeps it as the session's last, and its own
-// stop of a session it hasn't heard from in five minutes (655-661), which isn't marked Failed, takes an item with no
-// position for played (1195-1197). Seen live on 12.4: 10 minutes after a progress report with none, the film was
-// marked played; after a start report at 0:00, its place went to 0:00.
-// So, as without the fix, where a play is answered before the item plays (Jellyfin Desktop's players, a play the
-// browser refused): a progress report sent meanwhile takes the place to 0:00 (a start report's is never saved, 844),
-// and the stop, marked failed, is at 0:00 for the server's plugins.
+// Here an item that hasn't played has its stop reported as failed, which keeps its place: from its player being
+// handed it until that player says 'playing', a state Jellyfin reads at 0 is marked Failed. The server leaves an
+// item's place and played mark as they are for a stop report marked Failed (SessionManager.cs v12.4 1178): seen live
+// on 12.4, with reports posted by hand. jellyfin-web never sets Failed, its reports are copies of that state's
+// PlayState (79-104), and only a stop report has a Failed for the server to read (PlaybackStopInfo.cs 60). So the page
+// needs no place of its own for the item: the one fetched with it is out of date once the item has played, and may be
+// another version's.
+// Such a state also gets no position, for the server's plugins alone, and only where no start or progress report
+// can carry it:
+// - The server tells its plugins of a stop with its position, but not that it failed (1159-1173): one with none is a
+//   failed start to them (DogEar's reads it so), one at 0:00 the item stopped at its beginning.
+// - A start or progress report with none would be the session's last position, and the server's own stop of a
+//   session it hasn't heard from in five minutes (655-661), which isn't marked Failed, takes an item with no position
+//   for played (1195-1197). Seen live on 12.4: the film marked played 10 minutes after a progress report with none.
+// - So only a state read before the play is answered gets none: jellyfin-web makes no progress report of it
+//   (streamInfo.started, 3398 and 3780). The start report's own read, which names its item (3388), is left alone.
+// As without the fix, then, where a play is answered before the item plays (Jellyfin Desktop's players, a play the
+// browser refused): a progress report sent meanwhile takes the place to 0:00, and the stop, marked failed, is at
+// 0:00 for the server's plugins.
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
@@ -39,9 +40,8 @@
 // Judged at a stop alone, and only for an item opened at a place (its playOptions' start: a change made before
 // anything loaded has its stream start at 0 wherever the item was opened), where a Jellyfin that handled this would
 // read that place: read at 0 is the bug, read at a place with the player itself still at 0 a clean pass (with the
-// player there too, it may be the browser's doing, as today). Counted at each stop it reported with no position:
-// after one whose play was answered, a progress report may have taken the place already. Watching, the bug is only
-// told, and the fix is on from then on.
+// player there too, it may be the browser's doing, as today). Counted at each stop read before its play was
+// answered (above). Watching, the bug is only told, and the fix is on from then on.
 var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
 function loadingPlayer(player) {
@@ -81,7 +81,7 @@ function loadingState(state, player) {
         play.Failed = true;
         if (!player.streamInfo.started) { // only a stop report is made of it (above)
             play.PositionTicks = null;
-            read.kept = true;
+            read.counted = true;
         }
     }
 }
@@ -99,8 +99,8 @@ function loadingStop(e, info) {
     if (read.bug) {
         bug('loading-place', 'an item opened at a place and stopped while it loaded: Jellyfin read 0:00');
     }
-    if (read.kept) {
-        applied('loading-place', 'reported an item stopped while it loaded as failed, with no position: its place stays as the server has it');
+    if (read.counted) {
+        applied('loading-place', 'reported an item stopped while it loaded as failed: its place stays as the server has it');
     }
 }
 

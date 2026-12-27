@@ -11,10 +11,9 @@ const {
 // opts.twice: the second item pressed again (resumedAgain) while the server is asked for its first press's stream.
 // opts.parts(t): the players changed before anything plays. stopped(): the second item's stop reports, each as its
 // position ('none' for a report with no position), then ' failed' for one marked Failed: LEFT is the fix's, for a
-// stop before the play was answered; ANSWERED its stop after (the 0:00 Jellyfin read, marked failed). fails(): its
-// file, and each of Jellyfin's retries, failing to load.
+// stop before the play was answered. fails(): its file, and each of Jellyfin's retries, failing to load.
 // opts.overSong: the first item is a song, so that the second, a film, is the video player's first.
-const FIVE_MINUTES = 3000000000, LEFT = 'none failed', ANSWERED = '0 failed';
+const FIVE_MINUTES = 3000000000, LEFT = 'none failed';
 const stopOf = r => (r.PositionTicks === null || r.PositionTicks === undefined ? 'none' : String(r.PositionTicks)) + (r.Failed ? ' failed' : '');
 async function loadingAt(fixes, opts = {}) {
     const t = await firstStop(fixes, { slow: true, made: opts.made, updateVideoUrl: opts.updateVideoUrl }), start = 'start' in opts ? opts.start : FIVE_MINUTES;
@@ -58,7 +57,7 @@ async function loadingAt(fixes, opts = {}) {
 // No report with no position but a stop marked Failed: the server keeps a start or progress report's as the session's
 // last, and takes an item stopped with none, in a stop that isn't marked Failed (its own, of a session gone quiet),
 // for played (SessionManager.cs v12.4 655-661, 1195).
-const sound = t => t.pm.reports.every(r => !/^none/.test(stopOf(r)) || (r.kind === 'stopped' && r.Failed === true)) && quiet(t);
+const sound = t => t.pm.reports.every(r => stopOf(r) !== 'none' && (stopOf(r) !== LEFT || r.kind === 'stopped')) && quiet(t);
 const placeKept = (t, checked = '', at = LEFT) => t.stopped() === at && appliedCount(t.w, 'loading-place') === 1 && checksOf(t) === checked && sound(t);
 const keptAgain = (t, at = LEFT) => t.stopped() === `${FIVE_MINUTES},${at}` && appliedCount(t.w, 'loading-place') === 1 && sound(t); // its second stop, counted once
 const untold = t => !appliedCount(t.w, 'loading-place') && !checksOf(t) && sound(t); // nothing counted or judged
@@ -69,7 +68,7 @@ test('loading-place', async check => {
     await named.pm.stop(named.pm.getCurrentPlayer()); await followed();
     await picked.pick(filmItem('third')); await picked.fetched(); await followed();
     await failed.fails();
-    check('loading-place: a film opened at 5:00, stopped while its file loads: its stop reported as failed, counted once', placeKept(on), on.told());
+    check('loading-place: a film opened at 5:00, stopped while its file loads: no position and failed, counted once', placeKept(on), on.told());
     check('loading-place: ...off: reported stopped at 0:00 (Jellyfin\'s bug)', off.stopped() === '0' && !appliedCount(off.w, 'loading-place'), off.told());
     check('loading-place: ...checking: the bug, and the same report', placeKept(checked, 'loading-place:bug'), checked.told());
     check('loading-place: ...watching: this one\'s place lost, the bug reported', watched.stopped() === '0' && !appliedCount(watched.w, 'loading-place') && checksOf(watched) === 'loading-place:bug', watched.told());
@@ -265,7 +264,7 @@ test('loading-place', async check => {
     for (const i of [0, 1]) {
         const by = i ? ' (next-stop\'s numbers)' : '';
         check('loading-place: an item resumed twice, the first press\'s stream playing, its quality changed and that stream playing before the second\'s comes, stopped while the second loads: no position and failed' + by, at(changed[i], [FIVE_MINUTES + HALF_A_MINUTE, LEFT]) && appliedCount(changed[i].w, 'loading-place') === 1 && sound(changed[i]), changed[i].told());
-        check('loading-place: ...the second\'s coming while the change\'s stream loads: that one left to Jellyfin, the second no position and failed' + by, at(left[i], [0, LEFT]) && appliedCount(left[i].w, 'loading-place') === 1 && sound(left[i]), left[i].told());
+        check('loading-place: ...the second\'s coming while the change\'s stream loads: that one left to Jellyfin, the second with no position and failed' + by, at(left[i], [0, LEFT]) && appliedCount(left[i].w, 'loading-place') === 1 && sound(left[i]), left[i].told());
         check('loading-place: ...the second press getting no stream, the item picked again from the queue and stopped while it loads: no position and failed' + by, at(failed[i], [FIVE_MINUTES + HALF_A_MINUTE, LEFT]) && appliedCount(failed[i].w, 'loading-place') === 1 && sound(failed[i]), failed[i].told());
     }
 });
@@ -309,13 +308,13 @@ test('loading-place', async check => {
     const BOTH = ['f=loading-place,skipped-load,next-stop', 'f=loading-place,next-stop'];
     const [later, played] = await Promise.all([Promise.all(BOTH.map(f => laterPress(f, false))), Promise.all(BOTH.map(f => laterPress(f, true)))]);
     const taken = t => t.first === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT} counted 1` && t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT},${LEFT}` && appliedCount(t.w, 'loading-place') === 2 && sound(t);
-    check('loading-place: an item resumed twice, picked from the queue while the second press is on its way, stopped while it loads, then the press\'s own stream stopped while it loads: each no position and failed', taken(numbered), `first ${numbered.first}; ${numbered.told()}`);
+    check('loading-place: an item resumed twice, picked from the queue while the second press is on its way, stopped while it loads, then the press\'s own stream stopped while it loads: each with no position and failed', taken(numbered), `first ${numbered.first}; ${numbered.told()}`);
     check('loading-place: ...next-stop\'s numbers alone: the same', taken(stops), `first ${stops.first}; ${stops.told()}`);
     for (const t of later) {
         check('loading-place: ...the second press made after the first\'s stream reached its player: the same', taken(t), `first ${t.first}; ${t.told()}`);
     }
     for (const t of played) {
-        check('loading-place: ...and once the queue\'s stream has played: that one stopped where it is, the press\'s own stream, stopped while it loads, no position and failed', t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},${LEFT}` && appliedCount(t.w, 'loading-place') === 1 && sound(t), t.told());
+        check('loading-place: ...and once the queue\'s stream has played: that one stopped where it is, the press\'s own stream, stopped while it loads, with no position and failed', t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},${LEFT}` && appliedCount(t.w, 'loading-place') === 1 && sound(t), t.told());
     }
     check('loading-place: ...no fix that numbers the plays on: the queue\'s stream the same', alone.first === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT} counted 1` && sound(alone), `first ${alone.first}; ${alone.told()}`);
 });
@@ -391,10 +390,9 @@ test('loading-place', async check => {
 test('loading-place', async check => {
     // Jellyfin Desktop's players answer a play as mpv is asked to load, before they say 'playing' (jellyfin-desktop,
     // native/mpvVideoPlayer.js, setCurrentSrc): Jellyfin reports the start, and progress, while the file still loads.
-    // The start report is left alone; a progress report is at the 0:00 Jellyfin read, which the server keeps as
-    // without the fix (a limit), and its Failed is nothing to the server. None goes out with no position, which the
-    // server would keep as the session's last. left: stopped there, the stop is marked failed at that 0:00, since a
-    // progress report could be made of the same state, and isn't counted. Once the player says 'playing', the reports are Jellyfin's own.
+    // The start report is left alone, a progress report keeps its 0:00 (the fix's header says why). left: stopped
+    // there, the stop is failed at that 0:00 and isn't counted. Once the player says 'playing', the reports are
+    // Jellyfin's own.
     const early = t => { t.video.id = 'mpvvideoplayer'; const play = t.video.play; t.video.play = function () { play.apply(this, arguments).catch(() => {}); return t.w.Promise.resolve(); }; };
     const told = (t, kind) => Array.from(new Set(t.pm.reports.filter(r => r.kind === kind && r.ItemId === 'second').map(stopOf))).join(); // each report's, once
     const [on, off, left] = await Promise.all(['f=loading-place', 'f=', 'f=loading-place'].map(f => loadingAt(f, { parts: early })));
@@ -409,19 +407,18 @@ test('loading-place', async check => {
         t.after = told(t, 'progress').split(',').pop();
     }
     await left.pm.stop(); await followed();
-    check('loading-place: a player that answers its play before it plays: the start reported as Jellyfin has it, the progress meanwhile at 0:00 too, never with no position', on.before === `start 0 progress ${ANSWERED}` && untold(on), `${on.before} ${on.told()}`);
+    check('loading-place: a player that answers its play before it plays: the start reported as Jellyfin has it, the progress meanwhile at 0:00 too, never with no position', on.before === 'start 0 progress 0 failed' && untold(on), `${on.before} ${on.told()}`);
     check('loading-place: ...off: both at 0:00 (the server keeps a progress report\'s)', off.before === 'start 0 progress 0', off.before);
     check('loading-place: ...once it plays: where the player is, nothing counted', on.after === String(FIVE_MINUTES + 100000000) && on.after === off.after && untold(on), `on ${on.after} off ${off.after}`);
-    check('loading-place: ...stopped before it plays: failed, at the 0:00 Jellyfin read, not counted (a progress report may have taken the place)', left.stopped() === ANSWERED && untold(left), `${left.before} ${left.told()}`);
+    check('loading-place: ...stopped before it plays: failed, at the 0:00 Jellyfin read, not counted (a progress report may have taken the place)', left.stopped() === '0 failed' && untold(left), `${left.before} ${left.told()}`);
 });
 test('loading-place', async check => {
     // Players the page had before the fixes have their play wrapped at their first start only: the video player's
     // first film, opened at 5:00 over a song, is one it hasn't played all the same. Its file and Jellyfin's retries of
     // it fail: a Stop there would be for the song's player, still the current one (playbackmanager.js v12.4 3366).
-    const [on, checked] = await Promise.all(['f=loading-place', 'f=&c=loading-place'].map(f => loadingAt(f, { overSong: true })));
-    for (const t of [on, checked]) { await t.fails(); }
-    check('loading-place: a player\'s first film, the player there before the fixes, failing to load: no position and failed, counted once', placeKept(on), on.told());
-    check('loading-place: ...checking: the bug, and the same report', placeKept(checked, 'loading-place:bug'), checked.told());
+    const t = await loadingAt('f=&c=loading-place', { overSong: true });
+    await t.fails();
+    check('loading-place: a player\'s first film, the player there before the fixes, failing to load: no position and failed, counted once, the bug', placeKept(t, 'loading-place:bug'), t.told());
 });
 test('loading-place', async check => {
     // Repeat one: a film resumed at 5:00 plays to its end, and Jellyfin plays it again with the playOptions of its
