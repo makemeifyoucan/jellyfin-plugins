@@ -5648,6 +5648,52 @@ owedSaves = SavesOf(owedFolder.Id);
 await renames.MigrateAsync();
 Check("an edit and a cover owed, then a match picked with a cover of its own: nothing is owed, nothing put back over the match",
     owedBeforeMatch && overrides.Get(owedDir) is not { PutBackSince: not null } && SavesOf(owedFolder.Id) == owedSaves, $"{owedBeforeMatch} {overrides.Get(owedDir)?.PutBackSince:o} saves {SavesOf(owedFolder.Id) - owedSaves}");
+// The book's library removed and added again: Jellyfin makes every item again where it was (seen live on 12.4: with
+// the id it had, and none of the edit, no cover). Nothing moved, so no record moved either: the edit and the cover were
+// never put back. Jellyfin tells of each item it makes, and what is kept for a book whose own item is one of them is owed.
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Owed", Author = "Owed Author", Overview = "Kept.", Genres = new[] { "Kept genre" } }, default);
+await svc.SaveCoverAsync(OwedBook(), Png(22), default);
+var madeTracker = Tracker();
+await madeTracker.StartAsync(default);
+await madeTracker.MigrateAsync();
+var madeBefore = OwedState();
+owedSaves = SavesOf(owedFolder.Id);
+await madeTracker.MigrateAsync();
+var madeUntouched = SavesOf(owedFolder.Id) == owedSaves;
+// Made again: the folder first, its files after a pass has run.
+var madeId = owedFolder.Id;
+allItems.RemoveAll(i => owedParts.Contains(i));
+folders.Remove(owedFolder);
+owedFolder = FolderAt(owedDir);
+owedFolder.Id = madeId;
+Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
+index.Invalidate();
+await madeTracker.MigrateAsync();
+owedParts = OwedParts(owedDir);
+folders.Add(owedFolder);
+allItems.AddRange(owedParts);
+foreach (var part in owedParts)
+{
+    Raise("ItemAdded", new ItemChangeEventArgs { Item = part });
+}
+
+index.Invalidate();
+var madeAsMade = OwedState();
+await madeTracker.MigrateAsync();
+var madeBack = OwedState();
+owedSaves = SavesOf(owedFolder.Id);
+await madeTracker.MigrateAsync();
+Check("a book's library removed and added again: the edit and the cover are put back on the item Jellyfin makes where the book was, once",
+    madeBefore == OwedBack && madeUntouched && madeAsMade == "[] [] cover False owed False" && madeBack == OwedBack && SavesOf(owedFolder.Id) == owedSaves,
+    $"{madeBefore} {madeUntouched} | {madeAsMade} | {madeBack} saves {SavesOf(owedFolder.Id) - owedSaves}");
+// A book with nothing kept for its item: its item made again is left as Jellyfin made it.
+svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
+owedSaves = SavesOf(owedFolder.Id);
+Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
+index.Invalidate();
+await madeTracker.MigrateAsync();
+Check("a book with no edit and no cover kept, its item made again: nothing is owed or written", overrides.Get(owedDir) is not { PutBackSince: not null } && SavesOf(owedFolder.Id) == owedSaves);
+await madeTracker.StopAsync(default);
 allItems.RemoveAll(i => owedParts.Contains(i));
 folders.Remove(owedFolder);
 index.Invalidate();

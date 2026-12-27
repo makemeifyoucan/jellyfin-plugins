@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -60,6 +61,12 @@ public sealed class RenameTracker : IHostedService
     // is made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
     private bool _owedLeft;
 
+    // The items Jellyfin has made (OnItemAdded) that no pass has yet found to be a book's own, and when. One made where
+    // a book was before (its library removed and added again: every item is made again, with the id it had) has none of
+    // the book's edit and no cover, and they are owed to it (OweToItemsMadeAgain). Only in memory: a server stopped
+    // before the pass that follows forgets them.
+    private readonly ConcurrentDictionary<Guid, DateTime> _made = new();
+
     // When the last whole pass was made. Under _gate.
     private DateTime _lastPass = DateTime.MinValue;
 
@@ -118,6 +125,7 @@ public sealed class RenameTracker : IHostedService
         }
 
         _index.Rebuilt += OnRebuilt;
+        _library.ItemAdded += OnItemAdded;
         _ = Task.Run(FirstPassAsync);
         return Task.CompletedTask;
     }
@@ -142,9 +150,20 @@ public sealed class RenameTracker : IHostedService
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _index.Rebuilt -= OnRebuilt;
+        _library.ItemAdded -= OnItemAdded;
         _stopped = true;
         Interlocked.Increment(ref _run); // no pass is made again from here on
         return Task.CompletedTask;
+    }
+
+    // Jellyfin tells of each item it makes (Emby.Server.Implementations/Library/LibraryManager.cs v12.4 line 2516), on
+    // the thread that makes it: only noted here. A book's own item is its folder or a file of it (BookIndex.PickRepresentative).
+    private void OnItemAdded(object? sender, ItemChangeEventArgs e)
+    {
+        if (e.Item is AudioBook || e.Item.GetType() == typeof(Folder))
+        {
+            _made[e.Item.Id] = DateTime.UtcNow;
+        }
     }
 
     /// <summary>
@@ -591,8 +610,46 @@ public sealed class RenameTracker : IHostedService
             moved++;
         }
 
+        OweToItemsMadeAgain(books.Values);
         await PutBackOwedAsync(books).ConfigureAwait(false);
         return moved;
+    }
+
+    // A book's own item that Jellyfin has made since the last pass, the book where it was (a renamed book's record is
+    // owed by its move, above): the edit and the cover kept for the book are owed to it. An item that is no book's own
+    // yet (a folder made before its files, a library not ticked yet) is looked for again for a day.
+    private void OweToItemsMadeAgain(IEnumerable<Book> books)
+    {
+        if (_made.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var book in books)
+        {
+            if (_made.TryRemove(book.Id, out _))
+            {
+                _overrides.Update(book.Key, o =>
+                {
+                    if (o is not { PutBackSince: null })
+                    {
+                        return null; // nothing kept for the book, or owed already
+                    }
+
+                    o.ItemMadeAgain(DateTime.UtcNow);
+                    return o.PutBackSince is null ? null : o;
+                });
+            }
+        }
+
+        var old = DateTime.UtcNow - Recent;
+        foreach (var (id, at) in _made)
+        {
+            if (at < old)
+            {
+                _made.TryRemove(id, out _);
+            }
+        }
     }
 
     // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
