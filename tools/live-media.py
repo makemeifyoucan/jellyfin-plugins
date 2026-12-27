@@ -11,13 +11,13 @@
 #       'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ./tools/live-media.py && <the checks>'
 #
 # Run it again at any time: it makes only the files that are missing, adds only the libraries that are missing, and
-# scans only when a library lacks a file. A missing file another live folder beside this one already has (the stable
-# server's /tmp/jellyfin-live, or a development build's /tmp/jellyfin-live-<build>: live-server.sh's names) is
-# hard-linked from there instead of made again, so a new build's folder takes seconds; a file is matched by its path, so
-# after changing how one is made, remove it from every jellyfin-live* folder. The names and folders stay the same from
-# run to run, and Jellyfin's item ids follow the path, so they do too. $JELLYFIN_LIVE_DIR/media/items.json maps each
-# item's path under media/ (a Live TV channel's is livetv/<its name>) to its { "Id", "Name", "Type" }, for every set on
-# the server.
+# scans only when a library lacks a file or lists one that is gone. A missing file another live folder beside this one
+# already has (the stable server's /tmp/jellyfin-live, or a development build's /tmp/jellyfin-live-<build>:
+# live-server.sh's names) is hard-linked from there instead of made again, so a new build's folder takes seconds; a
+# file is matched by its path, so after changing how one is made, remove it from every jellyfin-live* folder. The
+# names and folders stay the same from run to run, and Jellyfin's item ids follow the path, so they do too.
+# $JELLYFIN_LIVE_DIR/media/items.json maps each item's path under media/ (a Live TV channel's is livetv/<its name>) to
+# its { "Id", "Name", "Type" }, for every set on the server.
 #
 # The sets, and what they are for:
 # - movies: Alpha, Bravo and Charlie (2020-2022), 20 s mp4s with a poster, for home rows, resume and cards; Alpha has
@@ -327,11 +327,12 @@ def media_files(name):
     return {str(p) for p in (MEDIA / name).rglob('*') if p.suffix in MEDIA_SUFFIXES and not p.name.startswith('.')}
 
 
-# The sets' libraries, added when missing, then one scan of every library when any lacks a file. Added without their own
-# scan: Jellyfin drops a library's scan while another runs, even one only finishing its post-scan tasks, so a second
-# library added right after the first is never scanned (LibraryManager.StartScanInBackground, LibraryManager.cs:3939).
-# The scan is waited for to its end, not only until the items exist: Jellyfin saves new items first and reads their
-# streams, lengths and chapters later in the same scan.
+# The sets' libraries, added when missing, then one scan of every library when any lacks a file, or still lists one a
+# check removed (Jellyfin drops an item whose file is gone only in a scan). Added without their own scan: Jellyfin
+# drops a library's scan while another runs, even one only finishing its post-scan tasks, so a second library added
+# right after the first is never scanned (LibraryManager.StartScanInBackground, LibraryManager.cs:3939). The scan is
+# waited for to its end, not only until the items exist: Jellyfin saves new items first and reads their streams,
+# lengths and chapters later in the same scan.
 def libraries(token, names):
     have = folders(token)
     for name in names:
@@ -345,14 +346,14 @@ def libraries(token, names):
             print(f'added library {title}')
     ids = {name: wait(f'library {LIBRARIES[name][0]}', lambda: folders(token).get(LIBRARIES[name][0], {}).get('ItemId'))
            for name in names}
-    before = {name: scanned(token, ids[name]) for name in names}
-    if any(media_files(name) - before[name].keys() for name in names):
+    if any(media_files(name) != scanned(token, ids[name]).keys() for name in names):
         run_task(token, 'RefreshLibrary', 'the library scan')
     for name in names:
         title, want = LIBRARIES[name][0], media_files(name)
-        found = scanned(token, ids[name])
-        if not want <= found.keys():
-            raise SystemExit(f'scan of {title}: {len(want - found.keys())} of its {len(want)} files not found')
+        # Only what is on disk: a scan that can't read a folder keeps its items (Folder.cs:440-444, v12.4).
+        found = {path: item for path, item in scanned(token, ids[name]).items() if path in want}
+        if len(found) < len(want):
+            raise SystemExit(f'scan of {title}: {len(want) - len(found)} of its {len(want)} files not found')
         sidecars(token, found)
         print(f'{title}: {len(found)} files scanned')
 
@@ -402,14 +403,15 @@ def livetv(token):
 
 
 # media/items.json: every item in this tool's libraries (whichever sets this run named), by its path under media/,
-# and each Live TV channel as livetv/<its name>.
+# and each Live TV channel as livetv/<its name>. An item whose file is gone is left out: a set this run didn't name may
+# still list one.
 def item_map(token):
     media = str(MEDIA) + '/'
     out = {}
     have = folders(token)
     for title in (title for title, _ in LIBRARIES.values() if title in have):
         for item in items(token, have[title]['ItemId']):
-            if (item.get('Path') or '').startswith(media):
+            if (item.get('Path') or '').startswith(media) and os.path.exists(item['Path']):
                 out[item['Path'][len(media):]] = {'Id': item['Id'], 'Name': item['Name'], 'Type': item['Type']}
     for channel in call('GET', '/LiveTv/Channels', token)['Items']:
         out[f'livetv/{channel["Name"]}'] = {'Id': channel['Id'], 'Name': channel['Name'], 'Type': channel['Type']}
