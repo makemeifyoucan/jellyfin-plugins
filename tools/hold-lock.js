@@ -33,10 +33,13 @@ function lockHolder({ lock, cwd, env }) {
     const lockFree = () => spawnSync('flock', ['-n', lock, 'true']).status === 0;
 
     // By timeout(1), not spawnSync's own time limit, which ends only the process it started: a script that waits for
-    // itself would stay behind, in line for the lock ahead of the next run.
+    // itself would stay behind, in line for the lock ahead of the next run. spawnSync's own comes 2 s later, for a process
+    // timeout(1) can't end (one a script left behind when it ended, or in a group of its own): spawnSync would wait for
+    // it for as long as it keeps the output open.
     function run(args, opts = {}) {
-        const r = spawnSync('timeout', ['-s', 'KILL', String(opts.seconds || 20), ...args], { cwd: opts.cwd || cwd,
-            encoding: 'utf8', env: { ...env, ...opts.env } });
+        const seconds = opts.seconds || 20;
+        const r = spawnSync('timeout', ['-s', 'KILL', String(seconds), ...args], { cwd: opts.cwd || cwd,
+            encoding: 'utf8', env: { ...env, ...opts.env }, timeout: (seconds + 2) * 1000, killSignal: 'SIGKILL' });
         return { status: r.status, out: r.stdout, err: r.stderr };
     }
     const underLock = (args, opts) => run(['flock', '-o', lock, ...args], opts);
