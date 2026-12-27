@@ -36,7 +36,9 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Before the task: ITaskManager.TaskExecuting, raised on the task's thread before it reads the path (ScheduledTaskWorker.cs
 /// 315). Saving the settings moves the path in use (BaseConfigurationManager.cs 159-179 and 202-231). Another path is saved
 /// by ConfigurationController.UpdateConfiguration alone, which this filters (ConfigurationController.cs 65).
-/// Known limit: other files (photos, papers) in a folder in use as the cache, where no library has them, are still deleted.
+/// Known limits: other files (photos, papers) in a folder in use as the cache, where no library has them, are still deleted,
+/// as is what a link inside the cache leads to. Where Jellyfin converts into the cache path (no transcode path set), a video
+/// being converted as the cache moves breaks off, once.
 /// Not checked after an upgrade: a Jellyfin that deletes only its own files looks the same before it does.
 /// </summary>
 public sealed class CacheFolder : IHostedService, IAsyncActionFilter
@@ -129,7 +131,7 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
             return _config.Configuration.CachePath;
         }
 
-        if (!OwnFolder.Needed(picked, OwnName, f => HoldsAnything(f) || IsAmongOthers(f), _logger))
+        if (!OwnFolder.Needed(picked, OwnName, HoldsAnything, _logger))
         {
             return picked;
         }
@@ -165,29 +167,17 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     private bool Look()
     {
         string picked;
-        bool needsOwn;
+        string? own;
         do
         {
             picked = _config.ApplicationPaths.CachePath;
-            needsOwn = OwnFolder.Needed(picked, OwnName, HoldsOthers, _logger);
+            own = OwnFolder.Needed(picked, OwnName, HoldsOthers, _logger) ? MakeFor(picked) : null;
         }
-        while (picked != _config.ApplicationPaths.CachePath); // another saved meanwhile (a big folder takes a while): that one
+        while (picked != _config.ApplicationPaths.CachePath); // another saved meanwhile (a big or sleeping disk takes a while): that one
 
-        if (!needsOwn)
+        if (own is null)
         {
             return true;
-        }
-
-        string own;
-        try
-        {
-            own = OwnFolder.Make(picked, OwnName);
-        }
-        catch (Exception ex)
-        {
-            // A new one beside Jellyfin's data, as nothing else is known to be empty; Jellyfin makes it.
-            own = Path.Combine(_config.ApplicationPaths.ProgramDataPath, "cache-" + Guid.NewGuid().ToString("N"));
-            _logger.LogError(ex, "Web Client Fixes: could not make a folder in the cache path {Path}: the setting is now {Own}", picked, own);
         }
 
         try
@@ -209,19 +199,42 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
         return true;
     }
 
+    // Jellyfin's own folder in the path in use, made. Where it can't be, a new one beside Jellyfin's data, as nothing else is
+    // known to be empty; Jellyfin makes that.
+    private string MakeFor(string picked)
+    {
+        try
+        {
+            return OwnFolder.Make(picked, OwnName);
+        }
+        catch (Exception ex)
+        {
+            var other = Path.Combine(_config.ApplicationPaths.ProgramDataPath, "cache-" + Guid.NewGuid().ToString("N"));
+            _logger.LogError(ex, "Web Client Fixes: could not make a folder in the cache path {Path}: {Own} is used", picked, other);
+            return other;
+        }
+    }
+
     private void Record(string picked, string own) => _log.Record(FixId, "the server", "Jellyfin", $"{picked} holds other files: {own} is used");
 
-    // Anything but a disk's own lost+found.
-    private bool HoldsAnything(string folder) => _files.GetFileSystemEntryPaths(folder).Any(f => Path.GetFileName(f) != "lost+found");
+    // For a path being picked: anything in it but a disk's own lost+found, or a library around it.
+    private bool HoldsAnything(string folder)
+        => HoldsKnown(folder) || (!OwnFolder.Is(folder, OwnName)
+            && (_files.GetFileSystemEntryPaths(folder).Any(f => Path.GetFileName(f) != "lost+found") || IsInLibrary(folder)));
 
+    // For the path in use.
     private bool HoldsOthers(string folder)
-        => IsAmongOthers(folder) || _files.GetFilePaths(folder, true).Any(f => _media.Contains(Path.GetExtension(f)) && !TranscodeFolder.IsTranscode(Path.GetFileName(f)));
+        => HoldsKnown(folder) || (!OwnFolder.Is(folder, OwnName)
+            && (IsInLibrary(folder) || _files.GetFilePaths(folder, true).Any(f => _media.Contains(Path.GetExtension(f)) && !TranscodeFolder.IsTranscode(Path.GetFileName(f)))));
 
-    // A library is in it or holds it, or Jellyfin's own data is in it.
-    private bool IsAmongOthers(string folder)
+    // A library, or Jellyfin's data, settings or metadata, is in it: looked at in its own folder too.
+    private bool HoldsKnown(string folder)
     {
         var paths = _config.ApplicationPaths;
-        return _library.GetVirtualFolders().SelectMany(l => l.Locations).Any(l => OwnFolder.Holds(folder, l) || OwnFolder.Holds(l, folder))
-            || new[] { paths.ProgramDataPath, paths.DataPath, paths.ConfigurationDirectoryPath, paths.InternalMetadataPath }.Any(p => OwnFolder.Holds(folder, p));
+        return Libraries().Concat([paths.ProgramDataPath, paths.DataPath, paths.ConfigurationDirectoryPath, paths.InternalMetadataPath]).Any(p => OwnFolder.Holds(folder, p));
     }
+
+    private bool IsInLibrary(string folder) => Libraries().Any(l => OwnFolder.Holds(l, folder));
+
+    private IEnumerable<string> Libraries() => _library.GetVirtualFolders().SelectMany(l => l.Locations);
 }

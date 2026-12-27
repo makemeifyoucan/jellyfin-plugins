@@ -1900,9 +1900,16 @@ var cfSaved = 0;
 var cfCancelled = false;
 var cfSaveFails = false;
 EventHandler<TaskExecutingArgs>? cfExecuting = null;
+Action? cfReading = null; // run as a setting is read
+string CfRead()
+{
+    cfReading?.Invoke();
+    return cfInUse;
+}
+
 var cfPaths = Fake<MediaBrowser.Controller.IServerApplicationPaths>.Of((m, _) => m.Name switch
 {
-    "get_CachePath" => cfInUse,
+    "get_CachePath" => CfRead(),
     "get_InternalMetadataPath" => cfMetadata,
     "get_ProgramDataPath" => Path.Combine(cfRoot, "data"),
     "get_DataPath" => Path.Combine(cfRoot, "data", "data"),
@@ -1923,7 +1930,7 @@ var cfConfig = Fake<MediaBrowser.Controller.Configuration.IServerConfigurationMa
 {
     switch (m.Name)
     {
-        case "get_Configuration": return cfSettings;
+        case "get_Configuration": cfReading?.Invoke(); return cfSettings;
         case "get_ApplicationPaths": return cfPaths;
         case "GetConfiguration": return cfEncoding;
         case "SaveConfiguration": CfSave(); break;
@@ -2051,6 +2058,10 @@ cfPicked = CfUsed("metadata", "metadata/library/a/poster.jpg");
 cfMetadata = Path.Combine(cfPicked, "metadata");
 CfTask();
 Check("cache-folder: Jellyfin's metadata kept in the cache path stays (jellyfin #15849)", File.Exists(Path.Combine(cfMetadata, "library/a/poster.jpg")) && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
+cfPicked = cfInUse;
+cfMetadata = Path.Combine(CfFolder(cfInUse, "metadata/library/b/poster.jpg"), "metadata");
+CfTask();
+Check("cache-folder: Jellyfin's metadata kept in its own folder stays too", File.Exists(Path.Combine(cfMetadata, "library/b/poster.jpg")) && cfInUse == CacheFolder.Own(cfPicked), cfInUse);
 cfMetadata = cfMetadataWas;
 
 cfPicked = CfUsed("not listed", "a.jpg");
@@ -2067,7 +2078,34 @@ cfListing = () =>
     CfSave();
 };
 CfTask();
-Check("cache-folder: another path saved while the folder is looked at is kept", cfInUse == cfAnother && cfSettings.CachePath == cfAnother && CfLeft(cfPicked) == "Film (2001)/Film (2001).mkv,letter.txt", cfInUse);
+Check("cache-folder: another path saved while the folder is looked at is kept", cfInUse == cfAnother && cfSettings.CachePath == cfAnother && CfLeft(cfPicked) == CfKept, cfInUse);
+cfPicked = CfUsed("another saved as the folder is made", tfMedia);
+cfReading = () =>
+{
+    if (Directory.Exists(CacheFolder.Own(cfPicked)))
+    {
+        cfReading = null;
+        cfSettings = new() { CachePath = cfAnother };
+        CfSave();
+    }
+};
+CfTask();
+cfReading = null;
+Check("cache-folder: another path saved as its own folder is made is kept", cfInUse == cfAnother && cfSettings.CachePath == cfAnother, cfInUse);
+cfPicked = CfFolder("linked/photos", "a.jpg");
+Directory.CreateSymbolicLink(Path.Combine(cfRoot, "link"), Path.Combine(cfRoot, "linked"));
+Directory.CreateSymbolicLink(Path.Combine(cfRoot, "link to link"), Path.Combine(cfRoot, "link", "photos"));
+foreach (var (link, library) in new[] { ("link to link", "linked/photos"), ("linked/photos", "link to link") })
+{
+    cfInUse = Path.Combine(cfRoot, link);
+    cfLibraries = [Path.Combine(cfRoot, library)];
+    CfTask();
+    Check($"cache-folder: a library reached through a link is kept ({link})", File.Exists(Path.Combine(cfPicked, "a.jpg")) && cfInUse == CacheFolder.Own(Path.Combine(cfRoot, link)), cfInUse);
+    TfFolder(cfPicked, "a.jpg"); // as it was
+    Directory.Delete(CfFolder("linked/photos/.jellyfin"), true);
+}
+
+cfLibraries = [];
 cfPicked = CfUsed("not saved", tfMedia);
 cfSaveFails = true;
 cfBefore = CfStepped();

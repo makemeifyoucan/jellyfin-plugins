@@ -198,7 +198,7 @@ public sealed partial class TranscodeFolder : IHostedService
         options.TranscodingTempPath = own;
     }
 
-    private bool NeedsOwn(string? folder) => OwnFolder.Needed(folder, OwnName, HoldsOthers, _logger);
+    private bool NeedsOwn(string? folder) => OwnFolder.Needed(folder, OwnName, f => !OwnFolder.Is(f, OwnName) && HoldsOthers(f), _logger);
 
     // Listed as Jellyfin lists what it deletes. It keeps no folders there, and deletes empty ones too (FileSystemHelper.cs
     // 43-64); lost+found is a disk's own.

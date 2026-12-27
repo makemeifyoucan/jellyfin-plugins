@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using Microsoft.Extensions.Logging;
@@ -20,15 +21,22 @@ internal static class OwnFolder
     /// <returns>Its path.</returns>
     public static string In(string folder, string name) => Path.Combine(folder, Above, name);
 
+    /// <summary>Whether a folder is one of these.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="name">What it would be for.</param>
+    /// <returns>Whether it is.</returns>
+    public static bool Is(string folder, string name)
+        => Full(folder).EndsWith(Path.DirectorySeparatorChar + Path.Combine(Above, name) + Path.DirectorySeparatorChar, Case);
+
     /// <summary>Whether a folder needs one in it: it holds others' files, or can't be read. One not there (a disk not mounted) holds nothing to lose.</summary>
     /// <param name="folder">The folder picked.</param>
     /// <param name="name">What it is for.</param>
     /// <param name="holdsOthers">Whether a folder holds others' files.</param>
     /// <param name="logger">Where a folder that can't be read is logged.</param>
     /// <returns>Whether it does.</returns>
-    public static bool Needed(string? folder, string name, Func<string, bool> holdsOthers, ILogger logger)
+    public static bool Needed([NotNullWhen(true)] string? folder, string name, Func<string, bool> holdsOthers, ILogger logger)
     {
-        if (string.IsNullOrWhiteSpace(folder) || Is(folder, name) || !Directory.Exists(folder))
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
         {
             return false;
         }
@@ -45,7 +53,7 @@ internal static class OwnFolder
         }
     }
 
-    /// <summary>Makes it, or throws.</summary>
+    /// <summary>Makes it, or throws: also where nothing can be written in it, as one there before may be another user's.</summary>
     /// <param name="folder">The folder picked.</param>
     /// <param name="name">What it is for.</param>
     /// <returns>Its path.</returns>
@@ -54,6 +62,7 @@ internal static class OwnFolder
         var own = In(folder, name);
         Directory.CreateDirectory(own);
         File.Create(Path.Combine(folder, Above, ".ignore")).Dispose();
+        File.Create(Path.Combine(own, Guid.NewGuid().ToString("N")), 1, FileOptions.DeleteOnClose).Dispose();
         return own;
     }
 
@@ -63,11 +72,11 @@ internal static class OwnFolder
     /// <returns>Whether they are.</returns>
     public static bool Same(string path, string other) => string.Equals(Full(path), Full(other), Case);
 
-    /// <summary>Whether a folder is, or holds, another. Not by IFileSystem.ContainsSubPath, which looked anywhere in the path in Jellyfin 12.0.</summary>
+    /// <summary>Whether a folder is, or holds, another, links followed. Not by IFileSystem.ContainsSubPath, which looked anywhere in the path in Jellyfin 12.0.</summary>
     /// <param name="folder">The folder; nothing (a library's unreadable link), for none.</param>
     /// <param name="other">The other; the same.</param>
     /// <returns>Whether it does.</returns>
-    public static bool Holds(string? folder, string? other) => !string.IsNullOrWhiteSpace(folder) && !string.IsNullOrWhiteSpace(other) && Full(other).StartsWith(Full(folder), Case);
+    public static bool Holds(string? folder, string? other) => !string.IsNullOrWhiteSpace(folder) && !string.IsNullOrWhiteSpace(other) && Full(Real(other)).StartsWith(Full(Real(folder)), Case);
 
     private static StringComparison Case => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
@@ -78,6 +87,27 @@ internal static class OwnFolder
         return Path.EndsInDirectorySeparator(full) ? full : full + Path.DirectorySeparatorChar; // a disk's root keeps its own
     }
 
-    private static bool Is(string folder, string name)
-        => Full(folder).EndsWith(Path.DirectorySeparatorChar + Path.Combine(Above, name) + Path.DirectorySeparatorChar, Case);
+    // The path with the links in it followed, each part's; one that can't be read or leads nowhere stays as written.
+    private static string Real(string path, int links = 0)
+    {
+        path = Path.GetFullPath(path);
+        var real = Path.GetPathRoot(path)!; // a full path has one
+        foreach (var part in path[real.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            real = Path.Combine(real, part);
+            try
+            {
+                if (links < 40 && new DirectoryInfo(real) is { LinkTarget: not null } link && link.ResolveLinkTarget(false) is { } to) // Linux's own limit
+                {
+                    real = Real(to.FullName, ++links);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // As written.
+            }
+        }
+
+        return real;
+    }
 }
