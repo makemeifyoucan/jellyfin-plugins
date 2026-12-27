@@ -223,9 +223,8 @@ public sealed partial class BookService
     // after it: a scan can end or start meanwhile.
     // Limit (dogear-limit-edits-put-back): what Jellyfin's own editor saves on the same part before that is over is
     // replaced by it. Nothing on the item says whether the older copy or the admin has changed it.
-    // <paramref name="keepCopy"/>: keeps a copy of a cover that has none (its file name, null when it can't), for the
-    // pass to put on instead.
-    private Task SaveOrOweAsync(Book book, RecordParts part, Func<BaseItem, Task> save, Func<string?>? keepCopy = null, CancellationToken ct = default) =>
+    // <paramref name="whenOwed"/> runs in the write once what was saved turns out to be owed, before it is marked so.
+    private Task SaveOrOweAsync(Book book, RecordParts part, Func<BaseItem, Task> save, Action? whenOwed = null, CancellationToken ct = default) =>
         ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             var since = DateTime.UtcNow;
@@ -233,15 +232,10 @@ public sealed partial class BookService
             await save(item).ConfigureAwait(false);
             if (mayCome || OverwriteMayCome(item, since))
             {
-                var copy = keepCopy?.Invoke();
+                whenOwed?.Invoke();
                 _overrides.Update(book.Key, o =>
                 {
                     o?.Owe(part);
-                    if (o is not null && copy is not null)
-                    {
-                        o.CoverFile = copy;
-                    }
-
                     return o;
                 });
             }
@@ -715,13 +709,13 @@ public sealed partial class BookService
         WriteCoverAsync(book, item => SaveCoverCopyAsync(item, file), System.IO.Path.GetFileName(file), null);
 
     // The write of an admin's cover: the image (saveImage has Jellyfin write it), the item, and the plugin's record of it.
-    private Task WriteCoverAsync(Book book, Func<BaseItem, Task> saveImage, string? file, string? url, Func<string?>? keepCopy = null) =>
+    private Task WriteCoverAsync(Book book, Func<BaseItem, Task> saveImage, string? file, string? url, Action? whenOwed = null) =>
         SaveOrOweAsync(book, RecordParts.Cover, async item =>
         {
             await saveImage(item).ConfigureAwait(false);
             await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
             RememberCover(book, file, url);
-        }, keepCopy);
+        }, whenOwed);
 
     // Has Jellyfin write the image file (the plugin's own copy of an uploaded cover) as the item's cover; the caller
     // saves the item.
@@ -745,7 +739,7 @@ public sealed partial class BookService
     private async Task SetCoverFromUrlAsync(Book book, string url, CancellationToken ct)
     {
         var cover = await _covers.DownloadAsync(url, ct).ConfigureAwait(false);
-        await WriteCoverAsync(book, item => _covers.SaveAsync(item, cover), null, url, () => KeepCoverCopy(cover.Image)).ConfigureAwait(false);
+        await WriteCoverAsync(book, item => _covers.SaveAsync(item, cover), null, url, () => RememberCover(book, KeepCoverCopy(cover.Image), url)).ConfigureAwait(false);
     }
 
     // The path for a new copy of a cover.
@@ -764,15 +758,16 @@ public sealed partial class BookService
             return null;
         }
 
+        var copy = NewCoverCopy(extension);
         try
         {
-            var copy = NewCoverCopy(extension);
             System.IO.File.WriteAllBytes(copy, image);
             return System.IO.Path.GetFileName(copy);
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "DogEar couldn't keep a copy of a cover saved from an address: the address is asked for it again");
+            DeleteCoverCopy(copy); // cut off part way
             return null;
         }
     }
