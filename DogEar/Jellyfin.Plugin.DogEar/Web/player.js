@@ -1713,6 +1713,7 @@
             m.ticks = o.startPositionTicks || 0;
             m.options = o;
             m.start = +(/^dogear-(\d+)/.exec(o.aspectRatio) || [])[1]; // see "a start given up on"
+            m.here = !!m.start || self.canPlayItem(m.first); // it comes to this player (see losesLate)
             if (m.start) {
                 marked[o.aspectRatio] = m;
                 // DogEar's plays of one start (sent again when the first seemed lost) are one play: whichever comes
@@ -1875,11 +1876,11 @@
         // loaded, still under way and going to another player, or null. With no player current that pick stopped nothing,
         // so it would play beside this file. With this player current its stop ends the file; and a play that comes here
         // (a start of DogEar's, a book) replaces the file as it comes, which plays until then. A pick named by an id is
-        // seen to be a book's as it asks for this player's profile (asked). Limits: until then, or until jellyfin-web has
+        // seen to be a book's as its start asks for this player's profile (here). Limits: until then, or until jellyfin-web has
         // an e-book or photos (shown), it counts too; and a pick that comes to nothing leaves nothing playing (as in loses).
         function losesLate(streamInfo, start) {
             var late = opts === streamInfo && !streamChange(streamInfo) && watchedPm._currentPlayer !== self && starts.some(function (s) {
-                return underWay(s) && s.n > playHere.n && !s.start && !s.asked && !shown(s.options) && !self.canPlayItem(s.first);
+                return underWay(s) && s.n > playHere.n && !s.here && !shown(s.options);
             });
             if (!late) {
                 return null;
@@ -1987,6 +1988,7 @@
             pauseNext = kept(); // a Pause taken in the move is the coming file's
             filesAsked[bareId(item.Id)] = { coming: true, stopped: stopped, by: m, asks: (was.coming ? was.asks : 0) + 1 };
             (m || {}).asked = true;
+            startOf(item).here = true; // picked by its id
         }
 
         // One of the starts that asked for a file has come, and its play() isn't played (it lost): the file is

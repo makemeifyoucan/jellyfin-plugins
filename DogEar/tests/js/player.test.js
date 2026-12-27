@@ -6354,6 +6354,36 @@ run(async () => {
             { plays, item: t.hub.item() && t.hub.item().Id, cur: who(t), failed: t.pm.failedPlays, logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
         done(t, 'the newest start wins: a book picked by its id as another loads');
     }
+    for (const between of ['a book picked between them asks for its profile', 'an older play is cancelled']) {
+        // A slow song picked as a book loads is told by itself, not as the latest move (filesAsked's notes are): what
+        // another play does while the song is on its way doesn't make it one for this player.
+        const A = book('a1', 30), B = book('b2', 20), other = /^a book/.test(between);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, own: true, durationOf: heldFile('a1') });
+        await watched(t);
+        t.pm.play({ items: [A] });
+        await turns();
+        t.pm.hold('playbackInfo');
+        if (other) {
+            t.pm.hold('precheck');
+            t.pm.play({ items: [B] });
+            await turns();
+            t.pm.unhold('precheck');
+        }
+        t.pm.play({ items: [song('s1')] });
+        await turns();
+        other ? t.pm.release('precheck') : t.deps.events.trigger(t.pm, 'playbackcancelled');
+        await turns();
+        t.media.metadata(t.el(), 1800);
+        await turns(20);
+        const given = t.hub.item() === null && who(t) === null && t.el().paused;
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        t.clock(2000);
+        await turns(20);
+        check(`a book loads from idle, a slow song is picked, and ${between}: the book isn't started, and the song plays alone`,
+            given && playsSong(t, 's1') && t.hub.item() === null, { given, cur: who(t), item: t.hub.item() && t.hub.item().Id });
+        done(t, 'the newest start wins: a slow song, and ' + between);
+    }
     {
         // Two books picked one after the other while a third plays, the second before jellyfin-web stops the one
         // playing for the first: left current with nothing loaded, this player would have the second play throw
