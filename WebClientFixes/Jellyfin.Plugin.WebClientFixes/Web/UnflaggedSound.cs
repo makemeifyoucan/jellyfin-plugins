@@ -105,16 +105,16 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
         {
             var arguments = context.ActionArguments;
             var track = Asked(arguments, "audioStreamIndex") is int named and >= 0 ? named : (int?)null;
-            if ((track is not null && !string.IsNullOrWhiteSpace(Asked(arguments, "mediaSourceId") as string))
-                || Asker(context.HttpContext, arguments) is not { } user || Conversions(user, context.HttpContext, arguments) is not { Count: > 0 } conversions)
+            var heard = track is not null && !string.IsNullOrWhiteSpace(Asked(arguments, "mediaSourceId") as string);
+            if (heard || Asker(context.HttpContext, arguments) is not { } user)
             {
                 return false;
             }
 
             var request = context.HttpContext.RequestServices.GetRequiredService<UnflaggedRequest>();
-            request.Conversions = conversions;
             request.Track = track;
-            return true;
+            request.Conversions = Conversions(user, context.HttpContext, arguments);
+            return request.Conversions.Count > 0;
         }
         catch (Exception ex)
         {

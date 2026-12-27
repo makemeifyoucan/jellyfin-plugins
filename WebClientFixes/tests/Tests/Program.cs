@@ -1601,15 +1601,15 @@ using (var ufHttp = new HttpClient())
     Check("unflagged-sound: another track than the server's pick named, without its version: not converted to the pick", ufOtherTrack == "v1:direct:1", ufOtherTrack);
     var ufMp4Only = MediaInfoController.Browser();
     ufMp4Only.TranscodingProfiles[0].Container = "mp4";
-    ufWorld.TsOnly = true; // Jellyfin's tuners (UseMostCompatibleTranscodingProfile)
+    ufWorld.Opening = channel => channel.UseMostCompatibleTranscodingProfile = true; // Jellyfin's tuners
     var ufNoTs = await UfPost("/LiveStreams/Open", new { deviceProfile = ufMp4Only });
     var ufTs = await UfPost("/LiveStreams/Open");
-    ufWorld.TsOnly = false;
+    ufWorld.Opening = null;
     var ufMp4 = await UfPost("/LiveStreams/Open", new { deviceProfile = ufMp4Only });
     Check("unflagged-sound: a channel converted to ts alone, for an app that takes none, keeps the picture", ufNoTs == "live:direct:1" && ufTs == "live:converted:1" && ufMp4 == "live:converted:1", $"{ufNoTs} {ufTs} {ufMp4}");
-    ufWorld.Unconvertible = true;
+    ufWorld.Opening = channel => channel.SupportsTranscoding = channel.SupportsDirectStream = false; // the provider's own word: OpenLiveStreamInternal leaves it
     var ufUnconvertible = await UfPost("/LiveStreams/Open");
-    ufWorld.Unconvertible = false;
+    ufWorld.Opening = null;
     Check("unflagged-sound: an opened source its provider lets nobody convert keeps the picture", ufUnconvertible == "live:direct:1" && UfStepped() == ufBefore + 3, $"{ufUnconvertible} stepped {UfStepped() - ufBefore}");
 
     // A Jellyfin whose MediaInfoHelper takes no media sources: its own, said once.
@@ -3713,9 +3713,7 @@ public sealed class UfWorld
 
     public bool Cached { get; set; }
 
-    public bool TsOnly { get; set; }
-
-    public bool Unconvertible { get; set; }
+    public Action<MediaBrowser.Model.Dto.MediaSourceInfo>? Opening { get; set; }
 
     private readonly Dictionary<Guid, MediaBrowser.Model.Dto.MediaSourceInfo> _cached = new();
 
@@ -3745,12 +3743,7 @@ public sealed class UfWorld
     {
         await Task.Yield();
         var opened = Version("live", Channel);
-        opened.UseMostCompatibleTranscodingProfile = TsOnly;
-        if (Unconvertible)
-        {
-            opened.SupportsTranscoding = opened.SupportsDirectStream = false; // the provider's own word: OpenLiveStreamInternal leaves it
-        }
-
+        Opening?.Invoke(opened);
         return new LiveStreamResponse(opened);
     }
 

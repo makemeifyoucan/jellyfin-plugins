@@ -124,7 +124,7 @@ public class UnflaggedSources : DispatchProxy
             && source.GetDefaultAudioStream(source.DefaultAudioStreamIndex) is { Codec: { Length: > 0 } } pick
             && (_request.Track is null || _request.Track == pick.Index)
             && source.SupportsTranscoding
-            && _request.Conversions.Any(c => !source.UseMostCompatibleTranscodingProfile || string.Equals(c.Container, "ts", StringComparison.OrdinalIgnoreCase));
+            && (!source.UseMostCompatibleTranscodingProfile || _request.Conversions.Any(c => string.Equals(c.Container, "ts", StringComparison.OrdinalIgnoreCase)));
 
     // A copy: the source may be one its provider hands out again, to a user the mark isn't for (a channel's, kept five
     // minutes: ChannelManager.cs 404-417). Made as MediaInfoHelper copies every source next (112-122), so nothing it would
