@@ -200,14 +200,39 @@ async function firstStop(fixes, opts = {}) {
     return t;
 }
 
-// firstStop for a film with an intro before it (film0), the film's one item pressed twice, both presses waiting
-// before the players are asked about them (the gate precheck, held: release it once for each press).
+// firstStop for a film (film1) with an intro before it (film0).
+const introFilm = (fixes, more) => firstStop(fixes, Object.assign({ slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } }, more));
+
+// The same, the film's one item pressed twice, both presses waiting before the players are asked about them (the
+// gate precheck, held: release it once for each press).
 async function introTwice(fixes) {
-    const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+    const t = await introFilm(fixes);
     t.pm.hold('precheck');
     t.pm.play({ items: [t.item] }).catch(() => {}); t.pm.play({ items: [t.item] }).catch(() => {});
     await until(() => t.pm.held('precheck') > 1, 30000);
     return t;
 }
 
-module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introTwice };
+// A play of items (more: the rest of its options) held before playbackManager asks its players about the first of them.
+async function heldBeforeAsked(t, items = [t.item], more) {
+    t.pm.hold('precheck');
+    t.pm.play(Object.assign({ items }, more)).catch(() => {});
+    await until(() => t.pm.held('precheck') > 0, 30000);
+}
+
+// Every play waiting before the players are asked, then for the server's answer, let on (no file comes yet).
+async function letOn(t) {
+    t.pm.unhold('precheck');
+    while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
+    while (t.pm.held('playbackInfo')) { await t.fetched(); }
+}
+
+// players (jellyfinPlayback's option): the video player's play waits for come(), as the page's first <video> waits for
+// the player's style sheet (htmlVideoPlayer/plugin.js v12.4 1803-1806).
+function sheetHeld() {
+    let come = null;
+    const waits = new Promise(resolve => { come = resolve; });
+    return { come: () => come(), players: p => { const play = p.video.play; p.video.play = function (s) { return waits.then(() => play.call(this, s)); }; return [p.audio, p.video]; } };
+}
+
+module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introFilm, introTwice, heldBeforeAsked, letOn, sheetHeld };
