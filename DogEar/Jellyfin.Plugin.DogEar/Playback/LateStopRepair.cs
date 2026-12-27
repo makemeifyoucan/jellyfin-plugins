@@ -196,9 +196,10 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     private sealed class Play
     {
         private readonly string? _id; // as kept (KeptId)
-        private BaseItemDto? _shown;
-        private PlayerStateInfo? _state;
-        private string? _playlistItemId;
+
+        // What the session showed of it last, to put back. Its entry's name is the client's own text, at any length: gone
+        // with the rest once the play isn't followed (LetGo).
+        private (BaseItemDto Item, PlayerStateInfo State, string? Entry)? _shown;
         private bool _putBack;
         private bool _givenUp;
 
@@ -218,9 +219,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         {
             if (!_givenUp && session.NowPlayingItem is { } shown && shown.Id == Item.Id)
             {
-                _shown = shown;
-                _state = session.PlayState;
-                _playlistItemId = session.PlaylistItemId;
+                _shown = (shown, session.PlayState, session.PlaylistItemId);
             }
         }
 
@@ -231,13 +230,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             LetGo();
         }
 
-        /// <summary>Keeps nothing of what the session showed: its entry's name is the client's own text, at any length.</summary>
+        /// <summary>Keeps nothing of what the session showed.</summary>
         public void LetGo()
         {
             _putBack = false;
             _shown = null;
-            _state = null;
-            _playlistItemId = null;
         }
 
         /// <summary>Never puts it back from here on: it stopped before its Start was handled, or may not be what plays.</summary>
@@ -250,15 +247,15 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         /// <summary>Shows it again. False when it was given up, or no Start or report since found the session showing it.</summary>
         public bool PutBack(SessionInfo session)
         {
-            if (_shown is null)
+            if (_shown is not { } last)
             {
                 return false;
             }
 
-            session.PlayState = _state;
-            session.PlaylistItemId = _playlistItemId;
+            session.PlayState = last.State;
+            session.PlaylistItemId = last.Entry;
             session.FullNowPlayingItem = Item;
-            session.NowPlayingItem = _shown;
+            session.NowPlayingItem = last.Item;
             _putBack = true;
             return true;
         }
@@ -266,7 +263,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         /// <summary>Clears the session as Jellyfin does (SessionManager.cs lines 466-478), if it shows what was put back.</summary>
         public bool TakeAway(SessionInfo session)
         {
-            if (!_putBack || !ReferenceEquals(session.NowPlayingItem, _shown))
+            if (!_putBack || !ReferenceEquals(session.NowPlayingItem, _shown?.Item))
             {
                 return false;
             }
