@@ -2,12 +2,13 @@
 // What LateStopRepair and DeviceTurns keep of them; PlaybackMonitor's part is in Program.cs, among its Stops.
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -37,17 +38,16 @@ static class LongIdTests
         kept = LongestKept(repair);
         check("long names of a queue's entries: the late Stop fix lets go of one as it gives its play up", held > 10_000 && kept is > 0 and < 100, $"{held} {kept}");
 
-        // Put back, a play is held for ReportLimit by the wait for its app's report, followed or not.
-        foreach (var (after, what) in new[] { (first, "another item started"), (longNamed, "the same item started again") })
+        // Put back, it waits ReportLimit for its app's report: that wait holds none of the client's text once the session
+        // moved on, the item's own details included, which a client can send too (PlaybackProgressInfo.cs v12.4 line 24).
+        foreach (var (after, what) in new[] { (first, "another item started"), (next, "the same item started again") })
         {
-            var again = new LateStopTests.Session(server, typeof(LateStopRepair));
-            again.Start(first, "a");
-            again.Start(longNamed, "b");
-            again.Stop(first, "a");
-            var putBack = PlayOf(repair, again.Info);
-            held = Longest(putBack, 0);
-            again.Start(after, "e");
-            check($"long names of a queue's entries: the late Stop fix lets go of one it put back, once {what}", held > 10_000 && Longest(putBack, 0) < 100, $"{held} {Longest(putBack, 0)}");
+            var (moved, texts) = PutBackThen(server, first, next, after);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            check($"long texts of an item put back: none is held once {what}", !texts.Any(text => text.IsAlive), string.Join(" ", texts.Select(text => text.IsAlive)));
+            GC.KeepAlive(moved);
         }
 
         var turns = new DeviceTurns();
@@ -66,11 +66,23 @@ static class LongIdTests
         .Where(value => value is not null && (value is IEnumerable || value.GetType().Name.StartsWith("ExpiringCache", StringComparison.Ordinal)))
         .Select(value => Longest(value, 0)).DefaultIfEmpty().Max();
 
-    // The play LateStopRepair follows for a session.
-    private static object PlayOf(LateStopRepair repair, SessionInfo session)
+    // Puts `next` back in a session after a late Stop, then starts `after`: the session, and what the client sent of `next`
+    // (its details, its entry's name). A method of its own, so that nothing here holds them.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (LateStopTests.Session Session, WeakReference[] Texts) PutBackThen(IServiceProvider server, AudioBook first, AudioBook next, AudioBook after)
     {
-        var plays = (IEnumerable)typeof(LateStopRepair).GetField("_plays", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(repair)!;
-        return plays.Cast<object>().Where(pair => ReferenceEquals(pair.GetType().GetProperty("Key")!.GetValue(pair), session)).Select(pair => pair.GetType().GetProperty("Value")!.GetValue(pair)!).Single();
+        var session = new LateStopTests.Session(server, typeof(LateStopRepair));
+        var (details, entry) = (new BaseItemDto { Id = next.Id, Name = "sent" }, new string('e', 10_000));
+        session.Start(first, "a");
+        session.Start(next, "b", beforeConsumers: () => (session.Info.NowPlayingItem, session.Info.PlaylistItemId) = (details, entry));
+        session.Stop(first, "a");
+        if (!ReferenceEquals(session.Info.NowPlayingItem, details) || !ReferenceEquals(session.Info.PlaylistItemId, entry))
+        {
+            throw new InvalidOperationException("it wasn't put back");
+        }
+
+        session.Start(after, "e", beforeConsumers: () => session.Info.NowPlayingItem = new BaseItemDto { Id = after.Id, Name = after.Name });
+        return (session, [new WeakReference(details), new WeakReference(entry)]);
     }
 
     private static int Longest(object? value, int depth)
