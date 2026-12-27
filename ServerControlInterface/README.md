@@ -111,7 +111,8 @@ Left to itself, Jellyfin waits up to 30 seconds, each time it stops, for a film 
   the rest, or how to play an item, waits a few seconds for its answer instead of being refused.
 
 What it doesn't cover:
-- A download is cut off, as it is without the plugin 30 seconds later. The browser may offer to resume it.
+- A download is cut off as Jellyfin stops, even one that the 30 seconds would have been enough for. The browser may offer
+  to resume it. An e-book, comic or PDF still being loaded is cut off too: open it again.
 - A Live TV channel, or a conversion sent as one file, still holds the stop up for as long as 30 seconds: neither could
   be taken up again.
 - An app decides for itself whether it asks again after a lost connection. Checked: jellyfin-web in Chromium.

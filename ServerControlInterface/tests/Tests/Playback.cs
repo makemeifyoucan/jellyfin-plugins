@@ -83,6 +83,14 @@ static class Playback
         ends = await Task.WhenAll(Rest(conversion), Rest(other));
         check("playback: a conversion sent as one file, and an answer that isn't playback's, are sent to their end as Jellyfin stops",
             ends.All(e => e == Finite) && stopped < HostWait, $"{stopped.TotalSeconds:0.0} s, {string.Join(",", ends)}");
+
+        // An answer without a body begins once its request is over: the next one on its connection has its context.
+        (app, url) = await StartAsync(root, () => true);
+        (await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, url + $"/Videos/{Item}/stream.mp4"))).Dispose();
+        await using var next = await Open(http, url + $"/Videos/{Item}/stream.mp4?convert");
+        await StopAsync(app);
+        var end = await Rest(next);
+        check("playback: a file asked about without its body leaves nothing to end later", end == Finite, end?.ToString());
     }
 
     private static async Task StartChecks(Action<string, bool, string?> check, string root)
@@ -165,6 +173,11 @@ static class Playback
         }
 
         context.Response.Headers.AcceptRanges = "bytes";
+        if (HttpMethods.IsHead(context.Request.Method))
+        {
+            return;
+        }
+
         try
         {
             while (true)

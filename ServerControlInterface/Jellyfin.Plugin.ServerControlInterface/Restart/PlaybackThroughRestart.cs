@@ -65,10 +65,12 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         }
 
         // As the answer begins, when its headers are final. Once Jellyfin is stopping, Register ends it there and then.
+        // An answer without a body (a HEAD's, a 416) begins only after `rest`: there is nothing to end then.
         CancellationTokenRegistration stopping = default;
+        var over = false;
         context.Response.OnStarting(() =>
         {
-            if (CanBeResumed(context.Response))
+            if (!over && CanBeResumed(context.Response))
             {
                 stopping = _lifetime.ApplicationStopping.Register(() => End(context));
             }
@@ -81,6 +83,7 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         }
         finally
         {
+            over = true;
             // Waits for an End under way: the context is another request's after this.
             await stopping.DisposeAsync().ConfigureAwait(false);
         }
