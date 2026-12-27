@@ -9,13 +9,18 @@
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
         /* The look every plugin's pages share (README, Settings pages): Jellyfin's own dashboard's. */
-        #WebClientFixesPage .sectionTitleContainer { margin: 0; }
+        /* Jellyfin's page text is its secondary colour: titles, labels and values take the primary one. */
+        #WebClientFixesPage .sectionTitle,
+        #WebClientFixesPage .wcfGroupTitle,
+        #WebClientFixesPage .emby-checkbox-label,
+        #WebClientFixesPage .wcfResult { color: var(--jf-palette-text-primary, #ffffff); }
         #WebClientFixesPage .wcfHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #WebClientFixesPage .wcfHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #WebClientFixesPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
-        #WebClientFixesPage h3.sectionTitle { font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #WebClientFixesPage h2.sectionTitle { font-weight: 400; }
+        #WebClientFixesPage h3.sectionTitle { font-size: 1.17em; font-weight: 600; }
         #WebClientFixesPage .wcfHead .raised,
-        #WebClientFixesPage .wcfRestore { margin: 0; padding: .6em 1em; }
+        #WebClientFixesPage .wcfRestore { padding: .6em 1em; }
+        #WebClientFixesPage .wcfHead .raised { margin: 0; }
         #WebClientFixesPage .wcfIntro { max-width: 62em; margin: 0 0 1.25em; }
         #WebClientFixesPage .wcfPanel { margin: 0 0 2em; padding: 1em 1.25em; box-sizing: border-box; }
         #WebClientFixesPage .fieldDescription { padding-left: 0; font-size: .92em; }
@@ -26,9 +31,10 @@
         #WebClientFixesPage form { max-width: none; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description, which starts under the label. */
         #WebClientFixesPage .checkboxContainer { margin: 0; }
-        #WebClientFixesPage .emby-checkbox-label { height: auto; min-height: 2.35em; margin: 0; padding-top: .35em; padding-bottom: .35em; color: var(--jf-palette-text-primary, #ffffff); }
+        #WebClientFixesPage .emby-checkbox-label { height: auto; min-height: 2.35em; margin: 0; padding-top: .35em; padding-bottom: .35em; }
         #WebClientFixesPage .checkboxFieldDescription { padding-left: 2.6em; }
-        #WebClientFixesPage .wcfUnsaved:empty { display: none; }
+        #WebClientFixesPage .wcfUnsaved:empty,
+        #WebClientFixesPage .wcfNone:empty { display: none; }
         #WebClientFixesPage .wcfMore > summary { cursor: pointer; }
         #WebClientFixesPage .wcfMore > div { margin-top: .3em; }
         /* A form longer than the screen: Save stays in view, above the now-playing bar (4.2em high: nowPlayingBar.scss line 32,
@@ -44,15 +50,14 @@
         #WebClientFixesPage .wcfFind { display: flex; flex-wrap: wrap; gap: .5em 1.25em; margin: 0 0 1em; }
         #WebClientFixesPage .wcfFind > * { flex: 1 1 14em; margin: 0; }
         #WebClientFixesPage .wcfFind > .inputContainer { flex-grow: 2; }
-        #WebClientFixesPage .wcfNone:empty { display: none; }
         /* The fixes: a panel for each kind of device. A fix's row has its switch, beside it what it did (nothing when it hasn't
            been needed), and under the arrow what it is about. */
-        #WebClientFixesPage .wcfGroupTitle { margin: 0 0 .6em; font-size: 1em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #WebClientFixesPage .wcfGroupTitle { margin: 0 0 .6em; font-size: 1em; font-weight: 600; }
         #WebClientFixesPage .wcfCount { margin-left: .5em; }
         #WebClientFixesPage .wcfFixes { margin-bottom: 1.5em; padding-top: .3em; padding-bottom: .3em; }
         #WebClientFixesPage .wcfFix { position: relative; display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); gap: 0 1.5em; align-items: center; padding: .45em 2.8em .45em 0; }
         #WebClientFixesPage .wcfFix:not(.hide) ~ .wcfFix { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
-        #WebClientFixesPage .wcfResult { color: var(--jf-palette-text-primary, #ffffff); overflow-wrap: anywhere; }
+        #WebClientFixesPage .wcfResult { overflow-wrap: anywhere; }
         #WebClientFixesPage .wcfResult small { display: inline-block; line-height: 1.35; }
         #WebClientFixesPage .wcfRestore { margin: .5em 0 .2em; }
         #WebClientFixesPage .wcfAbout { grid-column: 1 / -1; }
@@ -65,8 +70,7 @@
         #WebClientFixesPage .wcfAbout > div + div { padding-top: 0; }
         /* Phones: what a fix did goes under its switch, from the label's indent. */
         @media all and (max-width: 40em) {
-            #WebClientFixesPage .wcfPanel { padding: 1em; }
-            #WebClientFixesPage .wcfFixes { padding-top: .3em; padding-bottom: .3em; }
+            #WebClientFixesPage .wcfPanel { padding-left: 1em; padding-right: 1em; }
             #WebClientFixesPage .wcfFix { grid-template-columns: minmax(0, 1fr); padding-right: 2.4em; }
             #WebClientFixesPage .wcfResult { padding: 0 0 .35em 2.4em; }
             #WebClientFixesPage .wcfResult:empty { display: none; }
@@ -957,7 +961,7 @@
 
             function day(t) { return t ? new Date(t).toLocaleDateString() : ''; }
             function small(s) { return '<small class="secondaryText">' + s + '</small>'; }
-            // Jellyfin's page text is already its secondary colour: a value with nothing to report is faded instead.
+            // Faded, not in Jellyfin's secondary colour: a theme's two colours can be the same (Apple TV's are).
             function muted(s) { return '<span class="wcfNothing">' + s + '</span>'; }
             function lines(parts) { return parts.filter(Boolean).join('<br>'); }
             var DOT = '<span class="wcfDot" aria-hidden="true"></span>';
@@ -986,7 +990,7 @@
             function summary(list) {
                 var n = { on: 0, checking: 0, watching: 0, retired: 0, off: 0 };
                 list.forEach(function (f) { n[kind(f)]++; });
-                var parts = ['on', 'checking', 'watching', 'retired', 'off'].filter(function (k) { return n[k] || k === 'on'; }).map(function (k) {
+                var parts = Object.keys(n).filter(function (k) { return n[k] || k === 'on'; }).map(function (k) {
                     return n[k] + ' ' + (k === 'watching' ? 'watching for the bug' : k);
                 });
                 var version = list[0] && list[0].JellyfinVersion;

@@ -69,7 +69,7 @@ run(async () => {
         check('page: a check with reports from one ordinary user alone says who else it needs, and no other check does', /of 4 devices<\/small><br><small[^>]*>Still needs a report from an administrator or a second user<\/small>/.test(s.said('pause-key')) && !/Still needs/.test(s.said('native-subtitles')), s.said('pause-key'));
         check('0.11 page: the subtitle fix (checked by one look) says what it waits for (its Waiting, from the server), not a count', /Waiting for a video with subtitles in a Chromium browser on a computer/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
         check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
-        // 0.18: one table, each row a fix's switch beside what it is doing, found by the fix's id.
+        // A fix's row has its switch and what it is doing, found by the fix's id.
         check('0.18 page: a fix\'s status shows in its switch\'s row', /checking until/.test(s.said('pause-key')) && /Retired/.test(s.said('stale-player')), s.row('pause-key').innerHTML);
         check('0.18 page: a fix the server gave no status for says nothing', blank(s.row('nowplaying-stop')) && blank(s.row('home-empty')));
         check('0.14 page: Stepped in on the version running, and in all since counting began', /^.*Stepped in 3 times on 12\.5\.0<span[^>]*>, 40 since /.test(s.said('pause-key')), s.said('pause-key'));
@@ -82,9 +82,9 @@ run(async () => {
         // Every fix's switch (AutoRetire, which governs them all, is the page's one other checkbox).
         const SWITCHES = ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixMkvSound', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixSidebarLinks', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixLandingTab', 'FixBookReader', 'FixListPick', 'FixDeletedRows', 'FixDeleteFolder', 'FixShuffleOrder', 'FixFilteredPlay', 'FixRepeatMode', 'FixLibraryFlash', 'FixBackPlace', 'FixRandomSort', 'FixGenresRefresh', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixVideoLandscape', 'FixDescriptionSelect', 'FixLetterBar', 'FixCardOverlay', 'FixNarrowBar', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixLateStop', 'FixStopAnswered', 'FixRemoteSessions', 'FixAudioFade', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair', 'FixUiLanguage', 'FixAudioRoute', 'FixHomeEmpty', 'FixAppNotification', 'FixStillWatching', 'FixDashboardLive', 'FixStreamSpeed', 'FixStreamStop', 'FixStreamEarly', 'FixServerWait', 'FixNextStop', 'FixEarlyTracks', 'FixUnflaggedSound', 'FixEarlyPause', 'FixNextTwice', 'FixNextRepeat', 'FixPlaylistTwice', 'FixOldSegments', 'FixSkippedLoad', 'FixLoadingPlace', 'FixKeepSignIn', 'FixMoviePosters', 'FixQueueSpace', 'FixSessionsHardware', 'FixLibraryAddScan', 'FixLibraryOptions'];
         check('0.15 page: every switch the script loads is on the page once, under a heading', SWITCHES.every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h4')));
-        // AutoRetire governs every fix: at the top, above the table, not a row of it.
+        // AutoRetire governs every fix: at the top, not one of their rows.
         check('0.18 page: Turn off fixes Jellyfin no longer needs is at the top, above the fixes, not among them', s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('AutoRetire') && !s.q('AutoRetire').closest('#wcfFixes'));
-        check('page: every row has its switch, what it did and what it is about, in a panel', [...s.w.document.querySelectorAll('.wcfFix')].every(r => [...r.children].map(c => c.classList[c.classList.length - 1]).join() === 'checkboxContainer,wcfResult,wcfAbout' && r.closest('.paperList')));
+        check('page: every row has its switch, what it did and what it is about, in a panel', [...s.w.document.querySelectorAll('.wcfFix')].every(r => r.children.length === 3 && ['checkboxContainer', 'wcfResult', 'wcfAbout'].every((c, i) => r.children[i].classList.contains(c)) && r.closest('.paperList')));
         check('page: each group says how many fixes it has', [...s.w.document.querySelectorAll('.wcfGroup')].every(g => g.querySelector('.wcfCount').textContent === g.querySelectorAll('.wcfFix').length + ' fixes'));
         // In the style and the script (the page's text has issue numbers such as #8900): any hex, rgb() or hsl() colour.
         const code = [...HTML.matchAll(/<(style|script)[^>]*>([\s\S]*?)<\/\1>/g)].map(m => m[2]).join('\n');
@@ -128,8 +128,7 @@ run(async () => {
         check('0.18 page: a switch turned off and not saved says it turns off when you save', /Turns off when you save/.test(s.said('pause-key')), s.row('pause-key').innerHTML);
         s.q('FixNowPlayingStop').checked = true;
         s.change('FixNowPlayingStop');
-        const np = s.row('nowplaying-stop');
-        check('0.18 page: ...and one turned on, with no status of its own', /Turns on when you save/.test(s.said('nowplaying-stop')), np.innerHTML);
+        check('0.18 page: ...and one turned on, with no status of its own', /Turns on when you save/.test(s.said('nowplaying-stop')), s.said('nowplaying-stop'));
         s.q('FixNowPlayingStop').checked = false;
         s.change('FixNowPlayingStop');
         check('0.18 page: ...changed back, it says nothing', blank(s.row('nowplaying-stop')), s.row('nowplaying-stop').innerHTML);
