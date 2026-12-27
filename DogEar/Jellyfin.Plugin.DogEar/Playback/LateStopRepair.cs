@@ -173,7 +173,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 play.TakeAway(session);
             }
 
-            play.LetGo(); // TakeAwayUnlessReportedAsync can hold the play for a while yet
+            play.LetGo();
         }
     }
 
@@ -197,9 +197,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     {
         private readonly string? _id; // as kept (KeptId)
 
-        // What the session showed of it last, to put back. Its entry's name is the client's own text, at any length: gone
-        // with the rest once the play isn't followed (LetGo).
-        private (BaseItemDto Item, PlayerStateInfo State, string? Entry)? _shown;
+        // What the session showed of it last, to put back. Its entry's name is the client's own text, at any length: not
+        // kept once the play isn't followed (LetGo).
+        private (BaseItemDto Item, PlayerStateInfo? State, string? Entry)? _shown;
         private bool _putBack;
         private bool _givenUp;
 
@@ -227,15 +227,16 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         public void Forget(SessionInfo session)
         {
             TakeAway(session);
-            LetGo();
-        }
-
-        /// <summary>Keeps nothing of what the session showed.</summary>
-        public void LetGo()
-        {
             _putBack = false;
             _shown = null;
         }
+
+        /// <summary>
+        /// No longer followed, and never put back again: keeps only the shown item, by which TakeAwayUnlessReportedAsync,
+        /// which can hold this play a while yet, tells whether the session still shows it (the same item can have started
+        /// again just as it was put back).
+        /// </summary>
+        public void LetGo() => _shown = _shown is { } last ? (last.Item, null, null) : null;
 
         /// <summary>Never puts it back from here on: it stopped before its Start was handled, or may not be what plays.</summary>
         public void GiveUp(SessionInfo session)
