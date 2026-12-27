@@ -10,16 +10,13 @@
     <style>
         /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
         #SciHealthPage { --sciGap: 1.25em; }
-        #SciHealthPage .sectionTitleContainer { margin: 0; }
         #SciHealthPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #SciHealthPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #SciHealthPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciHealthPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
         #SciHealthPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
-        #SciHealthPage .sciHead > h3.sectionTitle { margin: 0; }
         #SciHealthPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
-        #SciHealthPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciHealthPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
-        #SciHealthPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciHealthPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciHealthPage .sciPanel p { margin: 0 0 .4em; }
         #SciHealthPage .sciPanel p:last-child { margin-bottom: 0; }
         #SciHealthPage .fieldDescription { padding-left: 0; font-size: .92em; }
@@ -36,6 +33,9 @@
         #SciHealthPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
         #SciHealthPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
         #SciHealthPage form .sciButtons { margin-top: .8em; }
+        /* Jellyfin's checkbox label is one line high: let a long one wrap. Its description starts below its words. */
+        #SciHealthPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #SciHealthPage .checkboxFieldDescription { padding-left: 2.6em; }
         /* A state's icon: in the words' colour, or what it says. */
         #SciHealthPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
         #SciHealthPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
@@ -85,11 +85,10 @@
             #SciHealthPage .sciTable tbody tr { padding: .8em 0; }
             #SciHealthPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
             #SciHealthPage .sciTable tbody tr:last-child { padding-bottom: 0; }
-            #SciHealthPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
+            #SciHealthPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; overflow-wrap: anywhere; }
             #SciHealthPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciHealthPage .sciTable .sciEmpty { display: none; }
             #SciHealthPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
-            #SciHealthPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
             #SciHealthPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
             /* Facts stay two columns: a name and its value. */
             #SciHealthPage .sciFacts table { display: table; }
@@ -102,8 +101,7 @@
         #SciHealthPage .sciFolder { display: flex; flex-wrap: wrap; gap: 0 .8em; align-items: baseline; }
         #SciHealthPage .sciFolder > :first-child { min-width: 7em; }
         #SciHealthPage #sciStorage .sciMissing { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); margin-top: .9em; padding-top: .9em; }
-        #SciHealthPage #sciStorage .detailTableBodyCell:nth-child(2) { width: 45%; padding-right: 2.5em; }
-        @media all and (max-width: 40em) { #SciHealthPage #sciStorage .detailTableBodyCell:nth-child(2) { width: auto; padding-right: 0; } }
+        @media all and (min-width: 40.01em) { #SciHealthPage #sciStorage .detailTableBodyCell:nth-child(2) { width: 45%; padding-right: 2.5em; } }
         @media all and (min-width: 75em) { #SciHealthPage .sciServer { grid-column: 2; grid-row: 1; } }
     </style>
     <div data-role="content">
@@ -142,7 +140,7 @@
 
                 <div class="sciGroup sciServer paperList sciPanel">
                     <h3 class="sectionTitle">Server</h3>
-                    <div id="sciServer"></div>
+                    <div id="sciServer" class="sciFacts"></div>
                 </div>
             </div>
         </div>
@@ -312,7 +310,7 @@
                     ['Hardware acceleration', esc(hwWords || '')],
                     ['Crashes in 30 days', report.UncleanStarts ? marked(1, esc(String(report.UncleanStarts))) : '<span class="sciNothing">None</span>']
                 ];
-                q('sciServer').innerHTML = table(['', ''], rows.map(function (r) { return ['<span>' + esc(r[0]) + '</span>', r[1]]; })).replace('class="sciTable"', 'class="sciTable sciFacts"');
+                q('sciServer').innerHTML = table(['', ''], rows.map(function (r) { return ['<span>' + esc(r[0]) + '</span>', r[1]]; }));
             }
 
             function draw() {

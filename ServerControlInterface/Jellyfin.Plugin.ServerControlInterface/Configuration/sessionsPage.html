@@ -10,16 +10,13 @@
     <style>
         /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
         #SciSessionsPage { --sciGap: 1.25em; }
-        #SciSessionsPage .sectionTitleContainer { margin: 0; }
         #SciSessionsPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #SciSessionsPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #SciSessionsPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciSessionsPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
         #SciSessionsPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
-        #SciSessionsPage .sciHead > h3.sectionTitle { margin: 0; }
         #SciSessionsPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
-        #SciSessionsPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciSessionsPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
-        #SciSessionsPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciSessionsPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciSessionsPage .sciPanel p { margin: 0 0 .4em; }
         #SciSessionsPage .sciPanel p:last-child { margin-bottom: 0; }
         #SciSessionsPage .fieldDescription { padding-left: 0; font-size: .92em; }
@@ -36,6 +33,9 @@
         #SciSessionsPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
         #SciSessionsPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
         #SciSessionsPage form .sciButtons { margin-top: .8em; }
+        /* Jellyfin's checkbox label is one line high: let a long one wrap. Its description starts below its words. */
+        #SciSessionsPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #SciSessionsPage .checkboxFieldDescription { padding-left: 2.6em; }
         /* A state's icon: in the words' colour, or what it says. */
         #SciSessionsPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
         #SciSessionsPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
@@ -85,11 +85,10 @@
             #SciSessionsPage .sciTable tbody tr { padding: .8em 0; }
             #SciSessionsPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
             #SciSessionsPage .sciTable tbody tr:last-child { padding-bottom: 0; }
-            #SciSessionsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
+            #SciSessionsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; overflow-wrap: anywhere; }
             #SciSessionsPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciSessionsPage .sciTable .sciEmpty { display: none; }
             #SciSessionsPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
-            #SciSessionsPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
             #SciSessionsPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
             /* Facts stay two columns: a name and its value. */
             #SciSessionsPage .sciFacts table { display: table; }
@@ -107,15 +106,13 @@
         #SciSessionsPage .sciTile .sciBar { margin: .5em 0 .2em; }
         #SciSessionsPage .sciTiles + .fieldDescription { margin-top: .8em; }
         #SciSessionsPage #sciPlaying .detailTableBodyCell { vertical-align: top; }
-        #SciSessionsPage #sciPlaying .detailTableBodyCell:first-child { width: 25%; }
-        #SciSessionsPage #sciPlaying .detailTableBodyCell:nth-child(2) { width: 27%; }
-        #SciSessionsPage #sciPlaying .sciBar { max-width: 18em; }
         #SciSessionsPage #sciPlaying .detailTableBodyCell > p + p:not(.secondaryText) { color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); font-size: .92em; }
-        #SciSessionsPage #sciPlaying .detailTableBodyCell:last-child { text-align: right; }
-        #SciSessionsPage #sciPlaying form { text-align: left; }
-        @media all and (max-width: 40em) {
-            #SciSessionsPage #sciPlaying .detailTableBodyCell { width: auto !important; text-align: left !important; }
-            #SciSessionsPage #sciPlaying .sciBar { max-width: none; }
+        @media all and (min-width: 40.01em) {
+            #SciSessionsPage #sciPlaying .detailTableBodyCell:first-child { width: 25%; }
+            #SciSessionsPage #sciPlaying .detailTableBodyCell:nth-child(2) { width: 27%; }
+            #SciSessionsPage #sciPlaying .detailTableBodyCell:last-child { text-align: right; }
+            #SciSessionsPage #sciPlaying .sciBar { max-width: 18em; }
+            #SciSessionsPage #sciPlaying form { text-align: left; }
         }
         #SciSessionsPage .sciStop,
         #SciSessionsPage .sciMessage { display: flex; gap: .8em; flex-wrap: wrap; align-items: flex-end; }
@@ -284,11 +281,10 @@
             // Jellyfin's own panel (paperList), as the parts of its dashboard are in.
             function panel(html) { return '<div class="paperList sciPanel">' + html + '</div>'; }
             // A Material icon, as Jellyfin draws them; the words beside it say the same.
-            function icon(name, look) { return '<span class="material-icons ' + name + ' sciIcon' + (look ? ' ' + look : '') + '" aria-hidden="true"></span>'; }
-            // A share in percent as a bar; the words beside it say the same.
-            function bar(share, look) {
-                return '<div class="sciBar" aria-hidden="true"><div' + (look ? ' class="' + look + '"' : '') + ' style="width: ' + Math.max(0, Math.min(100, share)).toFixed(1) + '%"></div></div>';
-            }
+            function icon(name) { return '<span class="material-icons ' + name + ' sciIcon" aria-hidden="true"></span>'; }
+            // A share in percent as a bar; the words beside it say the same. In whole percents, so a load that barely moves
+            // draws the same (put()).
+            function bar(share) { return '<div class="sciBar" aria-hidden="true"><div style="width: ' + Math.max(0, Math.min(100, Math.round(share))) + '%"></div></div>'; }
 
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
             function table(heads, rows) {
@@ -421,8 +417,8 @@
                     var words = (where[line.getAttribute('data-at')] || {}).line || '';
                     if (line.textContent !== words) { line.textContent = words; }
                 });
-                [].forEach.call(q('sciPlaying').querySelectorAll('[data-share]'), function (bar) {
-                    bar.style.width = ((where[bar.getAttribute('data-share')] || {}).share || 0).toFixed(1) + '%';
+                [].forEach.call(q('sciPlaying').querySelectorAll('[data-share]'), function (filled) {
+                    filled.style.width = ((where[filled.getAttribute('data-share')] || {}).share || 0).toFixed(1) + '%';
                 });
                 if (!changed) { return; }
                 var input = q('sciPlaying').querySelector('[data-stopmessage]');

@@ -10,16 +10,13 @@
     <style>
         /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
         #SciBackupsPage { --sciGap: 1.25em; }
-        #SciBackupsPage .sectionTitleContainer { margin: 0; }
         #SciBackupsPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #SciBackupsPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #SciBackupsPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciBackupsPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
         #SciBackupsPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
-        #SciBackupsPage .sciHead > h3.sectionTitle { margin: 0; }
         #SciBackupsPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
-        #SciBackupsPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciBackupsPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
-        #SciBackupsPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciBackupsPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciBackupsPage .sciPanel p { margin: 0 0 .4em; }
         #SciBackupsPage .sciPanel p:last-child { margin-bottom: 0; }
         #SciBackupsPage .fieldDescription { padding-left: 0; font-size: .92em; }
@@ -36,6 +33,9 @@
         #SciBackupsPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
         #SciBackupsPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
         #SciBackupsPage form .sciButtons { margin-top: .8em; }
+        /* Jellyfin's checkbox label is one line high: let a long one wrap. Its description starts below its words. */
+        #SciBackupsPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #SciBackupsPage .checkboxFieldDescription { padding-left: 2.6em; }
         /* A state's icon: in the words' colour, or what it says. */
         #SciBackupsPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
         #SciBackupsPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
@@ -85,11 +85,10 @@
             #SciBackupsPage .sciTable tbody tr { padding: .8em 0; }
             #SciBackupsPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
             #SciBackupsPage .sciTable tbody tr:last-child { padding-bottom: 0; }
-            #SciBackupsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
+            #SciBackupsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; overflow-wrap: anywhere; }
             #SciBackupsPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciBackupsPage .sciTable .sciEmpty { display: none; }
             #SciBackupsPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
-            #SciBackupsPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
             #SciBackupsPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
             /* Facts stay two columns: a name and its value. */
             #SciBackupsPage .sciFacts table { display: table; }
@@ -100,8 +99,6 @@
         }
         /* This page's own. */
         #SciBackupsPage .sciTable .checkboxContainer { margin: .4em 0; }
-        #SciBackupsPage .sciTable .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
-        #SciBackupsPage .sciTable .checkboxFieldDescription { padding-left: 2.4em; }
         #SciBackupsPage .sciWaiting { margin: 0 0 1em; }
         #SciBackupsPage #sciResult:empty { display: none; }
         #SciBackupsPage #sciAbout { max-width: 60em; margin-top: 1em; }

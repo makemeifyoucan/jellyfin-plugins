@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, until, loseFocus } = require('./pages');
+const { pageChecks, wait, until, loseFocus, mark } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/updatesPage.html'), 'utf8');
 const { check, run, pageWindow, start } = pageChecks();
@@ -28,9 +28,6 @@ const some = Object.assign({}, base, {
 });
 const copy = x => JSON.parse(JSON.stringify(x));
 const after = (id, v) => { const r = copy(some); const p = r.Plugins.find(x => x.Id === id); Object.assign(p, { Version: v, Waiting: true, Update: null, Notes: [] }); return r; };
-
-// The verdict's icon and its look.
-const mark = doc => doc.querySelector('#sciMark').className.replace('material-icons sciIcon ', '');
 
 async function open(...answers) {
     const w = pageWindow(html, 'ServerControlUpdates');

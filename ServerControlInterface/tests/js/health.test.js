@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, loseFocus } = require('./pages');
+const { pageChecks, wait, loseFocus, mark } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/healthPage.html'), 'utf8');
 
@@ -36,9 +36,6 @@ const sick = {
 };
 const fine = { CheckedUtc: iso(now), Findings: [], LogNewestUtc: iso(now - 6e4), Disks: [{ Id: 'a', FreeBytes: 400 * G, TotalBytes: 1000 * G, Level: 0, Folders: [{ Label: 'Server data', Path: '/config', Server: true }] }],
     Missing: [], FailedTasks: [], LogErrors: [], FfmpegPath: '/ffmpeg', FfmpegVersion: '7.1', HardwareAcceleration: 'qsv', ServerVersion: '12.4.0', StartedUtc: iso(now - 30000), UncleanStarts: 0 };
-
-// The verdict's icon and its look.
-const mark = doc => doc.querySelector('#sciMark').className.replace('material-icons sciIcon ', '');
 
 async function open(answers) {
     const w = pageWindow(html, 'ServerControlHealth');
@@ -91,7 +88,7 @@ run(async () => {
         const server = doc.querySelector('#sciServer').textContent;
         check('server: version, uptime, ffmpeg, acceleration in words, crashes', /12\.4\.0/.test(server) && /1 day 2h/.test(server) && /7\.1\.1/.test(server) && /jellyfin-ffmpeg/.test(server) &&
             /None: converting uses the CPU/.test(server) && /Crashes in 30 days.*2/.test(server), server);
-        check('server: facts without a header row, kept two columns on phones', !doc.querySelector('#sciServer thead') && !!doc.querySelector('#sciServer .sciFacts'));
+        check('server: facts without a header row, kept two columns on phones', !doc.querySelector('#sciServer thead') && !!doc.querySelector('#sciServer.sciFacts'));
         check('server: crashes marked with a dot', !!doc.querySelector('#sciServer .sciDot'));
         check('phone labels on the tables', doc.querySelectorAll('#sciLog tbody tr')[0].querySelectorAll('.sciLabel').length === 3);
         check('spinner gone, no errors', shown.loading === 0 && errors.length === 0, errors.join(' | '));

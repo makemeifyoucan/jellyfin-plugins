@@ -91,7 +91,7 @@ run(async () => {
         const tiles = [...doc.querySelectorAll('#sciLoad > div')].map(t => t.textContent);
         check('load: five tiles in words', tiles.join('|') === 'Playing3|Converting1|Jellyfin CPU12%|Converting CPU61%|Memory free2.0 GB', tiles.join('|'));
         const bars = [...doc.querySelectorAll('#sciLoad > div')].map(t => { const b = t.querySelector('.sciBar > div'); return b ? b.style.width : '-'; });
-        check('load: bars for the two CPU shares and the memory in use, none for the counts', bars.join() === '-,-,12.4%,61.2%,50%', bars.join());
+        check('load: bars for the two CPU shares and the memory in use, none for the counts', bars.join() === '-,-,12%,61%,50%', bars.join());
         const note = doc.querySelector('#sciLoadNote').textContent;
         check('load: the note names cores, memory and the container limit', /all 8 cores/.test(note) && /Jellyfin uses 700 MB of memory, of 4\.0 GB \(the container's limit\)/.test(note) && /8\.0 Mbps in all/.test(note), note);
         const rows = [...doc.querySelectorAll('#sciPlaying tbody tr')];

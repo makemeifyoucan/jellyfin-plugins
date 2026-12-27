@@ -10,16 +10,13 @@
     <style>
         /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
         #SciUpdatesPage { --sciGap: 1.25em; }
-        #SciUpdatesPage .sectionTitleContainer { margin: 0; }
         #SciUpdatesPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #SciUpdatesPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #SciUpdatesPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciUpdatesPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
         #SciUpdatesPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
-        #SciUpdatesPage .sciHead > h3.sectionTitle { margin: 0; }
         #SciUpdatesPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
-        #SciUpdatesPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciUpdatesPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
-        #SciUpdatesPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciUpdatesPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciUpdatesPage .sciPanel p { margin: 0 0 .4em; }
         #SciUpdatesPage .sciPanel p:last-child { margin-bottom: 0; }
         #SciUpdatesPage .fieldDescription { padding-left: 0; font-size: .92em; }
@@ -36,6 +33,9 @@
         #SciUpdatesPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
         #SciUpdatesPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
         #SciUpdatesPage form .sciButtons { margin-top: .8em; }
+        /* Jellyfin's checkbox label is one line high: let a long one wrap. Its description starts below its words. */
+        #SciUpdatesPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #SciUpdatesPage .checkboxFieldDescription { padding-left: 2.6em; }
         /* A state's icon: in the words' colour, or what it says. */
         #SciUpdatesPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
         #SciUpdatesPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
@@ -85,11 +85,10 @@
             #SciUpdatesPage .sciTable tbody tr { padding: .8em 0; }
             #SciUpdatesPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
             #SciUpdatesPage .sciTable tbody tr:last-child { padding-bottom: 0; }
-            #SciUpdatesPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
+            #SciUpdatesPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; overflow-wrap: anywhere; }
             #SciUpdatesPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciUpdatesPage .sciTable .sciEmpty { display: none; }
             #SciUpdatesPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
-            #SciUpdatesPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
             #SciUpdatesPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
             /* Facts stay two columns: a name and its value. */
             #SciUpdatesPage .sciFacts table { display: table; }
