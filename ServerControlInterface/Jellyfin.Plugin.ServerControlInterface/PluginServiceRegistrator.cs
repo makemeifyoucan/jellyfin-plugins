@@ -38,6 +38,9 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<SettingsBackupService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<SettingsBackupService>()); // the copy as Jellyfin stops
         serviceCollection.AddSingleton<IEventConsumer<PluginInstallingEventArgs>>(sp => sp.GetRequiredService<SettingsBackupService>());
+        serviceCollection.AddSingleton<PlaybackThroughRestart>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<PlaybackThroughRestart>());
+        serviceCollection.AddSingleton<IStartupFilter>(sp => sp.GetRequiredService<PlaybackThroughRestart>()); // before maintenance mode's: a request that waited is checked as it goes on
         serviceCollection.AddTransient<IStartupFilter, MaintenanceStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ScriptInjectionStartupFilter>();
     }

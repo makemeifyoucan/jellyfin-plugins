@@ -829,6 +829,7 @@ await PutBack.Run(Check);
 await Upload.Run(Check);
 await IndexPage.Run(Check);
 await MaintenanceGate.Run(Check);
+await Playback.Run(Check);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed · {scriptSize}");
