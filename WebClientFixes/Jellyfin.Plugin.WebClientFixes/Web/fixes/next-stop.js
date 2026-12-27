@@ -313,17 +313,10 @@ function afterDropped() {
     });
 }
 
-// Next, Previous or a queue entry (method, playbackManager's, and its first argument: the player, or the entry) asked
-// for: noted by the entry it goes on to, which its play's stream names, as it has no number.
+// Next, Previous or a queue entry asked for (queueItemAsked's arguments): noted by the entry it goes on to, which its
+// play's stream names, as it has no number.
 function notePress(pm, method, asked) {
-    var queue = pm._playQueueManager, item;
-    if (method === 'setCurrentPlaylistItem') {
-        item = queue.getPlaylist().filter(function (i) { return i.PlaylistItemId === asked; })[0];
-    } else if (method === 'nextTrack') {
-        item = ((fixing('next-repeat') && nextOnRepeat(pm, asked)) || queue.getNextItemInfo() || {}).item;
-    } else {
-        item = queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
-    }
+    var item = queueItemAsked(pm, method, asked);
     var entry = item && item.PlaylistItemId;
     if (entry) {
         queuePresses = queuePresses.filter(function (p) { return p.entry !== entry && Date.now() - p.at < NEXT_HOLD; });

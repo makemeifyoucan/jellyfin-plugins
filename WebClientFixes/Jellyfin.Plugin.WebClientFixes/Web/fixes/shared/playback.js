@@ -232,6 +232,19 @@ function usersNext(pm, player) {
     return p;
 }
 
+// The queue's item that Next, Previous or a queue entry goes on to: method, playbackManager's, and its first argument
+// (the player, or the entry).
+function queueItemAsked(pm, method, asked) {
+    var queue = pm._playQueueManager;
+    if (method === 'setCurrentPlaylistItem') {
+        return queue.getPlaylist().filter(function (i) { return i.PlaylistItemId === asked; })[0];
+    }
+    if (method === 'nextTrack') {
+        return ((fixing('next-repeat') && nextOnRepeat(pm, asked)) || queue.getNextItemInfo() || {}).item;
+    }
+    return queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
+}
+
 // The item a stream plays (its Id), if it has one.
 function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
