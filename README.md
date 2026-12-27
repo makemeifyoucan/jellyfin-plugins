@@ -289,7 +289,8 @@ so the plugins look like each other and like Jellyfin. Copy from the page neares
 list of switches, Home Load Probe's for a short form with results, Server Control Interface's for a page of live state.
 
 - **Jellyfin's classes first.** The title is `h2.sectionTitle` in a `sectionTitleContainer flex align-items-center`,
-  each part's `h3.sectionTitle`, in such a row too when it has buttons. Switches in `checkboxContainer`, with
+  each part's `h3.sectionTitle`, in such a row too when it has buttons. Jellyfin keeps a `form` to 54em
+  (`site.scss:134-136`, v12.4), narrower than the parts outside it: give it `max-width: none`. Switches in `checkboxContainer`, with
   `checkboxContainer-withDescription` and a `fieldDescription checkboxFieldDescription` when they need a sentence.
   Fields in `inputContainer` and `selectContainer`. Tables are `detailTable` with `detailTableHeaderCell` and
   `detailTableBodyCell`. A notice is an `infoBanner`, quiet text `secondaryText`, a link `button-link`.
@@ -301,8 +302,9 @@ list of switches, Home Load Probe's for a short form with results, Server Contro
   `--jf-palette-text-primary`, small print stays as it is, at .92em. A value with nothing to report ("never", "0",
   "Off") is faded with `opacity: .7`, since `secondaryText` quiets nothing where a theme's two colours are the same
   (4.5:1 still on Dark).
-- **Buttons.** Save is `raised button-submit block`. A part's main action is `raised`; the ones beside it (Clear,
-  Download, Delete…) are `button-flat`. Jellyfin shows nothing when a flat button has the keyboard's focus, so the page
+- **Buttons.** Save is `raised button-submit block`. A part's action is `raised`, and so are another way to do it
+  (*Upload a copy…* beside *Back up now*) and the way out of a form (*Keep playing*, *Cancel*). Side actions on what is
+  shown (Clear, Download, Delete…) are `button-flat`. Jellyfin shows nothing when a flat button has the keyboard's focus, so the page
   does: `--jf-palette-secondary-main` behind it, its words in `--jf-palette-secondary-contrastText`, as on a raised one.
 - **Colours only from Jellyfin.** Use those classes and Jellyfin's theme variables, each with a fallback:
   `var(--jf-palette-warning-main, #f2b01e)`, `var(--jf-palette-error-light, #f44336)` and
@@ -311,15 +313,16 @@ list of switches, Home Load Probe's for a short form with results, Server Contro
   in `style=""` attributes.
 - **Settings first, then results.** Read-only parts (status, library health, measurements) come after the settings, each
   with its action button beside its heading: below them, or beside them from 75em wide when both are short enough to be
-  seen together. A long form goes in two columns there too. A result that belongs to one switch sits beside that switch
+  seen together. A result that belongs to one switch sits beside that switch
   instead (*A long list of switches*, below).
-- **Fields.** A field a switch turns on goes under that switch, from its label's indent. A number's field is as short as
-  a number (8em), not as wide as the page.
-- **Save stays in view** on a form longer than the screen: `position: sticky` at the bottom, on the page's ground
-  (`--jf-palette-background-default`). That takes three things (Web Client Fixes' page has them all): the page's
+- **Fields.** A field a switch turns on goes under that switch, from its label's indent. A number's field is short
+  (8em to 16em), not as wide as the page.
+- **Save stays in view** on a form many screens long (Web Client Fixes'): `position: sticky` at the bottom, on the page's ground
+  (`--jf-palette-background-default`). That takes three things (copy them from that page): the page's
   `div[data-role=content]` is `overflow: visible`, since Jellyfin hides its overflow from 50em wide, which stops a sticky
   part; Save sits above the now-playing bar while one shows; and `scroll-padding-bottom` on `html` keeps what the Tab key
-  reaches clear of both.
+  reaches clear of both. Jellyfin keeps a page it left in the document, only hidden, so that last rule, the one that
+  can't be scoped under the page's id, is `html:has(#MyPluginPage:not(.hide)) { … }`.
 - **A long list of switches** that each have a result of their own (Web Client Fixes' fixes): a panel for each group,
   its name and count above it ("Android 12 fixes"). A row is a `div` with the id its result is found by
   (`data-fix="<id>"`), so the page keeps no list of its own, and holds the switch, its result beside it (under it on
@@ -348,8 +351,9 @@ list of switches, Home Load Probe's for a short form with results, Server Contro
   verdict: a larger icon and a heading that counts them in words ("2 problems and 1 thing to look at"), or says "Nothing
   wrong found" with nothing under it. While checking again, the icon goes back to the hourglass. The detail sections
   follow, each with a faded line when it has nothing to show ("None failed the last time they ran.").
-- **A share of something** (a disk's use, an update's progress): a 4px bar under its words, which say the same, in the
-  accent, or in the success, warning or error-light colour when the share means that.
+- **A share of something** (a disk's use, the server's load, how far something has played): a 4px bar beside words that
+  give the figure, so nothing is said by the bar alone. It shows the share used, also where the words give what is
+  free. It is in the accent, or in the success, warning or error-light colour when the share means that.
 - **An action on one row:** a button at the row's end ("Stop…", the ellipsis because it asks first) opens a form in a
   row under it, across every column: an optional field, then the action named by what it does ("Stop playback") and a
   way out named by what stays ("Keep playing"). The field takes the focus. While the form is open, refreshing leaves
@@ -374,7 +378,7 @@ list of switches, Home Load Probe's for a short form with results, Server Contro
   shadow of its own.
 - **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
   padding-bottom: .35em; }`), and a description starts under its label, not its box (`padding-left: 2.6em` at .92em).
-  Under 40em each table row becomes a block, its first cell in bold as its title. The other values each have their
+  Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block, its first cell in bold as its title. The other values each have their
   column's name: beside them, or above them, three to a line, in a table of numbers (Home Load Probe's `table()` helper).
   Empty cells are hidden. No page scrolls sideways.
 
