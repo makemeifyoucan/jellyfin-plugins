@@ -42,18 +42,20 @@ function bareEpisode(icon) {
 // The server leaves an episode's other versions out of a list asked for by id, though Continue Watching shows the one
 // played (BaseItemRepository.TranslateQuery.cs v12.4 798-811): what the list lacks is asked for by itself.
 function askEpisodes(icons) {
-    var api = window.ApiClient, user = signedInUser();
-    var filled = function (items) {
+    var api = window.ApiClient, user = signedInUser(), missing = {}; // the episodes with no answer yet, by id
+    var answered = function (items) {
+        items.forEach(function (item) {
+            delete missing[idOf(item.Id)];
+        });
         attempt('episodes without a picture', fillEpisodes, [api, icons, items]);
     };
-    var ids = icons.map(function (bare) { return bare.id; });
-    ignoreFailure(api.getItems(user, { Ids: ids.join(), EnableUserData: false }).then(function (result) {
-        var found = result.Items.map(function (item) { return idOf(item.Id); });
-        filled(result.Items);
-        ids.filter(function (id, i) {
-            return found.indexOf(id) < 0 && ids.indexOf(id) === i;
-        }).forEach(function (id) {
-            ignoreFailure(api.getItem(user, id).then(function (item) { filled([item]); }));
+    icons.forEach(function (bare) {
+        missing[bare.id] = true;
+    });
+    ignoreFailure(api.getItems(user, { Ids: Object.keys(missing).join(), EnableUserData: false }).then(function (result) {
+        answered(result.Items);
+        Object.keys(missing).forEach(function (id) {
+            ignoreFailure(api.getItem(user, id).then(function (item) { answered([item]); }));
         });
     }));
 }
