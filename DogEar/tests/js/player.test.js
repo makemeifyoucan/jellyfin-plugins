@@ -1847,6 +1847,19 @@ run(async () => {
         done(t, 'a stream that broke off, the asking over');
     }
     {
+        // Outside that asking the element's pause is told as ever, also one a play has overtaken by the time it comes.
+        const { t, el, g } = await cutShortWithRetryHeld();
+        g.release();
+        await turns();
+        const events = [];
+        ['pause', 'unpause'].forEach(type => t.deps.events.on(t.player, type, () => events.push(type)));
+        el.pause();
+        el.play();
+        await turns();
+        check('a pause the element fires once it plays again is still told to jellyfin-web', el.paused === false && events[0] === 'pause', events);
+        done(t, 'a pause overtaken by a play');
+    }
+    {
         // DogEar's own ask (hub.askAgain) is made as it comes, with no wait of 15 s: its server has answered. None after a
         // Pause, nor once a stream plays.
         const { t, g } = await cutShortWithRetryHeld();

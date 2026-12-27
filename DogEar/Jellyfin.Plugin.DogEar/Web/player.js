@@ -285,7 +285,7 @@
                 if (opts && !stopping && !el.ended && !el.error) {
                     notePaused(); // the listener's Pause, not the stream's end, nor its failure (Chromium pauses then too)
                 }
-                if (self.paused()) { // not while DogEar asks for a stream that broke off (hub.lost)
+                if (!asking()) { // while DogEar asks for a stream that broke off, the book is shown as playing
                     fire('pause');
                 }
             });
@@ -1052,8 +1052,12 @@
 
         // While DogEar asks for a stream that broke off, the book is shown as playing: a press on any control is then
         // a Pause, which ends the asking and keeps the book quiet (dogear-bug-broken-stream-silent).
+        function asking() {
+            return asksOn && hub.brokeOff();
+        }
+
         self.paused = function () {
-            return el && opts ? el.paused && !(asksOn && hub.brokeOff()) : pausedBetween();
+            return el && opts ? el.paused && !asking() : pausedBetween();
         };
 
         // Jellyfin's own speed controls (its menu, the speed keys, a remote's command): kept for the book by DogEar.
