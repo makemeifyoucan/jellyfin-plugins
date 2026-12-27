@@ -206,11 +206,13 @@ function onNextStop(pm, info, stop) {
         }
         return;
     }
-    var awaited = !!dropped && !dropped.next; // the stop the dropped Stop waited for: the move is of what was picked since
+    // The stop the dropped Stop waited for: its item is refused (finishDropped), and the move is of what was picked since.
+    // That move goes on, with no gap of the item; but a Stop already in it is carried out here, as one in that gap.
+    var m = move, awaited = dropped && !dropped.next;
     if (awaited) {
         dropped.next = info.nextItem;
-        if (move && !move.stopped) {
-            return; // its item is refused: no gap of it opens, and the move goes on
+        if (m && !m.stopped) {
+            return;
         }
     } else {
         dropped = null;
@@ -219,7 +221,6 @@ function onNextStop(pm, info, stop) {
     if (!next) {
         return;
     }
-    var m = move;
     if (!awaited) {
         move = null; // its gap from here
     }
@@ -368,10 +369,11 @@ function stopInMove(m, p, run) {
 // Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet). Something picked after
 // the Stop has a higher number, and plays.
 // Left to Jellyfin, the Stop lost as without the fix:
-// - Any first item once jellyfin-web has played theme media on this page load (themes are off unless the user turned
-//   them on). It stops them by itself, naming no player (themeMediaPlayer.js v12.4 lines 54-60: on a page with no
-//   theme, once a theme's play has answered, until something else starts); such a stop can't be told from the
-//   user's, and when it is owed can't be followed from outside.
+// - Any first item (but one picked as finishDropped's Stop waited) once jellyfin-web has played theme media on this
+//   page load (themes are off unless the user turned them on). It stops them by itself, naming no player
+//   (themeMediaPlayer.js v12.4 lines 54-60: on a page with no theme, once a theme's play has answered, until
+//   something else starts); such a stop can't be told from the user's, and when it is owed can't be followed from
+//   outside.
 // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay
 //   QueueCore.js v12.4 lines 169-197), which a withheld play never gives.
 // - A Live TV channel once the server has opened its stream (liveStream), and a play with no number.
@@ -416,8 +418,8 @@ function stopPlays(s) {
     });
 }
 
-// A Stop naming no player, with none current, that is the user's (no SyncPlay group, and no theme played on this page
-// but with a move known to be under way: finishDropped's, a Stop in it).
+// A Stop naming no player, with none current, that is the user's (no SyncPlay group, and no theme played on this page,
+// unless what was picked last is known to be on its way: a move that finishDropped left first).
 function stopFirst(pm) {
     var s = move && move.first ? move : newGap(null, null);
     s.first = s.stopped = true;

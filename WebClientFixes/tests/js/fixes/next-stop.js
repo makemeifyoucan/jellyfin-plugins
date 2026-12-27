@@ -1520,12 +1520,12 @@ test('next-stop', async check => {
     }, 'film', 'trailer', 'app');
     check('next-stop: ...a book in another plugin\'s player picked instead, a Stop naming no player: Jellyfin\'s audio player isn\'t named for it', !wrong.length, wrong.join(' | '));
 });
-test('next-stop', async check => {
+['film', 'trailer', 'app'].forEach(kind => test('next-stop', async check => {
     // The same, each way at once: what the first Stop waits for (a film, a web trailer, a film for the Android app's own
     // player), whether a theme has played on the page (its stops can't be told from the user's before a first start), what
     // follows that Stop (another song, Next, both), and when a second Stop comes: in the fade-out, or once the film is
     // refused. Nothing plays after it.
-    const run = async (fixes, kind, theme, then, fading) => {
+    const run = async (fixes, theme, then, fading) => {
         const t = await firstStop(fixes, { registered: true, app: kind === 'app' }), { pm } = t;
         const began = async (id, options) => {
             pm.play(options).catch(() => {});
@@ -1554,11 +1554,11 @@ test('next-stop', async check => {
         const right = playing && !t.element() && !pm.getCurrentPlayer() && !pm.playlist.length && !(t.exo && t.exo.played.length) && !t.w.__webClientFixes.failed.length;
         return right ? '' : `${fixes} ${kind}${theme ? ' after a theme' : ''}, ${then}, ${fading ? 'fading' : 'refused'}: playing ${playing} ${t.detail()}`;
     };
-    const runs = ['f=next-stop', 'f=next-stop,skipped-load'].flatMap(fixes => ['film', 'trailer', 'app'].flatMap(kind => [false, true].flatMap(theme =>
-        ['a song', 'Next', 'a song, Next'].flatMap(then => [false, true].map(fading => run(fixes, kind, theme, then, fading))))));
+    const runs = ['f=next-stop', 'f=next-stop,skipped-load'].flatMap(fixes => [false, true].flatMap(theme =>
+        ['a song', 'Next', 'a song, Next'].flatMap(then => [false, true].map(fading => run(fixes, theme, then, fading)))));
     const wrong = (await Promise.all(runs)).filter(Boolean);
-    check('next-stop: ...another song picked, Next, or both, after a theme or not, then a second Stop: nothing plays', !wrong.length, `${wrong.length} of ${runs.length}: ${wrong.slice(0, 6).join(' | ')}`);
-});
+    check(`next-stop: ...(${kind}) another song picked, Next, or both, after a theme or not, then a second Stop: nothing plays`, !wrong.length, `${wrong.length} of ${runs.length}: ${wrong.slice(0, 6).join(' | ')}`);
+}));
 test('next-stop', async check => {
     // An item stopped as it is fetched with nothing playing, then a list picked, and Next: that item's play, coming once
     // the list's song has stopped for the next one, isn't what stopped that song. Refused, with the list's queue kept:
