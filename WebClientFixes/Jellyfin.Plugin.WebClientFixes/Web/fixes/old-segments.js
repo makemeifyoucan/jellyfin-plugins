@@ -9,7 +9,6 @@
 // already as it is: so the manager's list is one held here, and is emptied as the item stops, and as the next item's is
 // asked for (an item passed over while it loads starts after its stop). A request not answered by then is aborted.
 // Not checked: whether Jellyfin forgets the list itself doesn't show. A plugin release retires it (FixedIn).
-var SEGMENTS_URL = /\/MediaSegments\/[^/?]+(\?|$)/i;
 var segmentsAsked = []; // the requests for the segments of the item playing
 var segmentsForgotten = false; // since the last such request
 

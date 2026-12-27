@@ -779,6 +779,16 @@
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/pull/8588" target="_blank" rel="noopener">jellyfin-web #8588</a>.</div>
                                 </details>
                             </div>
+                            <div class="wcfFix" data-fix="next-episode-box">
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixNextEpisodeBox"><span>Next-episode box showing before the credits</span></label></div>
+                                <div class="wcfResult"></div>
+                                <details class="fieldDescription wcfAbout">
+                                    <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
+                                    <div>With a plugin that finds the closing credits, the box announcing the next episode can still come up before short credits begin, over the end of the story.</div>
+                                    <div>Jellyfin shows the box as the credits begin, but also 30 to 40 seconds before the end of every episode, and the earlier of the two wins. The fix holds the box back until the credits begin. It does so only where Jellyfin then shows the box: the credits run to the end of the episode and last 3 seconds or more, and Outro is set to Ask to skip in the playback settings, as it is by default. Reported to Jellyfin as
+                                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8977" target="_blank" rel="noopener">jellyfin-web #8977</a>.</div>
+                                </details>
+                            </div>
                             <div class="wcfFix" data-fix="skipped-load">
                                 <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixSkippedLoad"><span>Skipped song or video playing anyway</span></label></div>
                                 <div class="wcfResult"></div>

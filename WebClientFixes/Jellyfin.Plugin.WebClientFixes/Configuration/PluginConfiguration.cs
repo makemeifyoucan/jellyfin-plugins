@@ -126,6 +126,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether an episode's intro and other segments are forgotten as it stops, so that the next episode isn't skipped by them (jellyfin-web #8588).</summary>
     public bool FixOldSegments { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the next-episode box waits for an episode's outro where the server has it marked, instead of showing at a fixed time before the end (jellyfin-web #8977).</summary>
+    public bool FixNextEpisodeBox { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a song or video that something else was picked over while it still loaded is kept from playing once it arrives, instead of replacing the later pick or playing along with it (not reported).</summary>
     public bool FixSkippedLoad { get; set; } = true;
 
