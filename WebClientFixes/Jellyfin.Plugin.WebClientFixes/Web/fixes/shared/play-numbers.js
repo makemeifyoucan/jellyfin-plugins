@@ -45,7 +45,7 @@ var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 var playChosenFns = []; // and (onPlayChosen)
 var askedNow = null; // the options the players are being asked about (firstAsked)
-var askingAhead = false; // whether they are asked for no play (playersLookedAhead)
+var askedAhead = null; // those they are being asked about for no play (playersLookedAhead)
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
 var numbersUnderWay = {}; // the numbers of the plays whose playbackManager.play hasn't settled
 var markedPlays = Object.create(null); // the numbers of those with another plugin's mark, by their mark
@@ -202,7 +202,7 @@ function numberAsked(options) {
 // isFirstItem as the play begins (2395), and asks about the options of an item that may come next too (3469, 3584),
 // which have it only once the item has been played. asked: how often they were, may: how often they may be.
 function firstAsked(options) {
-    if (!options || !Object.prototype.hasOwnProperty.call(options, 'isFirstItem') || askingAhead || options === askedNow) {
+    if (!options || !Object.prototype.hasOwnProperty.call(options, 'isFirstItem') || options === askedAhead || options === askedNow) {
         return false;
     }
     var asks = options.__wcfAsks;
@@ -231,10 +231,11 @@ function askAgain(options) {
     }
 }
 
-// A playbackstop: playbackManager asks about the item that comes next within the turn, for no play (3469, 3584).
-function playersLookedAhead() {
-    askingAhead = true;
-    Promise.resolve().then(function () { askingAhead = false; });
+// A playbackstop: playbackManager asks about the item that comes next (next: the queue's entry) within the turn, for no
+// play (3469, 3584).
+function playersLookedAhead(next) {
+    askedAhead = (next && next.item && next.item.playOptions) || null;
+    Promise.resolve().then(function () { askedAhead = null; });
 }
 
 // Step 2: asked(n, item) for each play playbackManager is about to choose a player for. n is 0 for one with no

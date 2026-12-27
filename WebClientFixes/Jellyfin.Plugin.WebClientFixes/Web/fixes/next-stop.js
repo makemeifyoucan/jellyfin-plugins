@@ -944,7 +944,7 @@ function hookNextStops(pm) {
         });
     });
     onPlaybackEvent(pm, 'playbackstop', function (e, info) {
-        playersLookedAhead();
+        playersLookedAhead(info && info.nextItem);
         onNextStop(pm, info, stop);
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) {

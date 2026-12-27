@@ -1622,7 +1622,7 @@ test('next-stop', async check => {
 test('next-stop', async check => {
     // Next's play has no number: it is told by the queue's entry it goes on to. Steps over the first song of a queue: an
     // Id picks that item, next and stop are the buttons (bar: naming the player), repeat sets Repeat One, ask answers the oldest wait before
-    // the players are asked, info the oldest for a stream, fade waits for the fade-out.
+    // the players are asked (asks: the two oldest at once), info the oldest for a stream, fade waits for the fade-out.
     const run = async ([queue, steps, wanted, fixes = 'f=next-stop']) => {
         const t = await firstStop(fixes, { registered: true }), { pm } = t, item = id => (/^film/.test(id) ? filmItem(id) : songItem(id));
         const pick = (ids, options) => { pm.play(Object.assign({ items: ids.split(' ').map(item) }, options)).catch(() => {}); };
@@ -1633,7 +1633,7 @@ test('next-stop', async check => {
         pm.hold('playbackInfo'); pm.hold('precheck');
         const does = {
             next: () => { pm.nextTrack(); }, stop: () => { pm.stop(); }, bar: () => { pm.stop(t.audio); }, fade: () => t.faded(), repeat: () => { pm.setRepeatMode('RepeatOne'); },
-            ask: () => pm.release('precheck'), info: () => pm.release('playbackInfo'), themefilm: () => pick('film1', THEME_PLAY)
+            ask: () => pm.release('precheck'), asks: async () => { pm.release('precheck'); await null; pm.release('precheck'); }, info: () => pm.release('playbackInfo'), themefilm: () => pick('film1', THEME_PLAY)
         };
         for (const step of steps.split(' ')) { await (does[step] || (() => pick(step)))(); await followed(); }
         for (let i = 0; i < 6; i++) {
@@ -1659,6 +1659,8 @@ test('next-stop', async check => {
         ['song1 film2 song4', 'repeat next next ask stop song11 fade', 'song11', 'f=next-stop,next-repeat'],
         // Next's song, asked about once the song picked after the Stop plays, doesn't stop that one.
         ['song1 song2', 'next stop song3', 'song3'],
+        // Two picks asked about within one turn, the first one's own stop naming the next item in it: both are asked about.
+        ['song1 song2', 'song3 song4 asks info', 'song4', 'f=next-stop,skipped-load'],
         // Watching: the Stop is carried out once the bug has been seen.
         ['song1 song2', 'film9 ask stop song3 fade info', 'song3', 'f=&w=next-stop'],
         // skipped-load gives the theme's player a stream to hold its place: a Stop there is one in the pick's move.
