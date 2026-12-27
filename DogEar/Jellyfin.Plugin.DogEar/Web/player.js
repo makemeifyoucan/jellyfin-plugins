@@ -820,9 +820,11 @@
                 landed(seek, startTicks / TICKS_PER_MS);
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
-                losesLate(streamInfo);
+                if (losesLate(streamInfo) || emptied(streamInfo)) {
+                    return interrupted(streamInfo, start);
+                }
                 started();
-                return emptied(streamInfo) ? interrupted(streamInfo, start) : tellStart(streamInfo, 'started', start);
+                return tellStart(streamInfo, 'started', start);
             }, function (e) {
                 return losesLate(streamInfo) ? interrupted(streamInfo, start) : startFailed(streamInfo, start, e, started);
             });
@@ -1774,12 +1776,12 @@
             if (!opts || !failStart || streamChange(opts)) {
                 return;
             }
-            log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            endLoad();
+            endLoad('another player started as the file loaded');
         }
 
         // The file loading here lost: its play(), settling, tells DogEar.
-        function endLoad() {
+        function endLoad(why) {
+            log(why + ': not played', { item: opts.item && opts.item.Id });
             lost(opts, playHere);
             opts = null;
             heldOver = false;
@@ -1879,14 +1881,13 @@
         // A start's file is ready, or failed: whether it loses to a pick made as it loaded, still under way and going to
         // another player. With no player current that pick stopped nothing, so it would play beside this file. With this
         // player current its stop ends the file; and a play that comes here (a start of DogEar's, a book) replaces the
-        // file as it comes, which plays until then.
+        // file as it comes, which plays until then. Limit: a book named by its id counts as going to another player.
         function losesLate(streamInfo) {
             var late = opts === streamInfo && !streamChange(streamInfo) && watchedPm._currentPlayer !== self && starts.some(function (s) {
                 return underWay(s) && s.n > playHere.n && !s.start && !shown(s.options) && !self.canPlayItem(s.first);
             });
             if (late) {
-                log('a newer start since: not played', { item: streamInfo.item && streamInfo.item.Id });
-                endLoad();
+                endLoad('a newer start since');
                 leftEmpty(streamInfo);
             }
             return late;

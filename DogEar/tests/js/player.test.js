@@ -6297,12 +6297,12 @@ run(async () => {
         await watched(t);
         t.pm.play({ items: [B] });
         await turns();
-        const wins = await t.pm.play({ ids: [] }).then(() => true, () => true);
+        await t.pm.play({ ids: [] }).catch(() => {});
         await turns();
         t.media.metadata(t.el(), 1200);
         await turns(20);
         check('a book loads from idle, a play asked then is over with nothing started: the book plays',
-            wins && t.hub.item() === B && !t.el().paused && who(t) === 'dogear' && reportsOf(t, 'start', 'b2').length === 1,
+            t.hub.item() === B && !t.el().paused && who(t) === 'dogear' && reportsOf(t, 'start', 'b2').length === 1,
             { item: t.hub.item() && t.hub.item().Id, cur: who(t), reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId) });
         done(t, 'the newest start wins: a play that started nothing as a book loads');
     }
@@ -8262,10 +8262,11 @@ run(async () => {
                 // player current), and the second play's change then stops it. What comes next is the second play's.
                 const next = second === 'a song' ? later.cur === 'jellyfin' && later.ownPlays === 's1,s9'
                     : later.cur === 'dogear' && later.item === 'c3' && later.ownPlays === 's1';
+                const reported = second === 'a song' ? after.events.length === 0 && b2At.length === 0
+                    : after.events.join() === 'pause,stopped' && b2At.every(k => /@0$/.test(k)) && b2At.filter(k => /^stopped/.test(k)).length === 1;
                 check(`a song, then a book, ${second} played while its file loads, Pause at once: the book stops, then ${second === 'a song' ? 'the song' : 'that book'} plays; `
                     + (second === 'a song' ? 'nothing is reported for the book' : 'the first book\'s reports at its own place'),
-                    loading && !after.src && after.item === null && next && (second === 'a song' ? after.events.length === 0 && b2At.length === 0
-                        : after.events.join() === 'pause,stopped' && b2At.length > 0 && b2At.every(k => /@0$/.test(k)) && b2At.filter(k => /^stopped/.test(k)).length === 1), { loading, after, later, b2At });
+                    loading && !after.src && after.item === null && next && reported, { loading, after, later, b2At });
             }
             done(t, 'pause: a second play while a book loads after a song');
         }
