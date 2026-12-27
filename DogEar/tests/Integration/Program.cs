@@ -5897,6 +5897,39 @@ Check("a book whose edit is still owed to its item: its page and dialog show the
     owedOneBefore == owedOneOnItem && owedOneItem is null && owedOneWaits == OwedOneKept && OwedOneShown() == owedOneOnItem && owedOne.Overview == "Kept."
     && overrides.Get(index.GetBook(owedOne.Id)!.Key) is { EditOwed: false, Narrators: ["Kept Narrator"] },
     $"{owedOneBefore} | {owedOneItem} {owedOneWaits} | {OwedOneShown()} {owedOne.Overview}");
+// The edit put on the item while the cover's address gives no answer: no longer owed, so the page and the dialog read the
+// item, as it is now and not as the index had it before, though the index is only read again every so often by itself.
+await svc.SaveCoverFromUrlAsync(index.GetBook(owedOne.Id)!, OwedUrl, default);
+allItems.Remove(owedOne);
+owedOne = OwedOne("Owed One (2)");
+owedOne.DateLastRefreshed = default;
+allItems.Add(owedOne);
+index.Invalidate();
+await renames.MigrateAsync(); // moved, which has the index read again, and waits
+owedOne.DateLastRefreshed = readByJellyfin;
+index.Invalidate();
+imageHosts.Hanging = OwedHost;
+BookIndex.MinRebuildInterval = TimeSpan.FromHours(1);
+await renames.MigrateAsync();
+var owedOnePut = OwedOneShown();
+BookIndex.MinRebuildInterval = madeRebuildAfter;
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+var owedOneRecord = overrides.Get(Path.GetDirectoryName(owedOne.Path)!);
+Check("a book whose edit has just been put on its item, the cover still owed: its page and dialog show the edit",
+    owedOneRecord is { EditPutBack: true, EditOwed: false } && owedOne.Overview == "Kept." && owedOnePut == owedOneOnItem, $"{owedOneRecord?.EditPutBack} {owedOne.Overview} | {owedOnePut}");
+// An edit that emptied the narrators the file's tags give, owed: the page doesn't show the tags' again.
+await svc.EditAsync(index.GetBook(owedOne.Id)!, new EditRequest { Title = "Owed One", Author = "Owed Author", Overview = "Kept.", Narrators = Array.Empty<string>() }, default);
+allItems.Remove(owedOne);
+owedOne = OwedOne("Owed One (3)");
+owedOne.DateLastRefreshed = default;
+allItems.Add(owedOne);
+keepPeople.Add(owedOne.Id);
+peopleOf[owedOne.Id] = new() { new PersonInfo { Name = "Tag Narrator", Type = PersonKind.Narrator } };
+index.Invalidate();
+await renames.MigrateAsync();
+Check("a book whose edit emptied the narrators and is still owed: neither its page nor its dialog shows the file's",
+    overrides.Get(Path.GetDirectoryName(owedOne.Path)!) is { EditOwed: true } && OwedOneShown() == "page Kept.   dialog Kept.    ", $"[{OwedOneShown()}]");
 allItems.Remove(owedOne);
 index.Invalidate();
 await renames.MigrateAsync();

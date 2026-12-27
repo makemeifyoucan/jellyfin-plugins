@@ -170,7 +170,6 @@ public sealed partial class BookService
             now.PutBackSince = null;
             now.EditPutBack = false;
         });
-        _index.Invalidate();
         return true;
     }
 
@@ -288,6 +287,10 @@ public sealed partial class BookService
             if (reason is { } changed)
             {
                 await item.UpdateToRepositoryAsync(changed, CancellationToken.None).ConfigureAwait(false);
+
+                // Before the edit is noted as no longer owed: until then the pages show it from its record, and after it
+                // from the index's item, which is still the one from before this write.
+                _index.Invalidate();
             }
         });
 
