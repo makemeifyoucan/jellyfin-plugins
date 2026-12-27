@@ -79,16 +79,66 @@ const tabs = open => [0, 1].map(i => `<div class="pageTabContent${i === open ? '
 
 test('back-place', async check => {
     const [on, off] = await Promise.all([placePage(['back-place']), placePage([])]);
-    await Promise.all([on, off].map(async p => { await p.leave(); await p.home(); await sleep(900); }));
-    check('back-place: Home built again after Back: left at the top until it has been still for a second', on.y === 0 && appliedCount(on.w, 'back-place') === 0, on.y);
-    await sleep(200);
-    check('back-place: ...then back where it was left, told once, nothing reported', on.y === 694 && appliedDetails(on.w, 'back-place').join() === '/home: 0 to 694 px' && !checks(on.posts).length, `${on.y} ${appliedDetails(on.w, 'back-place')}`);
+    const html = on.doc.documentElement, anchors = [];
+    html.style.overflowAnchor = 'auto';
+    await Promise.all([on, off].map(async p => {
+        await p.leave();
+        p.back();
+        const el = p.page('indexPage', 800);
+        p.swap(el);
+        p.show(el, false);
+        await sleep(200);
+        p.early = p.y;
+        if (p === on) { anchors.push(html.style.overflowAnchor); }
+        p.grow(el, 2000);
+        await sleep(50);
+    }));
+    anchors.push(html.style.overflowAnchor);
+    check('back-place: Home built again after Back: at the top while it is too short, back where it was left in the frame after it is tall enough, told once, nothing reported',
+        on.early === 0 && on.y === 694 && appliedDetails(on.w, 'back-place').join() === '/home: 0 to 694 px' && !checks(on.posts).length, `${on.early} ${on.y} ${appliedDetails(on.w, 'back-place')}`);
     check('back-place: scrolled at once, not smoothly', on.writes.length > 0 && on.writes.every(b => b === 'instant'), on.writes.join());
+    await sleep(900);
+    anchors.push(html.style.overflowAnchor);
+    await sleep(200);
+    anchors.push(html.style.overflowAnchor);
+    check('back-place: the browser\'s scroll anchoring off from that scroll until the page has been still for a second, then as it was', anchors.join() === 'auto,none,none,auto', anchors.join());
     check('back-place: ...and nothing listened to any longer but the scrolling and the navigations', on.heard === on.listening && !on.sizes.length, `${on.heard} ${on.listening}`);
     check('back-place: off: Home stays at the top (the bug the fix is for)', off.y === 0);
     await on.scroll(300);
     await sleep(3000);
     check('back-place: once a visit: scrolled away after it, the page stays there', on.y === 300 && appliedCount(on.w, 'back-place') === 1, on.y);
+    const tapped = await placePage(['back-place']);
+    await tapped.leave();
+    await tapped.home();
+    await sleep(50);
+    const held = tapped.doc.documentElement.style.overflowAnchor;
+    tapped.w.dispatchEvent(new tapped.w.Event('pointerdown'));
+    check('back-place: a tap before the page is still: the anchoring back on at once, nothing listened to', held === 'none' && !tapped.doc.documentElement.style.overflowAnchor && tapped.heard === tapped.listening && !tapped.sizes.length,
+        `${held} ${tapped.doc.documentElement.style.overflowAnchor} ${tapped.heard}`);
+    const moved = await placePage(['back-place']);
+    await moved.leave();
+    await moved.scroll(50);
+    await moved.home();
+    await sleep(50);
+    await moved.scroll(900); // with no touch, wheel or key: a screen reader
+    moved.push('#/details?id=b');
+    moved.put('itemDetailPage', 900);
+    await sleep(5);
+    await moved.home();
+    await sleep(50);
+    check('back-place: scrolled on before the page is still, then left: that place is kept', moved.y === 900, moved.y);
+    const many = await placePage(['back-place']);
+    let frames = 0;
+    const frame = many.w.requestAnimationFrame;
+    many.w.requestAnimationFrame = fn => { frames++; return frame.call(many.w, fn); };
+    await many.leave();
+    const el = await many.home(900);
+    await sleep(50);
+    const before = frames;
+    for (let i = 0; i < 5; i++) { el.appendChild(many.doc.createElement('div')); many.grow(el, 910 + i); }
+    await sleep(5);
+    check('back-place: many changes before a frame: one try in it', frames - before === 1, frames - before);
+    await sleep(1200); // every restore over before the windows close
 });
 test('back-place', async check => {
     const p = await placePage(['back-place']);
@@ -112,20 +162,20 @@ test('back-place', async check => {
     const p = await placePage(['back-place']);
     await p.leave();
     const el = await p.home(1200);
-    for (let i = 1; i <= 4; i++) { await sleep(700); p.grow(el, 1200 + i * 200); }
+    for (let i = 1; i <= 4; i++) { await sleep(700); p.grow(el, 1200 + i * 50); }
     const growing = p.y;
     await sleep(700);
     el.appendChild(p.doc.createElement('div'));
     await sleep(700);
     const swapped = p.y;
     await sleep(400);
-    check('back-place: every change (a height, a child added) starts the second again', growing === 0 && swapped === 0 && p.y === 694, `${growing} ${swapped} ${p.y}`);
+    check('back-place: a page that stays too short: every change (a height, a child added) starts the second again', growing === 0 && swapped === 0 && p.y === 600, `${growing} ${swapped} ${p.y}`);
     const part = await placePage(['back-place']); // tall enough to scroll in its first frame, not to its place
     await part.leave();
     const half = await part.home(1200, { whole: true });
     const first = part.y;
     part.grow(half, 2000);
-    await sleep(1100);
+    await sleep(50);
     check('back-place: not all there in its first frame: left at the top until it is', first === 0 && part.y === 694, `${first} ${part.y}`);
     const cards = await placePage(['back-place']);
     await cards.leave();
@@ -171,30 +221,32 @@ test('back-place', async check => {
     check('back-place: a switch to a shorter tab: that tab\'s place', clamped.y === 300, clamped.y);
 });
 test('back-place', async check => {
-    // Whatever ends a restore, half a second into it: no jump after it, nothing listened to. The first row, nothing.
+    // Whatever ends a restore, half a second into it, the page too short for its place yet: no jump after it, nothing
+    // listened to. The first row, nothing.
     const event = type => p => p.doc.dispatchEvent(new p.w.Event(type, { bubbles: true }));
     const hide = p => { Object.defineProperty(p.doc, 'hidden', { value: true, configurable: true }); event('visibilitychange')(p); };
     await cases(check, async end => ({ p: await placePage(['back-place']), end }), async r => {
         await r.p.leave();
-        await r.p.home();
+        await r.p.home(1200);
         await sleep(500);
         r.end(r.p);
         r.over = r.p.heard === r.p.listening;
         await sleep(3000);
     }, [
-        ['back-place: nothing done meanwhile: put back', () => {}, r => !r.over && r.p.y === 694],
+        ['back-place: nothing done meanwhile: as far down as it goes', () => {}, r => !r.over && r.p.y === 400],
         ...['pointerdown', 'wheel', 'keydown'].map(type => [`back-place: ${type}: given up`, event(type), r => r.over && r.p.y === 0]),
         ['back-place: the page hidden (another app): given up', hide, r => r.over && r.p.y === 0],
         ['back-place: a dialog opened (the same address pushed): given up', p => p.push('#/home'), r => r.over && r.p.y === 0],
         ['back-place: the entry replaced: given up', p => p.replace(), r => r.over && r.p.y === 0],
-        ['back-place: a move of the mouse, a press released: not', p => ['pointermove', 'pointerup', 'keyup'].forEach(t => event(t)(p)), r => !r.over && r.p.y === 694]
+        ['back-place: a move of the mouse, a press released: not', p => ['pointermove', 'pointerup', 'keyup'].forEach(t => event(t)(p)), r => !r.over && r.p.y === 400]
     ].map(([name, end, ok]) => [name, [end], ok]), r => `${r.over} ${r.p.y}`);
     const slow = await placePage(['back-place']);
     await slow.leave();
     const home = await slow.home(800);
     for (let i = 0; i < 13; i++) { await sleep(730); home.appendChild(slow.doc.createElement('div')); }
-    slow.grow(home, 2000);
     const before = slow.heard > slow.listening;
+    await sleep(600);
+    slow.grow(home, 2000);
     await sleep(3000);
     check('back-place: still loading ten seconds after Back: given up', before && slow.y === 0 && slow.heard === slow.listening, `${before} ${slow.y}`);
 });
@@ -282,9 +334,9 @@ test('back-place', async check => {
         }], r => r.p.y === 694],
         ['back-place: a section put in, that grows by itself later: put back', [async p => {
             await p.leave(); const el = await p.home(1200); await sleep(100);
-            const s = el.appendChild(p.doc.createElement('div')); await sleep(700); el.__h = 2000; p.sizes.filter(o => o.el === s).forEach(o => o.fn()); await sleep(600);
-            p.early = p.y;
-        }], r => r.p.early === 0 && r.p.y === 694],
+            const s = el.appendChild(p.doc.createElement('div')); await sleep(700); p.early = p.y; el.__h = 2000; p.sizes.filter(o => o.el === s).forEach(o => o.fn()); await sleep(50);
+            p.soon = p.y;
+        }], r => r.p.early === 0 && r.p.soon === 694],
         ['back-place: every page covered (DogEar\'s screens), scrolled to the top, then left: the place stays', [async p => {
             const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694);
             el.classList.add('hide'); p.y = 0; p.w.dispatchEvent(new p.w.Event('scroll')); await sleep(5);
@@ -302,6 +354,9 @@ test('back-place', async check => {
     const make = async (query, o = {}) => ({ p: await placePage(query), o });
     const said = (r, what, y, mode) => checksOf(r.p) === what && r.p.y === y && modeOf(r.p.w, 'back-place') === mode;
     const c = 'f=&c=back-place', w = 'f=&w=back-place';
+    const early = await Promise.all([c, w].map(async query => { const p = await placePage(query); await p.leave(); await p.home(); await sleep(700); return p; }));
+    check('back-place check, watch: tall enough, not still yet: not scrolled, nothing said (a Jellyfin that puts the place back may do so later)',
+        early.every(p => p.y === 0 && !checksOf(p) && !p.doc.documentElement.style.overflowAnchor), early.map(p => `${p.y} ${checksOf(p)}`).join());
     await cases(check, make, run, [
         ['back-place check: whole and at its place in its first frame, Jellyfin\'s spinner still up: nothing said', [c, { whole: true, y: 694, spin: true }], r => said(r, '', 694, 'check')],
         ['back-place check: 12.4: the bug, and put back', [c], r => said(r, 'back-place:bug', 694, 'check') && appliedCount(r.p.w, 'back-place') === 1],

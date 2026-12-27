@@ -10,17 +10,21 @@
 // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
 // window's width, the tab open on the page and whether a list is past its first page of results. Back or Forward to
 // an entry left more than PLACE_NEAR down, at another address, makes a restore due: it takes the first pageshow at
-// that address and scrolls there once, as soon as the page can: in the first frame after it if the page is whole by
-// then, else once the page has stopped changing for PLACE_STILL. It gives up, with no late jump, at a touch, a click,
-// the wheel or a key, at any navigation, as the page is hidden, once the page was scrolled some other way, or after
-// PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back before the page loads loses no place. The
-// same address as now is a dialog closing or another plugin's screen: nothing to put back. In the TV layout the focus
-// scrolls the page: left alone, also when it is picked after a place was kept. So is Lyrics: it shows whatever song
-// plays by then, and goes to the line being sung by itself (lyrics.js 211-229, 73-77).
+// that address and scrolls there once, as soon as the page can be scrolled that far: in the first frame after it, or
+// in the frame after a later change (seen live: Home and a show's page are tall enough 40 to 140 ms after Back, and
+// change no more). A page that never gets that tall is scrolled as far as it goes once it has stopped changing for
+// PLACE_STILL. From an early scroll until the page is still, the browser's scroll anchoring is off: a row that
+// arrives above the place would move the page down by its height, though the place was counted with it. It gives up,
+// with no late jump, at a touch, a click, the wheel or a key, at any navigation, as the page is hidden, once the page
+// was scrolled some other way, or after PLACE_GIVE_UP. Until a due restore has scrolled nothing is kept, so a second
+// Back before the page loads loses no place. The same address as now is a dialog closing or another plugin's screen:
+// nothing to put back. In the TV layout the focus scrolls the page: left alone, also when it is picked after a place
+// was kept. So is Lyrics: it shows whatever song plays by then, and goes to the line being sung by itself (lyrics.js
+// 211-229, 73-77).
 // Checking: a page built again that couldn't reach its place in its first frame, judged once it is still (not in the
-// first frame: a Jellyfin that puts the place back may do so a frame later): there by itself is a clean pass; above
-// its place, though it can be scrolled to it, is the bug. Watching (off): the page is left where it is until that bug
-// is seen.
+// first frame: a Jellyfin that puts the place back may do so a frame later), and so not scrolled before: there by
+// itself is a clean pass; above its place, though it can be scrolled to it, is the bug. Watching (off): the page is
+// left where it is until that bug is seen.
 var PLACE_NEAR = 20, PLACE_STILL = 1000, PLACE_GIVE_UP = 10000, PLACES_KEPT = 50;
 var PLACE_INPUTS = ['pointerdown', 'wheel', 'keydown'];
 var places = null; // the entries' places by key, the last scrolled last (a Map: every browser with the API has it)
@@ -78,7 +82,7 @@ function hashRoute(url) {
 }
 
 function keepPlace() {
-    var page = placeDue || layoutIs('tv') ? null : shownPage();
+    var page = (placeDue && !placeDue.put) || layoutIs('tv') ? null : shownPage();
     var entry = page && pageIsHere(page) && window.navigation.currentEntry;
     if (!entry) {
         return;
@@ -119,7 +123,7 @@ function placeNavigate(e) {
     if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href &&
         hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
         placeDue = {
-            place: place, page: null, first: null, judged: false, still: null,
+            place: place, page: null, first: null, judged: false, still: null, frame: 0, put: false, anchor: '',
             sizes: new window.ResizeObserver(placeChanged), changes: new window.MutationObserver(placeMutated)
         };
         placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
@@ -142,6 +146,10 @@ function endPlace() {
         placeDue = null;
         clearTimeout(due.giveUp);
         clearTimeout(due.still);
+        window.cancelAnimationFrame(due.frame);
+        if (due.put) {
+            document.documentElement.style.overflowAnchor = due.anchor;
+        }
         due.sizes.disconnect();
         due.changes.disconnect();
         hearPlace('removeEventListener');
@@ -201,7 +209,8 @@ function placeMutated(records) {
     }
 }
 
-// Something changed: the page has to be still from now.
+// Something changed: the page has to be still from now. With the fix on, and the place not put back yet, the next
+// frame tries it: once a frame however many changes, and after the first frame's own try.
 function placeChanged() {
     var due = placeDue;
     if (due && due.page) {
@@ -209,6 +218,12 @@ function placeChanged() {
         due.still = setTimeout(function () {
             attempt('a page once still', tryPlace, [due, true]);
         }, PLACE_STILL);
+        if (!due.frame && !due.put && due.first !== null && fixing('back-place')) {
+            due.frame = window.requestAnimationFrame(function () {
+                due.frame = 0;
+                attempt('a page\'s later frame', tryPlace, [due, false]);
+            });
+        }
     }
 }
 
@@ -228,9 +243,16 @@ function placeDrawn(due, restored) {
     tryPlace(due, false);
 }
 
-// The page's first frame, or the page still: puts the place back if the page is ready for it, and ends the restore.
-// Still but not ready, or as far down as it goes already, it waits for the next change.
+// A frame of the page, or the page still: puts the place back if the page is ready for it. Still, that ends the
+// restore; in a frame, the restore goes on until the page is still, only to keep the anchoring off until then. Still
+// but not ready, or as far down as it goes already, it waits for the next change.
 function tryPlace(due, still) {
+    if (due.put) {
+        if (still) {
+            endPlace();
+        }
+        return;
+    }
     if (!placeReady(due)) {
         return;
     }
@@ -250,8 +272,14 @@ function tryPlace(due, still) {
     if (!reached && !(still && Math.abs(to - y) < Math.abs(from - y))) {
         return;
     }
-    endPlace();
     var went = routeOf(window.location.hash) + ': ' + Math.round(from) + ' to ' + Math.round(to) + ' px';
+    if (still || !repairing('back-place')) {
+        endPlace();
+    } else {
+        due.put = true;
+        due.anchor = document.documentElement.style.overflowAnchor;
+        document.documentElement.style.overflowAnchor = 'none';
+    }
     if (judged && reached) { // from above it: from below, it could have been reached in the first frame
         bug('back-place', went);
     }
