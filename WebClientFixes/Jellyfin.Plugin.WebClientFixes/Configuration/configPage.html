@@ -1050,9 +1050,9 @@
             };
 
             // Search and Show: a fix is listed when its row (its switch, what it did, what it is about) has every word typed and
-            // Show takes it. A group with none is hidden; Save writes every switch, listed or not.
+            // Show takes it. An iPhone types a curled apostrophe, the page's are straight. A group with none is hidden; Save writes every switch, listed or not.
             function find() {
-                var words = q('wcfSearch').value.toLowerCase().split(/\s+/).filter(Boolean);
+                var words = q('wcfSearch').value.replace(/[\u2018\u2019]/g, "'").toLowerCase().split(/\s+/).filter(Boolean);
                 var show = Object.keys(status).length && SHOW[q('wcfShow').value];
                 var listed = 0;
                 Array.prototype.forEach.call(page.querySelectorAll('.wcfGroup'), function (group) {

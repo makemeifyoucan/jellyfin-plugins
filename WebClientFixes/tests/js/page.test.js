@@ -230,6 +230,8 @@ run(async () => {
         check('search: finds a fix by its name, whatever the case and order of the words', s.find('PAUSE remote\'s', '') === 'pause-key', s.listed().join());
         check('search: finds one by what is under its arrow (an issue\'s number)', s.find('#8900', '') === 'stale-player', s.listed().join());
         check('search: finds one by what it did (a device)', s.find('living room', '') === 'pause-key', s.listed().join());
+        check('search: finds a word whose apostrophe the iPhone\'s keyboard curled', s.find('can\u2019t be selected', '') === 'description-select' && s.find('remote\u2018s', '') === 'pause-key', s.listed().join());
+        s.find('living room', '');
         const group = s.row('pause-key').closest('.wcfGroup');
         check('search: a group says how many of its fixes are listed, one with none is hidden', group.querySelector('.wcfCount').textContent === '1 of ' + group.querySelectorAll('.wcfFix').length + ' fixes' && s.w.document.querySelectorAll('.wcfGroup:not(.hide)').length === 1, group.querySelector('.wcfCount').textContent);
         check('search: nothing found says so', s.find('nosuchfix', '') === '' && s.q('wcfNone').textContent === 'No fix matches.');
