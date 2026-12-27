@@ -1,6 +1,6 @@
 // ================================================================ episode-poster (jellyfin-web #8784)
 'use strict';
-const { animationStart, appliedCount, appliedDetails, checks, checksOf, fixStyles, modeOf, setup, test, wait } = require('../shared');
+const { animateShown, appliedCount, appliedDetails, checks, checksOf, fixStyles, modeOf, setup, test, wait } = require('../shared');
 
 // Episodes as the server gives them: what of their show's has a picture. e4's show has none; e5 has its season's alone.
 const POSTER = { SeriesId: 's1', SeriesPrimaryImageTag: 'tp', ParentPrimaryImageItemId: 'n1', ParentPrimaryImageTag: 'tn' };
@@ -15,8 +15,8 @@ const EPISODES = {
 // A page with cards as cardBuilder draws them: draw([id, o]...) puts each in and sends its icon and its padder the
 // animationstart that the script's style rules would (jsdom runs no animations). An icon stands in the picture area
 // where the card has no picture (o.src), in the padder where it has one. opts.hold: the server answers at release();
-// opts.fails: images don't load ('image'), the
-// first one doesn't ('once'), or the request fails ('request').
+// opts.fails: no image
+// loads ('image'), the first doesn't ('once'), or the request fails ('request').
 const cardsPage = async (fixes, opts = {}) => {
     const asked = [], loads = [];
     let release = () => {};
@@ -29,7 +29,7 @@ const cardsPage = async (fixes, opts = {}) => {
                     return opts.fails === 'request' ? Promise.reject(new Error('offline')) :
                         held.then(() => ({ Items: o.Ids.split(',').filter(id => EPISODES[id]).map(id => Object.assign({ Id: id }, EPISODES[id])) }));
                 },
-                getScaledImageUrl: (id, o) => 'http://srv/Items/' + id + '/Images/' + o.type + '?tag=' + o.tag
+                getScaledImageUrl: (id, o) => 'http://srv/Items/' + id + '/Images/' + o.type + '?tag=' + o.tag + '&maxWidth=' + o.maxWidth
             });
             w.Image = class {
                 set src(v) { this.url = v; loads.push(v); setTimeout(() => this[opts.fails === 'image' || (opts.fails === 'once' && loads.length === 1) ? 'onerror' : 'onload'](), 0); }
@@ -38,15 +38,13 @@ const cardsPage = async (fixes, opts = {}) => {
         }
     });
     const { w, doc } = s;
-    const animate = el => [...fixStyles(doc).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)]
-        .filter(r => el.matches(r[1])).forEach(r => animationStart(w, el, r[2]));
     const draw = async (...cards) => {
         doc.body.innerHTML = cards.map(([id, o = {}]) => {
             const icon = '<span class="cardImageIcon material-icons tv"></span>';
             return `<div class="card ${o.shape || 'overflowBackdrop'}Card" data-id="${id}" data-type="${o.type || 'Episode'}"><div class="cardPadder">${o.src ? icon : ''}</div>` +
                 `<a class="cardImageContainer${o.src ? ' lazy" data-src="' + o.src : ''}">${o.src ? '' : icon}</a></div>`;
         }).join('');
-        doc.querySelectorAll('.cardImageIcon, .cardPadder').forEach(animate);
+        doc.querySelectorAll('.cardImageIcon, .cardPadder').forEach(el => animateShown(w, el));
         await wait(20);
     };
     const shown = () => [...doc.querySelectorAll('.cardImageContainer')].map(c => {
@@ -64,6 +62,7 @@ test('episode-poster', async check => {
     check('episode-poster: the show\'s poster, but its backdrop or thumb first, the season\'s poster last; no picture: the icon stays', p.shown() === 's1:Primary:tp,s1:Backdrop:tb,s1:Thumb:tt,icon,n1:Primary:tn,p1:Thumb:tpt,own', p.shown());
     check('episode-poster: one request for the cards shown together, counted once, nothing told (fix mode)', p.asked.join('|') === 'e1,e2,e3,e4,e5,e6' && p.count() === 1 && !checks(p.posts).length &&
         appliedDetails(p.w, 'episode-poster')[0] === 'showed the show\'s picture on 5 episodes without one', p.asked.join('|') + ' ' + appliedDetails(p.w, 'episode-poster'));
+    check('episode-poster: a card on a page hidden by then (no width, as in jsdom) still asks for a picture of some width', p.loads.every(u => /maxWidth=500$/.test(u)), p.loads[0]);
     await p.draw(['e1', { shape: 'overflowPortrait' }], ['e1', { type: 'Movie' }]);
     check('episode-poster: tall cards and other items left alone, nothing asked', p.shown() === 'icon,icon' && p.asked.length === 1);
     await p.draw(['e4']);
@@ -82,7 +81,7 @@ test('episode-poster', async check => {
     const lost = await cardsPage(['episode-poster']);
     lost.w.setTimeout(() => { lost.doc.querySelector('.cardImageContainer').innerHTML = ''; }, 0);
     await lost.draw(['e1']);
-    check('episode-poster: ...or before it is asked: nothing fails', !lost.w.__webClientFixes.failed.length && lost.count() === 0, lost.w.__webClientFixes.failed.join());
+    check('episode-poster: ...or before it is asked: nothing asked, nothing fails', !lost.asked.length && !lost.w.__webClientFixes.failed.length && lost.count() === 0, lost.w.__webClientFixes.failed.join());
     const broken = await cardsPage(['episode-poster'], { fails: 'image' });
     await broken.draw(['e1']);
     await wait(2500);

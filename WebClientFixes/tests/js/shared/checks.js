@@ -44,8 +44,11 @@ const animationStart = (w, el, name) => {
     Object.defineProperty(e, 'animationName', { value: name });
     el.dispatchEvent(e);
 };
+// Sends an element the animationstart of each of the script's rules that animate it (onShown's), as it comes to show.
+const animateShown = (w, el) => [...fixStyles(w.document).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)]
+    .filter(rule => el.matches(rule[1])).forEach(rule => animationStart(w, el, rule[2]));
 
 module.exports = {
     stopGuarded, checks, reported, checksOf, modeOf, logDetail, throws, cases, appliedCount, appliedDetails, fixStyles,
-    animationStart
+    animationStart, animateShown
 };

@@ -21,11 +21,15 @@ function episodeOf(card) {
     return idOf(card.getAttribute('data-id'));
 }
 
+function stillBare(bare) {
+    return bare.icon.isConnected;
+}
+
 function bareEpisode(icon) {
     if (!bareIcons) {
         bareIcons = [];
         setTimeout(function () {
-            var icons = bareIcons;
+            var icons = bareIcons.filter(stillBare);
             bareIcons = null;
             for (var i = 0; i < icons.length; i += 50) { // an address of a length any server takes
                 askEpisodes(icons.slice(i, i + 50));
@@ -36,11 +40,8 @@ function bareEpisode(icon) {
 }
 
 function askEpisodes(icons) {
-    var api = window.ApiClient, ids = {};
-    icons.forEach(function (bare) {
-        ids[bare.id] = true;
-    });
-    ignoreFailure(api.getItems(api.getCurrentUserId(), { Ids: Object.keys(ids).join() }).then(function (result) {
+    var api = window.ApiClient, ids = icons.map(function (bare) { return bare.id; }).join();
+    ignoreFailure(api.getItems(signedInUser(), { Ids: ids, EnableUserData: false }).then(function (result) {
         attempt('episodes without a picture', fillEpisodes, [api, icons, result.Items]);
     }));
 }
@@ -59,21 +60,19 @@ function showPicture(item) {
 }
 
 function fillEpisodes(api, icons, items) {
-    var pictures = {}, wanted = [];
+    var pictures = {};
     items.forEach(function (item) {
         pictures[idOf(item.Id)] = showPicture(item);
     });
-    icons.forEach(function (bare) {
-        if (pictures[bare.id] && document.documentElement.contains(bare.icon)) {
-            wanted.push([bare.icon, pictures[bare.id]]);
-        }
+    var wanted = icons.filter(function (bare) {
+        return pictures[bare.id] && stillBare(bare);
     });
     var what = wanted.length + (wanted.length === 1 ? ' episode' : ' episodes');
     if (!wanted.length || !bug('episode-poster', what + ' without a picture drawn as an icon, though the show has one')) {
         return;
     }
-    wanted.forEach(function (w) {
-        fillEpisode(api, w[0], w[1]);
+    wanted.forEach(function (bare) {
+        fillEpisode(api, bare.icon, pictures[bare.id]);
     });
     applied('episode-poster', 'showed the show\'s picture on ' + what + ' without one');
 }
@@ -82,17 +81,15 @@ function fillEpisodes(api, icons, items) {
 // answers with an empty picture, now and then, where two devices ask for the same one while it is first made (seen live:
 // 13 of 240). One that fails again leaves the icon as it was.
 function fillEpisode(api, icon, picture) {
-    var img = new Image(), again = false;
-    var url = api.getScaledImageUrl(picture.id, { type: picture.type, tag: picture.tag, maxWidth: icon.parentNode.offsetWidth });
+    var img = new Image();
+    var url = api.getScaledImageUrl(picture.id, { type: picture.type, tag: picture.tag, maxWidth: icon.parentNode.offsetWidth || 500 }); // 0: its page is hidden by now
     img.onload = function () {
         icon.style.backgroundImage = 'url("' + img.src + '")';
         icon.classList.add('wcf-episode-picture');
     };
     img.onerror = function () {
-        if (!again) {
-            again = true;
-            setTimeout(function () { img.src = url + '&again=1'; }, 1000); // not the empty one from the browser's cache
-        }
+        img.onerror = noop;
+        setTimeout(function () { img.src = url + '&again=1'; }, 1000); // not the empty one from the browser's cache
     };
     img.src = url;
 }
