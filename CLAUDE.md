@@ -178,8 +178,8 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
 - As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
-  evidence for a patch, a rewrite, or leaving the code as it is. One job at a time. While you
-  wait on other work, you may research the next ones too, one after another.
+  evidence for a patch, a rewrite, or leaving the code as it is.
+- Research one job at a time. While you wait on other work, you may go on to the next ones, by the same rules.
 - Don't stop at one example when several together would fix more bugs, leave fewer limits or add something handy:
   combine them. Then refine with your own ideas where needed. What ends the bug or one of its limits is part of the fix,
   even when another item holds it. Any other new functionality is planned and agreed as a feature is.
