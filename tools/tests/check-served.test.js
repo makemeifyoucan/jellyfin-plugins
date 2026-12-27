@@ -119,13 +119,11 @@ check(`strip: the plugins' ${pinned.length} other cases give what they gave when
 // The line as strip() leaves it, after one that isn't the opening block's.
 const line = src => strip(`x;\n${src}`).slice(3);
 for (const src of [
-    'a();', '}', '});', 'a = b / c;', 'a = b[0] / 2 / c;', 'a = 1 / 2;', 's = \'it\\\'s // here\';', 's = "a // b";', 's = "\\\\";',
-    't = `a // b $ {c} \\` \\${`;', 'a /* b // c */;', 'a = /\\/\\//;', 'a = /[/\\]//]/g;', 'f(/\'/, /"/, /`/);', 'return /[\'"]/.test(s);',
-    '#a in b ? /"/ : +/\'/;', 'a = b - /\'/;', 'x.return / 2;', 'x.y / 2;', '$in / 2;', 'éin(1);', 'case /"/.test(s):', '() => /"/;',
+    'a();', '}', '});', 's = \'it\\\'s // here\';', 's = "a // b";', 's = "\\\\";', 't = `a // b $ {c} \\` \\${`;', 'a /* b // c */;',
 ]) {
-    for (const comment of ['// why', '//why', '  // it\'s "why"', '\t// a / b // c', '// $1 */ /* [']) {
+    for (const comment of ['// why', '//why', '  // it\'s "why"', '\t// a / b // c', '// $1 */ /* [', '// a\r// b\u2028']) {
         const got = line(`  ${src}${comment}\r`);
-        check(`strip: a // comment after code goes: ${src}${comment}`, got === src, got);
+        check(`strip: a // comment after code goes: ${JSON.stringify(src + comment)}`, got === src, got);
     }
 }
 for (const [what, src] of [
@@ -139,20 +137,14 @@ for (const [what, src] of [
 ]) {
     check(`strip: a // that isn't a comment stays: ${what}`, line(src) === src, line(src));
 }
-// Where only a parser could tell, the comment stays with its line, whichever of the two the / would be.
+// Where only a parser could tell, the comment stays with its line.
 for (const [what, src] of [
-    ['a / after a ), which may divide', 'a = (b) / 2; // c'],
-    ['...or open a regular expression', 'if (b) /\'/.test(c); // d'],
-    ['a / after a }', '} /\'/.test(c); // d'],
-    ['a / first on its line', '/ 2; // c'],
-    ['a / after a string', '\'a\' / 2; // c'],
-    ['a / after a ++', 'a++ / 2; // c'],
-    ['a / after a --', 'a-- / 2; // c'],
-    ['a / after a name that may be a keyword', 'of / 2; // c'],
+    ['a division', 'a = b / 2; // c'],
+    ['a regular expression', 'if (b) /\'/.test(c); // d'],
+    ['...one that holds a //', 'a = /[//]/; // b'],
     ['a template literal with a ${ } part', 'a = `b ${c}`; // d'],
     ['a string that doesn\'t end on its line', 'a\'; // b'],
     ['a /* */ comment that doesn\'t end on its line', 'a; /* b // c'],
-    ['a regular expression that doesn\'t end on its line', '(/a[/; // b'],
     ['a ` in the comment', 'a; // `b`'],
     ['a ${ in the comment', 'a; // ${b}'],
     ...TERMINATORS.map(([end, name]) => [`a ${name} in the comment`, `a; // b${end}c();`]),
@@ -268,6 +260,9 @@ const A = 'Jellyfin.Plugin.X/Web/a.js';
 let r = run({ [A]: MAP + 'var a = 1; // why\n', 'Jellyfin.Plugin.X/bin/b.js': 'var t = `x\ny`;\n' });
 check('command: passes, with each script\'s size whole and stripped; build output left out', r.status === 0
     && r.out.includes('served: the same code stripped (a.js 37 B, 10 B stripped)'), r.out);
+r = run({ [A]: 'a = b / 2; // c\na = b / 3; // d\ne; // f\n', 'Jellyfin.Plugin.X/Web/b.js': 'a = b / 2; // c\n' });
+check('command: counts the // comments the strip leaves', r.status === 0 && r.out.includes('B stripped with 2 // comments left;')
+    && r.out.includes('B stripped with 1 // comment left)'), r.out);
 r = run({ [A]: 'var a = 1;\nvar t = `x\ny`;\n' });
 check('command: a finding: its file and line, exit 1', r.status === 1
     && r.out.includes(`${r.name}/${A}:2: a template literal over lines (lines 2-3)`)

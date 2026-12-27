@@ -21,9 +21,8 @@ const trim = s => trimEnd(trimStart(s));
 
 // The script without its comments, step for step: split at \n; the opening /* */ block's lines go
 // when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
-// line; each line is trimmed; the empty ones go, and so do those after the opening block that hold only comments and
-// start with //; a // comment that follows code on its line goes, where uncommented() is sure it is one; the rest are
-// joined with \n.
+// line; each line is trimmed, and after the opening block loses its // comment, whether it holds only that or
+// code before it (uncommented() has the ones that stay); the empty ones go; the rest are joined with \n.
 function strip(src) {
     return kept(src).map(k => k.text).join('\n');
 }
@@ -35,8 +34,8 @@ function kept(src) {
     const lines = src.split('\n');
     const block = opening(lines);
     return lines.slice(block.dropped).map((l, i) => ({ text: trim(l), line: block.dropped + i + 1 }))
-        .filter(k => k.text.length > 0 && !(k.line > block.lines && k.text.startsWith('//') && onlyComments(k.text)))
-        .map(k => (k.line > block.lines ? { text: uncommented(k.text), line: k.line } : k));
+        .map(k => (k.line > block.lines ? { text: uncommented(k.text), line: k.line } : k))
+        .filter(k => k.text.length > 0);
 }
 
 // The opening /* */ block: how many lines it takes (none when the first line doesn't start with /* or the block never
@@ -78,58 +77,23 @@ function onlyComments(rest) {
     }
 }
 
-// What is before a / that opens a regular expression: an operator (not ++ or --, which may end a value), an opening
-// bracket, or a keyword a value follows.
-const BEFORE_REGEX = new RegExp('(?:[(\\[{,;=:!?&|~^%*<>]|(?<!\\+)\\+|(?<!-)-'
-    + '|(?<![\\p{ID_Continue}$.])(?:return|typeof|case|in|instanceof|delete|void|throw|new|else|do))$', 'u');
-// What is before a / that divides: a name, a number or a ]. Not of, yield or await, a name in one place and a keyword in
-// another.
-const BEFORE_DIVISION = /(?<!(?<![\p{ID_Continue}$.])(?:of|yield|await))(?<=[\w$\]])$/u;
+// The start of a line of code up to a quote, ` or / that only a parser could place: past its strings, its template
+// literals with no ${ } part and its /* */ comments.
+const CODE = /^(?:[^'"`/]+|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\$]|\\.|\$(?!\{))*`|\/\*.*?\*\/)*/;
 
-// A trimmed line of code without the // comment it ends with, and the white space before that. Reads the line alone,
-// from its start, past its strings, template literals, /* */ comments and regular expressions, to the first // outside
-// them. A build has no JavaScript parser (this file needs no npm package), so where only one could tell, the line stays
-// as it is, comment and all: a / after a ), a } or anything BEFORE_REGEX and BEFORE_DIVISION don't name; a template
-// literal with a ${ } part before the comment; a string or a regular expression that doesn't end on the line. So does a
-// comment with a \r, U+2028 or U+2029 in it, which ends there, or with a ` or a ${: a line may start inside the ${ } part
-// of a template literal begun above it, and a // in that literal's text after the } has one of the two after it, since
-// the text can't span lines either (check-served.js).
+// A trimmed line of code without the // comment it holds or ends with, and the white space before that. A build has no
+// parser (this file needs no npm package), so the line stays whole wherever only one could tell that the // opens a
+// comment, or where it ends:
+// - after a / that divides or opens a regular expression, a template literal with a ${ } part, or a string or /* */
+//   comment that doesn't end on the line;
+// - before a \r, U+2028 or U+2029 with code after it;
+// - after code, with a ` or a ${ behind it: the line may start inside the ${ } part of a template literal begun above,
+//   and the // be in that literal's text, which ends on this line (check-served.js) with one of the two.
 function uncommented(line) {
-    for (let i = 0; i < line.length;) {
-        if (line.startsWith('//', i)) {
-            return /[\r\u2028\u2029`]|\$\{/.test(line.slice(i)) ? line : trimEnd(line.slice(0, i));
-        }
-        const end = pastToken(line, i);
-        if (end < 0) {
-            return line;
-        }
-        i = end;
-    }
-    return line;
-}
-
-// Where the string, template literal, /* */ comment or regular expression that starts at i in a line of code ends, or
-// the next character when none does; -1 when the line alone doesn't tell.
-function pastToken(line, i) {
-    const past = pattern => {
-        pattern.lastIndex = i;
-        return pattern.test(line) ? pattern.lastIndex : -1;
-    };
-    switch (line[i]) {
-        case '\'': return past(/'(?:[^'\\]|\\.)*'/y);
-        case '"': return past(/"(?:[^"\\]|\\.)*"/y);
-        case '`': return past(/`(?:[^`\\$]|\\.|\$(?!\{))*`/y);
-        case '/': break;
-        default: return i + 1;
-    }
-    if (line[i + 1] === '*') {
-        return past(/\/\*.*?\*\//y);
-    }
-    const before = trimEnd(line.slice(0, i));
-    if (BEFORE_REGEX.test(before)) {
-        return past(/\/(?:[^/\\[]|\\.|\[(?:[^\]\\]|\\.)*\])+\//y);
-    }
-    return BEFORE_DIVISION.test(before) ? i + 1 : -1;
+    const at = CODE.exec(line)[0].length;
+    const rest = line.slice(at);
+    const comment = rest.startsWith('//') && onlyComments(rest) && (at === 0 || !/`|\$\{/.test(rest));
+    return comment ? trimEnd(line.slice(0, at)) : line;
 }
 
 // A script's text as the strip takes it: a UTF-8 byte order mark it starts with left out, as a .NET StreamReader also

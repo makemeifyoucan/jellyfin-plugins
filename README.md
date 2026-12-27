@@ -75,9 +75,8 @@ script must also stay the same code when sent without its comments (the opening 
 lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or template
 literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
 The strip has no JavaScript parser, so it leaves a `//` comment after code where only one could tell that it is a
-comment: after a `/` that follows a `)` or a `}` (a division, or a regular expression?), or a template literal with a
-`${ }` part on the same line, or when the comment holds a `` ` `` or a `${` (`uncommented()` there has the whole list).
-The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from
+comment, mostly after a division or a regular expression on the same line (`uncommented()` in `tools/strip.js` has the
+whole list; `check-served.js` counts those left). The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from
 `Directory.Build.targets`), and stops on one outside the project's folder, or on two of one manifest name.
 `tools/strip.js` then strips only what `check-served.js` checks, and stops the build on anything else: a plugin's own
 scripts (its folder holds a `build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside `bin/`, `obj/`
