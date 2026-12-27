@@ -242,6 +242,14 @@ run(async () => {
         s.q('wcfRefresh').click();
         await wait(5);
         check('show: a new status changes what is listed', s.listed().join() === 'stale-player', s.listed().join());
+        const answer = s.w.ApiClient.getJSON;
+        s.w.ApiClient.getJSON = () => Promise.reject(new Error('down'));
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('show: with no status to go by, every fix is listed', s.listed().length === all && s.q('wcfNone').textContent === '', s.listed().length);
+        s.w.ApiClient.getJSON = answer;
+        s.q('wcfRefresh').click();
+        await wait(5);
         s.q('FixStalePlayer').checked = false;
         s.change('FixStalePlayer');
         check('show: a switch changed keeps its row where it is', s.listed().join() === 'stale-player' && /Turns off when you save/.test(s.said('stale-player')));

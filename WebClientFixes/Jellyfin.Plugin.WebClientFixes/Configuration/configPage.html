@@ -31,9 +31,13 @@
         #WebClientFixesPage .wcfUnsaved:empty { display: none; }
         #WebClientFixesPage .wcfMore > summary { cursor: pointer; }
         #WebClientFixesPage .wcfMore > div { margin-top: .3em; }
-        /* A form longer than the screen: Save stays in view. */
-        #WebClientFixesPage .wcfSave { position: sticky; bottom: 0; z-index: 1; margin: 0 0 1.5em; padding: .75em 0; background: var(--jf-palette-background-default, #101010); }
+        /* A form longer than the screen: Save stays in view, above the now-playing bar (4.2em high: nowPlayingBar.scss line 32,
+           v12.4) while one shows. From 50em wide Jellyfin hides what overflows the page (dashboard.scss lines 48 to 56, v12.4),
+           which would keep Save at the page's end. */
+        #WebClientFixesPage > div[data-role=content] { overflow: visible; }
+        #WebClientFixesPage .wcfSave { position: sticky; bottom: env(safe-area-inset-bottom, 0px); z-index: 1; margin: 0 0 1.5em; padding: .75em 0; background: var(--jf-palette-background-default, #101010); }
         #WebClientFixesPage .wcfSave .button-submit { margin: 0; }
+        body:has(.nowPlayingBar:not(.nowPlayingBar-hidden)) #WebClientFixesPage .wcfSave { bottom: calc(4.2em + env(safe-area-inset-bottom, 0px)); }
         /* Finding a fix. */
         #WebClientFixesPage .wcfFixesHead { margin-bottom: .25em; }
         #WebClientFixesPage .wcfSummary { margin: 0 0 1.25em; }
@@ -48,7 +52,7 @@
         #WebClientFixesPage .wcfFixes { margin-bottom: 1.5em; padding-top: .3em; padding-bottom: .3em; }
         #WebClientFixesPage .wcfFix { position: relative; display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); gap: 0 1.5em; align-items: center; padding: .45em 2.8em .45em 0; }
         #WebClientFixesPage .wcfFix:not(.hide) ~ .wcfFix { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
-        #WebClientFixesPage .wcfResult { color: var(--jf-palette-text-primary, #ffffff); }
+        #WebClientFixesPage .wcfResult { color: var(--jf-palette-text-primary, #ffffff); overflow-wrap: anywhere; }
         #WebClientFixesPage .wcfResult small { display: inline-block; line-height: 1.35; }
         #WebClientFixesPage .wcfRestore { margin: .5em 0 .2em; }
         #WebClientFixesPage .wcfAbout { grid-column: 1 / -1; }
@@ -1033,7 +1037,7 @@
                     back]);
             }
 
-            // Whether Show lists a fix, by what the server says of it.
+            // Whether Show lists a fix, by what the server says of it: while it says nothing (the status failed), every fix is.
             var SHOW = {
                 stepped: function (f) { return f.VersionCount > 0; },
                 checked: function (f) { return ['checking', 'watching', 'retired'].indexOf(kind(f)) >= 0; },
@@ -1044,13 +1048,13 @@
             // Show takes it. A group with none is hidden; Save writes every switch, listed or not.
             function find() {
                 var words = q('wcfSearch').value.toLowerCase().split(/\s+/).filter(Boolean);
-                var show = SHOW[q('wcfShow').value];
+                var show = Object.keys(status).length && SHOW[q('wcfShow').value];
                 var listed = 0;
                 Array.prototype.forEach.call(page.querySelectorAll('.wcfGroup'), function (group) {
                     var rows = Array.prototype.slice.call(group.querySelectorAll('.wcfFix'));
                     var shown = rows.filter(function (row) {
                         var f = status[row.getAttribute('data-fix')], text = row.textContent.toLowerCase();
-                        var ok = words.every(function (w) { return text.indexOf(w) >= 0; }) && (!show || !!f && show(f));
+                        var ok = words.every(function (w) { return text.indexOf(w) >= 0; }) && (!show || (!!f && show(f)));
                         row.classList.toggle('hide', !ok);
                         return ok;
                     }).length;
