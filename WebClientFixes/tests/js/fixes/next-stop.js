@@ -1,8 +1,8 @@
 // ================================================================ next-stop (not reported)
 'use strict';
 const {
-    appliedCount, appliedDetails, checks, checksOf, filmItem, firstStop, followed, heldBeforeAsked, introFilm, introTwice, letOn, modeOf,
-    nextStopDetail, nextStops, quiet, songItem, test, THEME_PLAY, until, wait
+    appliedCount, appliedDetails, cachedView, checks, checksOf, filmItem, firstStop, followed, heldBeforeAsked, introFilm, introTwice,
+    letOn, modeOf, nextStopDetail, nextStops, quiet, songItem, test, THEME_PLAY, until, viewDefaults, viewKey, wait
 } = require('../shared');
 
 test('next-stop', async check => {
@@ -641,6 +641,18 @@ test('next-stop', async check => {
     const runs = await Promise.all([filtered('f=next-stop,filtered-play'), filtered('f=next-stop,skipped-load,filtered-play')]);
     check('next-stop: a Stop while filtered-play asks what to queue for Play All: nothing plays once it knows, counted once, with skipped-load and without',
         runs.every(t => !t.startedItems() && !t.plays() && !t.spinner.shown && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length), runs.map(t => t.detail()).join(' | '));
+    // The same for films, with the library they are of asked for what is on its other pages.
+    const answers = [], page = await firstStop('f=next-stop,filtered-play', { registered: true, made: pm => { pm.translateItemsForPlayback = items => Promise.resolve(items); pm.getItemsForPlayback = () => Promise.resolve({ Items: [] }); } });
+    page.w.ApiClient.getItems = () => new Promise(resolve => answers.push(resolve));
+    const films = ['a', 'b', 'c'].map(filmItem), { items } = await cachedView(page.w, viewKey('lib', 'movies', viewDefaults()), films, 2);
+    page.pm.play({ items, queryOptions: { ParentId: 'lib', SortBy: ['SortName'], SortOrder: ['Ascending'] } }).catch(() => {});
+    await until(() => answers.length, 30000);
+    await page.pm.stop(); await followed();
+    answers[0]({ Items: films }); await followed();
+    page.pm.unhold('playbackInfo'); while (page.pm.held('playbackInfo')) { await page.fetched(); }
+    await page.arriveAll();
+    check('next-stop: ...nor films, where it asks the library for the other pages\' too',
+        !page.startedItems() && !page.plays() && !page.spinner.shown && appliedCount(page.w, 'next-stop') === 1 && appliedCount(page.w, 'filtered-play') === 1 && !page.w.__webClientFixes.failed.length, page.detail());
     // Something picked after such a Stop plays: the number kept for the filtered play is below its own.
     const after = await firstStop('f=next-stop,skipped-load,filtered-play', { registered: true, made: pm => { pm.translateItemsForPlayback = () => new Promise(() => {}); } });
     after.pm.play({ items: [album('a1')], queryOptions: { ParentId: 'lib', SortBy: ['SortName'], SortOrder: ['Ascending'] } }).catch(() => {});

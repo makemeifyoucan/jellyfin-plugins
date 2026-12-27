@@ -1,6 +1,6 @@
 // ================================================================ fixture: the library page
 'use strict';
-const { wait } = require('./run');
+const { until, wait } = require('./run');
 const { jellyfinEvents, setup } = require('./page');
 const { coreOf, jellyfinQueries, queryHook, renderReact, restoreQueries } = require('./query-cache');
 
@@ -31,7 +31,17 @@ const { coreOf, jellyfinQueries, queryHook, renderReact, restoreQueries } = requ
 const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
 const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
 const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
-const viewKey = (id, type, settings) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }];
+const viewKey = (id, type, settings, itemType = ['Movie']) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType, libraryViewSettings: settings }];
+// On page w, the query cache alone, holding an answer the library page shows: all's items from settings.StartIndex on,
+// size of them, for the view key (viewKey). Returns { client, items }: items, the very list the page's buttons hand over.
+const cachedView = async (w, key, all, size = 100) => {
+    const client = jellyfinQueries(w), start = key[6].libraryViewSettings.StartIndex;
+    if (!w.document.getElementById('reactRoot')) { w.document.body.appendChild(w.document.createElement('div')).id = 'reactRoot'; }
+    renderReact(w, client);
+    await until(() => w.__webClientFixes.found.queryClient, 1000);
+    client.setQueryData(key, { Items: all.slice(start, start + size), TotalRecordCount: all.length });
+    return { client, items: client.getQueryData(key).Items };
+};
 const playedC = [{ ItemId: 'c', Played: true, PlaybackPositionTicks: 0, IsFavorite: false, Key: 'c' }];
 async function libraryPage(fixes, opts = {}) {
     let clock = 5000000, shuffles = 0;
@@ -132,4 +142,4 @@ const backToSorted = async p => {
     await p.go('X', 'movies');
 };
 
-module.exports = { LIBRARY_ITEMS, viewDefaults, byDate, viewKey, playedC, libraryPage, backToSorted };
+module.exports = { LIBRARY_ITEMS, viewDefaults, byDate, viewKey, cachedView, playedC, libraryPage, backToSorted };

@@ -1,6 +1,6 @@
 // ================================================================ filtered-play (#8505, #8834, #6955)
 'use strict';
-const { THEME_PLAY, appliedCount, fakePm, jellyfinEvents, setup, test, wait } = require('../shared');
+const { THEME_PLAY, appliedCount, cachedView, fakePm, jellyfinEvents, setup, test, viewDefaults, viewKey, wait } = require('../shared');
 
 const show = Id => ({ Id, Type: 'Series', IsFolder: true });
 const album = Id => ({ Id, Type: 'MusicAlbum', IsFolder: true });
@@ -17,7 +17,7 @@ const playAll = items => ({ items, autoplay: true, queryOptions: { ParentId: 'li
 // folder's 300; a query (getItemsForPlayback, 134-159), its Limit.
 const filteredPage = async (contents, opts = {}) => {
     const ev = jellyfinEvents(), asked = [], spinner = [];
-    const s = await setup(opts.fixes || ['filtered-play'], { events: ev });
+    const s = await setup(opts.fixes || ['filtered-play'], { events: ev, react: !!opts.byIds });
     s.w.Dashboard = Object.assign(s.w.Dashboard || {}, { showLoadingMsg: () => spinner.push(1), hideLoadingMsg: () => spinner.pop() });
     let open = 0;
     const answer = async (id, how, filters) => {
@@ -38,6 +38,7 @@ const filteredPage = async (contents, opts = {}) => {
             return unwatched(all, (options.queryOptions || {}).Filters).slice(0, 300);
         },
         async getItemsForPlayback(serverId, query) {
+            if (query.Ids) { return opts.byIds(query.Ids.split(',')); }
             const found = unwatched(await answer(query.ParentId, query, query.Filters), query.Filters);
             return { Items: (query.SortBy === 'Random' ? found.slice().reverse() : found).slice(0, query.Limit) };
         }
@@ -165,6 +166,7 @@ test('filtered-play', async check => {
     await late;
     const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => ['s' + i, inside('s' + i, 3)])), u = await filteredPage(many, { wait: 20 });
     const dropped = u.pm.play(playAll(Object.keys(many).map(show)));
+    await wait(1);
     u.pm.play({ items: [film('f')] });
     await dropped;
     check('...and no more shows are asked for', u.asked.length === 6 && u.pm.plays.length === 1, u.asked.length);
@@ -189,4 +191,200 @@ test('filtered-play', async check => {
     const t = await filteredPage({ a: inside('a', 30) }, { fixes: ['shuffle-order', 'filtered-play'] });
     await t.pm.play(shuffle([show('a')]));
     check('filtered play with shuffle-order: one play, shuffled once', t.pm.plays.length === 1 && appliedCount(t.w, 'filtered-play') === 1 && appliedCount(t.w, 'shuffle-order') === 0);
+});
+
+// A library page of the library all (its items in the view's order), with the query cache its buttons' list comes from
+// (useGetItemsViewByType): opts.start and opts.size, the page shown; opts.settings and opts.type, the view's;
+// opts.query, the button's filters. Its items lack chapters; the server's answers asked for them have them, after
+// opts.wait ms, or are opts.answer(query)'s. A Random answer is another mix each time (here: from the last).
+// press(button): the button's call. asks: what was asked of the library, as ApiClient.getUrl writes it in the address
+// (strings, nothing null, undefined or empty).
+const detailed = i => Object.assign({}, i, { Chapters: [{}, {}] });
+const numbered = (n, make = film, name = 'f') => Array.from({ length: n }, (_, i) => make(name + (i + 1)));
+const libraryView = async (all, opts = {}) => {
+    const asks = [];
+    const answer = (items, limit) => ({ Items: items.slice(0, limit).map(detailed) });
+    const s = await filteredPage(opts.contents || {}, Object.assign({}, opts, { byIds: list => answer(all.filter(i => list.includes(i.Id))) }));
+    s.w.ApiClient.getItems = async (user, asking) => {
+        const query = {};
+        Object.keys(asking).filter(k => ![null, undefined, ''].includes(asking[k])).forEach(k => { query[k] = String(asking[k]); });
+        asks.push(Object.assign({ at: user ? 'Users/' + user + '/Items' : 'Items' }, query));
+        await wait(opts.wait || 1);
+        if (opts.answer) { return opts.answer(query); }
+        const kinds = query.IncludeItemTypes.split(',');
+        return answer(query.SortBy === 'Random' ? all.filter(i => kinds.includes(i.Type)).reverse() : all.slice(query.StartIndex), query.Limit);
+    };
+    const settings = Object.assign(viewDefaults(), { StartIndex: opts.start || 0 }, opts.settings);
+    const { client, items } = await cachedView(s.w, viewKey('lib', opts.type || 'movies', settings, opts.itemType), all, opts.size);
+    client.setQueryData(viewKey('lib', 'movies', Object.assign({}, settings, { StartIndex: 700 })), { Items: numbered(3, film, 'other'), TotalRecordCount: 703 });
+    const q = Object.assign({ ParentId: 'lib' }, opts.query || { genres: ['Drama'] });
+    const press = button => s.pm.play({
+        items, autoplay: true,
+        queryOptions: Object.assign({}, q, button === 'Shuffle' ? { SortBy: ['Random'] } : { SortBy: settings.SortBy, SortOrder: [settings.SortOrder] })
+    });
+    return Object.assign(s, { asks, items, press, last: () => s.pm.plays[s.pm.plays.length - 1] });
+};
+const everyId = all => all.map(i => i.Id).join();
+const sorted = all => all.map(i => i.Id).sort().join();
+
+test('filtered-play', async check => {
+    const all = numbered(254), t = await libraryView(all);
+    await t.press('Shuffle');
+    const played = t.last();
+    check('filtered play: Shuffle of films with a filter on queues them all, not the 100 of the page', sorted(played.items) === sorted(all), played.items.length);
+    check('...with their chapters', played.items.every(i => i.Chapters));
+    check('...one request, for at most 300 in a random order', t.asks.length === 1 && t.asks[0].SortBy === 'Random' && t.asks[0].Limit === '300' && t.asks[0].StartIndex === '0' && !('SortOrder' in t.asks[0]), JSON.stringify(t.asks));
+    check('...the call\'s query kept, for shuffle-order to judge', played.queryOptions && played.queryOptions.SortBy[0] === 'Random' && played.autoplay === true);
+    check('...counted, the spinner shown while it asks', appliedCount(t.w, 'filtered-play') === 1 && t.spinner.length === 1);
+    await t.press('Play All');
+    check('filtered play: Play All of films queues them all in the view\'s order, chapters too', ids(t.last()) === everyId(all) && t.last().items.every(i => i.Chapters), t.last().items.length);
+    const long = numbered(700), u = await libraryView(long);
+    await u.press('Shuffle');
+    check('filtered play: ...300 at most, of the whole library', u.last().items.length === 300 && u.last().items.some(i => +i.Id.slice(1) > 400));
+});
+test('filtered-play', async check => {
+    // What the page asked with (useFetchItems.ts v12.4 330-353), the server's own separators (ItemsController.cs 222-224).
+    const query = { genres: ['Action, Comedy', 'Noir'], tags: ['a, b', 'c'], officialRatings: ['PG', 'R'], years: [2001, 2020], filters: ['IsFavorite', 'IsUnplayed'], isHd: false, is4K: undefined, seriesStatus: null, audioLanguages: ['fre', 'ger'] };
+    const t = await libraryView(numbered(120), { query, settings: { SortBy: ['DateCreated', 'SortName'], SortOrder: 'Descending', Alphabet: 'F' }, itemType: ['Movie', 'Video'] });
+    await t.press('Play All');
+    const asked = t.asks[0];
+    check('filtered play: genres, tags and ratings go to the server with pipes, the other filters with commas',
+        asked && asked.genres === 'Action, Comedy|Noir' && asked.tags === 'a, b|c' && asked.officialRatings === 'PG|R' && asked.years === '2001,2020' && asked.filters === 'IsFavorite,IsUnplayed' && asked.isHd === 'false', JSON.stringify(asked));
+    check('...none for a filter that is off', asked && !['is4K', 'seriesStatus', 'studioIds'].some(k => k in asked));
+    check('...the view\'s order, kinds and letter', asked && asked.SortBy === 'DateCreated,SortName' && asked.SortOrder === 'Descending' && asked.IncludeItemTypes === 'Movie,Video' && asked.NameStartsWith === 'F' && !('NameLessThan' in asked) && asked.Recursive === 'true' && asked.ParentId === 'lib', JSON.stringify(asked));
+    check('...at the page\'s own address, the one that knows the language filters, for this user', asked && asked.at === 'Items' && asked.userId === 'user' && asked.audioLanguages === 'fre,ger', JSON.stringify(asked));
+    check('...with nothing the page didn\'t ask with: missing episodes and grouped films stay as the page has them', asked && !('ExcludeLocationTypes' in asked) && !('CollapseBoxSetItems' in asked));
+    const u = await libraryView(numbered(120), { settings: { SortBy: ['SortName'], Alphabet: '#' }, type: 'folders', query: { ParentId: undefined } });
+    await u.press('Shuffle');
+    check('...the letter # as the page asks for it, and a folder view\'s own items alone, the library named by the view', u.asks.length === 1 && u.asks[0].NameLessThan === 'A' && !('NameStartsWith' in u.asks[0]) && u.asks[0].Recursive === 'false' && u.asks[0].ParentId === 'lib', JSON.stringify(u.asks));
+});
+test('filtered-play', async check => {
+    const all = numbered(450), t = await libraryView(all, { start: 100 });
+    await t.press('Play All');
+    check('filtered play: Play All on page 2 plays from that page on, through the later ones', ids(t.last()) === everyId(all.slice(100, 400)), t.last().items.length + ' from ' + t.last().items[0].Id);
+    await t.press('Shuffle');
+    check('...and Shuffle there from every page', t.last().items.some(i => i.Id === 'f1') || t.last().items.some(i => +i.Id.slice(1) > 200), t.last().items.length);
+    // Five films of the first page watched since page 2 was shown, with Unplayed on.
+    const u = await libraryView(all, { start: 100, answer: query => ({ Items: all.slice(+query.StartIndex + 5, +query.StartIndex + 305).map(detailed) }) });
+    await u.press('Play All');
+    check('filtered play: an answer that doesn\'t begin where the page does isn\'t played: the page is', ids(u.last()) === everyId(all.slice(100, 200)) && !appliedCount(u.w, 'filtered-play'));
+});
+test('filtered-play', async check => {
+    // A view by Random: each answer is another mix, so there is no next page. The page first, as shown, then others.
+    const all = numbered(250), t = await libraryView(all, { start: 100, settings: { SortBy: ['Random'] } });
+    await t.press('Play All');
+    const played = t.last();
+    check('filtered play: Play All of a view by Random plays the page as shown, then others, each once', ids(played).startsWith(everyId(all.slice(100, 200)) + ',') && sorted(played.items) === sorted(all), played.items.length);
+    check('...all with their chapters', played.items.every(i => i.Chapters));
+    const long = await libraryView(numbered(900), { settings: { SortBy: ['Random'] } });
+    await long.press('Play All');
+    check('...where the others don\'t hold the page\'s too', long.last().items.length === 300 && long.last().items.every(i => i.Chapters), long.last().items.filter(i => i.Chapters).length);
+});
+test('filtered-play', async check => {
+    // A page size over 300, or none (the user's setting): no item shown is lost.
+    const all = numbered(520), t = await libraryView(all, { size: 520 });
+    await t.press('Play All');
+    check('filtered play: a page of more than 300 is queued whole, in order', ids(t.last()) === everyId(all), t.last().items.length);
+    await t.press('Shuffle');
+    check('...and shuffled whole', sorted(t.last().items) === sorted(all), t.last().items.length);
+    check('...300 asked for all the same', t.asks.every(a => a.Limit === '300'));
+});
+test('filtered-play', async check => {
+    // Shows and albums: from every page too, each opened as one shown is.
+    const all = numbered(130, album, 'm'), contents = Object.fromEntries(all.map(i => [i.Id, inside(i.Id, 2)]));
+    const t = await libraryView(all, { contents, type: 'albums', itemType: ['MusicAlbum'] });
+    await t.press('Play All');
+    check('filtered play: Play All of albums goes on past the page', ids(t.last()) === all.map(i => i.Id + '-1,' + i.Id + '-2').join() && !t.last().queryOptions, t.last().items.length);
+    await t.press('Shuffle');
+    check('...and Shuffle mixes the songs of every page', t.last().items.length === 260 && t.last().items.some(i => i.of === 'm130'), t.last().items.length);
+    const few = await libraryView(all, { contents, type: 'albums', itemType: ['MusicAlbum'], size: 130 });
+    await few.press('Play All');
+    check('...where the page has them all, only their songs are asked for', few.last().items.length === 260 && !few.asks.length);
+    // Films on the page, a show past it: play would look at the first item alone.
+    const mixed = numbered(100).concat(show('s')), u = await libraryView(mixed, { contents: { s: inside('s', 3) }, type: 'mixed', itemType: ['Movie', 'Series'] });
+    await u.press('Play All');
+    check('filtered play: a show on a later page of films is opened too', ids(u.last()) === everyId(mixed.slice(0, 100)) + ',s-1,s-2,s-3', ids(u.last()).slice(-30));
+    // Films grouped into collections, one of them on a later page.
+    const set = { Id: 'set', Type: 'BoxSet', IsFolder: true }, grouped = await libraryView(numbered(100).concat(set, film('z')), { contents: { set: inside('set', 2) } });
+    await grouped.press('Play All');
+    check('filtered play: a collection of films on a later page is opened', ids(grouped.last()) === everyId(numbered(100)) + ',set-1,set-2,z', ids(grouped.last()).slice(-30));
+    // For Shuffle the server doesn't group them, so that the filters are on the films: a collection is opened whole.
+    const french = { Id: 'fr', Type: 'Movie', MediaType: 'Video' }, group = query => ({ Items: [query.CollapseBoxSetItems === 'false' ? french : set] });
+    const some = await libraryView(numbered(101), { answer: group, query: { audioLanguages: ['fre'] } });
+    await some.press('Shuffle');
+    check('...but Shuffle asks for the films themselves, which the filters are on', ids(some.last()) === 'fr', ids(some.last()));
+    const letter = await libraryView(numbered(101), { answer: group, contents: { set: inside('set', 2) }, settings: { Alphabet: 'J' } });
+    await letter.press('Shuffle');
+    check('...unless a letter is picked, which is the collection\'s own', sorted(letter.last().items) === 'set-1,set-2', ids(letter.last()));
+    const far = await libraryView(numbered(101), { answer: group, settings: { Alphabet: 'J' }, pm: { getCurrentPlayer: () => ({ isLocalPlayer: false }) } });
+    await far.press('Shuffle');
+    check('...and another device, which can\'t be sent a collection, gets films then too', ids(far.last()) === 'fr', ids(far.last()));
+    const lone = await libraryView([set], { answer: group, contents: { set: inside('set', 2) }, query: { audioLanguages: ['fre'] } });
+    await lone.press('Shuffle');
+    check('...where a page shows nothing but collections too', ids(lone.last()) === 'fr', ids(lone.last()));
+    const whole = await libraryView(numbered(400).concat(set), { contents: { set: inside('set', 2) }, size: 500 });
+    await whole.press('Shuffle');
+    check('...and past the 300 of a page of more', whole.last().items.length === 400 && !whole.last().items.some(i => i.of === 'set'), whole.last().items.length);
+    // Episodes with Unaired on: most have no file yet.
+    const unaired = numbered(120, Id => ({ Id, Type: 'Episode', MediaType: 'Video', LocationType: Id === 'f7' ? 'FileSystem' : 'Virtual' })), soon = await libraryView(unaired, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true } });
+    await soon.press('Shuffle');
+    check('filtered play: Shuffle leaves out episodes with no file', ids(soon.last()) === 'f7', soon.last().items.length);
+    const half = numbered(520, Id => ({ Id, Type: 'Episode', MediaType: 'Video', LocationType: +Id.slice(1) % 2 ? 'FileSystem' : 'Virtual' })), filed = half.filter(i => i.LocationType !== 'Virtual');
+    const unpaged = await libraryView(half, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true }, size: 520 });
+    await unpaged.press('Play All');
+    check('...Play All too, in the page\'s order, where the page is of more than 300', ids(unpaged.last()) === everyId(filed), unpaged.last().items.length + ' ' + ids(unpaged.last()).slice(0, 40));
+    await unpaged.press('Shuffle');
+    check('...and Shuffle there', sorted(unpaged.last().items) === sorted(filed), unpaged.last().items.length);
+    const photo = Id => ({ Id, Type: 'Photo', MediaType: 'Photo' }), photos = await libraryView(numbered(100).concat(photo('p'), film('z')), { type: 'folders' });
+    await photos.press('Play All');
+    check('filtered play: photos on a later page are left out', ids(photos.last()) === everyId(numbered(100)) + ',z', ids(photos.last()).slice(-20));
+    const many = await libraryView(numbered(100).concat(numbered(2000, photo, 'p')), { type: 'folders', itemType: ['Folder', 'Photo', 'PhotoAlbum', 'Movie'] });
+    await many.press('Shuffle');
+    check('...and take no place in Shuffle\'s 300', sorted(many.last().items) === sorted(numbered(100)), many.last().items.length);
+});
+test('filtered-play', async check => {
+    const all = numbered(150);
+    for (const [what, answer] of [['fails', () => { throw new Error('offline'); }], ['is empty', () => ({ Items: [] })]]) {
+        const t = await libraryView(all, { answer });
+        await t.press('Play All');
+        check('filtered play: an answer that ' + what + ': the page shown plays, as Jellyfin has it', t.pm.plays.length === 1 && t.last().items === t.items && !appliedCount(t.w, 'filtered-play'));
+    }
+    const contents = { m1: inside('m1', 2) }, a = await libraryView([album('m1')], { contents, answer: () => { throw new Error('offline'); } });
+    await a.press('Play All');
+    check('...albums shown still opened', ids(a.last()) === 'm1-1,m1-2');
+    const late = await libraryView(all, { wait: 30 }), dropped = late.press('Shuffle');
+    late.pm.play({ items: [film('other')] });
+    await dropped;
+    check('filtered play: a film picked while the library is asked stays the one that plays', late.pm.plays.length === 1 && ids(late.last()) === 'other');
+});
+test('filtered-play', async check => {
+    // Another device's player is handed ids in an address: as many as the page has.
+    const remote = { getCurrentPlayer: () => ({ isLocalPlayer: false }) }, all = numbered(250), t = await libraryView(all, { pm: remote });
+    await t.press('Shuffle');
+    check('filtered play: Shuffle on another device picks from every page, as many as the page has', t.last().items.length === 100 && t.last().items.some(i => +i.Id.slice(1) > 100) && t.asks[0].Limit === '100', t.last().items.length);
+    check('...no spinner left on', !t.spinner.length);
+    await t.press('Play All');
+    check('...Play All there as Jellyfin has it, nothing asked', t.last().items === t.items && t.asks.length === 1);
+    const shows = await libraryView(numbered(120, show, 's'), { pm: remote, type: 'series' });
+    await shows.press('Shuffle');
+    check('...and shows', shows.last().items === shows.items && !shows.asks.length);
+    const late = await libraryView(numbered(100).concat(numbered(60, show, 's')), { pm: remote, type: 'mixed', itemType: ['Movie', 'Series'] });
+    await late.press('Shuffle');
+    check('...and films with shows on later pages', late.last().items === late.items);
+    const sync = await libraryView(all, { pm: { syncPlayEnabled: true } });
+    await sync.press('Shuffle');
+    check('filtered play: a SyncPlay group\'s play is left alone', sync.last().items === sync.items && !sync.asks.length);
+    const moved = await libraryView(all, { wait: 30 }), going = moved.press('Shuffle');
+    moved.pm.getCurrentPlayer = remote.getCurrentPlayer;
+    await going;
+    check('filtered play: another device picked while the library is asked gets the page', moved.last().items === moved.items && !moved.spinner.length);
+});
+test('filtered-play', async check => {
+    const all = numbered(150), t = await libraryView(all, { fixes: ['shuffle-order', 'filtered-play'] });
+    await t.press('Shuffle');
+    check('filtered play with shuffle-order: films from every page, one play, both counted', t.pm.plays.length === 1 && t.last().items.length === 150 && appliedCount(t.w, 'filtered-play') === 1 && appliedCount(t.w, 'shuffle-order') === 1);
+    // The same films handed over by something else than the library page (a copy of its list, a search): as they are.
+    const call = { items: t.items.slice(), queryOptions: { ParentId: 'lib', SortBy: ['SortName'], SortOrder: ['Ascending'] } };
+    await t.pm.play(call);
+    check('filtered play: a list that isn\'t a library page\'s own is left alone', t.last() === call && t.asks.length === 1);
 });

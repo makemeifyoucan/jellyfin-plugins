@@ -201,7 +201,7 @@ function keyWords(key) {
 // kept in localStorage under '<view type> - <settings key>' (getSettingsKey): the view type 'movies' where it is
 // undefined (off the library pages, the query disabled); the settings key (useCurrentTab) 'livetv' where the URL's
 // collectionType is livetv (Live TV from the menu), else the library id. libraryView(key): { view: that
-// localStorage name, type: the view type, settings } for such a key, else null.
+// localStorage name, type: the view type, parent: the library id, kinds: itemType, settings } for such a key, else null.
 function libraryView(key) {
     var last = Array.isArray(key) && key.length === 7 && key[0] === 'User' && key[2] === 'Items' && key[4] === 'ViewByType' ? key[6] : null;
     var settings = last && typeof last === 'object' ? last.libraryViewSettings : null;
@@ -209,7 +209,7 @@ function libraryView(key) {
         return null;
     }
     var place = /[?&]collectionType=livetv(&|$)/.test(window.location.hash) ? 'livetv' : key[3];
-    return { view: (key[5] || 'movies') + ' - ' + place, type: key[5], settings: settings };
+    return { view: (key[5] || 'movies') + ' - ' + place, type: key[5], parent: key[3], kinds: last.itemType || [], settings: settings };
 }
 
 // fn(event) at each of the query cache's events (TanStack's: a query added or removed, updated with its action, an
