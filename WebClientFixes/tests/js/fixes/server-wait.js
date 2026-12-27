@@ -384,8 +384,7 @@ async function queue(items, opts = {}) {
             win.fetch = url => {
                 asked.push(/Items\/([^/?]+)$/.exec(url)[1]);
                 if (server.fetch) { return server.fetch(); }
-                const { status } = server;
-                return fetched(status);
+                return fetched(server.status);
             };
         }
     });
@@ -404,6 +403,14 @@ async function queue(items, opts = {}) {
         server, asked, starts, notes, spinner,
         said: () => t.pm.messages.join(),
         next: () => t.pm.nextTrack(t.pm.getCurrentPlayer()),
+        previous: () => t.pm.previousTrack(t.pm.getCurrentPlayer()),
+        first: () => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer()),
+        stop: () => t.pm.stop(t.pm.getCurrentPlayer()),
+        closePage: () => {
+            const page = t.w.document.body.appendChild(t.w.document.createElement('div'));
+            page.id = 'videoOsdPage';
+            viewEvent(page, 'viewbeforehide');
+        },
         back: async ms => { server.status = 200; await wait(ms == null ? 2500 : ms); }, // the server is back
         detail: () => ['starts ' + starts, 'asked ' + asked, 'said ' + t.pm.messages, 'notes ' + notes.length, 'spinner ' + spinner.on, 'applied ' + appliedCount(t.w, 'server-wait'), 'failed ' + t.w.__webClientFixes.failed].join('; ')
     });
@@ -470,9 +477,9 @@ test('server-wait', async check => {
     check('next: pressed again while it waits: that one plays', next.starts.join() === 'song1,song2' && !next.said(), next.detail());
 
     for (const [name, items, move] of [
-        ['Previous', songs(), t => t.pm.previousTrack(t.pm.getCurrentPlayer())],
-        ['Previous, an episode', shows(), t => t.pm.previousTrack(t.pm.getCurrentPlayer())],
-        ['another entry of the queue', songs(), t => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer())]
+        ['Previous', songs(), t => t.previous()],
+        ['Previous, an episode', shows(), t => t.previous()],
+        ['another entry of the queue', songs(), t => t.first()]
     ]) {
         const t = await queue(items);
         t.next();
@@ -522,7 +529,7 @@ test('server-wait', async check => {
     // A Stop, with and without the player named.
     for (const [name, items, fixes] of [['a song', songs()], ['an episode', shows()], ['a song, with next-stop', songs(), ['server-wait', 'next-stop']], ['an episode, with next-stop', shows(), ['server-wait', 'next-stop']]]) {
         const t = await waiting(items, { fixes }), asked = t.asked.length;
-        t.pm.stop(t.pm.getCurrentPlayer());
+        t.stop();
         await wait(100);
         const quiet = !t.said() && !t.spinner.on;
         await t.back(20000);
@@ -532,16 +539,15 @@ test('server-wait', async check => {
     const t = await queue(songs(), { fixes: ['server-wait', 'next-stop'] });
     t.server.status = 0;
     t.next();
-    t.pm.stop(t.pm.getCurrentPlayer());
+    t.stop();
     await wait(10000);
     check('next: a Stop before the server failed to answer: no message, nothing plays', !t.said() && t.starts.length === 1 && t.asked.length <= 1, t.detail());
 });
 test('server-wait', async check => {
     // The video page closed while an episode waits; a song's wait has no page.
     for (const [name, items, plays] of [['an episode', shows(), false], ['a song', songs(), true]]) {
-        const t = await waiting(items), page = t.w.document.body.appendChild(t.w.document.createElement('div'));
-        page.id = 'videoOsdPage';
-        viewEvent(page, 'viewbeforehide');
+        const t = await waiting(items);
+        t.closePage();
         await wait(10);
         await t.back(10000);
         check('next: the video page closed while ' + name + ' waits: ' + (plays ? 'it still plays' : 'the wait ends'), (t.starts.length === 2) === plays && !t.said(), t.detail());
@@ -638,7 +644,7 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     for (const [name, fixes] of [EVERY[0], ['every fix but next-stop', SCRIPT_FIXES.filter(id => id !== 'next-stop')], EVERY[1]]) {
         const t = await waiting(songs(), { fixes });
-        t.pm.stop(t.pm.getCurrentPlayer());
+        t.stop();
         await wait(1000);
         const empty = !t.pm._currentPlayer && !t.pm._playQueueManager.getPlaylist().length;
         t.server.status = 200;
@@ -651,7 +657,7 @@ test('server-wait', async check => {
     // Next pressed while the item before still loads its file: that load answers late, after the stop.
     for (const [name, meanwhile, starts] of [
         ['a pick', t => { t.server.status = 200; pick(t, songItem('picked')); }, /picked$/],
-        ['a Stop', t => t.pm.stop(t.pm.getCurrentPlayer()), /^show1(,show2)?$/]
+        ['a Stop', t => t.stop(), /^show1(,show2)?$/]
     ]) {
         const t = await queue(shows(), { fixes: SCRIPT_FIXES });
         t.media.defaultDuration = undefined; // the next file loads until told otherwise
@@ -674,8 +680,8 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     // Next, when what waits isn't the queue's next.
     for (const [name, move, expected] of [
-        ['Previous', t => t.pm.previousTrack(t.pm.getCurrentPlayer()), 'song3'],
-        ['an entry picked', t => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer()), 'song3'],
+        ['Previous', t => t.previous(), 'song3'],
+        ['an entry picked', t => t.first(), 'song3'],
         ['Repeat One\'s repeat', t => { t.pm.setRepeatMode('RepeatOne'); t.media.finish(t.lastElement()); }, 'song3']
     ]) {
         const t = await queue(songs(), { fixes: SCRIPT_FIXES });
@@ -693,9 +699,8 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     // Left while the request hangs, before the wait has begun.
     for (const [name, fixes] of EVERY) {
-        const t = await hanging(shows(), { fixes }, 5000), page = t.w.document.body.appendChild(t.w.document.createElement('div'));
-        page.id = 'videoOsdPage';
-        viewEvent(page, 'viewbeforehide');
+        const t = await hanging(shows(), { fixes }, 5000);
+        t.closePage();
         await wait(6000);
         t.server.fetch = null;
         await t.back(20000);
@@ -733,7 +738,7 @@ test('server-wait', async check => {
     t.server.status = 0;
     t.next();
     await wait(3000);
-    t.pm.previousTrack(t.pm.getCurrentPlayer());
+    t.previous();
     await wait(3000);
     t.pm.queue({ items: [songItem('later')] });
     await wait(1000);
@@ -780,7 +785,7 @@ test('server-wait', async check => {
     t.server.status = 0;
     t.next();
     await wait(3000);
-    t.pm.previousTrack(t.pm.getCurrentPlayer());
+    t.previous();
     await wait(3000);
     await t.back();
     check('Previous while an episode waits: the video player stays, and its full screen', !destroyed && t.starts.join() === 'show1,show2,show1', destroyed + ' ' + t.detail());

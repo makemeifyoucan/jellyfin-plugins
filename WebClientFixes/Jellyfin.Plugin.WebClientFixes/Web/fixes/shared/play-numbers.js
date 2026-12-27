@@ -240,11 +240,11 @@ function onPlayChosen(chosen) {
     playChosenFns.push(chosen);
 }
 
-// Step 2, for one of Jellyfin's players of songs or videos: a play is asked about once, whichever of the
+// Step 2, for a player, if it is one of Jellyfin's that plays songs or videos: a play is asked about once, whichever of the
 // players is asked first. Jellyfin's web players have no canPlayItem (a player without one can play the item,
 // 3059-3062): they are given one that says so.
 function numberAskedPlays(player) {
-    if (player.__wcfPlayAsked) {
+    if (player.__wcfPlayAsked || !songOrVideoPlayer(player)) {
         return;
     }
     player.__wcfPlayAsked = true;
@@ -321,9 +321,5 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             Promise.resolve().then(function () { askedAhead = null; });
         });
     });
-    onEachPlayer(function (player) {
-        if (songOrVideoPlayer(player)) {
-            numberAskedPlays(player);
-        }
-    });
+    onEachPlayer(numberAskedPlays);
 }
