@@ -832,6 +832,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="transcode-folder">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixTranscodeFolder"><span>Media deleted from a folder picked for transcodes</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With a folder that holds media or other files picked as the transcode path (Dashboard › Playback › Transcoding), Jellyfin deletes everything in it, with no warning.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin empties its transcode path when it first converts a video after a restart, and removes what is over a day old at each start and once a day, whoever put it there. With the fix, on the server, a folder that holds other files is left alone: the setting becomes a folder of Jellyfin's own in it, <code>.jellyfin/transcodes</code>, which library scans skip. A folder with nothing but transcodes in it is used as it is. The fix doesn't cover the cache path. Reported to Jellyfin:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/19012" target="_blank" rel="noopener">jellyfin #19012</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="shuffle-order">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

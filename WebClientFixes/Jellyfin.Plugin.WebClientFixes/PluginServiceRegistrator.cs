@@ -36,6 +36,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // delete-folder: on the two actions apps delete with.
         serviceCollection.AddSingleton<DeleteFolderFilter>();
         serviceCollection.Configure<MvcOptions>(DeleteFolderFilter.Register);
+        // transcode-folder: before Jellyfin's transcode manager is made, and at the two events it listens to.
+        TranscodeFolder.Register(serviceCollection);
         // unflagged-sound: on GetPostedPlaybackInfo alone.
         serviceCollection.AddSingleton<UnflaggedSoundFilter>();
         serviceCollection.Configure<MvcOptions>(UnflaggedSoundFilter.Register);

@@ -57,7 +57,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -79,11 +79,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
 // Every fix is named and logged with the issue it works around (twenty-five were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
-// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles' and mkv-sound's checks are settled by one look,
+// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles' and mkv-sound's checks are settled by one look,
 // which their Waiting says they wait for.
 var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, filtered-play, server-wait, next-repeat, old-segments, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,transcode-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles and mkv-sound are settled by one look, and say what they wait for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer,mkv-sound:a video played in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -739,7 +739,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "delete-folder", "unflagged-sound" };
+var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "delete-folder", "transcode-folder", "unflagged-sound" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 // A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
 // and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
@@ -936,7 +936,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,filtered-play,server-wait,next-repeat,old-segments,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,filtered-play,server-wait,next-repeat,old-segments,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "transcode-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -1570,6 +1570,176 @@ using (var ufHttp = new HttpClient())
 }
 
 await ufApp.StopAsync();
+
+// ---------------- transcode-folder on the server: a folder picked for transcodes keeps what isn't one
+// Jellyfin 12.4's two deletes on real folders: TranscodeManager's constructor (TfTranscodes below), made by the services as
+// the server makes it, and DeleteTranscodeFileTask, at TaskManager's event before it runs.
+var tfRoot = Directory.CreateTempSubdirectory("wcf-transcodes-").FullName;
+var tfLog = new FixLog(new ListLogger());
+var tfOptions = new MediaBrowser.Model.Configuration.EncodingOptions();
+var tfSaved = 0;
+var tfSaveFails = false;
+var tfTwice = false; // as where two copies of the plugin are loaded
+EventHandler<ConfigurationUpdateEventArgs>? tfUpdating = null;
+EventHandler<Jellyfin.Data.Events.GenericEventArgs<MediaBrowser.Model.Tasks.IScheduledTaskWorker>>? tfExecuting = null;
+var tfConfig = Fake<MediaBrowser.Controller.Configuration.IServerConfigurationManager>.Of((m, a) =>
+{
+    switch (m.Name)
+    {
+        case "GetConfiguration": return tfOptions;
+        case "add_NamedConfigurationUpdating": tfUpdating += (EventHandler<ConfigurationUpdateEventArgs>)a![0]!; break;
+        case "remove_NamedConfigurationUpdating": tfUpdating -= (EventHandler<ConfigurationUpdateEventArgs>)a![0]!; break;
+        case "SaveConfiguration":
+            tfUpdating?.Invoke(null, new ConfigurationUpdateEventArgs((string)a![0]!, a[1]!)); // BaseConfigurationManager.cs 340-350
+            tfOptions = (MediaBrowser.Model.Configuration.EncodingOptions)a[1]!;
+            _ = tfSaveFails ? throw new IOException("read-only") : tfSaved++;
+            break;
+    }
+
+    return null;
+});
+var tfEvery = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 }; // ManagedFileSystem.cs 718-727
+var tfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) => m.Name == "GetFilePaths" ? Directory.EnumerateFiles((string)a![0]!, "*", tfEvery) : null);
+var tfTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
+{
+    switch (m.Name)
+    {
+        case "add_TaskExecuting": tfExecuting += (EventHandler<Jellyfin.Data.Events.GenericEventArgs<MediaBrowser.Model.Tasks.IScheduledTaskWorker>>)a![0]!; break;
+        case "remove_TaskExecuting": tfExecuting -= (EventHandler<Jellyfin.Data.Events.GenericEventArgs<MediaBrowser.Model.Tasks.IScheduledTaskWorker>>)a![0]!; break;
+    }
+
+    return null;
+});
+ServiceProvider TfServer()
+{
+    var services = new ServiceCollection();
+    services.AddSingleton(tfConfig).AddSingleton(tfFiles).AddSingleton(tfTasks).AddSingleton(tfLog).AddSingleton<ILogger<TranscodeFolder>>(NullLogger<TranscodeFolder>.Instance);
+    ((ICollection<ServiceDescriptor>)services).Add(new ServiceDescriptor(typeof(MediaBrowser.Controller.MediaEncoding.ITranscodeManager), typeof(TfTranscodes), ServiceLifetime.Singleton)); // Jellyfin's own, there first
+    TranscodeFolder.Register(services);
+    if (tfTwice)
+    {
+        TranscodeFolder.Register(services);
+    }
+
+    return services.BuildServiceProvider();
+}
+
+// The first request that converts something after a start.
+void TfConvert()
+{
+    using var server = TfServer();
+    _ = server.GetService(typeof(MediaBrowser.Controller.MediaEncoding.ITranscodeManager));
+}
+
+void TfTask(string key)
+{
+    var task = Fake<MediaBrowser.Model.Tasks.IScheduledTask>.Of((m, _) => m.Name == "get_Key" ? key : null);
+    tfExecuting?.Invoke(null, new(Fake<MediaBrowser.Model.Tasks.IScheduledTaskWorker>.Of((m, _) => m.Name == "get_ScheduledTask" ? task : null)));
+    if (key == "DeleteTranscodeFiles")
+    {
+        TfTranscodes.Empty(tfConfig); // all of it taken as over a day old
+    }
+}
+
+string TfFolder(string name, params string[] files)
+{
+    var folder = Path.Combine(tfRoot, name);
+    Directory.CreateDirectory(folder);
+    foreach (var file in files)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, file))!);
+        File.WriteAllText(Path.Combine(folder, file), "x");
+    }
+
+    return folder;
+}
+
+string TfLeft(string folder) => string.Join(",", Directory.EnumerateFiles(folder, "*", tfEvery).Select(f => Path.GetRelativePath(folder, f)).Order(StringComparer.Ordinal));
+int TfStepped() => tfLog.Status().Single(x => x.Id == "transcode-folder").Count;
+var tfRetire = Retirement("transcodes");
+tfRetire.OnStartup(new Version(12, 4, 0), cfg);
+const string TfHash = "80cc939345cc205d50e1b33849f2eb5c";
+string[] tfOurs = [".jellyfin-transcode", TfHash + ".m3u8", TfHash + "0.ts", TfHash + "-1.mp4", TfHash + "12.mp4.tmp", TfHash + ".mkv"];
+string[] tfMedia = ["Film (2001)/Film (2001).mkv", "letter.txt"];
+
+cfg.FixTranscodeFolder = false;
+tfOptions = new() { TranscodingTempPath = TfFolder("off", tfMedia) };
+TfConvert();
+Check("transcode-folder: switched off, the bug: the first converted video empties the folder picked", TfLeft(tfOptions.TranscodingTempPath).Length == 0 && TfStepped() == 0, TfLeft(tfOptions.TranscodingTempPath));
+cfg.FixTranscodeFolder = true;
+
+var tfPicked = TfFolder("start", [.. tfMedia, .. tfOurs]);
+tfOptions = new() { TranscodingTempPath = tfPicked };
+TfConvert();
+Check("transcode-folder: a folder with media in it, set before: kept as a video is converted; Jellyfin's own in it is set and saved, counted",
+    TfLeft(tfPicked).Contains("Film (2001).mkv", StringComparison.Ordinal) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal)
+    && tfOptions.TranscodingTempPath == Path.Combine(tfPicked, ".jellyfin", "transcodes") && File.Exists(Path.Combine(tfPicked, ".jellyfin", ".ignore")) && tfSaved == 1 && TfStepped() == 1, $"{TfLeft(tfPicked)} {tfOptions.TranscodingTempPath} {tfSaved}");
+TfFolder("start/.jellyfin/transcodes", [.. tfOurs, "odd.txt"]);
+TfConvert();
+Check("transcode-folder: its own folder is emptied as Jellyfin does, and not nested", TfLeft(tfOptions.TranscodingTempPath).Length == 0 && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal) && TfStepped() == 1, tfOptions.TranscodingTempPath);
+
+foreach (var (name, files) in new (string, string[])[] { ("ours", tfOurs), ("empty", []) })
+{
+    tfOptions = new() { TranscodingTempPath = TfFolder(name, files) };
+    TfConvert();
+    Check($"transcode-folder: a folder of transcodes alone is used as it is, and emptied ({name})", tfOptions.TranscodingTempPath == Path.Combine(tfRoot, name) && TfLeft(tfOptions.TranscodingTempPath).Length == 0 && TfStepped() == 1, tfOptions.TranscodingTempPath);
+}
+
+foreach (var odd in new[] { TfHash + ".jpg", TfHash + " copy.mkv", "x" + TfHash + ".mkv", ".jellyfin-data", "below/of/it.mkv" })
+{
+    tfOptions = new() { TranscodingTempPath = TfFolder("odd " + odd.Replace('/', ' '), odd) };
+    var picked = tfOptions.TranscodingTempPath;
+    TfConvert();
+    Check($"transcode-folder: a file not named as a transcode is kept: {odd}", File.Exists(Path.Combine(picked, odd)), TfLeft(picked));
+}
+
+var tfBefore = TfStepped();
+foreach (var none in new[] { string.Empty, Path.Combine(tfRoot, "not mounted") })
+{
+    tfOptions = new() { TranscodingTempPath = none };
+    TfConvert();
+    Check($"transcode-folder: no path set, or a folder not there: left as it is ({none.Length > 0})", tfOptions.TranscodingTempPath == none && TfStepped() == tfBefore);
+}
+
+using (var tfServer = TfServer())
+{
+    var tfFix = tfServer.GetRequiredService<TranscodeFolder>();
+    await tfFix.StartAsync(default);
+    tfPicked = TfFolder("task", tfMedia);
+    tfOptions = new() { TranscodingTempPath = tfPicked };
+    TfTask("DeleteCacheFiles");
+    var tfOtherTask = tfOptions.TranscodingTempPath;
+    TfTask("DeleteTranscodeFiles");
+    Check("transcode-folder: Clean Transcode Directory leaves the media, and another task the setting", tfOtherTask == tfPicked && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked) == ".jellyfin/.ignore,Film (2001)/Film (2001).mkv,letter.txt", TfLeft(tfPicked));
+
+    tfPicked = TfFolder("saved", tfMedia);
+    tfConfig.SaveConfiguration("encoding", new MediaBrowser.Model.Configuration.EncodingOptions { TranscodingTempPath = tfPicked + Path.DirectorySeparatorChar });
+    Check("transcode-folder: picked in the dashboard: its own folder in it is what is saved", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked), tfOptions.TranscodingTempPath);
+    cfg.FixTranscodeFolder = false;
+    tfConfig.SaveConfiguration("encoding", new MediaBrowser.Model.Configuration.EncodingOptions { TranscodingTempPath = tfPicked });
+    Check("transcode-folder: switched off, saved as picked", tfOptions.TranscodingTempPath == tfPicked, tfOptions.TranscodingTempPath);
+    cfg.FixTranscodeFolder = true;
+    await tfFix.StopAsync(default);
+    Check("transcode-folder: a server stopping leaves both events", tfUpdating is null && tfExecuting is null);
+}
+
+tfTwice = true;
+tfPicked = TfFolder("copies", tfMedia);
+tfOptions = new() { TranscodingTempPath = tfPicked };
+TfConvert();
+Check("transcode-folder: registered over a factory, another copy's: the media is kept", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal), TfLeft(tfPicked));
+tfTwice = false;
+tfSaveFails = true;
+tfPicked = TfFolder("read-only settings", tfMedia);
+tfOptions = new() { TranscodingTempPath = tfPicked };
+TfConvert();
+Check("transcode-folder: a setting that can't be written still keeps the media", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfLeft(tfPicked).Contains("letter.txt", StringComparison.Ordinal), TfLeft(tfPicked));
+tfSaveFails = false;
+tfPicked = TfFolder("no folder", ".jellyfin"); // a file where the folder would go
+tfOptions = new() { TranscodingTempPath = tfPicked };
+TfConvert();
+Check("transcode-folder: where its own folder can't be made, Jellyfin's default is set", tfOptions.TranscodingTempPath.Length == 0 && TfLeft(tfPicked) == ".jellyfin", $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)}");
+Directory.Delete(tfRoot, true);
 
 // ---------------- delete-folder on the server: a deleted video doesn't take what else its folder holds
 // Jellyfin 12.4's LibraryController.DeleteItem and DeleteItems, as LibraryController below does them, on real folders:
@@ -3200,6 +3370,9 @@ Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, Dicti
         services.AddSingleton(Fake<ISessionManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<IUserDataManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
+        services.AddSingleton(Fake<MediaBrowser.Controller.Configuration.IServerConfigurationManager>.Of(Subscriptions(heard)));
+        services.AddSingleton(Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of(Subscriptions(heard)));
+        services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Of((_, _) => null));
         foreach (var copy in copies)
         {
             ((MediaBrowser.Controller.Plugins.IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, copyServer);
@@ -3232,7 +3405,7 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         && bothPage.Headers.ETag?.Tag.StartsWith("\"wcf-", StringComparison.Ordinal) == true, bothBody);
     var bothScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js?v=1");
     Check("copies: fixes.js answers (both copies' routes, the one standing aside left out: not ambiguous)", bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__webClientFixes", StringComparison.Ordinal), bothScript.StatusCode.ToString());
-    CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "SessionActivity:1,SessionStarted:1,UserDataSaved:1");
+    CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "NamedConfigurationUpdating:1,SessionActivity:1,SessionStarted:1,TaskExecuting:1,UserDataSaved:1");
     // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
     var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
         .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("WebClientFixes/", StringComparison.Ordinal)).ToList();
@@ -3413,6 +3586,25 @@ class Fake<T> : System.Reflection.DispatchProxy
     }
 
     protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) => _answer(targetMethod!, args);
+}
+
+// transcode-folder's stand-in for Jellyfin 12.4's TranscodeManager: its constructor's DeleteEncodedMediaCache
+// (TranscodeManager.cs 718-737). An empty setting is the default folder, not in these tests.
+sealed class TfTranscodes
+{
+    public TfTranscodes(MediaBrowser.Controller.Configuration.IServerConfigurationManager config) => Empty(config);
+
+    public static void Empty(MediaBrowser.Controller.Configuration.IServerConfigurationManager config)
+    {
+        var folder = config.GetEncodingOptions().TranscodingTempPath;
+        if (Directory.Exists(folder))
+        {
+            foreach (var file in Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList())
+            {
+                File.Delete(file);
+            }
+        }
+    }
 }
 
 // remote-sessions' test world. Jellyfin 12.4's listener by its name, which the fix goes by: its GetDataToSendForConnection
