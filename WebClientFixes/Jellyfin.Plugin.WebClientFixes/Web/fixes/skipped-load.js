@@ -91,7 +91,7 @@
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
 var channelPlays = {}; // the numbers of the channels' plays (playChosen)
-var stoppedFor = 0; // the last play chosen with another plugin's player current, which playbackManager stops for it
+var stoppedFor = null; // the number of the last play playbackManager stopped another plugin's player for (playChosen)
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
@@ -269,7 +269,7 @@ function playChosen(n, item) {
         channelPlays[n] = true;
     }
     var current = currentPlayer(foundPm);
-    if (otherLocalPlayer(current)) {
+    if (otherLocalPlayer(current) && current.streamInfo) {
         stoppedFor = n;
     }
     if (fetched && webPlayer(current) && !current.streamInfo) {
@@ -311,7 +311,7 @@ function withhold(player, stream, had, tell, current) {
 // Rule 9: whether play n gives way to a book: not one playbackManager stopped that player for, whose book loading then
 // it reports as started all the same, its play() answering as it is ended (seen live on 12.4 with DogEar).
 function givesWay(n) {
-    return n > 0 && n !== stoppedFor;
+    return n !== stoppedFor;
 }
 
 // Rule 9: whether another plugin's player is current with an item of the user's that playbackManager reported as
@@ -330,7 +330,7 @@ function firstPlay(stream, play, player) {
     if (n && ours && olderPlay(n) && !kept) {
         return withhold(player, stream, had, tellOlder);
     }
-    if (ours && !kept && givesWay(n) && startedElsewhere()) {
+    if (n && ours && !kept && givesWay(n) && startedElsewhere()) {
         hideSpinner();
         return withhold(player, stream, had, tellBeside);
     }

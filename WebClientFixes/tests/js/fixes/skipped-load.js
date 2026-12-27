@@ -954,4 +954,22 @@ test('skipped-load', async check => {
             check(`skipped-load: ${next.Id} picked over a book that loads where another played: it alone plays, and a Stop ends it`, t.heard === next.Id && t.shown === next.Id && !t.sounding() && !t.failed(), t.said + ' | after a Stop ' + t.detail());
         }
     }
+    // Two songs picked at once as the second book loads: the first of them, which that player was stopped for, plays (the
+    // other finds it with no stream, and is lost: 3617).
+    const twice = await besideBooks('f=skipped-load');
+    await twice.pick(book, MARK); await until(() => twice.now() === 'songbook1', 9000); await followed();
+    await twice.pickHeld('file', songItem('songbook2'), { aspectRatio: 'dogear-2-2' }); await until(() => twice.loading().length, 9000);
+    twice.media.defaultDuration = 180;
+    for (const item of [song3, song2]) { twice.pm.play({ items: [Object.assign({}, item)], fullscreen: true }).catch(() => {}); await wait(50); }
+    await wait(4000);
+    check('skipped-load: two songs picked at once over a book that loads where another played: one of them plays', /^song[23]$/.test(twice.sounding()) && twice.now() === twice.sounding() && !twice.failed(), twice.detail());
+    // Next, from a song to a film, which has no number, then a book as that film loads and no player is current.
+    const next = await besideBooks('f=skipped-load');
+    next.media.defaultDuration = 180; next.pm.play({ items: [Object.assign({}, song1), Object.assign({}, film1)], fullscreen: true }).catch(() => {});
+    await until(() => next.now() === 'song1', 9000); await followed();
+    next.media.defaultDuration = undefined; next.pm.nextTrack(); await until(() => next.loading().length, 9000);
+    next.pm._currentPlayer = null; // as stale-player leaves it
+    next.media.defaultDuration = 180; await next.pick(book, MARK); await until(() => next.now() === 'songbook1', 9000); await followed();
+    await next.file('film1'); await wait(1500);
+    check('skipped-load: a film of Next\'s loading as a book starts isn\'t played beside it', next.sounding() === 'songbook1' && next.now() === 'songbook1' && !next.failed(), next.detail());
 });
