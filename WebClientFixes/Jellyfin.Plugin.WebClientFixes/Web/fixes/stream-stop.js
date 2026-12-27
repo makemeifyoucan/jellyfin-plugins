@@ -17,10 +17,11 @@
 // onPlaybackStopped reads it as at any stop, and stops it: the stop report, playbackstop, the cleared queue. While the
 // new stream loads and Jellyfin reads 0, the report is at where it starts (playerStartPositionTicks): the server would
 // keep the 0 as the resume point. A position above 0 stands: a seek made since, the old stream playing on until the
-// element has the new one. A stop loading-place has marked failed (the item hasn't played yet) stays so, and the
-// server leaves the place it has. That play's answer is withheld from Jellyfin, and
-// the player's own destroy tears it down if it plays after all. The video player's destroy can't when the stop came
-// before its play gave the <video> its source: play() holds the element (htmlVideoPlayer/plugin.js v12.4 516), then
+// element has the new one. A state loading-place has marked failed (the item hasn't played yet) is left as it is:
+// the server leaves that stop out, and its plugins are to hear no position for it. That play's answer is withheld
+// from Jellyfin, and the player's own destroy tears it down if it plays after all. The video player's destroy can't
+// when the stop came before its play gave the <video> its source: play() holds the element
+// (htmlVideoPlayer/plugin.js v12.4 516), then
 // waits (updateVideoUrl, 519: a request on iOS and macOS for a live HLS transcode; getIncludeCorsCredentials, 565 and
 // 654) before the source goes in (577, 660). The stop's destroy takes the element out of the page and off the player
 // (963-1006), play() carries on with it, and it plays outside the page, heard and out of anyone's reach. So the
@@ -85,8 +86,9 @@ function userStopped(player, changing, before, dispatch) {
             whileSwapped(foundPm, 'getPlayerState', function (own) {
                 return function (p) {
                     var state = own.apply(this, arguments);
-                    if (p === player && state && state.PlayState && !(state.PlayState.PositionTicks > 0)) { // else read right
-                        state.PlayState.PositionTicks = start;
+                    var play = p === player && state && state.PlayState;
+                    if (play && !(play.PositionTicks > 0) && !play.Failed) { // else read right, or loading-place's
+                        play.PositionTicks = start;
                     }
                     return state;
                 };

@@ -126,8 +126,8 @@ test('loading-place', async check => {
 test('loading-place', async check => {
     // again: the same item object played, stopped at 6:00 and resumed (a details page gone back to), stopped as it
     // loads over another film. Then with stream-stop, whose own Stop during a reload answers where that one starts: an
-    // item opened at a chapter, its file failing, and a Stop as Jellyfin's retry loads: the chapter's start in a report
-    // marked failed, which the server doesn't keep.
+    // item opened at a chapter, its file failing, and a Stop as Jellyfin's retry loads: stream-stop leaves the state
+    // loading-place marked failed as it is, with no position.
     const [again, both] = await Promise.all([loadingAt('f=loading-place'), loadingAt('f=loading-place,stream-stop', { start: 5500000000 })]);
     await again.begin(); await again.pm.stop(); await followed();
     const played = again.stopped(), item = again.pm.streamInfos[1].item;
@@ -139,7 +139,7 @@ test('loading-place', async check => {
     if (both.pm.held('playbackInfo')) { await both.fetched(); }
     await until(() => both.loading().length > 0, 30000);
     await both.pm.stop(both.video); await followed();
-    check('loading-place: with stream-stop, a Stop while the retry of an item opened at a chapter loads: failed, whatever position stream-stop answers', both.stopped() === '5500000000 failed' && appliedCount(both.w, 'loading-place') === 1 && sound(both), both.told());
+    check('loading-place: with stream-stop, a Stop while the retry of an item opened at a chapter loads: no position and failed, stream-stop answering none over it', placeKept(both), both.told());
 });
 test('loading-place', async check => {
     // An item that has played: a change of its stream is no new handing over, so one left while the new stream loads
@@ -183,13 +183,13 @@ test('loading-place', async check => {
     // The quality lowered before anything of a resumed film has loaded, then a Stop as the new stream loads: Jellyfin
     // asks for that one at 0:00, which isn't the place the film was opened at. With stream-early, which keeps that
     // stream the player's (Jellyfin alone goes back to the first one, opened at the place), and stream-stop, which
-    // answers the new stream's start: in a report marked failed.
+    // answers the new stream's start, but not over a state marked failed.
     const t = await loadingAt('f=loading-place,stream-stop,stream-early');
     t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await followed();
     await until(() => t.video.streamInfo.resetSubtitleOffset === false, 30000); await followed();
     const start = t.video.streamInfo.playerStartPositionTicks;
     await t.pm.stop(t.video); await followed();
-    check('loading-place: a change of quality before a resumed film loads, then a Stop: failed, the film not played yet', start === 0 && placeKept(t, '', '0 failed'), `from ${start} ${t.told()}`);
+    check('loading-place: a change of quality before a resumed film loads, then a Stop: no position and failed, the film not played yet', start === 0 && placeKept(t), `from ${start} ${t.told()}`);
 });
 test('loading-place', async check => {
     // The same, the first stream playing at 5:00 after all while the new one waits for its source (updateVideoUrl's
@@ -223,8 +223,8 @@ test('loading-place', async check => {
 });
 test('loading-place', async check => {
     // The same two presses. retried: the second's file fails, and the Stop comes as Jellyfin's retry of it (a change's
-    // stream) loads; with stream-stop, without which Jellyfin reports no such Stop, and which answers where the retry
-    // starts. back: the second's stream plays too, is gone back to its beginning and stopped there.
+    // stream) loads; with stream-stop, without which Jellyfin reports no such Stop, and which leaves the state marked
+    // failed as it is. back: the second's stream plays too, is gone back to its beginning and stopped there.
     const [retried, back] = await Promise.all(['f=loading-place,skipped-load,stream-stop', 'f=&c=loading-place,skipped-load'].map(f => loadingAt(f, { twice: true })));
     for (const t of [retried, back]) { await t.begin(); await t.letOn(); }
     retried.media.fail(retried.loading().pop(), 4); await followed();
@@ -233,7 +233,7 @@ test('loading-place', async check => {
     await retried.pm.stop(retried.video); await followed();
     back.media.metadata(back.loading().pop(), 600); await until(() => /second,second$/.test(back.startedItems()), 30000); await followed();
     back.pm.seek(0); await followed(); await back.pm.stop(); await followed();
-    check('loading-place: an item resumed twice, the first press\'s stream playing, the second\'s failing, stopped while Jellyfin\'s retry loads: failed, whatever position stream-stop answers', keptAgain(retried, `${FIVE_MINUTES} failed`), retried.told());
+    check('loading-place: an item resumed twice, the first press\'s stream playing, the second\'s failing, stopped while Jellyfin\'s retry loads: no position and failed', keptAgain(retried), retried.told());
     check('loading-place: ...the second press\'s stream playing too, gone back to its beginning: stopped at 0:00, nothing counted or judged', back.stopped() === `${FIVE_MINUTES},0` && untold(back), back.told());
 });
 test('loading-place', async check => {
