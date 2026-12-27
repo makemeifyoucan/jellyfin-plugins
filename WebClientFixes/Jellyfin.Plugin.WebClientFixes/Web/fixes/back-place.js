@@ -17,8 +17,7 @@
 // arrives above the place would move the page down by its height, though the place was counted with it. It gives up,
 // with no late jump, at a touch, a click, the wheel or a key, at any navigation, as the page is hidden, once the page
 // was scrolled some other way, or after PLACE_GIVE_UP. A page that gets too short for its place after an early
-// scroll is put back again as soon as it can be, wherever the browser left it: a scroll with no touch, wheel or key
-// just then can't be told from the browser's own. While a restore is due nothing is kept, so a second Back
+// scroll is put back again as soon as it can be. While a restore is due nothing is kept, so a second Back
 // before the page loads loses no place. The same address as now is a dialog closing or another plugin's screen:
 // nothing to put back. In the TV layout the focus scrolls the page: left alone, also when it is picked after a place
 // was kept. So is Lyrics: it shows whatever song plays by then, and goes to the line being sung by itself (lyrics.js
@@ -102,17 +101,17 @@ function keepPlace() {
 }
 
 // The page scrolled. A trial's own event is no scroll: a tap may have ended the restore since, and the top would be
-// kept as the place. Away from its place after an early scroll, and not by getting shorter: scrolled some other way,
-// and the restore is over.
+// kept as the place. After an early scroll, a page not where that or the browser left it (due.at) was scrolled some
+// other way, and the restore is over.
 function placeScrolled() {
     var due = placeDue, now = window.scrollY;
     if (now === placeTried) {
         return;
     }
     placeTried = null;
-    if (due && due.put && !nearPlace(now, due.place.y)) {
-        placeChanged();
-        if (due.put) {
+    if (due && due.anchor !== null) {
+        followCut(due);
+        if (!nearPlace(now, due.at)) {
             endPlace();
         }
     }
@@ -134,10 +133,17 @@ function placeReach(y) {
     return to;
 }
 
-// Whether the page is too short to be at that place: worked out here, without scrolling, as a trial would stop a
-// smooth scroll under way.
-function tooShort(y) {
-    return document.documentElement.scrollHeight - window.innerHeight < y - PLACE_NEAR;
+// After an early scroll: a page got too short to stay where it was is where the browser left it, as far down as it
+// goes; too short for its place, it is to be put back again. Worked out, not tried: a trial would stop a smooth scroll
+// under way.
+function followCut(due) {
+    var lowest = document.documentElement.scrollHeight - window.innerHeight;
+    if (lowest < due.at - PLACE_NEAR) {
+        due.at = window.scrollY;
+    }
+    if (lowest < due.place.y - PLACE_NEAR) {
+        due.put = false;
+    }
 }
 
 function nearPlace(a, b) {
@@ -156,7 +162,7 @@ function placeNavigate(e) {
         hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
         setPlace(to.key, place); // last again: nothing is kept as it is put back
         placeDue = {
-            place: place, page: null, first: null, judged: false, still: null, frame: 0, put: false, anchor: null,
+            place: place, page: null, at: null, judged: false, still: null, frame: 0, put: false, anchor: null,
             sizes: new window.ResizeObserver(placeChanged), changes: new window.MutationObserver(placeMutated)
         };
         placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
@@ -260,8 +266,8 @@ function placeChanged() {
                 attempt('a page once still', tryPlace, [due, true]);
             }
         }, PLACE_STILL);
-        if (due.put && tooShort(due.place.y)) {
-            due.put = false;
+        if (due.anchor !== null) {
+            followCut(due);
         }
         if (!due.frame && !due.put && fixing('back-place')) {
             due.frame = window.requestAnimationFrame(function () {
@@ -282,7 +288,7 @@ function placeReady(due) {
 // The page's first frame: where it is by then, and whether its place could be reached already. Then it isn't judged,
 // whatever keeps it waiting: the browser alone may have put it back.
 function placeDrawn(due, restored) {
-    due.first = window.scrollY;
+    due.at = window.scrollY;
     due.judged = !restored && !nearPlace(placeReach(due.place.y), due.place.y);
     tryPlace(due, false);
 }
@@ -302,7 +308,7 @@ function tryPlace(due, still) {
         }
         return;
     }
-    if (!again && from > PLACE_NEAR && due.first !== null && !nearPlace(from, due.first)) {
+    if (from > PLACE_NEAR && due.at !== null && !nearPlace(from, due.at)) {
         endPlace(); // scrolled since, with nothing in PLACE_INPUTS: a screen reader, a fling
         return;
     }
@@ -325,6 +331,7 @@ function tryPlace(due, still) {
     }
     if (repairing('back-place')) {
         scrollToPlace(y);
+        due.at = window.scrollY;
         placeTried = null; // really moved: its events are the page's
         if (!again) {
             applied('back-place', went);

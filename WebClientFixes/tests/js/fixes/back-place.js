@@ -172,6 +172,12 @@ test('back-place', async check => {
             for (const h of [1200, 1000]) { clamp(p, el, h); scrolled(p); await sleep(30); }
             p.grow(el, 2000);
         }], r => r.soon === 694 && r.p.y === 694],
+        ['back-place: shorter, then scrolled up with no touch, wheel or key: left there, that place kept', [async (p, home) => {
+            const el = await home(); await sleep(50); clamp(p, el, 1200); scrolled(p); await sleep(30); await p.scroll(100); p.grow(el, 2000);
+        }], r => r.soon === 100 && r.p.y === 100],
+        ['back-place: shorter, then scrolled to the top the same way: left there', [async (p, home) => {
+            const el = await home(); await sleep(50); clamp(p, el, 1200); scrolled(p); await p.scroll(0); p.grow(el, 2000);
+        }], r => r.soon === 0 && r.p.y === 0],
         ['back-place: a smooth scroll begun after the early scroll isn\'t stopped, and its place is kept', [async (p, home) => {
             await home(); await sleep(50); p.writes.length = 0; p.y = 720; scrolled(p); p.stops = p.writes.length; p.y = 900; scrolled(p);
         }], r => r.p.stops === 0 && r.soon === 900 && r.p.y === 900]
