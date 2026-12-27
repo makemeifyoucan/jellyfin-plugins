@@ -13,7 +13,7 @@
 //    themselves (2124). A play with another plugin's mark there (DogEar's plays of its books) has a number too, kept
 //    here by its mark (markedPlays): its options, its stream and that plugin's player never see it, and it is that
 //    plugin's to end. It only counts, in step 2, as something picked after the older plays. With no such player there
-//    (DogEar's didn't load), it has none: it plays in one of Jellyfin's, as with no numbers. A fix that holds a play
+//    (DogEar's didn't load), nothing reads the mark once the call has returned: the play is numbered as any other. A fix that holds a play
 //    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
 //    (keepPlayNumber).
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
@@ -132,7 +132,10 @@ function numberPlay(pm, play, self, args) {
         return run();
     }
     if (options.aspectRatio && !numberIn(options.aspectRatio)) {
-        return pm.getPlayers().some(otherLocalPlayer) ? countPlay(n, run, options.aspectRatio) : run();
+        if (pm.getPlayers().some(otherLocalPlayer)) {
+            return countPlay(n, run, options.aspectRatio);
+        }
+        real = options.aspectRatio;
     }
     try {
         Object.defineProperty(options, 'aspectRatio', {

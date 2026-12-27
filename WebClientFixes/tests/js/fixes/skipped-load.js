@@ -893,21 +893,24 @@ test('skipped-load', async check => {
     check('skipped-load: a channel fetched once a book has started plays, as before', tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
 });
 test('skipped-load', async check => {
-    // The final round after round 8. DogEar's player not there, a marked book plays in Jellyfin's audio player, with no
-    // number: what is picked around it goes as before this fix (rule 8's last limit, and the last to arrive): the book plays, alone.
-    const run = async (what, next) => {
-        const t = await skips('f=skipped-load');
-        await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
-        if (what === 'precheck') { t.pm.hold('precheck'); await t.ask(book, MARK); t.pm.unhold('precheck'); } else { await t.pickHeld(what, book, MARK); await until(() => t.loading().length, 9000); }
+    // The final round after round 8. DogEar's player not there, a marked book plays in Jellyfin's audio player, and is
+    // a play like any other: the last of two picked plays, alone, and a Stop ends it. But for a pick made as the book,
+    // picked over a film, loads in its player, which is lost as after a song (rule 8). first, held at what, then next.
+    const run = async (first, what, next, plays, over) => {
+        const t = await skips('f=skipped-load'), more = item => (item === book ? MARK : {});
+        if (over) { await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed(); }
+        if (what === 'precheck') { t.pm.hold('precheck'); await t.ask(first, more(first)); t.pm.unhold('precheck'); } else { await t.pickHeld(what, first, more(first)); t.pm.unhold('playbackInfo'); }
+        if (what === 'file') { await until(() => t.loading().length, 9000); }
         await wait(3000);
-        t.media.defaultDuration = 180; await t.ask(next); await wait(3000);
-        if (what === 'precheck') { t.pm.release('precheck'); } else { await t.file('songbook1'); }
+        t.media.defaultDuration = 180; await t.ask(next, more(next)); await wait(3000);
+        if (what === 'precheck') { t.pm.release('precheck'); } else if (what === 'info') { await t.info(); } else { await t.file(first.Id); }
         await wait(4000);
-        t.heard = t.sounding(); t.said = t.detail();
+        t.right = t.sounding() === plays && t.now() === plays; t.said = `${first.Id} at ${what}, ${next.Id}: ${t.detail()}`;
         await t.pm.stop(); await wait(1500);
         return t;
     };
-    for (const t of await Promise.all([run('file', song3), run('file', film2), run('precheck', song3)])) {
-        check(`skipped-load: a marked book in Jellyfin's audio player, something picked after it: the book plays alone, as before, and a Stop ends it`, t.heard === 'songbook1' && !t.sounding() && !t.failed(), t.said + ' | after a Stop ' + t.detail());
+    const cases = [[book, 'precheck', song3], [book, 'info', song3], [book, 'info', film2], [film2, 'precheck', book], [film2, 'info', book], [film2, 'file', book]];
+    for (const t of await Promise.all(cases.flatMap(c => [run(...c, c[2].Id), run(...c, c[2].Id, true)]).concat([song3, film2].map(next => run(book, 'file', next, 'songbook1', true))))) {
+        check('skipped-load: a marked book in Jellyfin\'s audio player counts as any other play', t.right && !t.sounding() && !t.failed(), t.said + ' | after a Stop ' + t.detail());
     }
 });
