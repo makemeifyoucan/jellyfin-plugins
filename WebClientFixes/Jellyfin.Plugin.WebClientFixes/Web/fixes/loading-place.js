@@ -12,10 +12,14 @@
 // says 'playing', a position Jellyfin reads as 0 is reported as none, and a stop as failed. The server leaves an
 // item's place and played mark as they are for a stop report marked Failed (SessionManager.cs v12.4 1178) and for a
 // progress report with no position (979), and a start report's position is never saved (844): seen live on 12.4, with
-// reports posted by hand. jellyfin-web never sets Failed, and its reports are copies of that state's PlayState (79-104).
+// reports posted by hand. jellyfin-web never sets Failed, and its reports are copies of that state's PlayState
+// (79-104).
 // Both go together: a stop report with no position that isn't marked Failed has the server take the item for played
-// (1195-1197). So the page needs no place of its own for the item: the one fetched with it is out of date once the item has
-// played, and may be another version's.
+// (1195-1197). So the page needs no place of its own for the item: the one fetched with it is out of date once the
+// item has played, and may be another version's.
+// Whatever else reads getPlayerState meanwhile gets no position either: jellyfin-web's pages show none or 0:00
+// (nowPlayingBar.js 417), and an item moved to another player before it played starts there at 0:00, as in Jellyfin
+// (remotecontrolautoplay.js 15).
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
@@ -47,7 +51,7 @@ function handedItem(stream, play, player) {
 
 // The item player was handed and hasn't played, of a kind the server keeps a place for (above); else null.
 function unplayedItem(player) {
-    var stream = loadingPlayer(player) && player.__wcfUnplayed && player.streamInfo, item = stream && stream.item;
+    var stream = !!player && player.__wcfUnplayed && loadingPlayer(player) && player.streamInfo, item = stream && stream.item;
     return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 

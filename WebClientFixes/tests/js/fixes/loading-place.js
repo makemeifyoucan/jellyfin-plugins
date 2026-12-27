@@ -1,7 +1,7 @@
 // ================================================================ loading-place (not reported)
 'use strict';
 const {
-    appliedCount, checksOf, filmItem, firstStop, followed, songItem, streamStops, test, until
+    appliedCount, checksOf, filmItem, firstStop, followed, quiet, songItem, streamStops, test, until
 } = require('../shared');
 
 // A 10-minute item with a saved place at 5:00, opened there over another one that plays (Jellyfin's bug: over nothing,
@@ -55,7 +55,7 @@ async function loadingAt(fixes, opts = {}) {
 }
 // No report with no position that isn't marked Failed: the server would take its item for played (SessionManager.cs
 // v12.4 1195).
-const sound = t => t.pm.reports.every(r => (r.PositionTicks !== null && r.PositionTicks !== undefined) || r.Failed === true) && !t.w.__webClientFixes.failed.length;
+const sound = t => t.pm.reports.every(r => stopOf(r) !== 'none') && quiet(t);
 const placeKept = (t, checked = '', at = LEFT) => t.stopped() === at && appliedCount(t.w, 'loading-place') === 1 && checksOf(t) === checked && sound(t);
 const keptAgain = (t, at = LEFT) => t.stopped() === `${FIVE_MINUTES},${at}` && appliedCount(t.w, 'loading-place') === 1 && sound(t); // its second stop, counted once
 const untold = t => !appliedCount(t.w, 'loading-place') && !checksOf(t) && sound(t); // nothing counted or judged
@@ -340,7 +340,7 @@ test('loading-place', async check => {
     // halfway: left by Next at 5:20 instead, the place the server has by then, and picked again: the same report.
     // fresh: a film the page has no place for, opened at its beginning, left by Next at 0:20 and picked again: the
     // same report, counted and not judged, as a Jellyfin that handled this would read 0:00 for it too.
-    const replayed = async (fixes, change, halfway, place = FIVE_MINUTES) => {
+    const replayed = async (fixes, { change, halfway, place = FIVE_MINUTES } = {}) => {
         const t = await loadingAt(fixes, { start: place, saved: place }), item = t.pm.streamInfos[1].item;
         const asked = () => until(() => t.pm.held('playbackInfo') > 0, 30000), plays = async last => { t.media.metadata(t.loading().pop(), 600); await until(() => last.test(t.startedItems()), 30000); await followed(); };
         await t.begin(); await t.pm.stop(); await followed();
@@ -362,7 +362,8 @@ test('loading-place', async check => {
     };
     // changed: numbered too, the item picked from the queue plays again, its quality is lowered, and another film is
     // picked while that new stream (a change's) loads: an item that has played, left to Jellyfin.
-    const [t, numbered, changed, halfway, fresh] = await Promise.all(['f=&c=loading-place', 'f=&c=loading-place,skipped-load', 'f=&c=loading-place,skipped-load', 'f=&c=loading-place', 'f=&c=loading-place'].map((f, i) => replayed(f, i === 2, i > 2, i === 4 ? 0 : FIVE_MINUTES)));
+    const CHECKED = 'f=&c=loading-place', NUMBERED = CHECKED + ',skipped-load';
+    const [t, numbered, changed, halfway, fresh] = await Promise.all([replayed(CHECKED), replayed(NUMBERED), replayed(NUMBERED, { change: true }), replayed(CHECKED, { halfway: true }), replayed(CHECKED, { halfway: true, place: 0 })]);
     const again = (p, before) => p.stopped() === `${FIVE_MINUTES},${before},${LEFT}` && appliedCount(p.w, 'loading-place') === 1 && checksOf(p) === 'loading-place:bug' && sound(p);
     check('loading-place: a film played to its end, picked again from the queue and stopped while it loads: no position and failed, not put back at its old place', again(t, `${2 * FIVE_MINUTES},0`), t.told());
     check('loading-place: ...the plays numbered: the same', again(numbered, `${2 * FIVE_MINUTES},0`), numbered.told());
@@ -372,7 +373,8 @@ test('loading-place', async check => {
 });
 test('loading-place', async check => {
     // With stream-position: a resumed film's first part there, then two changes, the second as the first one's stream
-    // loads. stream-position reads where Jellyfin is, not the place loading-place answers.
+    // loads. stream-position reads where Jellyfin is, not getPlayerState's, which has no position where loading-place
+    // steps in.
     const [on, watched] = await Promise.all([loadingAt('f=loading-place,stream-position'), loadingAt('f=loading-place&c=stream-position')]);
     for (const t of [on, watched]) {
         t.media.honorFragment = true; t.media.metadata(t.el, 600, true); await followed(); t.media.honorFragment = false;
