@@ -36,7 +36,7 @@ public sealed class PlaybackThroughRestart : IStartupFilter
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<PlaybackThroughRestart> _logger;
     private readonly CancellationTokenSource _filesEnd = new(); // Jellyfin stops, and no player's request holds it up
-    private int _holding; // players' requests under way, but for those whose answer has begun and can be asked for again
+    private int _holding = 1; // Jellyfin itself until it stops, and players' requests under way, but for those whose answer has begun and can be asked for again
 
     public PlaybackThroughRestart(IServerApplicationHost host, IServerConfigurationManager config, IHostApplicationLifetime lifetime, ILogger<PlaybackThroughRestart> logger)
     {
@@ -44,6 +44,7 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         _config = config;
         _lifetime = lifetime;
         _logger = logger;
+        _lifetime.ApplicationStopping.Register(LetGo);
     }
 
     /// <summary>Gets or sets how long a player's request waits for Jellyfin to be ready: then Jellyfin answers it as it would. Set by tests alone.</summary>
@@ -53,7 +54,6 @@ public sealed class PlaybackThroughRestart : IStartupFilter
     {
         return app =>
         {
-            _lifetime.ApplicationStopping.Register(EndFilesIfFree);
             var baseUrl = _config.GetNetworkConfiguration().BaseUrl; // as Jellyfin takes it, once, as it starts (MaintenanceStartupFilter)
             // StandsAside: see the remarks on Plugin.
             app.Use((context, rest) => !Plugin.StandsAside && PlaybackRequests.Has(context.Request, baseUrl) ? PassAsync(context, rest) : rest(context));
@@ -71,11 +71,11 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         // Told apart as the answer begins, when its headers are final. Once the files are ended, Register ends it there and then.
         // An answer without a body (a HEAD's, a 416) begins only after `rest`: there is nothing to end then.
         CancellationTokenRegistration end = default;
-        var (holds, over) = (true, false);
+        var holds = true;
         Interlocked.Increment(ref _holding);
         context.Response.OnStarting(() =>
         {
-            if (!over && CanBeResumed(context.Response))
+            if (holds && CanBeResumed(context.Response))
             {
                 end = _filesEnd.Token.Register(() => End(context));
                 holds = false;
@@ -90,11 +90,11 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         }
         finally
         {
-            over = true;
             // Waits for an End under way: the context is another request's after this.
             await end.DisposeAsync().ConfigureAwait(false);
             if (holds)
             {
+                holds = false;
                 LetGo();
             }
         }
@@ -111,16 +111,10 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         }
     }
 
+    // The last one to let go ends the files.
     private void LetGo()
     {
-        Interlocked.Decrement(ref _holding);
-        EndFilesIfFree();
-    }
-
-    // Asked as the stop begins and as each request lets go: whichever comes last sees both.
-    private void EndFilesIfFree()
-    {
-        if (_lifetime.ApplicationStopping.IsCancellationRequested && Volatile.Read(ref _holding) == 0)
+        if (Interlocked.Decrement(ref _holding) == 0)
         {
             _filesEnd.Cancel();
         }
