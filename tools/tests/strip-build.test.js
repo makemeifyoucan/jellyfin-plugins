@@ -94,7 +94,7 @@ foreach (var name in assembly.GetManifestResourceNames())
     Console.WriteLine(name + " " + Convert.ToBase64String(copy.ToArray()));
 }
 `);
-const A = '\uFEFF/*\n * The map.\n */\n(function () {\n    // why\n    var a = 1; // kept\n\n\tif (a) {\n        b();\n    }\n})();\n';
+const A = '\uFEFF/*\n * The map.\n */\n(function () {\n    // why\n    var a = 1; // gone\n\n\tif (a) {\n        b();\n    }\n})();\n';
 const B = '// b\nvar b = 2;\n';
 const C = '/* a style sheet */\n  body { color: red; }\n';
 fs.writeFileSync(path.join(web, 'a.js'), A);
