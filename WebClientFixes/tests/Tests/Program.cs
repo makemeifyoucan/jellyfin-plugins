@@ -2105,6 +2105,11 @@ foreach (var (link, library) in new[] { ("link to link", "linked/photos"), ("lin
     Directory.Delete(CfFolder("linked/photos/.jellyfin"), true);
 }
 
+cfPicked = CfUsed("links out");
+Directory.CreateSymbolicLink(Path.Combine(cfPicked, "photos"), Path.Combine(cfRoot, "linked", "photos"));
+cfLibraries = [Path.Combine(cfPicked, "photos")];
+CfTask();
+Check("cache-folder: a library in the cache path that is a link out of it is kept, as the clean follows links", File.Exists(Path.Combine(cfRoot, "linked", "photos", "a.jpg")) && cfInUse == CacheFolder.Own(cfPicked), cfInUse);
 cfLibraries = [];
 cfPicked = CfUsed("not saved", tfMedia);
 cfSaveFails = true;

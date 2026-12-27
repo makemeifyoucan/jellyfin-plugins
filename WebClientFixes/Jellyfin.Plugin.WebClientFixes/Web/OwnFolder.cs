@@ -72,11 +72,13 @@ internal static class OwnFolder
     /// <returns>Whether they are.</returns>
     public static bool Same(string path, string other) => string.Equals(Full(path), Full(other), Case);
 
-    /// <summary>Whether a folder is, or holds, another, links followed. Not by IFileSystem.ContainsSubPath, which looked anywhere in the path in Jellyfin 12.0.</summary>
+    /// <summary>Whether a folder is, or holds, another, as written (a link in it that leads out is still in it) or with links followed. Not by IFileSystem.ContainsSubPath, which looked anywhere in the path in Jellyfin 12.0.</summary>
     /// <param name="folder">The folder; nothing (a library's unreadable link), for none.</param>
     /// <param name="other">The other; the same.</param>
     /// <returns>Whether it does.</returns>
-    public static bool Holds(string? folder, string? other) => !string.IsNullOrWhiteSpace(folder) && !string.IsNullOrWhiteSpace(other) && Full(Real(other)).StartsWith(Full(Real(folder)), Case);
+    public static bool Holds(string? folder, string? other)
+        => !string.IsNullOrWhiteSpace(folder) && !string.IsNullOrWhiteSpace(other)
+            && (Full(other).StartsWith(Full(folder), Case) || Full(Real(other)).StartsWith(Full(Real(folder)), Case));
 
     private static StringComparison Case => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
