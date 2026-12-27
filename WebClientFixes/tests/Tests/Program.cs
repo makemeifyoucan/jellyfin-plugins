@@ -2265,6 +2265,7 @@ rsServices.AddSingleton(rsLog);
 var rsReads = 0;
 var rsDatabaseLocked = false;
 var rsDatabaseSlow = new ManualResetEventSlim(true); // reset: a read waits
+ManualResetEventSlim? rsNextSlow = null; // the next read of rsOwn alone waits for it, with what it has read
 var rsClock = new ManualClock();
 rsServices.AddSingleton<TimeProvider>(rsClock);
 rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) =>
@@ -2276,6 +2277,13 @@ rsServices.AddSingleton(Fake<IUserManager>.Of((m, a) =>
 
     Interlocked.Increment(ref rsReads);
     rsDatabaseSlow.Wait();
+    if (rsOwn.Id.Equals(a![0]) && Interlocked.Exchange(ref rsNextSlow, null) is { } slow)
+    {
+        var was = rsUsers.GetValueOrDefault((Guid)a![0]!);
+        slow.Wait();
+        return was;
+    }
+
     return rsDatabaseLocked ? throw new InvalidOperationException("database is locked") : rsUsers.GetValueOrDefault((Guid)a![0]!);
 }));
 void RsSave(JfUser was, JfUser? now)
@@ -2398,6 +2406,29 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     await Tell(own, SessionMessageType.SessionsStart, "0,0");
     var givenBack = await Next(own);
     Check("remote-sessions: a permission given, or taken away, with the page open: counts from the first message of the next remote control", given.Contains("phone", StringComparison.Ordinal) && givenBack == "of-own", $"{given} {givenBack}");
+
+    // The same while an older read of the user, begun for a message before the permission was given, is still under way:
+    // its answer, coming last, doesn't replace the newer one.
+    using (var slow = new ManualResetEventSlim(false))
+    {
+        rsClock.Now += TimeSpan.FromSeconds(6);
+        rsNextSlow = slow;
+        await Next(own);
+        for (var i = 0; i < 100 && Volatile.Read(ref rsNextSlow) is not null; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        rsUsers[rsOwn.Id] = RsUser("own", others: true);
+        await Tell(own, SessionMessageType.SessionsStop);
+        await Tell(own, SessionMessageType.SessionsStart, "0,0");
+        slow.Set();
+        await Task.Delay(50);
+        given = await Next(own);
+        RsSave(rsOwn, rsOwn);
+        givenBack = await Becomes(own, "of-own");
+        Check("remote-sessions: ...an older read answering after it doesn't take the permission back", given.Contains("phone", StringComparison.Ordinal) && givenBack == "of-own", $"{given} {givenBack}");
+    }
 
     // The database locked as the user is read again: no message waits for the read, everyone's go out, with the sessions
     // the last read allows, while it waits and once it has failed; and a change counts once it can be read.

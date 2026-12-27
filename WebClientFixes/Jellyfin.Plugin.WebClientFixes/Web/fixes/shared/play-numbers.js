@@ -34,8 +34,8 @@
 // press's play for the fixes from then on, and the press's own stream has no number.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
-// a Stop pressed with nothing playing goes no further: playsNumbered at that Stop). loading-place reads them, where
-// either is on, to tell which press of one item has played.
+// a Stop goes no further: playsNumbered at that Stop). loading-place reads them, where either is on, to tell which press
+// of one item has played.
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed

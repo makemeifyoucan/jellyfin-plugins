@@ -82,6 +82,7 @@ const THEME_PLAY = { aspectRatio: 'cover', fullscreen: false, enableRemotePlayer
 // opts.appVideo: the Android app's page, its video player (exo) taking the films the same way; opts.fixedStop: the
 // audio player fires 'stopped' even holding nothing (as a Jellyfin without the bug would); opts.bookHears: the
 // book's player does (as DogEar's own fix for a stop between two items has it).
+// opts.registered: the players registered once the fixes are there (jellyfinPlayback).
 // opts.themed: the first item is jellyfin-web's theme media, the second queued behind it (Add to queue).
 // The browser is one where hls.js may play a stream (jellyfinPlayback's hls), the only kind where the audio player
 // sends that HEAD request. <player>.plays: the plays that reached it since the first item; src(player): the source
@@ -100,7 +101,7 @@ async function nextStops(fixes, kind, opts = {}) {
         };
     };
     const t = await jellyfinPlayback(fixes, {
-        app: !!opts.appVideo, hls: true,
+        app: !!opts.appVideo, hls: true, registered: opts.registered,
         before: win => { win.Loading = spinner; },
         head: () => (held ? new Promise(resolve => heads.push(resolve)) : sleep(0).then(() => 'audio/mpeg')),
         pm: { loading: spinner },

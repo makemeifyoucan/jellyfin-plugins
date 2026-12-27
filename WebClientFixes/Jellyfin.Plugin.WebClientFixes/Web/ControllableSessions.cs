@@ -126,10 +126,12 @@ public sealed class ControllableSessions
         return last.User;
     }
 
-    private Known Of(Guid userId, User? user) => _known.GetOrAdd(userId, _ => new Known(new Seen(user, null)));
+    private Known Of(Guid userId, User? user) => _known.GetOrAdd(userId, _ => new Known(new Seen(user, null, 0)));
 
+    // Two reads may be under way, ReadNow's beside Current's: the one begun last counts, whichever ends last.
     private void Read(Guid userId, Known known)
     {
+        var read = Interlocked.Increment(ref known.Reads);
         User? user;
         try
         {
@@ -138,10 +140,21 @@ public sealed class ControllableSessions
         catch (Exception ex)
         {
             Failed(ex, "read a user's permissions again");
-            user = known.Last.User;
+            lock (known)
+            {
+                known.Last = known.Last with { At = _time.GetTimestamp() };
+            }
+
+            return;
         }
 
-        known.Last = new Seen(user, _time.GetTimestamp());
+        lock (known)
+        {
+            if (read > known.Last.Read)
+            {
+                known.Last = new Seen(user, _time.GetTimestamp(), read);
+            }
+        }
     }
 
     private SessionInfoDto Dto(SessionInfo session)
@@ -156,13 +169,15 @@ public sealed class ControllableSessions
         return dto;
     }
 
-    // A user as read, and when (null: a connection's own, not read here).
-    private sealed record Seen(User? User, long? At);
+    // A user as read, when (null: a connection's own, not read here), and by which read.
+    private sealed record Seen(User? User, long? At, int Read);
 
     private sealed class Known(Seen last)
     {
         public volatile Seen Last = last;
 
         public int Reading; // 1 while Current's read is under way
+
+        public int Reads; // the reads begun
     }
 }
