@@ -105,6 +105,13 @@ static class LibraryFollowTests
         var noFolders = Seen(new[] { empty, b }, new[] { empty });
         Follow(noFolders, new[] { emptyNew, b });
         check("follow: a library with no folders is never told by them", Picked(noFolders, empty), null);
+        var twoSteps = Seen(new[] { a, b }, new[] { a });
+        var a3 = Lib("A three");
+        Follow(twoSteps, new[] { b, a3 });
+        a3.Folders = a.Folders;
+        Follow(twoSteps, new[] { b, a3 });
+        check("follow: a library looked at before it was given its folders is told by them once it has them",
+            Picked(twoSteps, a3) && Recorded(twoSteps, a, a3) && Known(twoSteps, a) is null, null);
         var moved = Seen(new[] { a, b }, new[] { a });
         Follow(moved, new[] { b, Lib("A two", "/lib/a", "/lib/more") });
         check("follow: other folders are another library", Picked(moved, a), null);
@@ -211,6 +218,7 @@ static class LibraryFollowTests
             var pickedBefore = config.LibraryIds;
             var recordBefore = config.ExcludedForUsers.SelectMany(r => r.LibraryIds).ToArray();
             var knownBefore = config.KnownLibraries.Select(k => k.Id).ToHashSet();
+            var seenBefore = config.KnownLibraries.Where(k => k.Folders.Length > 0 || k.Name.Length == 0).Select(k => k.Id).ToHashSet(); // with its folders, or by its id alone
             Follow(config, now.ToArray(), others.ToArray());
             var known = config.KnownLibraries;
             var record = config.ExcludedForUsers.SelectMany(r => r.LibraryIds).ToArray();
@@ -238,9 +246,9 @@ static class LibraryFollowTests
                 : known.Any(k => k.Gone && !(config.LibraryIds.Contains(k.Id) || (config.LibraryIds.Length == 0 && record.Contains(k.Id)))) ? "a gone library is kept that nothing means"
                 : known.Any(k => k.Gone && !knownBefore.Contains(k.Id)) ? "a library never seen is on record as gone"
                 : config.LibraryIds.Length > pickedBefore.Length ? "more libraries are picked"
-                : config.LibraryIds.Any(id => !pickedBefore.Contains(id) && (knownBefore.Contains(id) || !now.Any(n => n.Id == id))) ? "a pick moved to a library seen before, or to none"
+                : config.LibraryIds.Any(id => !pickedBefore.Contains(id) && (seenBefore.Contains(id) || !now.Any(n => n.Id == id))) ? "a pick moved to a library seen before, or to none"
                 : recordBefore.Any(id => !record.Contains(id)) ? "an id left Recently Added's record"
-                : record.Any(id => !recordBefore.Contains(id) && (knownBefore.Contains(id) || !now.Any(n => n.Id == id))) ? "the record got an id of a library seen before, or of none"
+                : record.Any(id => !recordBefore.Contains(id) && (seenBefore.Contains(id) || !now.Any(n => n.Id == id))) ? "the record got an id of a library seen before, or of none"
                 : readBack is null ? "the settings can't be read back"
                 : Follow(readBack, now.ToArray(), others.ToArray()) ? "the settings read back differ"
                 : null;

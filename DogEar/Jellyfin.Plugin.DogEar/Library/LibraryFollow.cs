@@ -15,8 +15,9 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// At each look, a library on record is one of four things, the first that holds:
 /// <list type="number">
 /// <item>there: Jellyfin has a Books library under its id. Recorded as it is now.</item>
-/// <item>moved: exactly one Books library not on record has its folders, and no other library on record that isn't
-/// there could be that one. The picks and Recently Added's record follow it to that id.</item>
+/// <item>moved: exactly one Books library not on record, or on it from before it had folders, has its folders, and no
+/// other library on record that isn't there could be that one. The picks and Recently Added's record follow it to
+/// that id.</item>
 /// <item>gone: kept on record, marked, while the settings still mean it and Jellyfin has no library of another kind
 /// under its id.</item>
 /// <item>forgotten.</item>
@@ -97,13 +98,16 @@ public static class LibraryFollow
         return Storable(name) && folders.All(Storable) ? new KnownLibrary { Id = n.Id, Name = name, Folders = folders } : new KnownLibrary { Id = n.Id };
     }
 
-    // The libraries on record that moved, each with the id Jellyfin has it under now: the one library not on record
+    // The libraries on record that moved, each with the id Jellyfin has it under now: the one library not seen before
     // that has the same folders. Several such libraries, or one that several libraries on record could be: nothing is
     // known, and nothing moves (as Jellyfin's PR 18814 leaves an ambiguous match). A library with no folders is never
     // matched.
     private static Dictionary<Guid, Guid> Moved(List<KnownLibrary> known, IReadOnlyList<KnownLibrary> now, HashSet<Guid> there)
     {
-        var seen = known.Select(k => k.Id).ToHashSet();
+        // One on record with a name and no folders was looked at before it was given them (Jellyfin makes a library, then
+        // adds its folders: LibraryManager.cs v12.4 lines 3840-3859): not seen yet. One with neither goes by its id alone
+        // (Recorded), and is.
+        var seen = known.Where(k => k.Folders.Length > 0 || k.Name.Length == 0).Select(k => k.Id).ToHashSet();
         var unseen = now.Where(n => !seen.Contains(n.Id)).ToList();
         return known
             .Where(k => !there.Contains(k.Id))
