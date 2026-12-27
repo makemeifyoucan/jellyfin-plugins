@@ -77,7 +77,8 @@ public sealed class PlaybackController : DogEarControllerBase
 
     /// <summary>
     /// Starts (or resumes) a book on the calling device. Optional: chapterIndex, bookPositionTicks, fromStart. fileId and
-    /// positionTicks: where the page has that chapter, which counts before its number (<see cref="BookService.BuildPlan"/>).
+    /// positionTicks: where the page has that chapter or place, which counts before the other two; bookPositionTicks then
+    /// stands in for a file the book no longer has (<see cref="BookService.BuildPlan"/>).
     /// pressed: Next, Previous or the player itself came to that chapter, the listener didn't pick it
     /// (<see cref="BookService.NotePick"/>).
     /// </summary>
@@ -94,7 +95,7 @@ public sealed class PlaybackController : DogEarControllerBase
         [FromQuery] long positionTicks = 0,
         CancellationToken ct = default)
     {
-        if (!TryResolve(id, out var user, out var book, out var error, sameFiles: chapterIndex is not null || fileId is not null))
+        if (!TryResolve(id, out var user, out var book, out var error, sameFiles: chapterIndex is not null || (fileId is not null && bookPositionTicks is null)))
         {
             return error;
         }
