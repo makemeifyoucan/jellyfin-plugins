@@ -2897,9 +2897,10 @@
     // place until the start's comes (dogear-bug-start-over-paused-book-plays-old). Not in a SyncPlay group,
     // whose devices start together, nor while another start of DogEar's is on its way, nor just after a question: a
     // browser that plays only within a tap refused the Play that waited, and plays this one (asked again with no answer
-    // from the server, it would never play). A pause of under half a minute asks nothing; and when the server said, while
-    // the book's stream was away, that it went on elsewhere (wentOn), the Play goes there with no more asked: an answer
-    // that comes late, on a connection just back, would have the old place played here.
+    // from the server, it would never play). A pause of under half a minute asks nothing. When the server said, while
+    // the book's stream was away, that it went on elsewhere (wentOn), the Play goes there with no more asked, however
+    // short the pause and whatever was asked just before: an answer that comes late, on a connection just back, would
+    // have the old place played here.
     function playAsked(leftAt) {
         if (startOverPaused()) {
             state.planned.pause = null;
@@ -2913,7 +2914,7 @@
         waitingPlay = null;
         var awayMs = hub.clock() - leftAt, pm = localPlayer(), file = playingId();
         var justAnswered = answered.leftAt === leftAt && elapsed(answered.at) < LONG_PAUSE_MS, known = leftAt === wentOn;
-        if ((awayMs < LONG_PAUSE_MS && !known) || justAnswered || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
+        if (((awayMs < LONG_PAUSE_MS || justAnswered) && !known) || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
             || planPending() || endHandled(state.detail) || remoteDogEar()) {
             return false;
         }

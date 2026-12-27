@@ -307,7 +307,7 @@
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
-                if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
+                if (!startSeek) { placePicked(hub.clock()); } // as in seeking
                 startSeek = false;
             });
             el.addEventListener('seeked', function () {
@@ -426,8 +426,8 @@
         function broke() {
             var at = placeMs();
             // left: when the sound stopped, by hub.clock as every time here: at the listener's Pause, for a book that
-            // stands paused. A new stream that fails before it starts leaves that as it was; one that starts ends it
-            // (started).
+            // stands paused, or at the place picked since (placePicked). A new stream that fails before it starts leaves
+            // that as it was; one that starts ends it (started).
             var now = hub.clock();
             brokenOff = { at: now, stream: opts, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
@@ -647,8 +647,20 @@
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: hub.clock(), element: !!own, n: ++seeksMade };
-            rewinds = false; // here too: a new stream fires no 'seeking'
-            leftAt = leftAt && seekTo.at;
+            placePicked(seekTo.at); // here too: a new stream fires no 'seeking'
+        }
+
+        // A place picked, at that time: no smart rewind from it, and while the book stands paused it is the listener's
+        // own: the pause counts from there, and so does a break whose sound isn't back (broke), for a Play's question
+        // and for the ones that follow it with the server away.
+        function placePicked(at) {
+            rewinds = false;
+            if (leftAt) {
+                leftAt = at;
+                if (brokenOff && brokenOff.left) {
+                    brokenOff.left = at;
+                }
+            }
         }
 
         // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
