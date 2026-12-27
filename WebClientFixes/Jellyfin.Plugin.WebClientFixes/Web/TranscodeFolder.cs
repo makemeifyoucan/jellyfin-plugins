@@ -113,6 +113,11 @@ public sealed partial class TranscodeFolder : IHostedService
     [GeneratedRegex(@"^(?:\.jellyfin-transcode|[0-9a-f]{32}(?:-?[0-9]+)?\.(?:m3u8|ts|m4s|mp4|mkv|webm|mov|avi|asf|wmv|mpg|mpeg|ogv|flv|3gp|aac|mp3|m4a|m4b|flac|ogg|oga|opus|wav|wma|ac3|eac3|vtt|pcm|m2ts|mts|m4v|mka|mp2|adts|dts|alac|caf|amr|wv|ape)(?:\.tmp)?)$")]
     private static partial Regex Transcode();
 
+    /// <summary>Whether a file is named as Jellyfin names its transcodes.</summary>
+    /// <param name="name">The file's name.</param>
+    /// <returns>Whether it is.</returns>
+    internal static bool IsTranscode(string name) => Transcode().IsMatch(name);
+
     // Raised before the setting is kept and written, with the object that will be (BaseConfigurationManager.cs 340).
     private void OnSaving(object? sender, ConfigurationUpdateEventArgs e)
     {
@@ -217,5 +222,5 @@ public sealed partial class TranscodeFolder : IHostedService
     // 43-64); lost+found is a disk's own.
     private bool HoldsOthers(string folder)
         => _files.GetDirectoryPaths(folder).Any(d => Path.GetFileName(d) != "lost+found")
-            || _files.GetFilePaths(folder, true).Any(f => !Transcode().IsMatch(Path.GetFileName(f)));
+            || _files.GetFilePaths(folder, true).Any(f => !IsTranscode(Path.GetFileName(f)));
 }

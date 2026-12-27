@@ -72,6 +72,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Jellyfin keeps its transcodes in a folder of its own where the one picked for them holds other files, instead of deleting those (jellyfin #19012).</summary>
     public bool FixTranscodeFolder { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Jellyfin keeps its cache in a folder of its own where the cache path holds other files, instead of deleting those over 30 days old (jellyfin #9785).</summary>
+    public bool FixCacheFolder { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
