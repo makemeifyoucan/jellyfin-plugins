@@ -612,7 +612,9 @@ function finishStop(g, player) {
     return stopsWithoutNext > g.heard;
 }
 
+// The player's 'stopped', as at playbackManager's own stop: nothing next (4070; a start since the Stop has it otherwise, 3384).
 function handStopped(player) {
+    foundPm._playNextAfterEnded = false;
     if (!lateStart(player)) {
         player.streamInfo = null;
     }
@@ -950,8 +952,9 @@ function hookNextStops(pm) {
         }
         if (!lateStart(player)) {
             gap = null;
-            if (dropped && listening(dropped.player, 'stopped')) {
-                dropped = null; // else Jellyfin still stops that player (3622, 3640): a song that starts in its own fade-out
+            // Kept as a song starts in its own fade-out: Jellyfin still stops that player (3622, 3640).
+            if (dropped && (player !== dropped.player || listening(player, 'stopped'))) {
+                dropped = null;
             }
             if (move) {
                 endMove(move);

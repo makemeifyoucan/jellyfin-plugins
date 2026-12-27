@@ -1754,11 +1754,11 @@ test('next-stop', async check => {
 test('next-stop', async check => {
     // Next's song still loading as a film is picked, and starting in the fade-out for it, after a Stop there and a pick:
     // the Stop is carried out all the same as the fade-out ends, so that pick plays, and one after it.
-    const run = async fixes => {
+    const run = async ([queue, fixes]) => {
         const t = await firstStop(fixes, { slow: true, registered: true }), { pm } = t;
         const pick = item => { pm.play({ items: [item] }).catch(() => {}); return followed(); };
         pm.unhold('playbackInfo');
-        pm.play({ items: ['song0', 'song1'].map(songItem) }).catch(() => {});
+        pm.play({ items: queue.map(songItem) }).catch(() => {});
         await until(() => t.loading().length, 30000); await t.arriveAll(); await until(() => t.startedItems() === 'song0', 30000); await followed();
         pm.nextTrack(); await until(() => t.loading().length, 30000); await followed();
         pm.hold('playbackInfo');
@@ -1773,10 +1773,31 @@ test('next-stop', async check => {
         await t.arriveAll();
         const first = t.startedItems();
         await pick(songItem('song4')); await wait(1500); await t.arriveAll();
-        return inFade && first === 'song0,song1,song3' && t.startedItems() === first + ',song4' && t.plays() && quiet(t) ? '' : `${fixes}: in the fade-out ${inFade}, ${first} then ${t.detail()}`;
+        return inFade && first === 'song0,song1,song3' && t.startedItems() === first + ',song4' && t.plays() && quiet(t) ? '' : `${fixes}, ${queue}: in the fade-out ${inFade}, ${first} then ${t.detail()}`;
     };
-    const wrong = (await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].map(run))).filter(Boolean);
-    check('next-stop: a song starting in its own fade-out, after a Stop there and a pick: that pick plays, and a later one', !wrong.length, wrong.join(' | '));
+    const queues = [['song0', 'song1'], ['song0', 'song1', 'song2']];
+    const wrong = (await Promise.all(queues.flatMap(queue => ['f=next-stop', 'f=next-stop,skipped-load'].map(fixes => run([queue, fixes]))))).filter(Boolean);
+    check('next-stop: a song starting in its own fade-out, after a Stop there and a pick, last in the queue or not: that pick plays, and a later one', !wrong.length, wrong.join(' | '));
+    // A film starting in its own player meanwhile, picked before the song that fades out: the Stop is nothing for the
+    // audio player any more, which would move the film's queue on. The song picked plays, and stays.
+    const t = await firstStop('f=next-stop', { slow: true, registered: true }), { pm } = t;
+    const pick = items => { pm.play({ items }).catch(() => {}); return followed(); };
+    pm.unhold('playbackInfo');
+    await pick(['film0', 'film1'].map(filmItem)); await until(() => t.loading().length, 30000);
+    const film0 = t.loading()[0];
+    await pick([songItem('song0')]); await until(() => t.loading().length > 1, 30000);
+    t.media.metadata(t.loading().find(el => el !== film0), 180); await until(() => t.startedItems() === 'song0', 30000); await followed();
+    pm.hold('playbackInfo');
+    await pick([filmItem('film2')]); pm.stop(); await followed();
+    pm.hold('precheck'); await pick([songItem('song3')]);
+    t.media.metadata(film0, 180); await followed();
+    const started = t.startedItems();
+    await wait(1500);
+    const asked = pm.held('precheck'), queue = pm.playlist.map(i => i.Id).join(); // the song's play alone, the film's queue as it was
+    pm.unhold('precheck'); while (pm.held('precheck')) { pm.release('precheck'); await followed(); }
+    pm.unhold('playbackInfo'); while (pm.held('playbackInfo')) { await t.fetched(); }
+    await t.arriveAll(); await wait(1500); await t.arriveAll();
+    check('next-stop: ...a film starting in its own player meanwhile: the song picked plays, and nothing after it', started === 'song0,film0' && asked === 1 && queue === 'film0,film1' && t.startedItems() === 'song0,film0,song3' && t.audio.streamInfo && t.audio.streamInfo.item.Id === 'song3' && pm.getCurrentPlayer() === t.audio && quiet(t), `${started}, asked ${asked}, queue ${queue}, ${t.detail()}`);
 });
 test('next-stop', async check => {
     // One item picked twice over a song (Resume, then Play from the beginning), both presses asked about within one
