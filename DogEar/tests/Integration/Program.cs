@@ -58,6 +58,7 @@ var fileAsText = "name=cover.png&lastModified=1765630000000&size=70&type=image%2
 // An item Jellyfin has read: its scan has refreshed it, as it does each item it makes (an edit put back waits for that).
 DateTime readByJellyfin = DateTime.UtcNow.AddHours(-1);
 var scanRunning = false; // Jellyfin's library scan is under way (ILibraryManager.IsScanRunning)
+Guid? refreshing = null;  // the folder Jellyfin refreshes, with all in it, outside a scan (IProviderManager.GetRefreshProgress)
 AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
 {
     Id = Guid.NewGuid(), Path = path, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, IsInMixedFolder = mixed,
@@ -357,6 +358,7 @@ async Task JellyfinSavesAddress(BaseItem item, string url, CancellationToken ct)
 
 var providers = Fake<IProviderManager>.Create((m, a) =>
 {
+    if (m.Name == "GetRefreshProgress") { return refreshing == (Guid)a![0]! ? 0.0 : null; }
     if (m.Name != "SaveImage") { return Common(m, a); }
     savedImages.Add(a![1]?.ToString() ?? "stream");
     lastImageType = a[2] as string;
@@ -6089,6 +6091,132 @@ index.Invalidate();
 await madeTracker.MigrateAsync();
 Check("a book with no edit and no cover kept, its item made again: nothing is owed or written", overrides.Get(owedDir) is not { PutBackSince: not null } && SavesOf(owedFolder.Id) == owedSaves);
 await madeTracker.StopAsync(default);
+
+// ---------- an edit or a cover saved while Jellyfin's scan runs (dogear-bug-edit-during-scan)
+// Jellyfin saves each item it refreshes as it had loaded it, over what was saved since. Seen live on 12.4: details edited
+// in the dialog during a scan were gone after it, for a new book and, with a cover uploaded too, for ones Jellyfin had
+// had for long.
+// The item as Jellyfin loaded it, and Jellyfin's save of that over the item as it is now.
+(string? Overview, string[] Genres, ItemImageInfo[] Images, MetadataField[] Locked) midLoaded = default;
+void MidLoad() => midLoaded = (owedFolder.Overview, owedFolder.Genres, owedFolder.ImageInfos.ToArray(), owedFolder.LockedFields);
+void MidOverwrite()
+{
+    (owedFolder.Overview, owedFolder.Genres, owedFolder.ImageInfos, owedFolder.LockedFields) = midLoaded;
+    owedFolder.DateLastRefreshed = DateTime.UtcNow;
+    index.Invalidate();
+}
+
+EditRequest MidEdit(string overview) => new() { Title = "Owed", Author = "Owed Author", Overview = overview, Genres = new[] { "Kept genre" } };
+string MidOwed() => overrides.Get(owedDir) is { PutBackSince: not null } o ? (o.EditPutBack ? "" : "edit ") + (o.CoverPutBack ? "" : "cover") : "nothing";
+var midTracker = Tracker();
+await midTracker.MigrateAsync();
+await svc.EditAsync(OwedBook(), MidEdit("Before."), default);
+Check("an edit saved while no scan runs: nothing is owed", owedFolder.Overview == "Before." && MidOwed() == "nothing", $"{OwedState()} {MidOwed()}");
+
+scanRunning = true;
+MidLoad();
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+var midSaved = $"{owedFolder.Overview} owed {MidOwed()}";
+MidOverwrite();
+owedSaves = SavesOf(owedFolder.Id);
+await midTracker.MigrateAsync();
+var midWaits = $"{owedFolder.Overview} page {svc.ToDetail(OwedBook(), user).Overview} dialog {svc.GetEditInfo(OwedBook()).Overview} saves {SavesOf(owedFolder.Id) - owedSaves}";
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("a book Jellyfin has had for long, edited during its scan, whose save of the item as it was undoes it: the pages show the edit, and it is put on the item again after the scan",
+    midSaved == "Kept. owed edit " && midWaits == "Before. page Kept. dialog Kept. saves 0" && owedFolder.Overview == "Kept." && owedFolder.LockedFields.Contains(MetadataField.Overview) && MidOwed() == "nothing",
+    $"{midSaved} | {midWaits} | {OwedState()} {MidOwed()}");
+
+// Only what was saved goes on again: a description, or a cover, changed in Jellyfin's own pages since the record's isn't undone.
+owedFolder.Overview = "Jellyfin's own.";
+scanRunning = true;
+MidLoad();
+await svc.SaveCoverAsync(OwedBook(), Png(23), default);
+midSaved = MidOwed();
+MidOverwrite();
+scanRunning = false;
+var midCovers = OwedCovers();
+await midTracker.MigrateAsync();
+Check("a cover uploaded during a scan: put on the item again after it, and an earlier edit isn't put over what Jellyfin's own editor has saved since",
+    midSaved == "cover" && OwedCovers() == midCovers + 1 && owedFolder.HasImage(ImageType.Primary, 0) && owedFolder.Overview == "Jellyfin's own." && MidOwed() == "nothing", $"{midSaved} | {OwedState()} covers {OwedCovers() - midCovers}");
+scanRunning = true;
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+scanRunning = false;
+midCovers = OwedCovers();
+await midTracker.MigrateAsync();
+Check("an edit saved during a scan: the cover uploaded before it isn't written again", OwedCovers() == midCovers && MidOwed() == "nothing", $"covers {OwedCovers() - midCovers} {MidOwed()}");
+scanRunning = true;
+MidLoad();
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+await svc.EditAsync(OwedBook(), MidEdit("Both."), default);
+midSaved = MidOwed();
+midLoaded.Images = Array.Empty<ItemImageInfo>();
+MidOverwrite();
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("a cover given by address and an edit, both saved during a scan: both are put on the item again",
+    midSaved == "edit cover" && owedFolder.Overview == "Both." && owedFolder.HasImage(ImageType.Primary, 0) && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+
+// A folder above the book refreshed outside a scan (Jellyfin's real-time monitoring, or "Refresh metadata" there).
+var midAuthor = FolderAt(Path.GetDirectoryName(owedDir)!); // ! : under the library's root
+folders.Add(midAuthor);
+owedFolder.ParentId = midAuthor.Id;
+index.Invalidate();
+refreshing = midAuthor.Id;
+MidLoad();
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+MidOverwrite();
+await midTracker.MigrateAsync();
+var midRefreshed = owedFolder.Overview;
+refreshing = null;
+await midTracker.MigrateAsync();
+Check("a book edited while Jellyfin refreshes its author's folder outside a scan: the edit is put on it again once that is done",
+    midRefreshed == "Both." && owedFolder.Overview == "Kept." && MidOwed() == "nothing", $"{midRefreshed} | {OwedState()}");
+folders.Remove(midAuthor);
+owedFolder.ParentId = Guid.Empty;
+
+// A scan that starts while the edit is being saved, and one that starts while it is put on the item again.
+var midPeople = HoldPeople(owedFolder.Id);
+MidLoad();
+var midSaving = svc.EditAsync(OwedBook(), MidEdit("Late."), default);
+await midPeople.Reached.Task;
+scanRunning = true;
+midPeople.Gate.SetResult();
+await midSaving;
+midSaved = MidOwed();
+MidOverwrite();
+scanRunning = false;
+midPeople = HoldPeople(owedFolder.Id);
+var midPutBack = midTracker.MigrateAsync();
+await Task.WhenAny(midPeople.Reached.Task, midPutBack); // a pass that puts nothing back ends without it
+scanRunning = true;
+midPeople.Gate.SetResult();
+await midPutBack;
+var midAgain = MidOwed();
+MidOverwrite();
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("a scan that starts while an edit is saved, or while it is put on the item again: the edit is still owed, and is on the item in the end",
+    midSaved == "edit " && midAgain == "edit " && owedFolder.Overview == "Late." && MidOwed() == "nothing", $"{midSaved} | {midAgain} | {OwedState()} {MidOwed()}");
+
+// A book Jellyfin has just made and not read yet, outside any scan it tells of.
+owedFolder.DateLastRefreshed = default;
+index.Invalidate();
+MidLoad();
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+await midTracker.MigrateAsync();
+midSaved = MidOwed();
+MidOverwrite();
+await midTracker.MigrateAsync();
+Check("a book edited before Jellyfin has read it: the edit is put on it again once it has", midSaved == "edit " && owedFolder.Overview == "Kept." && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+// A match picked during the same scan forgets the edit: it isn't put back over the match.
+scanRunning = true;
+await svc.EditAsync(OwedBook(), MidEdit("Forgotten."), default);
+svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
+owedFolder.Overview = "The match's.";
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("an edit saved during a scan, then a match picked: the edit isn't put back over it", owedFolder.Overview == "The match's." && MidOwed() == "nothing", OwedState());
 allItems.RemoveAll(i => owedParts.Contains(i));
 folders.Remove(owedFolder);
 index.Invalidate();

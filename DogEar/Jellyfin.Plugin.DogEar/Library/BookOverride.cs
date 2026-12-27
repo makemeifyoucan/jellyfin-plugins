@@ -64,16 +64,21 @@ public sealed class BookOverride
 
     /// <summary>
     /// Gets or sets since when (UTC) the edit and the cover are owed to the book's item in Jellyfin: Jellyfin has made
-    /// the item again (a rename, a move, a convert), and they have still to be put on the new one
-    /// (BookService.ReapplyAsync, which says for how long it is tried). Null: nothing is owed.
+    /// the item again (a rename, a move, a convert), and they have still to be put on the new one, or they were saved
+    /// while Jellyfin may still save an older copy of the item over them (BookService.OverwriteMayCome), and are put on it
+    /// again after that (BookService.ReapplyAsync, which says for how long it is tried). Null: nothing is owed.
     /// </summary>
     public DateTime? PutBackSince { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether the edit is on the item already, and only the cover is still owed
-    /// (<see cref="PutBackSince"/>): its address didn't answer, and the edit didn't wait for it.
+    /// (<see cref="PutBackSince"/>): its address didn't answer, and the edit didn't wait for it, or only a cover was
+    /// saved (<see cref="OweCover"/>).
     /// </summary>
     public bool EditPutBack { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether only the edit is owed (<see cref="PutBackSince"/>), not the cover (<see cref="OweEdit"/>).</summary>
+    public bool CoverPutBack { get; set; }
 
     /// <summary>
     /// Gets a value indicating whether the edit is still owed to the item: until it is there, the book's page and dialog
@@ -90,6 +95,26 @@ public sealed class BookOverride
     {
         PutBackSince = HasItemEdits || HasOwnCover ? DateTime.UtcNow : null;
         EditPutBack = false;
+        CoverPutBack = false;
+    }
+
+    /// <summary>
+    /// Notes that the edit just saved is owed to the item, with what is owed already. Not the cover, when it isn't: the
+    /// item can have another since, set in Jellyfin's own pages, and the record's would go over it.
+    /// </summary>
+    public void OweEdit()
+    {
+        CoverPutBack = PutBackSince is null || CoverPutBack;
+        EditPutBack = false;
+        PutBackSince = DateTime.UtcNow; // a new mark each time: a put-back under way clears only the one it read
+    }
+
+    /// <summary>Notes that the cover just saved is owed to the item, as <see cref="OweEdit"/> does the edit: not the edit.</summary>
+    public void OweCover()
+    {
+        EditPutBack = PutBackSince is null || EditPutBack;
+        CoverPutBack = false;
+        PutBackSince = DateTime.UtcNow;
     }
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
