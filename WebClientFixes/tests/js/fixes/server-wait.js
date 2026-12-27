@@ -323,6 +323,7 @@ async function refused(opts = {}, status = 404) {
     };
     if (opts.live) { Object.assign(player.streamInfo, { liveStreamId: 'live1', url: player.streamInfo.url + '&LiveStreamId=live1&AllowVideoStreamCopy=false&TranscodeReasons=ContainerNotSupported' }); }
     const stream = player.streamInfo;
+    if (opts.paused) { t.pm.pause(player); }
     refuse();
     await wait(2002); // asked for twice, two seconds apart
     if (opts.between) { opts.between(t, stream); }
@@ -344,6 +345,23 @@ test('server-wait', async check => {
     ]) {
         const t = await refused({ between });
         check('refused, ' + name + ': nothing more is told', t.pm.errors.length === errors, JSON.stringify(t.pm.errors));
+    }
+});
+test('server-wait', async check => {
+    // Paused, it stays so until the user plays: Jellyfin's retry plays by itself.
+    for (const live of [false, true]) {
+        const t = await refused({ live, paused: true });
+        await wait(10000);
+        const quiet = !t.pm.errors.length && !t.pm.changes.length;
+        t.pm.unpause(t.player);
+        await wait(1000);
+        check('refused while paused, ' + (live ? 'a channel' : 'a film') + ': nothing plays until the user does', quiet && t.pm.errors.length === 1 && t.pm.changes.length === 1, quiet + ' ' + JSON.stringify(t.pm.errors));
+        const gone = await refused({ live, paused: true });
+        gone.pm.stop();
+        await wait(100);
+        gone.el.dispatchEvent(new gone.w.Event('play'));
+        await wait(500);
+        check('refused while paused, then stopped: nothing is told', !gone.pm.errors.length, JSON.stringify(gone.pm.errors));
     }
 });
 test('server-wait', async check => {
@@ -376,7 +394,7 @@ const LIMIT = 300000;
 async function queue(items, opts = {}) {
     const server = { status: 200 }, asked = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
-        players: opts.players,
+        players: opts.players, app: opts.app,
         pm: Object.assign({ loading: spinner }, opts.pm),
         before: win => {
             win.Loading = spinner;
@@ -834,6 +852,29 @@ test('server-wait', async check => {
         await t.back(5000);
         check('a web trailer while a song waits, ' + name + ': the player is let go, the wait over', free && t.starts.length === 1 && !t.starts.includes('song2'), free + ' ' + t.detail());
     }
+});
+test('server-wait', async check => {
+    // next-stop keeps the item a Stop came for from playing, once: the request held here never comes to that.
+    for (const ms of [5000, 1000]) {
+        const t = await waiting(songs(), { fixes: SCRIPT_FIXES }, ms);
+        t.stop();
+        await wait(ms === 5000 ? 100 : 5000);
+        t.server.status = 200;
+        await wait(1000);
+        pick(t, songItem('song1'));
+        await wait(1000);
+        t.pm.queue({ items: [songItem('song2')] });
+        t.next();
+        await wait(1000);
+        check('stopped after ' + ms + ' ms, and the song before it picked again: Next plays the one that waited', t.starts.join() === 'song1,song1,song2', t.detail());
+    }
+});
+test('server-wait', async check => {
+    // The player that waits, current with nothing loaded, is no leftover of the Android app's (stale-player).
+    const t = await waiting(songs(), { fixes: ['server-wait', 'stale-player'], app: true }, 60000);
+    const kept = !!t.pm._currentPlayer && !appliedCount(t.w, 'stale-player');
+    await t.back();
+    check('a long wait, with stale-player: the player stays, nothing counted', kept && t.starts.join() === 'song1,song2', kept + ' ' + t.detail());
 });
 test('server-wait', async check => {
     // Theme songs aren't waited for: the next page has its own.

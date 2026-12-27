@@ -136,11 +136,21 @@ var REFUSAL_SETTLES = 100; // jellyfin-web has ended hls.js by then, and the ele
 // Rule 3. jellyfin-web ends hls.js at the refusal, and rejects a play that was answered long ago (reject,
 // htmlMediaHelper.js v12.4 283-289): the picture stands at 0:00, with no word. So playbackManager is told, as
 // onErrorInternal tells it of a failure after the start (112-119), unless jellyfin-web has done so by then (its PR 8958).
-// It then plays on through its own retry (onPlaybackError), or gives its message.
+// It then plays on through its own retry (onPlaybackError), or gives its message: at the user's next play if they had
+// paused, since that retry plays.
 function reportRefusal(player, hls, code) {
-    var stream = player.streamInfo, el = loadElement(player), place = el ? el.currentTime : 0;
+    var stream = player.streamInfo, el = loadElement(player), place = el ? el.currentTime : 0, paused = !!el && el.paused;
+    var still = function () {
+        return player.streamInfo === stream && !player.isChangingStream && player._hlsPlayer === hls && !hls.media && !stream.__wcfErrorHeard;
+    };
+    var tell = function () {
+        if (still()) {
+            applied('server-wait', 'told Jellyfin that the server refused more of a video, for it to try again');
+            window.Events.trigger(player, 'error', [{ type: 'SERVER_ERROR' }]);
+        }
+    };
     setTimeout(function () {
-        if (player.streamInfo !== stream || player.isChangingStream || player._hlsPlayer !== hls || hls.media || stream.__wcfErrorHeard) {
+        if (!still()) {
             return;
         }
         if (stream.liveStreamId) {
@@ -151,8 +161,11 @@ function reportRefusal(player, hls, code) {
             // The emptied player says 0, where the retry would start and a stop would be reported (getCurrentTicks, 2272).
             stream.transcodingOffsetTicks = Math.floor(place * 10000000);
         }
-        applied('server-wait', 'told Jellyfin that the server refused more of a video, for it to try again');
-        window.Events.trigger(player, 'error', [{ type: 'SERVER_ERROR' }]);
+        if (paused && el.paused) {
+            el.addEventListener('play', tell, { once: true });
+        } else {
+            tell();
+        }
     }, REFUSAL_SETTLES);
 }
 
@@ -345,8 +358,12 @@ function letPlayPass(pm, player, item) {
     }
 }
 
-// The held request is never answered.
+// The held request is never answered. next-stop, after a Stop, keeps that item's next play from starting, taking it for
+// this one.
 function dropMove() {
+    if (heldGap && heldGap.item === heldMove.item.Id) {
+        heldGap = null;
+    }
     if (heldMove.drop) {
         heldMove.drop();
     }
