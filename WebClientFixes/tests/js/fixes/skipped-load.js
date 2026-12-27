@@ -973,3 +973,18 @@ test('skipped-load', async check => {
     await next.file('film1'); await wait(1500);
     check('skipped-load: a film of Next\'s loading as a book starts isn\'t played beside it', next.sounding() === 'songbook1' && next.now() === 'songbook1' && !next.failed(), next.detail());
 });
+test('skipped-load', async check => {
+    // The fourth final round. The page's first film, whose <video> waits for a style sheet (htmlVideoPlayer/plugin.js
+    // v12.4 1803-1806), then a song; the sheet comes while the song is fetched. The film never begins to play, or it
+    // would open the video page.
+    let sheet = null;
+    const slow = p => { const play = p.video.play, waits = new Promise(resolve => { sheet = resolve; }); p.video.play = function (s) { return waits.then(() => play.call(this, s)); }; return [p.audio, p.video]; };
+    const t = await skips('f=skipped-load', { players: slow });
+    await t.pickHeld('file', film1); const none = !t.video._mediaElement && !t.loading().length;
+    await t.pickHeld('info', song3); t.pm.unhold('playbackInfo');
+    t.media.defaultDuration = undefined; sheet(); await until(() => t.loading().length, 9000);
+    let began = 0; const el = t.loading()[0]; if (el) { el.addEventListener('playing', () => { began++; }); }
+    await t.info(); await t.file('song3'); await until(() => t.now() === 'song3', 9000); await followed();
+    await t.file('film1'); await wait(1500);
+    check('skipped-load: the page\'s first film, dropped before its element was there, is ended as the song is handed over', none && !!el && !began && t.sounding() === 'song3' && t.now() === 'song3' && !t.failed(), `${none} ${!!el} ${began} ${t.detail()}`);
+});

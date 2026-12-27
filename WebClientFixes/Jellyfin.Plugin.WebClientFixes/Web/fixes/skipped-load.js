@@ -125,8 +125,8 @@ function tellDropped(load) {
 function passLoads(loads, next) {
     loads.forEach(function (load) {
         var player = load.player;
-        if (load.passed) {
-            return;
+        if (load.passed && (load.el || player.__wcfLastLoad !== load)) {
+            return; // else its element came since: a page's first <video> waits for a style sheet (1803-1806)
         }
         load.over = load.passed = true;
         if (player !== next && player !== currentPlayer(foundPm)) {
