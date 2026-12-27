@@ -9,9 +9,30 @@ const HASH = '#/list?type=nextup&serverId=s';
 // paging (its text), press(button), refresh() (as after a video), played (what Play all played). asked: every address.
 async function nextUp(fixes, { shows = 5, limit = 2, fixed, hash = HASH } = {}) {
     const asked = [], server = { hold: null, down: false };
+    // jellyfin-apiclient 1.11.0: getNextUpEpisodes (1653), and fetchWithFailover (273), which sends a request that got no
+    // answer once more, with the address it had, when the server is back (server.back(), after server.lose()).
+    class Client {
+        getNextUpEpisodes(options) {
+            const url = 'http://srv/Shows/NextUp?' + Object.keys(options).filter(k => ![null, undefined, ''].includes(options[k])).map(k => k + '=' + options[k]).join('&');
+            return this.send(url).catch(e => server.lost ? server.lost.then(() => this.send(url)) : Promise.reject(e)).then(r => r.json());
+        }
+        send(url) { return s.w.fetch(url); }
+    }
+    server.lose = () => {
+        server.down = true;
+        server.lost = new Promise(resolve => {
+            server.back = async () => {
+                server.down = false;
+                resolve();
+                await wait(20);
+                server.lost = null;
+            };
+        });
+    };
     const s = await setup(fixes, {
         hash,
         before: w => {
+            w.ApiClient = Object.assign(new Client(), w.ApiClient);
             w.fetch = async url => {
                 asked.push(String(url));
                 const q = new URL(url).searchParams, all = Array.from({ length: shows }, (_, i) => i + 1), from = +q.get('StartIndex') || 0;
@@ -24,8 +45,7 @@ async function nextUp(fixes, { shows = 5, limit = 2, fixed, hash = HASH } = {}) 
     const { w, doc } = s;
     const ask = (start, count) => {
         const own = fixed ? { StartIndex: start } : { EnableTotalRecordCount: false };
-        const query = Object.entries(Object.assign({ Limit: count || undefined, Fields: 'DateCreated', UserId: 'u' }, own, { SortBy: 'SortName' })).filter(([, v]) => v !== undefined);
-        return w.fetch('http://srv/Shows/NextUp?' + query.map(p => p.join('=')).join('&')).then(r => r.json());
+        return w.ApiClient.getNextUpEpisodes(Object.assign({ Limit: count || undefined, Fields: 'DateCreated', UserId: 'u' }, own, { SortBy: 'SortName' }));
     };
     const open = async () => {
         const page = doc.createElement('div'), list = { page, played: null };
@@ -105,19 +125,34 @@ test('next-up-list', async check => {
     await first.refresh();
     check('next-up-list: a page that never came (a lost connection): asked again, the page Jellyfin went to', first.shown === '1,2' && first.paging === '1-2 of 5', first.shown);
     await first.press('btnNextPage');
-    s.server.down = true;
+    s.server.lose();
     await first.press('btnPlay');
-    s.server.down = false;
-    await s.ask(0, 300);
-    check('next-up-list: Play all sent again by the API client after a lost connection: still from the first', /Limit=300.*StartIndex=0/.test(s.asked[s.asked.length - 1]), s.asked[s.asked.length - 1]);
+    await s.server.back();
+    check('next-up-list: Play all sent again by the API client after a lost connection: still from the first', first.played === '1,2,3,4,5', first.played);
+    await first.press('btnPreviousPage');
+    s.server.lose();
+    await first.press('btnNextPage');
+    s.w.location.hash = '#/details?id=1';
+    const details = s.doc.createElement('div');
+    s.doc.body.appendChild(details);
+    viewEvent(details, 'viewbeforeshow');
+    await s.server.back();
+    check('next-up-list: a page sent for again once the next page is there: that page, for Back', first.shown === '3,4' && first.paging === '3-4 of 5', first.shown + ' ' + first.paging);
+    s.w.location.hash = HASH;
+    s.back(first);
     s.w.location.hash = '#/details?id=1';
     await first.refresh();
     check('next-up-list: fetched again as a link is followed, the next page still loading: the page shown, for Back', first.shown === '3,4' && first.paging === '3-4 of 5', first.shown + ' ' + first.paging);
-    const details = s.doc.createElement('div'), count = s.count();
-    s.doc.body.appendChild(details);
+    const count = s.count();
     viewEvent(details, 'viewbeforeshow');
     await s.ask(0, 2);
     check('next-up-list: ...and once that page is there, left alone', s.count() === count);
+    const big = await nextUp(['next-up-list'], { shows: 700, limit: 300 }), third = await big.open();
+    await third.press('btnNextPage');
+    big.server.lose();
+    await third.press('btnPlay');
+    await big.server.back();
+    check('next-up-list: ...with as many a page as Play all asks for too', third.played.split(',')[0] === '1' && third.shown.split(',')[0] === '301', third.played.slice(0, 9));
     const one = await (await nextUp(['next-up-list'], { shows: 2 })).open();
     check('next-up-list: all on one page: counted right, no buttons', one.paging === '1-2 of 2' && !one.page.querySelector('.btnNextPage'), one.paging);
     const whole = await (await nextUp(['next-up-list'], { limit: 0 })).open();
@@ -129,9 +164,10 @@ test('next-up-list', async check => {
         await s.ask(0, 2);
         check('next-up-list: a Next Up asked for elsewhere is left alone: ' + hash, /EnableTotalRecordCount=false/.test(s.asked[0]) && !/StartIndex/.test(s.asked[0]) && s.count() === 0, s.asked[0]);
     }
-    const other = await nextUp(['next-up-list']), urls = ['http://srv/Shows/NextUp?userId=u&limit=24&enableTotalRecordCount=false', 'http://srv/Shows/Upcoming?Limit=2&EnableTotalRecordCount=false'];
-    for (const url of urls) { await other.w.fetch(url); }
-    check('next-up-list: other requests while the list is up are left alone', other.asked.join() === urls.join() && other.count() === 0, other.asked.join());
+    const next = await nextUp(['next-up-list']), list = await next.open(), other = Object.create(Object.getPrototypeOf(next.w.ApiClient));
+    next.w.ApiClient = other;
+    await list.press('btnNextPage');
+    check('next-up-list: another server\'s API client, made later, is repaired too', list.shown === '3,4' && list.paging === '3-4 of 5', list.shown);
 });
 test('next-up-list', async check => {
     const bug = await nextUp('f=&c=next-up-list'), list = await bug.open();
