@@ -106,23 +106,17 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// Whether the book's edit emptied the description and the genres its files give (<see cref="BookOverride.OverviewEmptied"/>).
-    /// Only the two are read, as <see cref="GetNarrators"/> reads only the narrators.
+    /// What the book's edit says of its item's description and genres: both, while the edit is owed to the item
+    /// (<see cref="BookOverride.EditOwed"/>: nearly never), and whether it emptied the ones the book's files give
+    /// (<see cref="BookOverride.OverviewEmptied"/>). Only these are read, as <see cref="GetNarrators"/> reads only the
+    /// narrators.
     /// </summary>
-    public (bool Overview, bool Genres) Emptied(string key)
+    public (bool Owed, string? Overview, string[]? Genres, bool OverviewEmptied, bool GenresEmptied) ItemEdit(string key)
     {
         lock (_lock)
         {
-            return _items.TryGetValue(key, out var o) ? (o.OverviewEmptied, o.GenresEmptied) : (false, false);
-        }
-    }
-
-    /// <summary>A copy of the book's edit while it is owed to its item (<see cref="BookOverride.EditOwed"/>), or null: nearly always.</summary>
-    public BookOverride? OwedEdit(string key)
-    {
-        lock (_lock)
-        {
-            return _items.TryGetValue(key, out var o) && o.EditOwed ? o.Copy() : null;
+            return !_items.TryGetValue(key, out var o) ? default
+                : (o.EditOwed, o.EditOwed ? o.Overview : null, o.EditOwed ? o.Genres?.ToArray() : null, o.OverviewEmptied, o.GenresEmptied);
         }
     }
 

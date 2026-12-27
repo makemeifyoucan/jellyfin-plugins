@@ -115,7 +115,7 @@ public sealed partial class BookService
         detail.Genres = detail.Book.Genres;
         detail.ProviderIds = new Dictionary<string, string>(rep.ProviderIds ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
 
-        var owed = _overrides.OwedEdit(book.Key) is not null; // the item's narrators aren't the edit's yet
+        var owed = _overrides.ItemEdit(book.Key).Owed; // the item's narrators aren't the edit's yet
         foreach (var p in PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Writer || (p.Type is PersonKind.Narrator && !owed)).Take(20))
         {
             detail.People.Add(ToPerson(p));
@@ -253,19 +253,19 @@ public sealed partial class BookService
     // which reads a description from an audiobook file's tags and the genres from any audio file's
     // (MediaBrowser.Providers/MediaInfo/AudioFileProber.cs v12.4 lines 412 and 430), and nothing for the folder. Not
     // the files' once an edit has emptied them (BookOverride.OverviewEmptied): they would come back.
-    // An edit still owed to the item (BookOverrides.OwedEdit) is shown as the item will have it: the item has none of it, and
+    // An edit still owed to the item (BookOverrides.ItemEdit) is shown as the item will have it: the item has none of it, and
     // the dialog, which reads these, would save that over the edit.
     private string? OverviewOf(Book book)
     {
-        var own = _overrides.OwedEdit(book.Key) is { } owed ? owed.Overview : book.Representative.Overview;
-        return own ?? (FilesOverview(book) is { } files && !_overrides.Emptied(book.Key).Overview ? files : null);
+        var edit = _overrides.ItemEdit(book.Key);
+        return (edit.Owed ? edit.Overview : book.Representative.Overview) ?? (edit.OverviewEmptied ? null : FilesOverview(book));
     }
 
     private string[] GenresOf(Book book)
     {
-        var own = _overrides.OwedEdit(book.Key) is { } owed ? owed.Genres : book.Representative.Genres;
-        return own is { Length: > 0 } ? own
-            : FilesGenres(book) is { Length: > 0 } files && !_overrides.Emptied(book.Key).Genres ? files : Array.Empty<string>();
+        var edit = _overrides.ItemEdit(book.Key);
+        var own = edit.Owed ? edit.Genres : book.Representative.Genres;
+        return own is { Length: > 0 } ? own : edit.GenresEmptied ? Array.Empty<string>() : FilesGenres(book);
     }
 
     // What the files give a book whose own item isn't one of them: none for a book that is its one file, whose item has
