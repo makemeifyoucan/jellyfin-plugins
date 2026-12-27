@@ -4218,6 +4218,17 @@ run(async () => {
             t.w.close();
         }
         {
+            // The page's own clock (performance.now) counts in fractions of a millisecond, and the time away is read
+            // from it too: the server takes whole milliseconds only, and would answer anything else with an error,
+            // which reads as no answer, for the whole five minutes.
+            let n = 0;
+            const t = await brokenOff(NO, { set: t => { t.w.performance.now = (now => () => now() + (n += 0.3))(t.w.performance.now.bind(t.w.performance)); } });
+            await wait(16000);
+            const ms = t.asked.length === 1 ? /pausedMs=([^&]*)/.exec(t.asked[0].url)[1] : null;
+            check('a stream broke off, the page\'s clock between whole milliseconds: the question carries whole milliseconds', /^\d+$/.test(ms) && +ms >= 15000 && +ms < 17000, ms);
+            t.w.close();
+        }
+        {
             // A Pause while the stream asked for is on its way, and that stream then breaks off, and jellyfin-web's
             // retries after it: a paused book isn't asked for, but it is still DogEar's, kept from jellyfin-web's
             // stop. It stands paused, and a Play asks for its stream again.

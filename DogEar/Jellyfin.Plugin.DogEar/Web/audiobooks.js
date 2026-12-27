@@ -2952,7 +2952,7 @@
     function askElsewhere(bookId, awayMs, done, waitMs) {
         var xhr = new XMLHttpRequest(), headers = {};
         client().setRequestHeaders(headers);
-        xhr.open('GET', api.url('Books/' + bookId + '/Elsewhere', { pausedMs: awayMs, page: hub.page }));
+        xhr.open('GET', api.url('Books/' + bookId + '/Elsewhere', { pausedMs: Math.round(awayMs), page: hub.page })); // whole: the server's is a long
         Object.keys(headers).forEach(function (name) { xhr.setRequestHeader(name, headers[name]); });
         xhr.timeout = waitMs || ELSEWHERE_WAIT_MS;
         xhr.onloadend = function () {
