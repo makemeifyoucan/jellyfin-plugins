@@ -141,4 +141,15 @@ function xhrFetch(win) {
     });
 }
 
-module.exports = { UA, jellyfinEvents, viewEvent, setup, addMedia, buggyPm, fakeRequests, xhrFetch };
+// An XMLHttpRequest answered by hand, once, with done(status, text); aborted, it is never answered and its fail() is
+// called, which the test sets. A class per page: the script wraps its open().
+const handAnsweredXhr = () => class XMLHttpRequest {
+    constructor() { this.on = {}; this.status = 0; this.readyState = 1; }
+    open(method, url) { this.url = url; }
+    addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); }
+    get responseText() { return this.text; }
+    abort() { this.aborted = true; this.fail(); }
+    done(status, text) { if (this.aborted) { return; } this.readyState = 4; this.status = status; this.text = text; ['load', 'loadend'].forEach(t => (this.on[t] || []).forEach(fn => fn.call(this))); }
+};
+
+module.exports = { UA, jellyfinEvents, viewEvent, setup, addMedia, buggyPm, fakeRequests, xhrFetch, handAnsweredXhr };
