@@ -1560,6 +1560,26 @@ test('next-stop', async check => {
     check(`next-stop: ...(${kind}) another song picked, Next, or both, after a theme or not, then a second Stop: nothing plays`, !wrong.length, `${wrong.length} of ${runs.length}: ${wrong.slice(0, 6).join(' | ')}`);
 }));
 test('next-stop', async check => {
+    // Stop as a song fades out for a film, Next, and Stop again in that fade-out: Next's song, asked about before it ends
+    // and answered more than 2 s later (NEXT_WAIT, how long a Stop waits for a fade-out), doesn't play.
+    const run = async fixes => {
+        const t = await firstStop(fixes, { registered: true }), { pm } = t, step = async f => { f(); await followed(); };
+        pm.unhold('playbackInfo');
+        pm.play({ items: [songItem('song1'), songItem('song2')] }).catch(() => {});
+        await until(() => t.startedItems() === 'song1', 30000); await followed();
+        pm.hold('playbackInfo'); pm.hold('precheck');
+        await step(() => { pm.play({ items: [filmItem('film9')] }).catch(() => {}); }); await step(() => pm.release('precheck'));
+        await step(() => { pm.stop(); }); await step(() => pm.nextTrack()); await step(() => { pm.stop(); });
+        await step(() => pm.release('precheck'));
+        await wait(3000);
+        while (pm.held('playbackInfo')) { await t.fetched(); }
+        await t.arriveAll();
+        return t.startedItems() === 'song1' && !t.element() && !pm.getCurrentPlayer() && quiet(t) ? '' : `${fixes}: ${t.detail()}`;
+    };
+    const wrong = (await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].map(run))).filter(Boolean);
+    check('next-stop: Stop, Next and Stop as a song fades out for a film, Next\'s song answered 3 s later: nothing plays', !wrong.length, wrong.join(' | '));
+});
+test('next-stop', async check => {
     // An item stopped as it is fetched with nothing playing, then a list picked, and Next: that item's play, coming once
     // the list's song has stopped for the next one, isn't what stopped that song. Refused, with the list's queue kept:
     // before the next one reaches its player, once a film has (it loads: no gap is open), or with the same item next.
