@@ -1242,8 +1242,8 @@ test('next-stop', async check => {
     check('next-stop: a film picked while a film plays, Stop while its file loads: withheld (not reported playing), counted once', t.startedItems() === 'film0' && appliedCount(t.w, 'next-stop') === 1, t.detail());
 });
 // Picked twice: item (a film, or a song) picked, and picked again as the first pick's file loads, over over (an item
-// that plays; none: nothing playing), then held as the server is asked for the second's stream. A film is resumed;
-// opts.start: played from its start (WAYS). loads2(): that one
+// that plays; none: nothing playing), then held as the server is asked for the second's stream. A film is resumed, or
+// with opts.start played from its start (WAYS): bothWays runs a test of it each way. loads2(): that one
 // answered, its file asked for. newStarts(): the starts reported since (the first press's load, ended by the second,
 // is one). stoppedOnce(): stopped for good, none more since the Stop (atStop), counted once. ghost(): whether Jellyfin has an item playing with nothing loaded.
 const pickedTwice = async (fixes, over, item = filmItem('film1'), opts = {}) => {
@@ -1261,14 +1261,17 @@ const pickedTwice = async (fixes, over, item = filmItem('film1'), opts = {}) => 
     t.twice = () => `new starts ${t.newStarts()} ghost ${t.ghost()} element ${!!t.element()} ${t.detail()}`;
     return t;
 };
-test('next-stop', async check => {
+// fn(check, picked), a test, once for each way of pickedTwice (picked).
+const bothWays = fn => [false, true].forEach(start => test('next-stop', check => fn(
+    (name, ok, detail) => check(`${name} (a film ${start ? 'played from its start' : 'resumed'})`, ok, detail),
+    (fixes, over, item, opts) => pickedTwice(fixes, over, item, Object.assign({ start }, opts)))));
+bothWays(async (check, picked) => {
     // Resume pressed twice, then Stop while the second press's file loads: the load the Stop ended answers as if it
     // had started (playWithPromise swallows its AbortError), and Jellyfin has the film playing with nothing loaded.
     const film0 = filmItem('film0'), song = songItem('song1');
-    const runs = await Promise.all([pickedTwice('f=next-stop', film0), pickedTwice('f=', film0), pickedTwice('f=&c=next-stop', film0), pickedTwice('f=&c=&w=next-stop', film0),
-        pickedTwice('f=next-stop', null), pickedTwice('f=', null), pickedTwice('f=next-stop', songItem('song0'), song), pickedTwice('f=&c=&w=next-stop', null),
-        pickedTwice('f=next-stop', film0, undefined, { start: true }), pickedTwice('f=next-stop', null, undefined, { start: true })]);
-    const [on, off, checked, watched, fresh, freshOff, songs, freshWatched, started, freshStarted] = runs;
+    const runs = await Promise.all([picked('f=next-stop', film0), picked('f=', film0), picked('f=&c=next-stop', film0), picked('f=&c=&w=next-stop', film0),
+        picked('f=next-stop', null), picked('f=', null), picked('f=next-stop', songItem('song0'), song), picked('f=&c=&w=next-stop', null)]);
+    const [on, off, checked, watched, fresh, freshOff, songs, freshWatched] = runs;
     for (const t of runs) {
         await t.loads2(); t.atStop = t.newStarts();
         await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(1500);
@@ -1281,39 +1284,36 @@ test('next-stop', async check => {
     check('next-stop: ...off: reported playing after the Stop', freshOff.ghost() && freshOff.newStarts() > freshOff.atStop, freshOff.twice());
     check('next-stop: ...watching: the bug reported, and repaired', freshWatched.quiet() && checksOf(freshWatched) === 'next-stop:bug' && modeOf(freshWatched.w, 'next-stop') === 'fix', freshWatched.twice());
     check('next-stop: ...a song picked twice over another: stopped, nothing reported playing after it, counted once', songs.stoppedOnce(), songs.twice());
-    check('next-stop: ...a film played from its start twice, over another and over nothing: the same', started.stoppedOnce() && freshStarted.stoppedOnce(), `${started.twice()} | ${freshStarted.twice()}`);
 });
-test('next-stop', async check => {
+bothWays(async (check, picked) => {
     // The Stop while the server is asked for the second press's stream: the late start of the first press's load,
     // ended by the second, doesn't end the second's gap (it did, and the Stop was lost: the film played after it). And
     // with no Stop: the film plays, and nothing is counted or judged.
     const film0 = filmItem('film0');
-    const [asked, off, played, fresh, started] = await Promise.all([pickedTwice('f=next-stop', film0), pickedTwice('f=', film0), pickedTwice('f=&c=next-stop', film0), pickedTwice('f=&c=next-stop', null),
-        pickedTwice('f=next-stop', film0, undefined, { start: true })]);
-    for (const t of [asked, off, started]) {
+    const [asked, off, played, fresh] = await Promise.all([picked('f=next-stop', film0), picked('f=', film0), picked('f=&c=next-stop', film0), picked('f=&c=next-stop', null)]);
+    for (const t of [asked, off]) {
         t.atStop = t.newStarts();
         await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await t.fetched(); await followed();
         const el = t.element(); if (el) { t.media.metadata(el, 180); await followed(); }
     }
     check('next-stop: a film picked twice, Stop while the server is asked for the second: not started, counted once', asked.stoppedOnce(), asked.twice());
-    check('next-stop: ...played from its start twice: the same', started.stoppedOnce(), started.twice());
     check('next-stop: ...off: it plays after the Stop (Jellyfin\'s bug)', off.plays(), off.twice());
     for (const t of [played, fresh]) { await t.loads2(); await t.arrive(); await until(() => t.plays(), 30000); }
     check('next-stop: a film picked twice, no Stop: it plays, nothing counted or judged', played.leftAlone() && !!played.pm.getCurrentPlayer(), played.twice());
     check('next-stop: ...with nothing playing before: it plays, nothing counted or judged', fresh.leftAlone() && !!fresh.pm.getCurrentPlayer(), fresh.twice());
 });
-test('next-stop', async check => {
+bothWays(async (check, picked) => {
     // A SyncPlay group waits for each member's start: an ended load's answer is left to Jellyfin.
-    const t = await pickedTwice('f=&c=next-stop', null, undefined, { made: pm => { pm.syncPlayEnabled = true; } });
+    const t = await picked('f=&c=next-stop', null, undefined, { made: pm => { pm.syncPlayEnabled = true; } });
     await t.loads2(); t.atStop = t.newStarts();
     await t.pm.stop(t.pm.getCurrentPlayer()); await followed();
     check('next-stop: a film picked twice in a SyncPlay group, Stop while the second loads: its answer left to Jellyfin', t.newStarts() > t.atStop && !appliedCount(t.w, 'next-stop') && !checksOf(t), t.twice());
 });
-test('next-stop', async check => {
+bothWays(async (check, picked) => {
     // The Stop before the second press's <video> has its source (updateVideoUrl's request: a live conversion on iOS
     // and macOS): the player's destroy takes the element out of the page, and the play gives it its source after.
     let answer = null, wait2 = false;
-    const t = await pickedTwice('f=next-stop', null, undefined, { updateVideoUrl: () => (wait2 ? new Promise(resolve => { answer = resolve; }) : Promise.resolve()) });
+    const t = await picked('f=next-stop', null, undefined, { updateVideoUrl: () => (wait2 ? new Promise(resolve => { answer = resolve; }) : Promise.resolve()) });
     wait2 = true;
     await t.fetched(); await until(() => !!answer, 30000);
     // the first press's load is still on: its start makes the player current
