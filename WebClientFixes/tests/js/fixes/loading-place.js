@@ -437,14 +437,26 @@ test('loading-place', async check => {
     check('loading-place: ...off: each at 0:00, which the server keeps', meanwhile(off).join() === 'start 0,progress 0,progress 0' && off.stopped() === '0', `${meanwhile(off).join()} ${off.told()}`);
 });
 test('loading-place', async check => {
-    // A film that plays, resumed again from its page, and buffering ('playing' again) while Jellyfin measures the
-    // bitrate for the new press, whose playOptions the item has by then (playbackmanager.js v12.4 2353). The new
-    // press's file fails: that opening hasn't played, so what is reported of it is at its saved place.
-    const t = await loadingAt('f=loading-place');
-    await t.begin(); await t.resumedAgain();
-    t.w.Events.trigger(t.video, 'playing');
-    await t.letOn(); t.pm.reports.length = 0; await t.fails();
-    check('loading-place: a film resumed again while it plays, buffering meanwhile, the new press\'s file failing: reported at the saved place, counted once', meanwhile(t).join() === `start ${AT_PAGE},progress ${AT_PAGE},progress ${AT_PAGE}` && placeKept(t), `${meanwhile(t).join()} ${t.told()}`);
+    // A film resumed again from its page: the item has the new press's playOptions from then on (playbackmanager.js
+    // v12.4 2353), while Jellyfin measures the bitrate for it and the first press's stream says 'playing'. buffering:
+    // that stream played before, and says so again; loading: it says so for the first time. The new press's file fails:
+    // its opening hasn't played, so what is reported of it is at its saved place.
+    const [buffering, loading] = await Promise.all([1, 2].map(() => loadingAt('f=loading-place')));
+    await buffering.begin(); await buffering.resumedAgain(); buffering.w.Events.trigger(buffering.video, 'playing');
+    await loading.resumedAgain(); await loading.begin();
+    for (const t of [buffering, loading]) { await t.letOn(); t.pm.reports.length = 0; await t.fails(); }
+    const kept = t => meanwhile(t).join() === `start ${AT_PAGE},progress ${AT_PAGE},progress ${AT_PAGE}` && placeKept(t);
+    check('loading-place: a film resumed again while it plays, buffering meanwhile, the new press\'s file failing: reported at the saved place, counted once', kept(buffering), `${meanwhile(buffering).join()} ${buffering.told()}`);
+    check('loading-place: ...resumed again while it loads, playing meanwhile: the same', kept(loading), `${meanwhile(loading).join()} ${loading.told()}`);
+});
+test('loading-place', async check => {
+    // The video player's first film, that player there before the fixes: played, then picked again from its queue, and
+    // failing to load. Its play wasn't wrapped, but its opening has played all the same.
+    const t = await loadingAt('f=loading-place', { overSong: true }), item = t.pm.streamInfos[1].item;
+    await t.begin(); t.media.advance(t.element(), 20);
+    t.pm.setCurrentPlaylistItem(item.PlaylistItemId); await until(() => t.pm.held('playbackInfo') > 0, 30000);
+    await t.loads(); t.pm.reports.length = 0; await t.fails();
+    check('loading-place: a player\'s first film, played and picked again from its queue, failing to load: reported at 0:00, not at the place it was first opened at', meanwhile(t).length > 1 && meanwhile(t).every(r => /^(start|progress) 0 failed$/.test(r)) && t.stopped() === LEFT, `${meanwhile(t).join()} ${t.told()}`);
 });
 test('loading-place', async check => {
     // The start Jellyfin reports after a Stop for the load it ended, with next-stop off, which else keeps that play from

@@ -24,7 +24,8 @@
 //   reported after a Stop for the load it ended (from a player torn down, so read with no position at all; no
 //   progress follows it, its stream has ended, 3569 and 3784). It gets the saved place the item was opened at, since
 //   the server saves a progress report's position as the place (979-985), or, with none to trust (openedPlace), 0:00
-//   as Jellyfin does.
+//   as Jellyfin does: such a report takes the place to 0:00, as without the fix (the late start's, once the server
+//   ends that session).
 //   Never none: the server keeps a start or progress report's position as the session's last, and its own stop of a
 //   session it hasn't heard from in five minutes (655-661), not marked Failed, takes an item with none for played
 //   (1195-1197). Seen live on 12.4: a film marked played 10 minutes after a progress report with none.
@@ -54,6 +55,8 @@ function loadingPlayer(player) {
 function handedItem(stream, play, player) {
     if (!isReload(stream)) {
         player.__wcfItemPlayed = player.__wcfItemAtZero = false;
+        // Noted now: a new press of Resume gives the item its own options while this stream loads or plays (2353).
+        player.__wcfOpening = stream.item && stream.item.playOptions;
     }
     return play();
 }
@@ -138,12 +141,11 @@ FIXES['loading-place'] = function () {
     });
     onTrigger('playing', function (player, args, dispatch) {
         if (loadingPlayer(player)) {
-            var item = !player.__wcfItemPlayed && player.streamInfo && player.streamInfo.item;
+            // None noted: its first item, on a player the page had before the fixes (handedItem).
+            var item = player.streamInfo && player.streamInfo.item, opened = player.__wcfOpening || (item && item.playOptions);
             player.__wcfItemPlayed = true;
-            // Its first 'playing' alone: each unpause and rebuffer fires one too (htmlVideoPlayer/plugin.js 1135), and
-            // the item may have the options of a new press of Resume by then (2353), an opening that hasn't played.
-            if (item && item.playOptions) {
-                item.playOptions.__wcfPlayed = true; // (openedPlace)
+            if (opened) {
+                opened.__wcfPlayed = true; // (openedPlace)
             }
         }
         return dispatch();
