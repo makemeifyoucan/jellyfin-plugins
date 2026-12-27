@@ -101,17 +101,16 @@ function keepPlace() {
 }
 
 // The page scrolled. A trial's own event is no scroll: a tap may have ended the restore since, and the top would be
-// kept as the place. After an early scroll the page is at its place; away from it, it got shorter (as far down as it
-// goes now, short of the place: put back again once it can be), or was scrolled some other way, which ends the restore.
+// kept as the place. Away from its place after an early scroll: as far down as it goes now, it got shorter, and is
+// tried again; else it was scrolled some other way, and the restore is over.
 function placeScrolled() {
-    if (window.scrollY === placeTried) {
+    var due = placeDue, now = window.scrollY;
+    if (now === placeTried) {
         return;
     }
     placeTried = null;
-    var due = placeDue, now = window.scrollY;
     if (due && due.put && !nearPlace(now, due.place.y)) {
-        var reach = placeReach(due.place.y);
-        if (nearPlace(reach, now)) {
+        if (nearPlace(placeReach(due.place.y), now)) {
             due.put = false;
             due.first = now;
             placeChanged();
@@ -151,6 +150,7 @@ function placeNavigate(e) {
     var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
     if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href &&
         hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
+        setPlace(to.key, place); // last again: nothing is kept as it is put back
         placeDue = {
             place: place, page: null, first: null, judged: false, still: null, frame: 0, put: false, anchor: null,
             sizes: new window.ResizeObserver(placeChanged), changes: new window.MutationObserver(placeMutated)
@@ -307,7 +307,6 @@ function tryPlace(due, still) {
         endPlace();
     } else {
         due.put = true;
-        setPlace(window.navigation.currentEntry.key, due.place); // scrolled just now, though its event keeps nothing
         if (due.anchor === null) {
             due.anchor = document.documentElement.style.overflowAnchor;
             document.documentElement.style.overflowAnchor = 'none';
