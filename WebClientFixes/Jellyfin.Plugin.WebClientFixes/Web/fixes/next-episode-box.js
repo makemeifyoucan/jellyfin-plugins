@@ -13,7 +13,7 @@
 // Not checked: a box first asked for in the outro may be a Jellyfin that waits for it, or a seek past the timed one.
 var OUTRO_ACTION_KEY = '-segmentTypeAction__Outro'; // the end of userSettings' '<user id>-segmentTypeAction__Outro'
 var SHORTEST_PROMPT_TICKS = 3 * 10000000; // jellyfin-web prompts for no shorter segment
-var outrosKnown = null; // { id, outros: [{ start, end }] }: the last answer's, for one media source
+var outrosKnown = null; // { id, outros }: the last answer's, for the media source with that id
 
 function askedForOutros(method, url) {
     var asked = method === 'GET' && SEGMENTS_URL.exec(url);
@@ -21,19 +21,20 @@ function askedForOutros(method, url) {
         return null;
     }
     outrosKnown = null;
-    return { id: idOf(asked[1]) };
+    return idOf(asked[1]);
 }
 
-// Copied: old-segments empties the list itself as the item stops, and may have parsed it already.
-function noteOutros(noted, status, header, method, url, text) {
-    var answer = status === 200 && text ? text() : null;
+// A list of its own: old-segments empties the answer's as the item stops, and may have parsed it already.
+function noteOutros(id, status, header, method, url, text) {
+    if (status !== 200 || !text) {
+        return;
+    }
+    var answer = text();
     answer = typeof answer === 'string' ? JSON.parse(answer) : answer;
     outrosKnown = {
-        id: noted.id,
-        outros: ((answer && answer.Items) || []).filter(function (segment) {
+        id: id,
+        outros: (answer.Items || []).filter(function (segment) {
             return segment.Type === 'Outro' && segment.EndTicks - segment.StartTicks >= SHORTEST_PROMPT_TICKS;
-        }).map(function (segment) {
-            return { start: segment.StartTicks, end: segment.EndTicks };
         })
     };
 }
@@ -47,7 +48,7 @@ function outroBringsBox(pm, player) {
     }
     var now = pm.currentTime(player) * 10000, end = pm.duration(player);
     return outrosKnown.outros.some(function (outro) {
-        return outro.start > now && outro.end >= end;
+        return outro.StartTicks > now && outro.EndTicks >= end;
     });
 }
 

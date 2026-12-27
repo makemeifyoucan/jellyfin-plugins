@@ -1,6 +1,6 @@
 // ================================================================ next-episode-box (jellyfin-web #8977)
 'use strict';
-const { appliedCount, fakePm, htmlVideoPlayer, jellyfinEvents, setup, test, wait } = require('../shared');
+const { appliedCount, fakePm, handAnsweredXhr, htmlVideoPlayer, jellyfinEvents, otherPlayer, setup, test, wait } = require('../shared');
 
 // An 11-minute episode with another queued, on jellyfin-web 12.4's video page, as far as the box goes: the segment
 // manager asks for the segments as it starts and prompts at one of 3 s or more it is in (mediaSegmentManager.ts 59-85,
@@ -12,24 +12,16 @@ const outro = (start, end = 660, more) => Object.assign({ Type: 'Outro', StartTi
 async function episode(fixes, segments, o = {}) {
     const events = jellyfinEvents(), player = o.player || htmlVideoPlayer();
     const action = o.action || 'AskToSkip';
-    let now = 0, list = [], visibleMenu = null, displayed = false, dialog = null;
+    let now = 0, list = [], displayed = false;
     const shown = [];
     const pm = fakePm({
         currentTime: () => now * 1000, duration: () => LENGTH, getCurrentPlayer: () => player,
-        currentMediaSource: () => Object.assign({ Id: SOURCE.replace(/-/g, ''), HasSegments: true, RunTimeTicks: LENGTH }, o.source),
-        asked: 0, nextItem() { this.asked++; return Promise.resolve({ Id: 'e2' }); }
+        currentMediaSource: () => Object.assign({ Id: SOURCE.replace(/-/g, ''), HasSegments: true }, o.source),
+        nextItem: () => Promise.resolve({ Id: 'e2' })
     });
-    class XMLHttpRequest {
-        constructor() { this.on = {}; this.status = 0; }
-        open(method, url) { this.url = url; }
-        addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); }
-        get responseText() { return this.text; }
-        done(status, text) { this.readyState = 4; this.status = status; this.text = text; ['load', 'loadend'].forEach(t => (this.on[t] || []).forEach(fn => fn.call(this))); }
-    }
     const { w } = await setup(fixes, { events, before: win => {
-        win.XMLHttpRequest = XMLHttpRequest;
-        win.ApiClient = { getCurrentUserId: () => 'u1' };
-        if (o.action) { win.localStorage.setItem('u1-segmentTypeAction__Outro', o.action); }
+        win.XMLHttpRequest = handAnsweredXhr();
+        if (o.action) { win.localStorage.setItem('user-segmentTypeAction__Outro', o.action); }
     } });
     events.on(pm, 'playbackstart', () => {});
     await wait(20);
@@ -44,20 +36,19 @@ async function episode(fixes, segments, o = {}) {
     };
     if (action !== 'None') { ask(SOURCE, { Items: segments }, o.status); }
     const show = async () => {
-        if (visibleMenu || dialog) { return; }
-        visibleMenu = 'upnext';
+        if (shown.length) { return; } // its currentUpNextDialog stays
         displayed = true;
-        await pm.nextItem(player).then(() => { dialog = {}; shown.push(now); }, () => { visibleMenu = null; });
+        await pm.nextItem(player).then(() => { shown.push(now); }, () => {});
     };
     const at = async (...times) => {
         for (now of times) {
             const segment = list.find(s => s.StartTicks <= now * SECOND && s.EndTicks > now * SECOND);
             if (segment && action === 'AskToSkip' && segment.EndTicks - segment.StartTicks >= 3 * SECOND && segment.EndTicks >= LENGTH) { await show(); }
-            if (!displayed && !visibleMenu && now >= 630 && 660 - now >= 20) { await show(); }
+            if (!displayed && now >= 630 && 660 - now >= 20) { await show(); }
         }
         return shown.join();
     };
-    return { w, pm, ask, at, count: () => appliedCount(w, 'next-episode-box'), failed: () => w.__webClientFixes.failed.join() };
+    return { ask, at, count: () => appliedCount(w, 'next-episode-box'), failed: () => w.__webClientFixes.failed.join() };
 }
 const FIX = ['next-episode-box'], PLAYED = [600, 620, 629, 630, 631, 640, 644, 645, 646, 657, 659];
 
@@ -78,17 +69,17 @@ test('next-episode-box', async check => {
         ['an outro longer than the timed box', [outro(620)], {}, '620'], ['no segments', [], {}, '630'],
         ['an outro under 3 s', [outro(657.5)], {}, '630'], ['an outro of 3 s', [outro(657)], {}, '657'],
         ['an outro that ends before the episode does', [outro(645, 655)], {}, '630'],
-        ['an intro alone', [outro(645, 660, { Type: 'Intro' })], { action: 'AskToSkip' }, '630'],
+        ['an intro alone', [outro(645, 660, { Type: 'Intro' })], {}, '630'],
         ['outros set to Skip', [outro(645)], { action: 'Skip' }, '630'], ['outros set to nothing', [outro(645)], { action: 'None' }, '630'],
         ['outros set to Ask to skip by hand', [outro(645)], { action: 'AskToSkip' }, '645'],
         ['another item\'s segments', [outro(645)], { source: { Id: 'ffff' } }, '630'],
         ['an item without segments, played after its own were known', [outro(645)], { source: { HasSegments: false } }, '630'],
         ['a refused request', [outro(645)], { status: 500 }, '630'],
-        ['another plugin\'s player', [outro(645)], { player: Object.assign(htmlVideoPlayer(), { id: 'otherplayer' }) }, '630']
+        ['another plugin\'s player', [outro(645)], { player: otherPlayer() }, '630']
     ];
     for (const [name, segments, o, expected] of cases) {
         const p = await episode(FIX, segments, o), shown = await p.at(...PLAYED);
-        check('next-episode-box: ' + name + ': the box at ' + expected + ' s', shown === expected && p.count() === (expected === '645' || expected === '657' ? 1 : 0) && !p.failed(), shown + ' ' + p.count() + ' ' + p.failed());
+        check('next-episode-box: ' + name + ': the box at ' + expected + ' s', shown === expected && p.count() === (Number(expected) > 630 ? 1 : 0) && !p.failed(), shown + ' ' + p.count() + ' ' + p.failed());
     }
     const p = await episode(FIX, [outro(645)]);
     p.ask(SOURCE, { Items: null });
