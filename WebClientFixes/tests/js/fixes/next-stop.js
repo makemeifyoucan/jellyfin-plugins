@@ -1423,6 +1423,40 @@ test('next-stop', async check => {
     check('next-stop: ...a song picked the same way: not started', song.startedItems() === 'song0' && appliedCount(song.w, 'next-stop') >= 1, song.detail());
 });
 test('next-stop', async check => {
+    // Stop while the song playing fades out for a film picked, then a song picked before the fade-out ends: the film is
+    // refused as its player is handed its stream, and the song plays, though Jellyfin has the audio player current with
+    // no stream (it throws there at a pick: playbackmanager.js v12.4 3617). later: the song reaches the players after
+    // that (before it, only skipped-load has it play). Then a Stop stops the song.
+    const run = async (fixes, later) => {
+        const t = await nextStops(fixes, 'audio', { precheck: true, registered: true });
+        await t.pick(filmItem('film9')); await t.precheck(); await t.stop();
+        await t.pick(songItem('song3')); await t.fade();
+        if (!later) { await t.precheck(); }
+        await t.fetch();
+        if (later) { await t.precheck(); }
+        if (t.pm.held('playbackInfo')) { await t.fetch(); await t.probe(); await t.load(); } // else the song is lost
+        t.played3 = t.startedItems() === 'song1,song3' && !!t.src(t.audio) && t.video.plays === 0 && t.pm._currentPlayer === t.audio;
+        await t.stop(); await t.fade();
+        return t;
+    };
+    const runs = await Promise.all([run('f=next-stop', true), run('f=next-stop,skipped-load', true), run('f=next-stop,skipped-load', false)]);
+    check('next-stop: Stop as a song fades out for a film, then another song picked before that ends: the film doesn\'t play, the song does, and Stop stops it', runs.every(t => t.played3 && !t.src(t.audio) && !t.pm._currentPlayer && !t.w.__webClientFixes.failed.length), runs.map(t => t.played3 + ' ' + nextStopDetail(t)).join(' | '));
+});
+test('next-stop', async check => {
+    // Stop pressed twice while the song playing fades out for a film picked: the second one waits as the first does
+    // (passed on, it cuts the fade-out short, and the song stays current with nothing playing).
+    const twice = async (named, gap) => {
+        const t = await nextStops('f=next-stop', 'audio', { precheck: true, registered: true });
+        await t.pick(filmItem('film9')); await t.precheck();
+        const answers = [];
+        for (let i = 0; i < 2; i++) { t.pm.stop(named ? t.audio : undefined).then(() => answers.push(i)); await wait(gap); }
+        await t.fade(); await t.fetch();
+        return t.stopped() && t.video.plays === 0 && answers.length === 2 && appliedCount(t.w, 'next-stop') === 1 ? '' : `named ${named} ${gap}: answers ${answers} ${nextStopDetail(t)}`;
+    };
+    const wrong = (await Promise.all([twice(false, 0), twice(true, 0), twice(true, 300)])).filter(Boolean);
+    check('next-stop: Stop pressed twice as a song fades out for a film: stopped as by one, both answered, counted once', !wrong.length, wrong.join(' | '));
+});
+test('next-stop', async check => {
     // Two items picked one after the other over a playing song, then Stop: neither plays, wherever the two picks are.
     // at: 'move', both before the players are asked about them; 'gap', the first past that, the song before stopped for
     // it; 'fetched', both past it, their streams asked for. named: the now-playing bar's Stop, naming the player.
