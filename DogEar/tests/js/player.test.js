@@ -849,6 +849,37 @@ run(async () => {
         done(t, 'play session id, a retry then a seek');
     }
     {
+        // A limit, pinned (review round 5; item dogear-limit-two-tabs, line 6). A direct play's retry and a seek on the
+        // failed element are asked at once; the retry lands as a transcode and the seek's stream never comes. A seek in
+        // that transcode is asked with the transcode's id, but lands while the first seek is still on its way: the
+        // player can't tell which of the two lands (the id is jellyfin-web's own variable, line 1723), so the new
+        // stream is set without the stop of the transcode. The server ends an unused transcode by itself
+        // (TranscodeManager.cs 12.4 lines 150-183). Telling them apart needs the id, which only the stop request shows.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, own: true, pm: { hold: ['stopEncoding', 'changeInfo'] } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns(80);
+        t.media.fail(t.el(), 2);
+        await turns(80);
+        t.pm.seek(15 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        const asked = t.pm.held('changeInfo');
+        t.pm.release('changeInfo');
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        const retried = t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].playMethod === 'Transcode' && t.pm.held('changeInfo') === 1;
+        t.pm.unhold('changeInfo');
+        t.media.advance(t.el(), 0.5);
+        t.pm.seek(20 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        check('play session id: (a limit) a seek in a retry\'s transcode, landing while a direct play\'s seek is still on its way, is set without the transcode\'s stop',
+            asked === 2 && retried && t.pm.changes.length === 3 && t.pm.streamInfos.length === 3 && t.pm.held('stopEncoding') === 0 && t.hub.position() === 20 * MIN,
+            { asked, retried, changes: t.pm.changes.length, streams: t.pm.streamInfos.length, waits: t.pm.held('stopEncoding'), at: t.hub.position() / MIN });
+        done(t, 'play session id, a seek in a retry\'s transcode');
+    }
+    {
         // A transcode has the id the server gave its stream, which the server stops it by (PlaystateController.cs 12.4
         // lines 252-255): the player answers that one, the new stream's after a seek.
         const A = book('a1', 30);
