@@ -2,7 +2,7 @@
 // node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
 // tools/check-organization.js.
 //
-// A plugin's device scripts reach devices without the /* */ block each opens with, whole-line // comments, blank
+// A plugin's device scripts reach devices without the /* */ block each opens with, // comments, blank
 // lines, and the white space around each line, by the rule of strip() in tools/strip.js: the build strips each
 // (tools/strip-scripts.targets; tools/check-embedded.js checks the DLL). Every other line break stays, so automatic
 // semicolons fall as written. That is safe only while nothing else in the script spans lines: a string continued with a
@@ -20,7 +20,8 @@
 //   embedded it, never stripped again).
 // - Parts: no statement goes on past the edge of one.
 // It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; in the part's own
-// file, for one in a part), and a line for the plugin: its scripts' sizes, whole and stripped.
+// file, for one in a part), and a line for the plugin: its scripts' sizes, whole and stripped, and how many //
+// comments the strip leaves in each (after code only a parser could read: uncommented() in tools/strip.js).
 // Exit 0: every script passes. Exit 1: a finding. Exit 2: can't check (no plugin folder, a script that doesn't parse,
 // the tool's own failure).
 'use strict';
@@ -116,7 +117,7 @@ function sameCode(source, served) {
     return null;
 }
 
-// Every finding for a script, by line, and its stripped text. Throws acorn's SyntaxError when the source doesn't
+// Every finding for a script, by line, its stripped text, and how many // comments that still holds. Throws acorn's SyntaxError when the source doesn't
 // tokenize; a stripped script that doesn't is a finding. A finding's line is the text's; lineOf gives the one to print
 // where its own text names lines.
 function check(text, lineOf = line => line) {
@@ -128,6 +129,7 @@ function check(text, lineOf = line => line) {
     // Sent as stripped once: a plugin's server sends what the build embedded, never stripping it again (README),
     // so that text must be what the rule leaves. One whose stripped text opens with a /* */ block loses more stripped
     // again: '/* a */\n/* b */\nc;' strips to '/* b */\nc;', and that to 'c;'.
+    let left = 0; // the // comments the strip leaves
     const again = strip(stripped);
     if (again !== stripped) {
         const lost = stripped.split('\n').length - (again ? again.split('\n').length : 0);
@@ -135,7 +137,9 @@ function check(text, lineOf = line => line) {
             : `${lost} lines`}, a /* */ block it opens with once stripped (it is sent stripped once)` });
     }
     try {
-        const differs = sameCode(source.tokens, read(stripped).tokens);
+        const sent = read(stripped);
+        left = sent.comments.filter(c => c.type === 'Line').length;
+        const differs = sameCode(source.tokens, sent.tokens);
         if (differs) {
             findings.push(differs);
         }
@@ -147,7 +151,7 @@ function check(text, lineOf = line => line) {
         const at = kept(src)[lineFinder(stripped)(e.pos) - 1];
         findings.push({ line: at ? at.line : 1, text: `stripped, it doesn't parse: ${reason(e)}` });
     }
-    return { findings: findings.sort((a, b) => a.line - b.line), stripped };
+    return { findings: findings.sort((a, b) => a.line - b.line), stripped, left };
 }
 
 // Where a statement goes on past the edge of a part of the script: one with no semicolon goes on with what comes next, a
@@ -226,7 +230,8 @@ function main(args) {
             console.log(`${from}:${line}: ${f.text}`);
         });
         found += result.findings.length;
-        sizes.push(`${path.posix.basename(script)} ${bytes(src.text)} B, ${bytes(result.stripped)} B stripped`);
+        const left = result.left ? ` with ${result.left} // comment${result.left > 1 ? 's' : ''} left` : '';
+        sizes.push(`${path.posix.basename(script)} ${bytes(src.text)} B, ${bytes(result.stripped)} B stripped${left}`);
     }
     const list = sizes.length ? sizes.join('; ') : 'no scripts';
     console.log(found ? `served: ${found} found (${list})` : `served: the same code stripped (${list})`);
