@@ -274,10 +274,12 @@ check('a script that waits for itself: ended at the time limit, nothing left run
 for (const pid of left) process.kill(pid, 'SIGKILL');
 // A process a script leaves running with its output open: the run ends at the limit, not when that process does.
 const began = Date.now();
-r = run(['bash', '-c', 'sleep 20 & echo $!'], { seconds: 1 });
+r = run(['bash', '-c', 'sleep 30 & echo $!'], { seconds: 3 });
+const pid = Number(r.out);
 const took = Date.now() - began;
-check('a script that leaves a process with its output open: the run still ends', took < 15000, { took, ...r });
-try { process.kill(Number(r.out), 'SIGKILL'); } catch { /* ended by itself */ }
+check('a script that leaves a process with its output open: the run still ends, without a status', pid > 0 &&
+    r.status === null && took < 15000, { took, ...r });
+if (pid > 0) try { process.kill(pid, 'SIGKILL'); } catch { /* ended by itself */ }
 
 console.log(`build-lock: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

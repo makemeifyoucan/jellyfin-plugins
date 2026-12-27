@@ -5,8 +5,7 @@
 //   const { run, underLock, runBehind, waited } = lockHolder({ lock, cwd, env });
 //   lock, cwd, env            the scratch lock, and the folder and environment commands run in
 //   run(args, opts)           runs a command: { status, out, err }. opts: cwd, env (added to the one above), seconds
-//                             (20): after them its whole process group is killed, and status isn't a number a check
-//                             expects
+//                             (20): after them its whole process group is killed, and status is null
 //   underLock(args, opts)     run, under an outer `flock -o` of the lock
 //   runBehind(args, opts, h)  run (60 seconds), for a command that should wait for the holder h (a new holdLock()).
 //                             Also gives `waiting` (it did wait) and `holder` (h's pid)
@@ -35,12 +34,13 @@ function lockHolder({ lock, cwd, env }) {
     // By timeout(1), not spawnSync's own time limit, which ends only the process it started: a script that waits for
     // itself would stay behind, in line for the lock ahead of the next run. spawnSync's own comes 2 s later, for a process
     // timeout(1) can't end (one a script left behind when it ended, or in a group of its own): spawnSync would wait for
-    // it for as long as it keeps the output open.
+    // it for as long as it keeps the output open. `r.error`: that limit, or too much output, whatever status the script
+    // had ended with. Either way it sends SIGTERM, which timeout(1) passes on to its group (it couldn't a SIGKILL).
     function run(args, opts = {}) {
         const seconds = opts.seconds || 20;
         const r = spawnSync('timeout', ['-s', 'KILL', String(seconds), ...args], { cwd: opts.cwd || cwd,
-            encoding: 'utf8', env: { ...env, ...opts.env }, timeout: (seconds + 2) * 1000, killSignal: 'SIGKILL' });
-        return { status: r.status, out: r.stdout, err: r.stderr };
+            encoding: 'utf8', env: { ...env, ...opts.env }, timeout: (seconds + 2) * 1000 });
+        return { status: r.error ? null : r.status, out: r.stdout, err: r.stderr };
     }
     const underLock = (args, opts) => run(['flock', '-o', lock, ...args], opts);
 
