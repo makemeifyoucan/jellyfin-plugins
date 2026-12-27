@@ -5051,6 +5051,49 @@ Check("the last play in a page: its own, or the device's when either names none,
     LastPlayedIn("taba") > pagedSince && LastPlayedIn(null) == LastPlayedIn("taba") && LastPlayedIn("tabb") == default && LastPlayedIn("taba", "phone") == default);
 store.Remove(user.Id, new[] { paged });
 
+// ---------- a device back from a lost connection (dogear-bug-offline-report-hides-elsewhere, seen live 27 Dec): it was
+// last heard playing, its reports failed as its buffer played out, and it is heard again where it stands since.
+// This device plays `file`, last heard at `minutes`, and is cut off.
+async Task HeardPlaying(int file, double minutes, string playId = "tab")
+{
+    svc.ResetProgress(relisten, user);
+    Started(againFiles[file], minutes: 0, playId: playId);
+    await Task.Delay(100);
+    stoppedNow += TimeSpan.FromMinutes(minutes);
+    Raise("PlaybackProgress", Prog(againFiles[file], minutes, playSessionId: playId));
+    stoppedNow += TimeSpan.FromMinutes(1);
+}
+
+// Its report once it is back, as Jellyfin saved it before raising it.
+void BackAt(int file, double minutes, bool paused = true, string playId = "tab")
+{
+    JellyfinSaves(againFiles[file], minutes);
+    stoppedNow += TimeSpan.FromSeconds(10);
+    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused, playId));
+}
+
+await HeardPlaying(1, 6);
+BackAt(1, 6.1);
+Check("back from no network: nobody else played, so where it stands is the place (it is ahead of the server)", PlaceNow() == "1 6.1", PlaceNow());
+await HeardPlaying(1, 6);
+BackAt(1, 14, paused: false);
+Check("back from no network: ...however far it played on unheard", PlaceNow() == "1 14", PlaceNow());
+await HeardPlaying(1, 6);
+Raise("PlaybackStopped", Stop(againFiles[1], 14, playSessionId: "tab"));
+Check("back from no network: ...and so is its Stop, when that comes first", PlaceNow() == "1 14", PlaceNow());
+await HeardPlaying(1, 6);
+svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks);
+BackAt(1, 6.1);
+Check("back from no network: a place set by hand meanwhile is undone by its report, as by any report of a book open there (the user's decision)", PlaceNow() == "1 6.1", PlaceNow());
+await HeardPlaying(1, 6);
+svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks);
+Raise("PlaybackStopped", Stop(againFiles[1], 6.1, playSessionId: "tab"));
+Check("back from no network: ...and by its Stop at another place than it last gave", PlaceNow() == "1 6.1", PlaceNow());
+await Paused(1, 6);
+OnPhone(1, 6, 9);
+Raise("PlaybackProgress", Prog(againFiles[1], 12, paused: true, playSessionId: "tab"));
+Check("left paused: a place picked there after another device played on is the place", PlaceNow() == "1 12", PlaceNow());
+
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
 await ReportedAfterMarkPlayed();
