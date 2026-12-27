@@ -29,7 +29,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Here, before each of the two, and as the setting is saved, the folder is looked at as they list it: where it holds a
 /// folder, or a file that isn't named as Jellyfin names its transcodes, or can't be read, the setting becomes a folder of
 /// Jellyfin's own in it (<see cref="Own"/>), on the disk that was picked. Both then empty only that one. Where it can't be
-/// made (a full disk), a new one among the system's temporary files is used.
+/// made (a full disk), it becomes a new one among the system's temporary files, until an administrator picks another.
 /// The first is done where the server makes its one ITranscodeManager (<see cref="Register"/>), the second at
 /// ITaskManager.TaskExecuting, which TaskManager raises on the task's thread before it runs it (ScheduledTaskWorker.cs 314).
 /// Known limit: a folder that holds only videos or songs named like transcodes (32 hexadecimal digits) is taken for one.
@@ -159,12 +159,12 @@ public sealed partial class TranscodeFolder : IHostedService
             }
             while (!ReferenceEquals(options, _config.GetEncodingOptions())); // saved meanwhile: that one, or the save is undone
 
-            // In memory first: that is what Jellyfin reads next, even where the file can't be written.
-            if (!needsOwn || !Move(options))
+            if (!needsOwn)
             {
                 return;
             }
 
+            Move(options); // in memory first: that is what Jellyfin reads next, even where the file can't be written
             try
             {
                 _config.SaveConfiguration(Settings, options);
@@ -176,14 +176,13 @@ public sealed partial class TranscodeFolder : IHostedService
         }
     }
 
-    // To Jellyfin's own folder in the one picked. False where that can't be made: to a new one among the system's temporary
-    // files then, which Jellyfin makes, as nothing else is known to be empty. Look doesn't save that one: the one picked is
-    // tried again at the next start.
-    private bool Move(EncodingOptions options)
+    // To Jellyfin's own folder in the one picked. Where that can't be made, to a new one among the system's temporary files,
+    // as nothing else is known to be empty; Jellyfin makes it. That one is the setting from then on too: Jellyfin saves
+    // these options itself at each start (MediaEncoder.cs 213), and the dashboard posts back all it was given.
+    private void Move(EncodingOptions options)
     {
         var picked = options.TranscodingTempPath;
         var own = Own(picked);
-        var made = true;
         try
         {
             Directory.CreateDirectory(own);
@@ -191,14 +190,12 @@ public sealed partial class TranscodeFolder : IHostedService
         }
         catch (Exception ex)
         {
-            made = false;
             own = Path.Combine(Path.GetTempPath(), "jellyfin-transcodes-" + Guid.NewGuid().ToString("N"));
-            _logger.LogError(ex, "Web Client Fixes: could not make a folder in the transcode path {Path}: {Own} is used", picked, own);
+            _logger.LogError(ex, "Web Client Fixes: could not make a folder in the transcode path {Path}: the setting is now {Own}", picked, own);
         }
 
         _log.Record(FixId, "the server", "Jellyfin", $"{picked} holds other files: {own} is used");
         options.TranscodingTempPath = own;
-        return made;
     }
 
     // Whether the folder holds others' files or folders, or can't be read. One not there (a disk not mounted) holds nothing

@@ -1751,18 +1751,20 @@ var tfNew = Path.Combine(Path.GetTempPath(), "jellyfin-transcodes-");
 using (var tfServer = TfServer())
 {
     await tfServer.GetRequiredService<TranscodeFolder>().StartAsync(default);
-    foreach (var (name, deletes, saves) in new (string, Action, int)[]
+    foreach (var (name, deletes) in new (string, Action)[]
     {
-        ("a video converted", TfConvert, 0),
-        ("Clean Transcode Directory", () => TfTask("DeleteTranscodeFiles"), 0),
-        ("picked in the dashboard", () => { tfConfig.SaveConfiguration("encoding", new EncodingOptions { TranscodingTempPath = tfPicked }); TfTranscodes.Empty(tfConfig); }, 1),
+        ("a video converted", TfConvert),
+        ("Clean Transcode Directory", () => TfTask("DeleteTranscodeFiles")),
+        ("picked in the dashboard", () => { tfConfig.SaveConfiguration("encoding", new EncodingOptions { TranscodingTempPath = tfPicked }); TfTranscodes.Empty(tfConfig); }),
     })
     {
         tfOptions = new() { TranscodingTempPath = tfPicked };
         tfSaved = 0;
         deletes();
+        var (set, saves) = (tfOptions.TranscodingTempPath, tfSaved);
+        tfConfig.SaveConfiguration("encoding", tfOptions); // Jellyfin's own at a start, or the dashboard's of another setting
         var isNew = tfOptions.TranscodingTempPath.StartsWith(tfNew, StringComparison.Ordinal);
-        Check($"transcode-folder: its own folder can't be made: the one picked is left alone, a new one is used, not saved but where it was being ({name})", TfLeft(tfPicked) == ".jellyfin" && isNew && tfSaved == saves && TfStepped() == ++tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+        Check($"transcode-folder: its own folder can't be made: the one picked is left alone, a new one is set and saved, and kept by later saves ({name})", TfLeft(tfPicked) == ".jellyfin" && isNew && saves == 1 && tfOptions.TranscodingTempPath == set && TfStepped() == ++tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {saves}");
         if (isNew)
         {
             Directory.Delete(tfOptions.TranscodingTempPath, true);
