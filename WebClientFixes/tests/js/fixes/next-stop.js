@@ -642,7 +642,8 @@ test('next-stop', async check => {
     check('next-stop: a Stop while filtered-play asks what to queue for Play All: nothing plays once it knows, counted once, with skipped-load and without',
         runs.every(t => !t.startedItems() && !t.plays() && !t.spinner.shown && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length), runs.map(t => t.detail()).join(' | '));
     // The same for films, with the library they are of asked for what is on its other pages.
-    const answers = [], page = await firstStop('f=next-stop,filtered-play', { registered: true, made: pm => { pm.translateItemsForPlayback = items => Promise.resolve(items); pm.getItemsForPlayback = () => new Promise(resolve => answers.push(resolve)); } });
+    const answers = [], page = await firstStop('f=next-stop,filtered-play', { registered: true, made: pm => { pm.translateItemsForPlayback = items => Promise.resolve(items); pm.getItemsForPlayback = () => Promise.resolve({ Items: [] }); } });
+    page.w.ApiClient.getItems = () => new Promise(resolve => answers.push(resolve));
     const films = ['a', 'b', 'c'].map(filmItem), { items } = await cachedView(page.w, viewKey('lib', 'movies', viewDefaults()), films, 2);
     page.pm.play({ items, queryOptions: { ParentId: 'lib', SortBy: ['SortName'], SortOrder: ['Ascending'] } }).catch(() => {});
     await until(() => answers.length, 30000);

@@ -136,27 +136,31 @@ function viewHandedOver(pm, options) {
     return query && !(query.state.data.TotalRecordCount === items.length && items.every(opens)) ? libraryView(query.queryKey) : null;
 }
 
-// The view's items as the page asked for them (useFetchItems.ts v12.4 296-353), the filters and the order as the button
-// handed them over, from the page shown on; by Random from all of it, each answer being mixed anew.
-function askView(pm, options, view, limit) {
-    var q = options.queryOptions, letter = view.settings.Alphabet, query = {};
-    Object.keys(q).forEach(function (name) {
-        var value = Array.isArray(q[name]) ? q[name].join(FILTERS_PIPED.indexOf(name) >= 0 ? '|' : ',') : q[name];
-        if (value !== undefined && value !== null && value !== '') {
-            query[name] = value;
-        }
+// The view's items as the page asked for them, with what play asks for (playbackmanager.js 152): the page's own request
+// (useFetchItems.ts v12.4 296-353), the filters and the order as the button handed them over, from the page shown on;
+// by Random from all of it, each answer being mixed anew. Not through getItemsForPlayback: its address has no
+// language filters (GetItemsByUserIdLegacy, ItemsController.cs v12.4 725-897), it asks for no missing episodes, those
+// a filter may be for, and it never groups films into collections, where the page's request does (a server's
+// setting): it would answer with what the page doesn't show. ApiClient.getItems without a user asks at the page's
+// address, leaves out what is null or undefined, and puts commas in a list.
+function askView(options, view, limit) {
+    var q = options.queryOptions, random = randomSort(q), letter = view.settings.Alphabet, query = copyOf(q, {
+        userId: window.ApiClient.getCurrentUserId(),
+        ParentId: view.parent,
+        Recursive: view.type !== 'folders',
+        // By Random photos would only take places from what is played.
+        IncludeItemTypes: random ? view.kinds.filter(function (kind) { return !/^Photo/.test(kind); }) : view.kinds,
+        NameLessThan: letter === '#' ? 'A' : undefined, // getAlphaPickerQuery, items.ts v12.4
+        NameStartsWith: letter === '#' ? undefined : letter,
+        StartIndex: random ? 0 : view.settings.StartIndex,
+        Limit: limit,
+        Fields: 'Chapters,MediaSources,Trickplay',
+        EnableTotalRecordCount: false
     });
-    query.ParentId = view.parent;
-    query.Recursive = view.type !== 'folders';
-    query.IncludeItemTypes = view.kinds.join(',');
-    query.StartIndex = randomSort(q) ? 0 : view.settings.StartIndex || 0;
-    query.Limit = limit;
-    if (letter === '#') { // getAlphaPickerQuery, items.ts v12.4
-        query.NameLessThan = 'A';
-    } else if (letter) {
-        query.NameStartsWith = letter;
-    }
-    return pm.getItemsForPlayback(options.items[0].ServerId, query).then(function (result) {
+    FILTERS_PIPED.forEach(function (name) {
+        query[name] = q[name] && q[name].join('|');
+    });
+    return window.ApiClient.getItems(null, query).then(function (result) {
         return result.Items.filter(function (i) { return !photo(i); });
     });
 }
@@ -184,13 +188,13 @@ function pageDetailed(pm, shown) {
 // What a view has to play (a promise): for Shuffle any of it, for Play All from the page shown on; where the view is
 // by Random, the page as shown, then others. At most FILTERED_QUEUE, but never fewer than the page shows (its size is
 // the user's setting, none included). The page itself when the server doesn't answer, or when Play All's answer
-// doesn't begin where the page does: play's requests don't group films into collections, where a server is set to, so
-// there a later page is counted otherwise. here: whether it plays on this device.
+// doesn't begin where the page does (something added or watched since the page was shown moves what comes after it).
+// here: whether it plays on this device.
 function wholeView(pm, options, view, shuffle, here) {
     var shown = options.items, mixed = randomSort(options.queryOptions) && !shuffle;
     var limit = here ? FILTERED_QUEUE : Math.min(FILTERED_QUEUE, shown.length);
     return Promise.resolve().then(function () {
-        return Promise.all([askView(pm, options, view, limit), mixed ? pageDetailed(pm, shown) : null]);
+        return Promise.all([askView(options, view, limit), mixed ? pageDetailed(pm, shown) : null]);
     }).then(function (answers) {
         var found = answers[0];
         if (!found.length) {
