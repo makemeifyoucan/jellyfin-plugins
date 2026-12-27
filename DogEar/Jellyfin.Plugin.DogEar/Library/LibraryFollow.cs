@@ -71,8 +71,8 @@ public static class LibraryFollow
         // on record: a library removed and added again has a time between the two, and one forgotten then couldn't
         // be followed. An unpicked one is dropped, and with it what Recently Added's pass keeps for it.
         var next = now
-            .Where(n => Storable(n.Name) && (n.Folders ?? Array.Empty<string>()).All(Storable))
             .Select(n => new KnownLibrary { Id = n.Id, Name = n.Name ?? string.Empty, Folders = n.Folders ?? Array.Empty<string>() })
+            .Where(n => Storable(n.Name) && n.Folders.All(Storable))
             .Concat(known
                 .Where(k => !there.Contains(k.Id) && !moved.ContainsKey(k.Id)
                     && (picked.Contains(k.Id) || (picked.Length == 0 && record.Any(r => r.LibraryIds.Contains(k.Id)))))
@@ -107,11 +107,11 @@ public static class LibraryFollow
     // Whether the settings file gives a name or a folder back as it was written. XML has no place for most control
     // characters: the file's writer writes one all the same, and the file can't be read again, which costs every
     // setting. A carriage return is read back as a line feed.
-    private static bool Storable(string? text)
+    private static bool Storable(string text)
     {
-        if (text is null || text.Contains('\r', StringComparison.Ordinal))
+        if (text.Contains('\r', StringComparison.Ordinal))
         {
-            return text is null;
+            return false;
         }
 
         try

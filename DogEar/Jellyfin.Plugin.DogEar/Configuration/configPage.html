@@ -291,7 +291,8 @@
                 q('TextSize').value = config.TextSize || 'jellyfin';
                 q('CreditsPattern').value = config.CreditsPattern || '';
                 var selected = (config.LibraryIds || []).map(plainId);
-                var html = folders.filter(function (f) { return f.CollectionType === 'books'; }).map(function (f) {
+                var books = folders.filter(function (f) { return f.CollectionType === 'books'; });
+                var html = books.map(function (f) {
                     var id = plainId(f.ItemId);
                     var rt = f.LibraryOptions && f.LibraryOptions.EnableRealtimeMonitor;
                     // Off needs attention: a dot beside the words.
@@ -302,7 +303,7 @@
                 }).join('');
                 // A picked library Jellyfin no longer has as a Books library (removed, or renamed where DogEar couldn't follow it) stays a
                 // ticked row: with no row, saving any setting would store no pick, which means every Books library.
-                var listed = folders.filter(function (f) { return f.CollectionType === 'books'; }).map(function (f) { return plainId(f.ItemId); });
+                var listed = books.map(function (f) { return plainId(f.ItemId); });
                 html += selected.filter(function (id, i) { return listed.indexOf(id) < 0 && selected.indexOf(id) === i; }).map(function (id) {
                     var known = (config.KnownLibraries || []).filter(function (k) { return plainId(k.Id) === id; })[0];
                     return '<label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" class="abLib" data-id="' + esc(id) + '" checked><span>' +

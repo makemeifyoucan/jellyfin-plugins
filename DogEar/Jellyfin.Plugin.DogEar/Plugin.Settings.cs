@@ -120,13 +120,19 @@ public partial class Plugin
     {
         lock (_saveLock)
         {
-            if (SettingsUnread || !(Library.LibraryFollow.Follow(Configuration, now, others) | _followUnsaved))
+            if (SettingsUnread)
             {
                 return false;
             }
 
-            // The plugin holds what was followed all the same, so the next call finds nothing to follow: it saves.
-            _followUnsaved = true;
+            // After a save that failed the plugin holds what was followed all the same, so the next call finds nothing
+            // to follow: it saves.
+            _followUnsaved |= Library.LibraryFollow.Follow(Configuration, now, others);
+            if (!_followUnsaved)
+            {
+                return false;
+            }
+
             SaveConfiguration(Configuration);
             _followUnsaved = false;
             return true;
