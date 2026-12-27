@@ -531,7 +531,8 @@
 
         // How a stream's start went, for DogEar (hub.started), once its play() has settled: 'started' (it plays),
         // 'refused' (it waits for a tap, see "a book started without a tap"), 'interrupted' (paused, stopped or replaced
-        // first) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
+        // first), 'passed over' (for a newer pick still on its way to another player, see losesLate: nothing plays here
+        // any more) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
         // settled, when it started into a sound path Android kept asleep through every wake (see "the sound path's
         // sleep"): silent, stuck. With the start its stream belongs to (its number), so DogEar can tell an older one's from its
         // own start's (jellyfin-web stops the old stream as it changes items, which interrupts a start still pending).
@@ -852,10 +853,11 @@
                 landed(seek, startTicks / TICKS_PER_MS);
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
+                var over = losesLate(streamInfo, start);
                 started();
-                return emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start);
+                return over || (emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start));
             }, function (e) {
-                return startFailed(streamInfo, start, e, started);
+                return losesLate(streamInfo, start) || startFailed(streamInfo, start, e, started);
             });
         };
 
@@ -1701,7 +1703,7 @@
         // both would play, the one reported first out of reach of Stop and Pause; or the older one, slower, would replace
         // the newer. So each play asked of playbackManager has a number, and the newest wins, whichever comes first:
         // - a file's play() isn't played while a newer play is under way, or while one that reached a player plays
-        //   there (loses);
+        //   there (loses); nor is its file, once loaded, with a newer play under way that it wasn't stopped for (losesLate);
         // - this player, stopped for a play with a newer one asked since, is let go: the newer one would throw on it
         //   (3617), and the older one's file won't be played (stoppedForPlay, letGoBefore).
         // What a play started isn't taken back: a file loading as another local player's start is reported ends its
@@ -1760,6 +1762,7 @@
             m.ticks = o.startPositionTicks || 0;
             m.options = o;
             m.start = +(/^dogear-(\d+)/.exec(o.aspectRatio) || [])[1]; // see "a start given up on"
+            m.here = !!m.start || self.canPlayItem(m.first); // it comes to this player (see losesLate)
             if (m.start) {
                 marked[o.aspectRatio] = m;
                 // DogEar's plays of one start (sent again when the first seemed lost) are one play: whichever comes
@@ -1816,8 +1819,13 @@
             if (!opts || !failStart || streamChange(opts)) {
                 return;
             }
-            log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            lost(opts, playHere); // its play(), settling, tells DogEar
+            endLoad('another player started as the file loaded');
+        }
+
+        // The file loading here lost: its play(), settling, tells DogEar.
+        function endLoad(why) {
+            log(why + ': not played', { item: opts.item && opts.item.Id });
+            lost(opts, playHere);
             opts = null;
             heldOver = false;
             el.pause();
@@ -1911,6 +1919,26 @@
             cameUnplayed(streamInfo.item);
             tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
             return true;
+        }
+
+        // A start's file is ready, or failed: the answer its play() gives jellyfin-web if it loses to a pick made as it
+        // loaded, still under way and going to another player, or null. With no player current that pick stopped nothing,
+        // so it would play beside this file. With this player current its stop ends the file; and a play that comes here
+        // (a start of DogEar's, a book) replaces the file as it comes, which plays until then. A pick named by an id is
+        // seen to be a book's as its start asks for this player's profile (here). Limits: until then it counts
+        // too, as does a folder's or a playlist's book all its way (startOf's limit), and an e-book or photos until
+        // jellyfin-web has them (shown); and a pick that comes to nothing leaves nothing playing (as in loses).
+        function losesLate(streamInfo, start) {
+            var late = opts === streamInfo && !streamChange(streamInfo) && watchedPm._currentPlayer !== self && starts.some(function (s) {
+                return underWay(s) && s.n > playHere.n && !s.here && !shown(s.options);
+            });
+            if (!late) {
+                return null;
+            }
+            endLoad('a newer start since');
+            leftEmpty(streamInfo);
+            tellStart(streamInfo, 'passed over', start);
+            return unanswered(streamInfo);
         }
 
         // ---- a start given up on
@@ -2010,6 +2038,7 @@
             pauseNext = kept(); // a Pause taken in the move is the coming file's
             filesAsked[bareId(item.Id)] = { coming: true, stopped: stopped, by: m, asks: (was.coming ? was.asks : 0) + 1 };
             (m || {}).asked = true;
+            starts.forEach(function (s) { s.here = s.here || s.id === bareId(item.Id); }); // picked by its id, once or twice
         }
 
         // One of the starts that asked for a file has come, and its play() isn't played (it lost): the file is

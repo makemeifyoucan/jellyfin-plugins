@@ -2597,6 +2597,9 @@
         if (coming && id && id === coming.file && info.outcome === 'started') {
             coming.plays = true; // see passKeptMove
         }
+        if (info && info.outcome === 'passed over' && !planPending()) {
+            onStopped(); // as when jellyfin-web stops the book for a song: the pick on its way isn't a change of file
+        }
         if (!w || id !== w.file || !(info.start > state.planned.starts) || Date.now() > w.until) {
             return;
         }
