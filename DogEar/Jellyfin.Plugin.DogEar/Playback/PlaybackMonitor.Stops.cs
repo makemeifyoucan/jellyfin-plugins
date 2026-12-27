@@ -16,7 +16,7 @@ public sealed partial class PlaybackMonitor
     // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
     // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
     // complete stop is a place again.
-    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId)
+    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page)
     {
         var sessionId = session.Id;
         var at = book.IndexOf(startedId);
@@ -33,7 +33,7 @@ public sealed partial class PlaybackMonitor
             return;
         }
 
-        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, session.DeviceId);
+        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, session.DeviceId, page: page);
     }
 
     // Whether the book's file after itemId started for the user in this session in the last LateStopWindow (_starts).
@@ -174,11 +174,13 @@ public sealed partial class PlaybackMonitor
     // file's last report; null: now. A transcoded file's Stop is handled only once its transcode has ended
     // (PlaystateController.cs v12.4 lines 251-258), and dated then it would be the place over the file playing since
     // (dogear-bug-converted-pick-late-stop). Such a Stop always carries a play session id (lines 252-255). One of a file
-    // played directly has none in DogEar's player, but has one in Jellyfin's own (playbackmanager.js v12.4 lines 312-331),
-    // where a file stopped in another tab is dated back too (dogear-limit-late-stop-dated-back).
+    // played directly names its page in DogEar's player (PageOf) and isn't held back, but has an id like a transcode's in
+    // Jellyfin's own (playbackmanager.js v12.4 lines 312-331), where a file stopped in another tab is dated back too
+    // (dogear-limit-late-stop-dated-back).
     private DateTime? HeardBefore(PlaybackStopEventArgs e, User user, ref Book? book, LastPlace? last)
     {
         if (string.IsNullOrEmpty(e.PlaySessionId)
+            || PageOf(e.PlaySessionId) is not null
             || e.Session is not { } session
             || last is not { At: var heard }
             || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
@@ -193,20 +195,74 @@ public sealed partial class PlaybackMonitor
         return since == default ? null : since.AddTicks(-1);
     }
 
-    // The place this device's play of the file last gave (_lastPlaces), or null.
-    private LastPlace? LastPlaceOf(PlaybackProgressEventArgs e, User user) =>
-        e.Session is { } session && _lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var last) ? last : null;
+    // The place this device's play of the file last gave (_lastPlaces), or null: its page's, or the latest heard, for a
+    // report or Stop that names no page (Jellyfin's idle Stop, a transcoded file, another player) and for a page's first
+    // report handled before its start.
+    private LastPlace? LastPlaceOf(PlaybackProgressEventArgs e, User user)
+    {
+        if (e.Session is not { } session || !_lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var places))
+        {
+            return null;
+        }
 
-    // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, or
-    // by hand (Mark played or unplayed, a place set). It is no place then, nor its file's end. Jellyfin's idle check raises
-    // one 5-10 min after an app died (SessionManager.cs v12.4 lines 639-662), and an app that sat paused sends one as it
-    // closes. A play that went on unheard (no network, the file already loaded) stops at another place, and counts.
+        var page = PageOf(e.PlaySessionId);
+        var own = page is null ? -1 : places.FindIndex(p => p.Page == page);
+        return places[Math.Max(own, 0)];
+    }
+
+    // Keeps the place a play gave as its page's last (_lastPlaces), the latest heard. Under _lateStop.
+    private void NotePlace((Guid User, string Session, Guid Item) key, LastPlace place)
+    {
+        if (!_lastPlaces.TryGetValue(key, out var places))
+        {
+            _lastPlaces[key] = places = new List<LastPlace>(1);
+        }
+
+        // Its page's place before, or, with every place taken, that of the page heard longest ago, makes room.
+        var old = places.FindIndex(p => p.Page == place.Page);
+        if (old >= 0 || places.Count == PagesKept)
+        {
+            places.RemoveAt(old >= 0 ? old : PagesKept - 1);
+        }
+
+        places.Insert(0, place);
+    }
+
+    /// <summary>
+    /// The page a play session id names: DogEar's player makes one for each file it plays directly, "dogear-", its page,
+    /// "-" and a number (player.js playSessionId), as two tabs of one browser are one device to Jellyfin, and one session
+    /// (their device id is the browser's). Null for any other id (a transcode's, another player's or app's) and for none:
+    /// a page is letters and digits, PageLongest at most, as it is kept (a client can send any text).
+    /// </summary>
+    public static string? PageOf(string? playSessionId)
+    {
+        const string Made = "dogear-";
+        if (playSessionId is null || !playSessionId.StartsWith(Made, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var end = playSessionId.LastIndexOf('-');
+        if (end - Made.Length is not (> 0 and <= PageLongest))
+        {
+            return null;
+        }
+
+        var page = playSessionId[Made.Length..end];
+        return page.All(char.IsAsciiLetterOrDigit) ? page : null;
+    }
+
+    // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, by
+    // one in another page of this device, or by hand (Mark played or unplayed, a place set). It is no place then, nor its
+    // file's end. Jellyfin's idle check raises one 5-10 min after an app died (SessionManager.cs v12.4 lines 639-662),
+    // and an app that sat paused sends one as it closes. A play that went on unheard (no network, the file already
+    // loaded) stops at another place, and counts.
     private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) => RepeatsChanged(e, user, ref book, byHand: true);
 
-    // Whether a report only repeats the place its play last gave, and another device played the book since: it was left
-    // paused here, where jellyfin-web goes on reporting every 10 s (playbackmanager.js v12.4 lines 3343-3351). Unlike a
-    // Stop, such a report still undoes a change made by hand: Mark played on a book open here is undone by its next reports
-    // (the user's decision, dogear-limit-mark-played-playing-undone).
+    // Whether a report only repeats the place its play last gave, and another device, or another page of this one, played
+    // the book since: it was left paused here, where jellyfin-web goes on reporting every 10 s (playbackmanager.js v12.4
+    // lines 3343-3351). Unlike a Stop, such a report still undoes a change made by hand: Mark played on a book open here
+    // is undone by its next reports (the user's decision, dogear-limit-mark-played-playing-undone).
     private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => RepeatsChanged(e, user, ref book, byHand: false);
 
     // Whether a report or Stop is at the very place its device's play last gave, or gives none as it did, and the book was
@@ -225,9 +281,22 @@ public sealed partial class PlaybackMonitor
         return book is not null && ChangedSince(last, user, book, session, byHand);
     }
 
-    // Whether the book was changed since a play last gave its place, by another device's play or, with byHand, by hand.
+    // Whether a paused report's event holds another play's place, not its player's. Jellyfin counts a session's last
+    // report on by 1 s a second until the next one comes, unless that one was paused (SessionInfo.cs v12.4 lines 23,
+    // 383-441). A count-on that lands as a report is handled overwrites what that report gave the session: that it is
+    // paused, and its place, which the report's event then takes (SessionManager.cs v12.4 lines 447-448, 947). Two tabs
+    // of one browser share the session: one plays (a book, a song) and is counted on, the other's report says paused.
+    // Told by both: the session says it plays where the report says paused, and the place is whole seconds past the
+    // session's last report. Not when that report was this play's own: its count-on, at its Pause, is this play's place,
+    // a second off at most.
+    private static bool CountedOnForOther(PlaybackProgressEventArgs e, long pos, LastPlace? last) =>
+        e.IsPaused && last is { } own && e.Session is { PlayState.IsPaused: false, LastPlaybackCheckInPositionTicks: long checkedIn }
+        && checkedIn != own.Ticks && pos - checkedIn is > 0 and var on && on % TimeSpan.TicksPerSecond == 0;
+
+    // Whether the book was changed since a play last gave its place, by another device's play, by one in another page of
+    // its device (when both name theirs) or, with byHand, by hand.
     private bool ChangedSince(LastPlace last, User user, Book book, SessionInfo session, bool byHand) =>
-        _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.DeviceId, byHand);
+        _store.ChangedSince(user.Id, book.Files.Select(f => f.Id), last.At, session.DeviceId, byHand, last.Page);
 
     // Whether a Stop is Jellyfin's idle check's for a play that never gave a place: its app started the file with none and
     // was gone before its first report. Jellyfin takes such a Stop for a completion (SessionManager.cs v12.4 lines
@@ -369,8 +438,8 @@ public sealed partial class PlaybackMonitor
     // MarkedAtStart: when this play started, if Jellyfin had the file marked played then (its start keeps the mark:
     // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere);
     // null for a file with a record. Picked: where in the file the listener picked, as a page told (BookService.NotePick),
-    // until the file has a place of its own (TakesPlace).
-    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null);
+    // until the file has a place of its own (TakesPlace). Page: the page that plays it, when its play names one (PageOf).
+    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null, string? Page = null);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

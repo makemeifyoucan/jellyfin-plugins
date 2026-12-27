@@ -131,9 +131,9 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   file 1: `DeviceTurns.Moved`.) Another file's first 10 s aren't the book's place, unless it was picked or the file
   before it played to its end.
 - ***Play after a long pause*** (`audiobooks.js`; `player.js`'s `unpause`, `hub.playAsked`): Play on a book paused 30 s
-  or more first asks the server whether its place moved elsewhere (another device, a change by hand), and goes there if
-  so. One rule, `waiting()`, says whether a held Play still counts: add no flags beside it. The page compares no places
-  itself: a device that played on with no network is ahead of the server.
+  or more first asks the server whether its place moved elsewhere (another device, another tab of this one, a change by
+  hand), and goes there if so. One rule, `waiting()`, says whether a held Play still counts: add no flags beside it.
+  The page compares no places itself: a device that played on with no network is ahead of the server.
 - **A seek or a speed from Jellyfin's controls that comes before the book's file** is let go: keeping it for later, or
   blocking the controls, was turned down (dogear-limit-start-on-its-way, case 13). A further Next or Previous is kept
   (`audiobooks.js`, *a Next or Previous while the last one's file comes*). What DogEar's own controls do then is another
