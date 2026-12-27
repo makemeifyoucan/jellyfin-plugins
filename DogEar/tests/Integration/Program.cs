@@ -5094,6 +5094,25 @@ OnPhone(1, 6, 9);
 Raise("PlaybackProgress", Prog(againFiles[1], 12, paused: true, playSessionId: "tab"));
 Check("left paused: a place picked there after another device played on is the place", PlaceNow() == "1 12", PlaceNow());
 
+// Heard all along (its last report 22 s ago): two devices that play at once take the place in turns, as each one's
+// report or Stop comes.
+async Task BesidePhone()
+{
+    svc.ResetProgress(relisten, user);
+    Started(againFiles[1], minutes: 0, playId: "tab");
+    await Task.Delay(100);
+    Raise("PlaybackProgress", Prog(againFiles[1], 6, playSessionId: "tab"));
+    OnPhone(1, 6, 6.2);
+}
+
+await BesidePhone();
+BackAt(1, 6.3, paused: false);
+Check("two devices play at once: a report that follows the other one's Stop is the place", PlaceNow() == "1 6.3", PlaceNow());
+await BesidePhone();
+stoppedNow += TimeSpan.FromSeconds(10);
+Raise("PlaybackStopped", Stop(againFiles[1], 6.3, playSessionId: "tab"));
+Check("two devices play at once: ...and so is a Stop that does", PlaceNow() == "1 6.3", PlaceNow());
+
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
 await ReportedAfterMarkPlayed();
