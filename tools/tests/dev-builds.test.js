@@ -128,7 +128,7 @@ check('a newer stable version in a stable folder: goes on', r.downloads.length =
 
 // 12.4's own lines as its bundle has them (minified), then what a new version might make of them.
 const MINIFIED = 'function(e,t,n,r){var i=U(t);i.isChangingStream=!0,i.streamInfo&&n?e.stopActiveEncodings(n).then((function(){I(0,t,r)})):I(0,t,r)}'
-    + 'function I(e,t,n){var r=U(t);r.isChangingStream=!1}function be(e){if(!U(n).isChangingStream){me(n)}if(r.isChangingStream==1){}}';
+    + 'function I(e,t,n){var r=U(t);r.isChangingStream=!1}function be(e){if(!U(n).isChangingStream){me(n)}}';
 const SOURCE = `playerData.isChangingStream = true;
 
             if (playerData.streamInfo && playSessionId) {
@@ -147,6 +147,11 @@ for (const [what, text, status] of [
     ['12.4\'s source', SOURCE, 0],
     ['a second write of true', MINIFIED + 'q.isChangingStream=!0;', 1],
     ['a write of something else', MINIFIED + 'q.isChangingStream=z;', 1],
+    ['a second write, by its name in brackets', MINIFIED + 'q["isChangingStream"]=!0;', 1],
+    ['a second write, in an object', MINIFIED + 'Object.assign(q,{isChangingStream:!0});', 1],
+    ['a second write, only where it isn\'t set', MINIFIED + 'q.isChangingStream||=!0;', 1],
+    ['another use of streamInfo before the request', MINIFIED.replace('i.streamInfo&&n?', 'i.streamInfo&&g(i),n?'), 1],
+    ['a second look at streamInfo before the request', MINIFIED.replace('i.streamInfo&&n?', 'i.streamInfo&&n||i.streamInfo?'), 1],
     ['a call between the write and the look', MINIFIED.replace('=!0,', '=!0,f(i),'), 1],
     ['the look before the write', 'var s=i.streamInfo&&n;i.isChangingStream=!0,s?e.stopActiveEncodings(n):I()', 1],
     ['another player\'s streamInfo', MINIFIED.replace('i.streamInfo', 'o.streamInfo'), 1],

@@ -13,22 +13,23 @@ if (!folder || !fs.existsSync(folder)) {
     console.log(`usage: node tools/check-stream-change.js <jellyfin-web folder>${folder ? ` (no folder ${folder})` : ''}`);
     process.exit(2);
 }
-// Every write but those of false (!1).
-const WRITE = /\.isChangingStream\s*=(?!\s*(?:=|!1\b|false\b))/g;
-const IN_ORDER = /(?<![\w$.])([\w$]+)\.isChangingStream\s*=\s*(?:!0|true)\s*[,;]\s*(?:if\s*\(\s*)?\1\.streamInfo\s*&&[^;{}]{0,40}?[?){\s]+[\w$]+\.stopActiveEncodings\(/g;
+// The one write of true, with what follows it; and what else 12.4 does with the flag: writes of false, and reads that
+// end a condition. Any other mention fails the check, for someone to read: it may be harmless.
+const IN_ORDER = /(?<![\w$.])([\w$]+)\.isChangingStream\s*=\s*(?:!0|true)\s*[,;]\s*(?:if\s*\(\s*)?\1\.streamInfo\s*&&\s*([\w$]+)\s*(?:\?|\)\s*\{)\s*[\w$]+\.stopActiveEncodings\(\2\)/g;
+const HARMLESS = /\.isChangingStream\s*(?:=\s*(?:!1|false)\b|\))/g;
 
-let writes = 0, inOrder = 0;
+let inOrder = 0, unknown = 0;
 for (const file of fs.readdirSync(folder, { recursive: true })) {
     if (!file.endsWith('.js')) continue;
     const text = fs.readFileSync(path.join(folder, file), 'utf8');
     if (!text.includes('isChangingStream')) continue;
-    for (const { index } of text.matchAll(WRITE)) {
-        writes++;
-        console.log(`${file}: ${text.slice(Math.max(0, index - 20), index + 110).replace(/\s+/g, ' ')}`);
+    const rest = text.replace(IN_ORDER, () => { inOrder++; return ''; }).replace(HARMLESS, '');
+    for (const { index } of rest.matchAll(/isChangingStream/g)) {
+        unknown++;
+        console.log(`${file}: ${rest.slice(Math.max(0, index - 20), index + 110).replace(/\s+/g, ' ')}`);
     }
-    inOrder += (text.match(IN_ORDER) || []).length;
 }
-if (writes === 1 && inOrder === 1) process.exit(0);
-console.log(`isChangingStream is set in ${writes} place(s), ${inOrder} of them followed by the look at streamInfo before stopActiveEncodings; 12.4 has one, followed by it.`);
+if (inOrder === 1 && unknown === 0) process.exit(0);
+console.log(`isChangingStream = true, then the look at streamInfo before stopActiveEncodings: found ${inOrder} time(s), once in 12.4. Other uses 12.4 doesn't have: ${unknown}.`);
 console.log("DogEar's player rests on that order: see isChangingStream and streamInfo in its Web/player.js.");
 process.exit(1);
