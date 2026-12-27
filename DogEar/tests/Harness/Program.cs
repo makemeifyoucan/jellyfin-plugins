@@ -427,6 +427,11 @@ Letters("Icelandic words that are two letters outside ASCII", 1252, "Hvar ert þ
 Letters("...and nothing else", 1252, "Þú", "Óð", "Áð", "Þó", "Þá");
 Letters("Chinese beside Latin letters", 936, "第1章Harry的生日", "第2章Ron来了", "第3章Hermione的书");
 Letters("Japanese beside Latin letters", 932, "Tシャツの日", "DVDを見る", "Aクラス", "CDショップ");
+Letters("...or start with three", 1252, "Óþægindi", "Hús", "Köttur", "Sólarljós");
+Letters("Spanish signs in a row", 1252, "¡¡¡Gol!!!", "Ángel", "Corazón");
+Letters("Japanese numbered chapters in EUC-JP", 51932, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
+var pasted = In(1252, "00:00:00 Hús\n00:10:00 Dauði\n00:20:00 ").Concat("“Endir”\n"u8.ToArray()).ToArray();
+Check("side-car letters: one title pasted in as UTF-8 leaves the others as they are", SidecarText.Decode(pasted).Contains("Dauði"), SidecarText.Decode(pasted));
 Letters("one Russian title", 1251, "Глава первая");
 Letters("Russian", 1251, "Глава первая", "Эпилог", "Дорога домой");
 Letters("Greek", 1253, "Το ταξίδι", "Η θάλασσα", "Πρόλογος");

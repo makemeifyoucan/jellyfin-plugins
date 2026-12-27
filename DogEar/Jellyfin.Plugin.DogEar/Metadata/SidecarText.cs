@@ -23,9 +23,6 @@ public static partial class SidecarText
     private const int ManyWords = 8;
     private const float Sure = 0.7f;
 
-    // How sure the detector is of a Chinese, Japanese or Korean text that keeps to the form of its encoding.
-    private const float SureOfForm = 0.9f;
-
     private static readonly Encoding Western = CodePage(1252);
 
     public static string Decode(byte[] bytes)
@@ -60,7 +57,7 @@ public static partial class SidecarText
         var first = guesses.FirstOrDefault();
 
         // Another script: its letters stand side by side, where Western ones stand among plain letters.
-        if (inPairs && (inRow || undefined || (IsEastAsian(first.Encoding) && first.Confidence >= SureOfForm))
+        if (inPairs && (inRow || undefined || IsEastAsian(first))
             && guesses.Select(g => g.Encoding.GetString(bytes)).FirstOrDefault(HasOtherScript) is { } other)
         {
             return other;
@@ -71,9 +68,8 @@ public static partial class SidecarText
         if (latin.Encoding is not null)
         {
             var text = latin.Encoding.GetString(bytes);
-            var western = guesses.FirstOrDefault(g => g.Encoding.CodePage == Western.CodePage).Confidence;
-            if (undefined || (inRow && latin.Confidence > western)
-                || (latin == first && latin.Confidence >= Sure && AccentedWords(text) >= ManyWords))
+            if (undefined || (latin == first
+                && (PolishRegex().IsMatch(Western.GetString(bytes)) || (latin.Confidence >= Sure && (inRow || AccentedWords(text) >= ManyWords)))))
             {
                 return text;
             }
@@ -86,7 +82,7 @@ public static partial class SidecarText
     // any Western word; one is a byte it leaves undefined.
     private static (bool InPairs, bool InRow, bool Undefined) Look(byte[] bytes)
     {
-        var (all, paired, row, inRow) = (0, 0, 0, false);
+        var (all, paired, row, inRow, undefined) = (0, 0, 0, false, false);
         for (var i = 0; i < bytes.Length; i++)
         {
             if (bytes[i] < 0x80)
@@ -95,25 +91,34 @@ public static partial class SidecarText
                 continue;
             }
 
+            // Not one in a title pasted in as UTF-8: the end of "Á", or of a curly quote.
+            var before = i > 0 ? bytes[i - 1] : 0;
+            undefined |= (bytes[i] is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D) && before is not (0x80 or (>= 0xC2 and <= 0xDF));
             all++;
-            paired += (i > 0 && bytes[i - 1] >= 0x80) || (i + 1 < bytes.Length && bytes[i + 1] >= 0x80) ? 1 : 0;
+            paired += before >= 0x80 || (i + 1 < bytes.Length && bytes[i + 1] >= 0x80) ? 1 : 0;
             row += IsPunctuation(bytes[i]) ? 0 : 1;
             inRow |= row >= 3;
         }
 
-        return (paired >= all * 0.6, inRow, bytes.Any(b => b is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D));
+        return (paired >= all * 0.6, inRow, undefined);
     }
 
-    // The quotes, dashes, ellipsis and the like: they stand in the same places in the other Windows code pages.
-    private static bool IsPunctuation(byte b) => b is 0x82 or 0x84 or 0x85 or 0x8B or (>= 0x91 and <= 0x97) or 0x99 or 0x9B or 0xA0 or 0xAB or 0xBB;
+    // The quotes, dashes, ellipsis and the like, and "¡", "§", "°" and "·".
+    private static bool IsPunctuation(byte b) => b is 0x82 or 0x84 or 0x85 or 0x8B or (>= 0x91 and <= 0x97) or 0x99 or 0x9B or 0xA0 or 0xA1 or 0xA7 or 0xAB or 0xB0 or 0xB7 or 0xBB;
 
     private static bool HasOtherScript(string text) => text.Any(c => c >= '\u0370' && char.IsLetter(c));
 
-    // Shift-JIS, GBK, Korean, Big5, EUC-JP, EUC-CN, EUC-KR and GB18030.
-    private static bool IsEastAsian(Encoding? encoding) => encoding?.CodePage is 932 or 936 or 949 or 950 or 51932 or 51936 or 51949 or 54936;
+    // Shift-JIS, GBK, Korean, Big5, EUC-CN, EUC-KR and GB18030, for a text that keeps to the form; EUC-JP (51932), of which
+    // the detector is never sure in numbered titles.
+    private static bool IsEastAsian((Encoding Encoding, float Confidence) guess) =>
+        guess is { Encoding.CodePage: 51932 } or { Encoding.CodePage: 932 or 936 or 949 or 950 or 51936 or 51949 or 54936, Confidence: >= 0.9f };
 
     // How many different words have letters outside ASCII.
     private static int AccentedWords(string text) => WordRegex().Matches(text).Select(m => m.Value).Where(w => w.Any(c => c > 127)).Distinct().Count();
+
+    // The Polish "ł" and "ą" in Windows-1252: "¹" and "³" right after a small letter, or before one.
+    [GeneratedRegex(@"\p{Ll}[¹³]|[¹³]\p{Ll}", RegexOptions.CultureInvariant)]
+    private static partial Regex PolishRegex();
 
     [GeneratedRegex(@"\p{L}[\p{L}\p{M}]*", RegexOptions.CultureInvariant)]
     private static partial Regex WordRegex();
