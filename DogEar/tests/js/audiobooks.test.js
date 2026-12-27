@@ -8786,6 +8786,40 @@ run(async () => {
         t.w.close();
     }
     {
+        // The same with the song slower than the book's file, which is let go as it is ready: the book isn't shown as
+        // playing while the song is on its way, and Play on its card starts it, over that song.
+        const F = single.Files[0].ItemId;
+        const t = await setup('#/home', { __own: true, __durations: (url, id) => (id === F ? null : undefined) });
+        await t.pm.play({ items: [t.itemFor(multiFiles[0].ItemId)] }); // playbackManager is watched from the first play
+        await wait(300);
+        await t.pm.stop();
+        await wait(300);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        const card = () => t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]');
+        card().click();
+        await waitFor(() => playingItem(t) === F);
+        await wait(300);
+        const loading = !t.pm.getCurrentPlayer();
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(300);
+        t.media.metadata(t.hub.element(), 1800);
+        await wait(300);
+        const given = playingItem(t) === null && !!t.hub.changing() && !t.doc.querySelector('.abp-player'), sent = () => posted(t.calls, 'Audiobooks/Books/book1/Play').length;
+        const before = sent();
+        t.pm.unhold('playbackInfo');
+        card().click();
+        await waitFor(() => playingItem(t) === F);
+        t.media.metadata(t.hub.element(), 1800);
+        await wait(300);
+        t.pm.release('playbackInfo');
+        await wait(300);
+        check('DogEar\'s start of a book, its file ready while a song picked since is on its way: the book isn\'t started, and Play on its card starts it',
+            loading && given && sent() === before + 1 && playingItem(t) === F, { loading, given, sent: sent() - before, item: playingItem(t) });
+        t.w.close();
+    }
+    {
         // The same with the song started before the book's play() arrives (a song picked as DogEar's start goes to
         // jellyfin-web): the play() isn't played, DogEar is told its start was interrupted, and it doesn't send the
         // start again when its watch runs out (review round 2: untold, it played the book again 8 s later, which
