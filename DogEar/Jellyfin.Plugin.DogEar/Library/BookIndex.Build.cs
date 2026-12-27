@@ -248,11 +248,11 @@ public sealed partial class BookIndex
         return folders().TryGetValue(loc.BookFolderPath, out var folder) ? folder : _libraryManager.FindByPath(loc.BookFolderPath, true) ?? first;
     }
 
-    // The query for a library's items of one kind. With Recursive, Jellyfin maps a library's id to the ids of its folders,
-    // which the library's item holds. It adds that item without them (SpecialFolderResolver.cs v12.4 lines 55-59) and
-    // sets them at the item's first refresh, with no event: a library just made or renamed would list no books, and
-    // nothing would have them listed again. One renamed with no refresh has no item before the next scan. Its folders and the items in them keep their ids, so until then they are
-    // asked for by those (LibraryManager.cs v12.4 lines 2045-2057 and 2179-2182 do the same).
+    // The query for a library's items of one kind. Jellyfin finds them by the ids of the library's folders, which it
+    // keeps on the library's item (LibraryManager.cs v12.4 lines 2045-2057 and 2179-2182). A library just made or renamed
+    // has none there until its first refresh (SpecialFolderResolver.cs lines 55-59), which raises no event; one renamed
+    // with no refresh has no item until the next scan. Such a library would list no books, so its items are asked for by
+    // the folders themselves, whose ids a rename leaves as they are.
     private InternalItemsQuery InLibrary(Guid libId, string[] locations, BaseItemKind kind)
     {
         var query = new InternalItemsQuery { IncludeItemTypes = new[] { kind }, Recursive = true, IsVirtualItem = false };

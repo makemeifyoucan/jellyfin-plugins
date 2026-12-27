@@ -100,12 +100,7 @@ public sealed partial class BookIndex : IDisposable
             // folder's path, as Jellyfin's own rename works it out (LibraryStructureController.cs line 188).
             if (!Guid.TryParse(v.ItemId, out var id))
             {
-                if (string.IsNullOrEmpty(v.Name))
-                {
-                    continue;
-                }
-
-                id = _libraryManager.GetNewItemId(Path.Combine(_libraryManager.GetUserRootFolder().Path, v.Name), typeof(CollectionFolder));
+                id = _libraryManager.GetNewItemId(Path.Combine(_libraryManager.GetUserRootFolder().Path, v.Name ?? string.Empty), typeof(CollectionFolder));
             }
 
             if (v.CollectionType == CollectionTypeOptions.books)

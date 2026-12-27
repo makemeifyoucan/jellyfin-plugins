@@ -90,6 +90,7 @@ static class LibraryRenameTests
         Guid[] Hidden() => home.LatestItemsExcludes.OrderBy(id => id).ToArray();
         Guid[] Recorded() => plugin.Configuration.ExcludedForUsers.Where(r => r.UserId == user.Id).SelectMany(r => r.LibraryIds).OrderBy(id => id).ToArray();
         Guid[] InDogEar() => index.GetLibraries().Select(l => l.Id).ToArray();
+        Guid[] BooksUnder() => index.GetBooks().Select(b => b.LibraryId).ToArray();
         string Names(IEnumerable<Guid> ids) => string.Join(",", ids.Select(id => listed.FirstOrDefault(l => l.Id == id)?.Name ?? "gone:" + id.ToString("N")[..6]));
         bool Only(Guid[] ids, params Lib[] libs) => ids.OrderBy(id => id).SequenceEqual(libs.Select(l => l.Id).OrderBy(id => id));
         bool Soon(Func<bool> cond) => SpinWait.SpinUntil(cond, 5000);
@@ -191,7 +192,7 @@ static class LibraryRenameTests
             listed.Add(shelfLib);
             Changed(shelfLib);
             await pass.ApplyAsync();
-            var shelfBefore = index.GetBooks().Select(b => b.LibraryId).ToArray();
+            var shelfBefore = BooksUnder();
             async Task<Lib> ShelfRenamed(Lib from, string to, params HashSet<Guid>[] states)
             {
                 var lib = New(to, shelf.Path);
@@ -212,22 +213,19 @@ static class LibraryRenameTests
             }
 
             var shelfLib2 = await ShelfRenamed(shelfLib, "Shelf two", unready);
-            var shelfAfter = index.GetBooks().Select(b => b.LibraryId).ToArray();
             check("renamed library, its folders' ids not there yet: its books are listed all the same",
-                Only(shelfBefore, shelfLib) && Only(shelfAfter, shelfLib2), $"{Names(shelfBefore)} | {Names(shelfAfter)}");
+                Only(shelfBefore, shelfLib) && Only(BooksUnder(), shelfLib2), $"{Names(shelfBefore)} | {Names(BooksUnder())}");
 
             // ---- ... and before Jellyfin lists the new library with its id: as it raises its last event for it
             await Save(c => c.LibraryIds = new[] { shelfLib2.Id });
             var shelfLib3 = await ShelfRenamed(shelfLib2, "Shelf three", unready, unlisted);
-            shelfAfter = index.GetBooks().Select(b => b.LibraryId).ToArray();
             check("renamed library, listed without its id at Jellyfin's last event: the pick follows it, and its books are listed",
-                Only(Picks(), shelfLib3) && Only(shelfAfter, shelfLib3), $"{Names(Picks())} | {Names(shelfAfter)}");
+                Only(Picks(), shelfLib3) && Only(BooksUnder(), shelfLib3), $"{Names(Picks())} | {Names(BooksUnder())}");
 
             // ---- ... and renamed with no refresh: Jellyfin has no item for it before its next scan
             var shelfLib4 = await ShelfRenamed(shelfLib3, "Shelf four", unready, unlisted, unadded);
-            shelfAfter = index.GetBooks().Select(b => b.LibraryId).ToArray();
             check("renamed library, not refreshed: the pick follows it, and its books are listed",
-                Only(Picks(), shelfLib4) && Only(shelfAfter, shelfLib4), $"{Names(Picks())} | {Names(shelfAfter)}");
+                Only(Picks(), shelfLib4) && Only(BooksUnder(), shelfLib4), $"{Names(Picks())} | {Names(BooksUnder())}");
             await Save(c => c.LibraryIds = Array.Empty<Guid>());
             listed.Remove(shelfLib4);
             Changed(shelfLib4);
