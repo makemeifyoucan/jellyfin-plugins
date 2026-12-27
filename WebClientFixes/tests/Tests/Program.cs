@@ -59,7 +59,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,next-up-list,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,next-episode-box,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,episode-poster,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,next-up-list,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,next-episode-box,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,episode-poster,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -81,11 +81,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
 // Every fix is named and logged with the issue it works around (twenty-five were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
-// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles', mkv-sound's and next-up-list's checks are settled by one look,
+// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, keep-sign-in); native-subtitles', mkv-sound's and next-up-list's checks are settled by one look,
 // which their Waiting says they wait for.
 var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,transcode-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,next-episode-box:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,transcode-folder:none,cache-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,next-episode-box:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles, mkv-sound and next-up-list are settled by one look, and say what they wait for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer,mkv-sound:a video played in a Chromium browser on a computer,next-up-list:someone opening the full Next Up list, from its heading on the home screen");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -741,7 +741,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "delete-folder", "transcode-folder", "unflagged-sound" };
+var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "delete-folder", "transcode-folder", "cache-folder", "unflagged-sound" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 // A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
 // and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
@@ -938,7 +938,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,filtered-play,server-wait,next-repeat,old-segments,next-episode-box,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "transcode-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "next-episode-box", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,filtered-play,server-wait,next-repeat,old-segments,next-episode-box,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "transcode-folder", "cache-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "next-episode-box", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -1886,6 +1886,300 @@ tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
 Check("transcode-folder: a disk's lost+found isn't another's folder", tfOptions.TranscodingTempPath == tfPicked, tfOptions.TranscodingTempPath);
 Directory.Delete(tfRoot, true);
+
+// ---------------- cache-folder on the server: a folder picked for the cache keeps what isn't Jellyfin's
+// Jellyfin 12.4's DeleteCacheFileTask on real folders, at TaskManager's event before it runs, and its settings saved.
+var cfRoot = Directory.CreateTempSubdirectory("wcf-cache-").FullName;
+var cfLog = new FixLog(new ListLogger());
+var cfSettings = new MediaBrowser.Model.Configuration.ServerConfiguration();
+var cfEncoding = new EncodingOptions();
+var cfInUse = string.Empty; // BaseApplicationPaths.CachePath
+var cfMetadata = Path.Combine(cfRoot, "data", "metadata");
+var cfLibraries = new List<string>();
+var cfSaved = 0;
+var cfCancelled = false;
+var cfSaveFails = false;
+EventHandler<TaskExecutingArgs>? cfExecuting = null;
+Action? cfReading = null; // run as a setting is read
+string CfRead()
+{
+    cfReading?.Invoke();
+    return cfInUse;
+}
+
+var cfPaths = Fake<MediaBrowser.Controller.IServerApplicationPaths>.Of((m, _) => m.Name switch
+{
+    "get_CachePath" => CfRead(),
+    "get_InternalMetadataPath" => cfMetadata,
+    "get_ProgramDataPath" => Path.Combine(cfRoot, "data"),
+    "get_DataPath" => Path.Combine(cfRoot, "data", "data"),
+    "get_ConfigurationDirectoryPath" => Path.Combine(cfRoot, "data", "config"),
+    _ => null,
+});
+
+// BaseConfigurationManager.cs 159-179 and 202-231: the path in use follows the settings, and is marked.
+void CfSave()
+{
+    _ = cfSaveFails ? throw new IOException("read-only") : cfSaved++;
+    cfInUse = string.IsNullOrWhiteSpace(cfSettings.CachePath) ? cfInUse : cfSettings.CachePath;
+    Directory.CreateDirectory(cfInUse);
+    File.WriteAllText(Path.Combine(cfInUse, ".jellyfin-cache"), string.Empty);
+}
+
+var cfConfig = Fake<MediaBrowser.Controller.Configuration.IServerConfigurationManager>.Of((m, _) =>
+{
+    switch (m.Name)
+    {
+        case "get_Configuration": cfReading?.Invoke(); return cfSettings;
+        case "get_ApplicationPaths": return cfPaths;
+        case "GetConfiguration": return cfEncoding;
+        case "SaveConfiguration": CfSave(); break;
+    }
+
+    return null;
+});
+var cfLibrary = Fake<ILibraryManager>.Of((m, _) => m.Name == "GetVirtualFolders" ? new List<MediaBrowser.Model.Entities.VirtualFolderInfo> { new() { Locations = [.. cfLibraries] } } : null);
+Action? cfListing = null; // run as the folder is listed
+var cfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) =>
+{
+    cfListing?.Invoke();
+    return m.Name == "GetFileSystemEntryPaths" ? Directory.EnumerateFileSystemEntries((string)a![0]!) : Directory.EnumerateFiles((string)a![0]!, "*", tfEvery);
+});
+var cfTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
+{
+    switch (m.Name)
+    {
+        case "add_TaskExecuting": cfExecuting += (EventHandler<TaskExecutingArgs>)a![0]!; break;
+        case "remove_TaskExecuting": cfExecuting -= (EventHandler<TaskExecutingArgs>)a![0]!; break;
+        case "Cancel": cfCancelled = true; break;
+    }
+
+    return null;
+});
+var cfFix = new CacheFolder(cfConfig, cfLibrary, cfFiles, cfTasks, new Emby.Naming.Common.NamingOptions(), cfLog, NullLogger<CacheFolder>.Instance);
+await cfFix.StartAsync(default);
+
+// All of the files in the path in use taken as over 30 days old.
+void CfTask(string key = "DeleteCacheFiles")
+{
+    cfCancelled = false;
+    var task = Fake<MediaBrowser.Model.Tasks.IScheduledTask>.Of((m, _) => m.Name == "get_Key" ? key : null);
+    cfExecuting?.Invoke(null, new(Fake<MediaBrowser.Model.Tasks.IScheduledTaskWorker>.Of((m, _) => m.Name == "get_ScheduledTask" ? task : null)));
+    if (key == "DeleteCacheFiles" && !cfCancelled && Directory.Exists(cfInUse))
+    {
+        foreach (var file in Directory.EnumerateFiles(cfInUse, "*", tfEvery).ToList())
+        {
+            File.Delete(file);
+        }
+    }
+}
+
+// The dashboard's save, through the filter and Jellyfin's action.
+async Task CfPick(string path)
+{
+    var posted = new MediaBrowser.Model.Configuration.ServerConfiguration { CachePath = path };
+    var action = new Microsoft.AspNetCore.Mvc.ActionContext(new DefaultHttpContext(), new(), new());
+    var context = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext(action, [], new Dictionary<string, object?> { ["configuration"] = posted }, new object());
+    await cfFix.OnActionExecutionAsync(context, () =>
+    {
+        cfSettings = posted;
+        CfSave();
+        return Task.FromResult(new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(action, [], new object()));
+    });
+}
+
+string CfFolder(string name, params string[] files) => TfFolder(Path.Combine(cfRoot, name), files); // an absolute path stands in TfFolder
+
+// A folder in use as the cache, as after a start.
+string CfUsed(string name, params string[] files)
+{
+    cfInUse = CfFolder(name, [.. files, ".jellyfin-cache"]);
+    cfSettings = new() { CachePath = cfInUse };
+    return cfInUse;
+}
+
+string CfLeft(string folder) => string.Join(",", Directory.EnumerateFiles(folder, "*", tfEvery).Select(f => Path.GetRelativePath(folder, f)).Where(f => !f.EndsWith(".jellyfin-cache", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+int CfStepped() => cfLog.Status().Single(x => x.Id == "cache-folder").Count;
+const string CfKept = ".jellyfin/.ignore,Film (2001)/Film (2001).mkv,letter.txt"; // tfMedia, and Jellyfin's own folder
+
+cfg.FixCacheFolder = false;
+var cfPicked = CfUsed("off", tfMedia);
+CfTask();
+Check("cache-folder: switched off, the bug: the clean deletes the media in the cache path", CfLeft(cfPicked).Length == 0 && cfInUse == cfPicked && CfStepped() == 0, CfLeft(cfPicked));
+cfPicked = CfFolder("off, picked", tfMedia);
+await CfPick(cfPicked);
+Check("cache-folder: switched off, saved as picked", cfInUse == cfPicked && CfStepped() == 0, cfInUse);
+cfg.FixCacheFolder = true;
+
+cfPicked = CfUsed("in use", tfMedia);
+cfSaved = 0;
+CfTask("DeleteTranscodeFiles");
+var cfOther = cfInUse;
+CfTask();
+Check("cache-folder: media in the cache path in use is kept at the clean; Jellyfin's own in it is set, saved, counted, and cleaned; another task changes nothing",
+    cfOther == cfPicked && CfLeft(cfPicked) == CfKept && cfInUse == Path.Combine(cfPicked, ".jellyfin", "cache") && cfSettings.CachePath == cfInUse && cfSaved == 1 && CfStepped() == 1, $"{CfLeft(cfPicked)} {cfInUse} {cfSaved}");
+CfFolder("in use/.jellyfin/cache/images", "old.webp", "odd.mkv");
+CfTask();
+Check("cache-folder: its own folder is cleaned as Jellyfin does, and not nested", CfLeft(cfPicked) == CfKept && cfInUse == CacheFolder.Own(cfPicked) && cfSaved == 1 && CfStepped() == 1, CfLeft(cfPicked));
+
+cfPicked = CfUsed("given to the server", tfMedia);
+cfSettings = new(); // JELLYFIN_CACHE_DIR: the setting is empty
+CfTask();
+Check("cache-folder: the same with the path given to the server, not picked", CfLeft(cfPicked) == CfKept && cfSettings.CachePath == CacheFolder.Own(cfPicked) && cfInUse == cfSettings.CachePath, cfInUse);
+
+string[] cfOurs = ["images/resized-images/a/a.webp", "CACHEDIR.TAG", "omdb/tt1.json", $"transcodes/{TfHash}0.ts", $"transcodes/{TfHash}.mp4", "fontconfig/x.cache-9", "nvidia/GLCache/1/2/x.bin", "aplugin/picture.jpg", "aplugin/data.db"];
+var cfBefore = CfStepped();
+cfPicked = CfUsed("ours", cfOurs);
+CfTask();
+Check("cache-folder: a cache with a plugin's and a graphics driver's files in it is used as it is, and cleaned", CfLeft(cfPicked).Length == 0 && cfInUse == cfPicked && CfStepped() == cfBefore, $"{CfLeft(cfPicked)} {cfInUse}");
+
+foreach (var odd in new[] { "Song.MP3", "below/of/it.pdf", TfHash + " copy.mkv" })
+{
+    cfPicked = CfUsed("odd " + odd.Replace('/', ' '), odd);
+    CfTask();
+    Check($"cache-folder: a song, book or video among the cache's files is kept: {odd}", File.Exists(Path.Combine(cfPicked, odd)) && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
+}
+
+foreach (var (what, where) in new[] { ("a library of photos below it", "photos/2001"), ("a library that is it", string.Empty), ("a library it is a folder of", "..") })
+{
+    cfPicked = CfUsed(what, "photos/2001/a.jpg");
+    cfLibraries = [Path.GetFullPath(Path.Combine(cfPicked, where))];
+    CfTask();
+    Check($"cache-folder: {what} is kept", File.Exists(Path.Combine(cfPicked, "photos/2001/a.jpg")) && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
+}
+
+cfPicked = CfUsed("beside a library", "a.jpg");
+cfLibraries = [string.Empty, cfPicked + " of photos", "/mnt" + cfPicked + "/films"];
+CfTask();
+Check("cache-folder: a library beside the cache, or with its path in the middle of its own, changes nothing", CfLeft(cfPicked).Length == 0 && cfInUse == cfPicked, cfInUse);
+cfLibraries = [];
+var cfMetadataWas = cfMetadata;
+cfPicked = CfUsed("metadata", "metadata/library/a/poster.jpg");
+cfMetadata = Path.Combine(cfPicked, "metadata");
+CfTask();
+Check("cache-folder: Jellyfin's metadata kept in the cache path stays (jellyfin #15849)", File.Exists(Path.Combine(cfMetadata, "library/a/poster.jpg")) && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
+cfPicked = cfInUse;
+cfMetadata = Path.Combine(CfFolder(cfInUse, "metadata/library/b/poster.jpg"), "metadata");
+CfTask();
+Check("cache-folder: Jellyfin's metadata kept in its own folder stays too", File.Exists(Path.Combine(cfMetadata, "library/b/poster.jpg")) && cfInUse == CacheFolder.Own(cfPicked), cfInUse);
+cfMetadata = cfMetadataWas;
+
+cfPicked = CfUsed("not listed", "a.jpg");
+cfListing = () => throw new IOException("Input/output error");
+CfTask();
+cfListing = null;
+Check("cache-folder: a folder that can't be read is taken as holding other files", CfLeft(cfPicked) == ".jellyfin/.ignore,a.jpg" && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
+cfPicked = CfUsed("another saved meanwhile", tfMedia);
+var cfAnother = CfFolder("another, saved");
+cfListing = () =>
+{
+    cfListing = null;
+    cfSettings = new() { CachePath = cfAnother }; // the admin's
+    CfSave();
+};
+CfTask();
+Check("cache-folder: another path saved while the folder is looked at is kept", cfInUse == cfAnother && cfSettings.CachePath == cfAnother && CfLeft(cfPicked) == CfKept, cfInUse);
+cfPicked = CfUsed("another saved as the folder is made", tfMedia);
+cfReading = () =>
+{
+    if (Directory.Exists(CacheFolder.Own(cfPicked)))
+    {
+        cfReading = null;
+        cfSettings = new() { CachePath = cfAnother };
+        CfSave();
+    }
+};
+CfTask();
+cfReading = null;
+Check("cache-folder: another path saved as its own folder is made is kept", cfInUse == cfAnother && cfSettings.CachePath == cfAnother, cfInUse);
+cfPicked = CfFolder("linked/photos", "a.jpg");
+Directory.CreateSymbolicLink(Path.Combine(cfRoot, "link"), Path.Combine(cfRoot, "linked"));
+Directory.CreateSymbolicLink(Path.Combine(cfRoot, "link to link"), Path.Combine(cfRoot, "link", "photos"));
+foreach (var (link, library) in new[] { ("link to link", "linked/photos"), ("linked/photos", "link to link") })
+{
+    cfInUse = Path.Combine(cfRoot, link);
+    cfLibraries = [Path.Combine(cfRoot, library)];
+    CfTask();
+    Check($"cache-folder: a library reached through a link is kept ({link})", File.Exists(Path.Combine(cfPicked, "a.jpg")) && cfInUse == CacheFolder.Own(Path.Combine(cfRoot, link)), cfInUse);
+    TfFolder(cfPicked, "a.jpg"); // as it was
+    Directory.Delete(CfFolder("linked/photos/.jellyfin"), true);
+}
+
+cfPicked = CfUsed("links out");
+Directory.CreateSymbolicLink(Path.Combine(cfPicked, "photos"), Path.Combine(cfRoot, "linked", "photos"));
+cfLibraries = [Path.Combine(cfPicked, "photos")];
+CfTask();
+Check("cache-folder: a library in the cache path that is a link out of it is kept, as the clean follows links", File.Exists(Path.Combine(cfRoot, "linked", "photos", "a.jpg")) && cfInUse == CacheFolder.Own(cfPicked), cfInUse);
+cfLibraries = [];
+cfPicked = CfUsed("not saved", tfMedia);
+cfSaveFails = true;
+cfBefore = CfStepped();
+CfTask();
+cfSaveFails = false;
+Check("cache-folder: where the setting can't be saved, the clean is cancelled", cfCancelled && CfLeft(cfPicked) == CfKept && CfStepped() == cfBefore, CfLeft(cfPicked));
+cfPicked = CfUsed("no folder", ".jellyfin", "Film.mkv"); // a file where the folder would go
+CfTask();
+Check("cache-folder: its own folder can't be made: the media is kept, a new one beside Jellyfin's data is set and saved", CfLeft(cfPicked) == ".jellyfin,Film.mkv" && cfInUse.StartsWith(Path.Combine(cfRoot, "data", "cache-"), StringComparison.Ordinal) && cfSettings.CachePath == cfInUse, cfInUse);
+cfInUse = Path.Combine(cfRoot, "not mounted");
+CfTask();
+Check("cache-folder: a folder not there is left as it is", cfInUse == Path.Combine(cfRoot, "not mounted") && !cfCancelled);
+
+foreach (var (name, files) in new (string, string[])[] { ("letters", ["letter.txt"]), ("folders", ["a/b/.gone"]) })
+{
+    CfUsed("before " + name);
+    cfPicked = CfFolder("picked " + name, files);
+    await CfPick(cfPicked + "/");
+    Check($"cache-folder: picked in the dashboard with anything in it: its own folder in it is what is saved, and the folder isn't marked ({name})", cfInUse == CacheFolder.Own(cfPicked) && cfSettings.CachePath == cfInUse && !File.Exists(Path.Combine(cfPicked, ".jellyfin-cache")), cfInUse);
+    await CfPick(cfInUse);
+    Check($"cache-folder: saved again as the dashboard shows it: the same ({name})", cfInUse == CacheFolder.Own(cfPicked), cfInUse);
+}
+
+cfPicked = CfFolder("an empty disk");
+Directory.CreateDirectory(Path.Combine(cfPicked, "lost+found"));
+await CfPick(cfPicked);
+Check("cache-folder: an empty folder picked is used as it is, a disk's lost+found aside", cfInUse == cfPicked, cfInUse);
+cfPicked = CfFolder("a library/empty");
+cfLibraries = [Path.Combine(cfRoot, "a library")];
+await CfPick(cfPicked);
+cfLibraries = [];
+Check("cache-folder: an empty folder in a library picked: its own folder in it, which scans skip, is what is saved", cfInUse == CacheFolder.Own(cfPicked), cfInUse);
+cfPicked = CfFolder("an old cache", [.. cfOurs, ".jellyfin-cache"]);
+await CfPick(cfPicked);
+Check("cache-folder: a folder that was the cache before is picked as any other", cfInUse == CacheFolder.Own(cfPicked), cfInUse);
+CfUsed("in use, another setting", "Film.mkv");
+cfListing = () => throw new InvalidOperationException("listed");
+await CfPick(cfInUse);
+cfListing = null;
+Check("cache-folder: another setting saved: the cache isn't looked at", cfInUse.EndsWith("another setting", StringComparison.Ordinal), cfInUse);
+await CfPick(string.Empty);
+Check("cache-folder: an empty path saved: left to Jellyfin", string.IsNullOrEmpty(cfSettings.CachePath), cfSettings.CachePath);
+cfPicked = CfUsed("kept");
+await CfPick(CfFolder("picked, no folder", ".jellyfin"));
+Check("cache-folder: picked where its own folder can't be made: the path stays as it was", cfInUse == cfPicked && cfSettings.CachePath == cfPicked, cfInUse);
+foreach (var transcodes in new[] { "transcodes", "transcodes/empty" })
+{
+    var picked = transcodes == "transcodes" ? CfFolder(transcodes, ".jellyfin-transcode") : CfFolder(transcodes);
+    cfEncoding = new() { TranscodingTempPath = Path.Combine(cfRoot, "transcodes") };
+    await CfPick(picked);
+    Check($"cache-folder: the transcode path or a folder in it picked, where Jellyfin takes no cache: the path stays as it was ({transcodes})", cfInUse == cfPicked && !Directory.Exists(Path.Combine(picked, ".jellyfin")), cfInUse);
+}
+
+cfEncoding = new();
+cfBefore = CfStepped();
+cfSaveFails = true;
+try
+{
+    await CfPick(CfFolder("refused", "letter.txt"));
+}
+catch (IOException)
+{
+}
+
+cfSaveFails = false;
+Check("cache-folder: a save Jellyfin refuses isn't counted", CfStepped() == cfBefore, CfStepped().ToString());
+await cfFix.StopAsync(default);
+Check("cache-folder: a server stopping leaves the event", cfExecuting is null);
+Directory.Delete(cfRoot, true);
 
 // ---------------- delete-folder on the server: a deleted video doesn't take what else its folder holds
 // Jellyfin 12.4's LibraryController.DeleteItem and DeleteItems, as LibraryController below does them, on real folders:
@@ -3448,7 +3742,7 @@ using (var registeredServices = registered.BuildServiceProvider())
         .Where(t => t.Name.StartsWith("OnAction", StringComparison.Ordinal)).Select(t => t.GetGenericArguments()[0].Name).Order(StringComparer.Ordinal));
     var lateStopHears = new[] { typeof(PlaybackStartEventArgs), typeof(PlaybackProgressEventArgs), typeof(PlaybackStopEventArgs) }
         .Count(heard => registered.Any(d => d.ServiceType == typeof(MediaBrowser.Controller.Events.IEventConsumer<>).MakeGenericType(heard) && d.Lifetime == ServiceLifetime.Singleton));
-    Check("server fixes: the plugin's registration puts sessions-hardware's, library-add-scan's, delete-folder's and unflagged-sound's filters on their actions, and one late-stop among Jellyfin's start, report and stop listeners", onActions == "DeleteFolderFilter,DeleteFolderFilter,LibraryAddScanFilter,SessionsHardwareFilter,UnflaggedSoundFilter,UnflaggedSoundFilter" && lateStopHears == 3 && registered.Count(d => d.ServiceType == typeof(LateStopRepair) && d.Lifetime == ServiceLifetime.Singleton) == 1, $"{onActions} {lateStopHears}");
+    Check("server fixes: the plugin's registration puts sessions-hardware's, library-add-scan's, delete-folder's, cache-folder's and unflagged-sound's filters on their actions, and one late-stop among Jellyfin's start, report and stop listeners", onActions == "CacheFolder,DeleteFolderFilter,DeleteFolderFilter,LibraryAddScanFilter,SessionsHardwareFilter,UnflaggedSoundFilter,UnflaggedSoundFilter" && lateStopHears == 3 && registered.Count(d => d.ServiceType == typeof(LateStopRepair) && d.Lifetime == ServiceLifetime.Singleton) == 1, $"{onActions} {lateStopHears}");
 }
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
 Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
@@ -3519,6 +3813,7 @@ Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, Dicti
         services.AddSingleton(Fake<MediaBrowser.Controller.Configuration.IServerConfigurationManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Of((_, _) => null));
+        services.AddSingleton(Fake<ILibraryManager>.Of((_, _) => null)).AddSingleton(new Emby.Naming.Common.NamingOptions());
         foreach (var copy in copies)
         {
             ((MediaBrowser.Controller.Plugins.IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, copyServer);
@@ -3551,7 +3846,7 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         && bothPage.Headers.ETag?.Tag.StartsWith("\"wcf-", StringComparison.Ordinal) == true, bothBody);
     var bothScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js?v=1");
     Check("copies: fixes.js answers (both copies' routes, the one standing aside left out: not ambiguous)", bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__webClientFixes", StringComparison.Ordinal), bothScript.StatusCode.ToString());
-    CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "NamedConfigurationUpdating:1,SessionActivity:1,SessionStarted:1,TaskExecuting:1,UserDataSaved:1");
+    CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "NamedConfigurationUpdating:1,SessionActivity:1,SessionStarted:1,TaskExecuting:2,UserDataSaved:1");
     // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
     var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
         .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("WebClientFixes/", StringComparison.Ordinal)).ToList();

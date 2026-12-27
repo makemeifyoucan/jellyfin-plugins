@@ -38,6 +38,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.Configure<MvcOptions>(DeleteFolderFilter.Register);
         // transcode-folder: before Jellyfin's transcode manager is made, and at the two events it listens to.
         TranscodeFolder.Register(serviceCollection);
+        // cache-folder: before Clean Cache Directory runs, and on the action that saves the server's settings.
+        CacheFolder.Register(serviceCollection);
         // unflagged-sound: on the two actions that ask how to play a video, and between Jellyfin's MediaInfoHelper and its
         // media sources.
         serviceCollection.AddSingleton<UnflaggedSoundFilter>();

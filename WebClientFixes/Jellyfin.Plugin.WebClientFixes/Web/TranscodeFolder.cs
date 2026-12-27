@@ -43,9 +43,7 @@ public sealed partial class TranscodeFolder : IHostedService
     private const string Settings = "encoding";
     private const string CleanTask = "DeleteTranscodeFiles";
 
-    // The folder above the transcodes holds an empty .ignore, which keeps library scans and the library monitor out
-    // (DotIgnoreIgnoreRule.cs 75-79); beside the transcodes, it would be deleted with them.
-    private static readonly string _own = Path.Combine(".jellyfin", "transcodes");
+    private const string OwnName = "transcodes"; // the folder's, in .jellyfin (OwnFolder)
 
     private readonly object _lock = new(); // one look at a time: each may make the folder and save
     private readonly IServerConfigurationManager _config;
@@ -88,7 +86,7 @@ public sealed partial class TranscodeFolder : IHostedService
     /// <summary>The folder of Jellyfin's own in a folder that holds other files.</summary>
     /// <param name="folder">The folder picked.</param>
     /// <returns>Its path.</returns>
-    public static string Own(string folder) => Path.Combine(folder, _own);
+    public static string Own(string folder) => OwnFolder.In(folder, OwnName);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -115,7 +113,10 @@ public sealed partial class TranscodeFolder : IHostedService
     [GeneratedRegex(@"^(?:\.jellyfin-transcode|[0-9a-f]{32}(?:-?[0-9]+)?\.(?:m3u8|ts|m4s|mp4|mkv|webm|mov|avi|asf|wmv|mpg|mpeg|ogv|flv|3gp|aac|mp3|m4a|m4b|flac|ogg|oga|opus|wav|wma|ac3|eac3|vtt|pcm|m2ts|mts|m4v|mka|mp2|adts|dts|alac|caf|amr|wv|ape)(?:\.tmp)?)$")]
     private static partial Regex Transcode();
 
-    private static bool IsOwn(string folder) => Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + _own, StringComparison.Ordinal);
+    /// <summary>Whether a file is named as Jellyfin names its transcodes.</summary>
+    /// <param name="name">The file's name.</param>
+    /// <returns>Whether it is.</returns>
+    internal static bool IsTranscode(string name) => Transcode().IsMatch(name);
 
     // Raised before the setting is kept and written, with the object that will be (BaseConfigurationManager.cs 340).
     private void OnSaving(object? sender, ConfigurationUpdateEventArgs e)
@@ -182,11 +183,10 @@ public sealed partial class TranscodeFolder : IHostedService
     private void Move(EncodingOptions options)
     {
         var picked = options.TranscodingTempPath;
-        var own = Own(picked);
+        string own;
         try
         {
-            Directory.CreateDirectory(own);
-            File.Create(Path.Combine(Path.GetDirectoryName(own)!, ".ignore")).Dispose(); // Own is always two folders down
+            own = OwnFolder.Make(picked, OwnName);
         }
         catch (Exception ex)
         {
@@ -198,29 +198,11 @@ public sealed partial class TranscodeFolder : IHostedService
         options.TranscodingTempPath = own;
     }
 
-    // Whether the folder holds others' files or folders, or can't be read. One not there (a disk not mounted) holds nothing
-    // to lose.
-    private bool NeedsOwn(string? folder)
-    {
-        if (string.IsNullOrWhiteSpace(folder) || IsOwn(folder) || !Directory.Exists(folder))
-        {
-            return false;
-        }
-
-        try
-        {
-            return HoldsOthers(folder);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Web Client Fixes: could not read the transcode path {Path}: taken as holding other files", folder);
-            return true;
-        }
-    }
+    private bool NeedsOwn(string? folder) => OwnFolder.Needed(folder, OwnName, f => !OwnFolder.Is(f, OwnName) && HoldsOthers(f), _logger);
 
     // Listed as Jellyfin lists what it deletes. It keeps no folders there, and deletes empty ones too (FileSystemHelper.cs
     // 43-64); lost+found is a disk's own.
     private bool HoldsOthers(string folder)
         => _files.GetDirectoryPaths(folder).Any(d => Path.GetFileName(d) != "lost+found")
-            || _files.GetFilePaths(folder, true).Any(f => !Transcode().IsMatch(Path.GetFileName(f)));
+            || _files.GetFilePaths(folder, true).Any(f => !IsTranscode(Path.GetFileName(f)));
 }
