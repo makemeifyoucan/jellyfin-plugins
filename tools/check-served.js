@@ -19,6 +19,10 @@
 // - Stripped once: strip() of the stripped script is the stripped script (a script is sent as the build
 //   embedded it, never stripped again).
 // - Parts: no statement goes on past the edge of one.
+// - Names: none is declared twice in one function (or at the script's top) by a var, a function or a parameter. Parts
+//   share the function they are included in, and the browser takes a second function of a name in silence, for what
+//   called the first too. (Two of a name where one is a let, const or class don't parse.) ESLint's no-redeclare, which
+//   reads one file at a time, on the script whole.
 // It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do; in the part's own
 // file, for one in a part), and a line for the plugin: its scripts' sizes, whole and stripped, and how many //
 // comments the strip leaves in each (after code only a parser could read: uncommented() in tools/strip.js).
@@ -187,6 +191,66 @@ function overEdges(src, ast) {
     return [...found.values()];
 }
 
+// The nodes right under a node, in the script's order.
+const children = node => Object.values(node).flat().filter(child => child && typeof child.type === 'string');
+
+// The identifiers a declared name or pattern holds: a, { b, c: d = 1 }, [e, ...f].
+function declared(pattern) {
+    switch (pattern && pattern.type) {
+    case 'Identifier':
+        return [pattern];
+    case 'ObjectPattern':
+        return pattern.properties.flatMap(p => declared(p.type === 'Property' ? p.value : p));
+    case 'ArrayPattern':
+        return pattern.elements.flatMap(declared); // a gap is null
+    case 'AssignmentPattern':
+        return declared(pattern.left);
+    case 'RestElement':
+        return declared(pattern.argument);
+    default:
+        return []; // null
+    }
+}
+
+// Names declared twice in one function, or at the script's top: a finding at each declaration after the first, which it
+// names. A function in a block isn't counted: strict code keeps it to the block, and a second one there doesn't parse.
+// src: whole()'s.
+function declaredTwice(src, ast) {
+    const lineOf = lineFinder(src.text);
+    const found = [];
+    const checkScope = scope => {
+        const names = scope.type === 'Program' || scope.type === 'StaticBlock' ? [] : scope.params.flatMap(declared);
+        const inner = [];
+        const visit = (node, parent) => {
+            if (/Function/.test(node.type) || node.type === 'StaticBlock') {
+                inner.push(node);
+                if (node.type === 'FunctionDeclaration' && (parent === scope || parent === scope.body)) {
+                    names.push(node.id);
+                }
+                return;
+            }
+            if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+                names.push(...node.declarations.flatMap(d => declared(d.id)));
+            }
+            children(node).forEach(child => visit(child, node));
+        };
+        children(scope).forEach(child => visit(child, scope));
+        const first = new Map(); // name -> its first declaration
+        for (const id of names) {
+            if (!first.has(id.name)) {
+                first.set(id.name, id);
+                continue;
+            }
+            const { file, line } = src.at(lineOf(first.get(id.name).start));
+            found.push({ line: lineOf(id.start), text: `"${id.name}" is declared a second time in one function, first at`
+                + ` ${file}:${line}: rename one` });
+        }
+        inner.forEach(checkScope);
+    };
+    checkScope(ast);
+    return found;
+}
+
 // ---------------------------------------------------------------- running it
 
 function main(args) {
@@ -213,10 +277,10 @@ function main(args) {
         }
         try {
             // Whole, as devices run it: check-organization.js parses each part by itself, which passes two that declare
-            // one name.
+            // one name (for a let, const or class, a SyntaxError here).
             const ast = acorn.parse(src.text, { ecmaVersion: 'latest' });
             result = check(src.text, line => src.at(line).line);
-            result.findings.push(...overEdges(src, ast));
+            result.findings.push(...overEdges(src, ast), ...declaredTwice(src, ast));
         } catch (e) {
             if (!(e instanceof SyntaxError)) {
                 throw e; // the tool's own failure: its stack, exit 2

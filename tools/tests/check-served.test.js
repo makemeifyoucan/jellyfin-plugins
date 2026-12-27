@@ -274,6 +274,26 @@ check('command: a finding: its file and line, exit 1', r.status === 1
 r = run({ [A]: 'var a = \'open\n' });
 check('command: a script that doesn\'t parse: can\'t check, exit 2, naming it', r.status === 2
     && r.out.includes(`can't parse ${r.name}/${A}`), r.out);
+// Names declared twice in one function: each named with the line of its second declaration.
+for (const [what, src, twice] of [
+    ['functions at the top of a script', 'function f() {}\nfunction f() {}\n', ['2 f']],
+    ['three times: each after the first', 'var f;\nvar f;\nvar f;\n', ['2 f', '3 f']],
+    ['in a function in a function', '(function () {\n    a(() => {\n        var f;\n        function f() {}\n    });\n})();\n', ['4 f']],
+    ['a parameter and a var', 'function a(f) {\n    var f;\n}\n', ['2 f']],
+    ['in patterns', 'function a({ b, c: d = 1 }, [e, , ...g]) {\n    var b;\n    var c;\n    var { x: d } = b, [e] = b;\n    var g;\n}\n',
+        ['2 b', '4 d', '4 e', '5 g']],
+    ['two loops of one function', 'for (var i in a) b();\nfor (var i of a) b();\n', ['2 i']],
+    ['in a function a parameter\'s default holds', 'function a(b = function () {\n    var f;\n    var f;\n}) {}\n', ['3 f']],
+    ['a class\'s methods and static blocks', 'class A {\n    static { var f; }\n    static {\n        var f;\n        var f;\n    }\n    f() { var f; }\n    g() { var f; }\n}\n', ['5 f']],
+    ['a name like toString', 'var toString;\n', []],
+    ['none: let in two blocks, functions in two blocks, two catches, a named function\'s own name',
+        '\'use strict\';\nif (a) { let f; function g() {} } else { let f; function g() {} }\n'
+        + 'try { a(); } catch (e) { b(); }\ntry { a(); } catch (e) { b(); }\nvar h = function h() { var h; };\n', []],
+]) {
+    r = run({ [A]: src });
+    const got = r.out.split('\n').map(l => /:(\d+): "(\w+)" is declared a second time/.exec(l)).filter(Boolean).map(m => `${m[1]} ${m[2]}`);
+    check(`command: a name declared twice: ${what}`, got.join() === twice.join() && r.status === (twice.length ? 1 : 0), r.out);
+}
 r = run({});
 check('command: a plugin with no scripts passes', r.status === 0 && r.out.includes('(no scripts)'), r.out);
 r = run({ [A]: 'var a;\n' }, { yaml: false });
