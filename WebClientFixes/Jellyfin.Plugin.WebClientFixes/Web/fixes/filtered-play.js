@@ -136,23 +136,20 @@ function viewHandedOver(pm, options) {
     return query && !(query.state.data.TotalRecordCount === items.length && items.every(opens)) ? libraryView(query.queryKey) : null;
 }
 
-// The view's items: the page's own request (useFetchItems.ts v12.4 296-353) with what play asks for (playbackmanager.js
-// 152), the filters and the order as the button handed them over, from the page shown on; by Random from all of it,
-// each answer being mixed anew.
+// The view's items, photos and those with no file (a missing episode) left out: the page's own request (useFetchItems.ts
+// v12.4 296-353), the filters and the order as the button handed them over, with what play asks for
+// (playbackmanager.js 152). In the view's order they are those from the page shown on; by Random, any of the view's.
+// here: whether it plays on this device.
 function askView(options, view, limit, here) {
-    var q = options.queryOptions, random = randomSort(q), letter = view.settings.Alphabet;
+    var q = options.queryOptions, letter = view.settings.Alphabet;
     var query = copyOf(q, {
         userId: signedInUser(),
         ParentId: view.parent,
         Recursive: view.type !== 'folders',
-        // By Random photos would only take places from what is played. In order the page's start counts them.
-        IncludeItemTypes: random ? view.kinds.filter(function (kind) { return !/^Photo/.test(kind); }) : view.kinds,
+        IncludeItemTypes: view.kinds,
         NameLessThan: letter === '#' ? 'A' : undefined, // getAlphaPickerQuery, items.ts v12.4
         NameStartsWith: letter === '#' ? undefined : letter,
-        StartIndex: random ? 0 : view.settings.StartIndex,
-        // Films by themselves, not in collections: the filters are on them, where a collection is opened whole. Not with a
-        // letter on, the collection's own; but always for another device, which is sent no collection.
-        CollapseBoxSetItems: random && !(letter && here) ? false : undefined,
+        StartIndex: view.settings.StartIndex,
         Limit: limit,
         Fields: 'Chapters,MediaSources,Trickplay',
         EnableTotalRecordCount: false
@@ -160,13 +157,23 @@ function askView(options, view, limit, here) {
     FILTERS_PIPED.forEach(function (name) {
         query[name] = q[name] && q[name].join('|');
     });
+    if (randomSort(q)) { // no page to go on from, nor its items to match
+        query.StartIndex = 0;
+        // Photos would only take places from what is played.
+        query.IncludeItemTypes = view.kinds.filter(function (kind) { return !/^Photo/.test(kind); });
+        // Films by themselves where the server groups them into collections: the filters are on them, and a collection
+        // is opened whole. Not with a letter on, which is on the collection's name; but another device is sent none.
+        if (!letter || !here) {
+            query.CollapseBoxSetItems = false;
+        }
+    }
     // Not through getItemsForPlayback, which would answer with items the page doesn't show: its address ignores the
     // language filters (GetItemsByUserIdLegacy, ItemsController.cs v12.4 725-897), it leaves out missing episodes even
     // when they are what is filtered for, and it never groups films into collections, a server's setting.
     // ApiClient.getItems without a user asks at the page's address; it drops what is null or undefined and puts commas
     // in a list.
     return window.ApiClient.getItems(null, query).then(function (result) {
-        return result.Items.filter(function (i) { return !photo(i) && i.LocationType !== 'Virtual'; }); // Virtual: no file
+        return result.Items.filter(function (i) { return !photo(i) && i.LocationType !== 'Virtual'; });
     });
 }
 
