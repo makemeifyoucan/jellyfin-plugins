@@ -1243,7 +1243,7 @@
             }
         }
         var d = state.detail;
-        if (d && state.playing && !state.paused) {
+        if (d && state.playing && !state.paused && !reconnecting()) { // a stream that broke off stands still
             var pos = bookPos(), r = rate(), marks = [];
             var list = chapters();
             for (var i = 0; i < list.length; i++) {
@@ -2895,8 +2895,9 @@
     // place until the start's comes (dogear-bug-start-over-paused-book-plays-old). Not in a SyncPlay group,
     // whose devices start together, nor while another start of DogEar's is on its way, nor just after a question: a
     // browser that plays only within a tap refused the Play that waited, and plays this one (asked again with no answer
-    // from the server, it would never play). A pause of under half a minute asks nothing, unless the server said the book
-    // went on elsewhere while its stream was away (wentOn).
+    // from the server, it would never play). A pause of under half a minute asks nothing; and when the server said, while
+    // the book's stream was away, that it went on elsewhere (wentOn), the Play goes there with no more asked: an answer
+    // that comes late, on a connection just back, would have the old place played here.
     function playAsked(leftAt) {
         if (startOverPaused()) {
             state.planned.pause = null;
@@ -2917,8 +2918,12 @@
         var play = { book: state.detail.Book.Id, file: file, leftAt: leftAt, at: Date.now() };
         hub.wake('play pressed'); // while the tap still counts, as playBook does
         countPicks(play);
-        askElsewhere(play.book, awayMs, function (moved) { elsewhereAnswered(play, moved); });
         waitingPlay = play;
+        if (leftAt === wentOn) {
+            elsewhereAnswered(play, true); // the server said so already
+        } else {
+            askElsewhere(play.book, awayMs, function (moved) { elsewhereAnswered(play, moved); });
+        }
         return true;
     }
 
@@ -2992,8 +2997,8 @@
     // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
     // dogear-bug-broken-stream-silent.
     var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
-    var lost = null; // the break: {book, file, at, sent, starts, tries, timer, asking, told}; read through reconnecting
-    var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play asks at once
+    var lost = null; // the break: {book, file, at, left, sent, starts, tries, asked, timer, asking, told}; read through reconnecting
+    var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play goes there
 
     // The break that still counts, or null. One rule, as waiting() is for a Play: anything asked for since ends it (a
     // Stop, another item, a start of DogEar's, the book's end), and so do five minutes, by the clock: a page the phone
@@ -3002,7 +3007,7 @@
         if (lost && askedSince(lost)) {
             endLost();
         } else if (lost && elapsed(lost.at) > LOST_MS) {
-            endLost(true);
+            endLost(hub.brokeOff()); // not given up on while the stream asked for last is loading
         }
         return lost;
     }
@@ -3027,14 +3032,14 @@
         tickSoon();
     }
 
-    // The player's stream broke off (hub.streamLost), of a file that has played here. Not in a SyncPlay group, whose
-    // devices go on together.
-    function streamLost() {
+    // The player's stream broke off (hub.streamLost), of a file that has played here, the sound stopped at left. Not one
+    // the listener had paused (the player says so: hub.brokeOff), nor in a SyncPlay group, whose devices go on together.
+    function streamLost(left) {
         var pm = localPlayer(), file = playingId();
-        if (reconnecting() || fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar()) {
+        if (reconnecting() || !hub.brokeOff() || fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar()) {
             return;
         }
-        var r = lost = { book: state.detail.Book.Id, file: file, at: Date.now(), tries: 0 };
+        var r = lost = { book: state.detail.Book.Id, file: file, at: Date.now(), left: left, tries: 0, asked: 0 };
         countPicks(r);
         diag('stream lost');
         hub.lost(true);
@@ -3053,8 +3058,8 @@
             return;
         }
         lostSoon(r);
-        if (!hub.brokeOff() || r.asking) {
-            return; // a stream is on its way, or an answer is
+        if (!hub.brokeOff() || r.asking || elapsed(r.asked) < LOST_WAIT_MS) {
+            return; // a stream is on its way, or an answer is, or jellyfin-web's request for the stream may still be
         }
         if (!r.told) {
             r.told = true; // not at the break: jellyfin-web's own ask often brings the stream back in a moment
@@ -3068,7 +3073,7 @@
             return;
         }
         r.asking = true;
-        askElsewhere(r.book, elapsed(r.at), function (moved, answered) {
+        askElsewhere(r.book, elapsed(r.left), function (moved, answered) {
             r.asking = false;
             if (reconnecting() !== r || !hub.brokeOff()) {
                 return;
@@ -3081,6 +3086,7 @@
                 wentOn = hub.leftAt();
             } else {
                 r.tries++;
+                r.asked = Date.now();
                 hub.askAgain();
             }
         }, LOST_WAIT_MS);

@@ -3740,12 +3740,17 @@ run(async () => {
         // The multi-file book's second file plays from 100 s, and its stream breaks off (a network error). jellyfin-web's
         // own request for a new stream is never answered (held), as with the server away, until t.back(). The page's
         // requests are answered by answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout).
-        const brokenOff = async (answer, { method = 'Transcode', set } = {}) => {
-            const t = await setup('#/home', { __play: (p, q) => Object.assign(p, { StartIndex: 1, StartPositionTicks: 200 * TICKS }) });
+        // screen: DogEar's player page open (its Play button); at: where in the file the stream breaks; set(t) runs just
+        // before; t.slow = true keeps a new stream loading (its length not known) until t.media.metadata and data.
+        const brokenOff = async (answer, { method = 'Transcode', set, screen, at } = {}) => {
+            const t = await setup('#/home', { __play: (p, q) => Object.assign(p, { StartIndex: 1, StartPositionTicks: 200 * TICKS }), __durations: () => (t.slow ? null : undefined) });
             const { w } = fakeElsewhere(t, answer);
             const file = MULTI_IDS[1], a = await addAudio(w, file, 100, { method });
             await wait(1300);
-            playTo(w, a, a.currentTime + 2);
+            if (screen) {
+                await openQueue(w);
+            }
+            playTo(w, a, at || a.currentTime + 2);
             if (set) {
                 set(t);
             }
@@ -3807,8 +3812,103 @@ run(async () => {
             t.back();
             t.pm.unpause();
             await wait(2500);
-            check(`a stream broke off, the book went on elsewhere meanwhile: Play ${soon ? 'soon after ' : ''}asks where it is, and goes there`, t.asked.length === 2 && t.plays() === 1
+            check(`a stream broke off, the book went on elsewhere meanwhile: Play ${soon ? 'soon after ' : ''}goes there, with nothing more to ask`, t.asked.length === 1 && t.plays() === 1
                 && !t.player.paused() && t.at() >= 200 && t.at() < 205, { asked: t.asked.length, plays: t.plays(), at: t.at() });
+            t.w.close();
+        }
+        {
+            // ...also when the server is slow to answer by then: the Play doesn't fall back on the old place here.
+            const t = await brokenOff(YES);
+            await wait(16000);
+            t.answer = NONE;
+            t.back();
+            t.pm.unpause();
+            await wait(2500);
+            check('a stream broke off, the book went on elsewhere meanwhile: Play goes there though the server is slow to answer', t.plays() === 1
+                && t.pm.errors.length === 1, { plays: t.plays(), errors: t.pm.errors.length, at: t.at() });
+            t.w.close();
+        }
+        {
+            // The listener had paused the book when its stream failed: there is nothing to bring back, and the book
+            // stays shown as paused.
+            const t = await brokenOff(NONE, { screen: true, set: t => t.pm.pause() });
+            const button = () => t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className;
+            await wait(20000);
+            check('a paused book whose stream fails: it stays shown as paused, and nothing is asked', /play_circle_filled/.test(button()) && t.player.paused() === true
+                && t.asked.length === 0 && !t.toasts(), { button: button(), paused: t.player.paused(), asked: t.asked.length });
+            t.w.close();
+        }
+        {
+            // A stream the device can't play as the server first sends it (a copy the element refuses): jellyfin-web's
+            // next step, a full conversion, is still reached, at the following ask.
+            const t = await brokenOff(NO, { method: 'DirectPlay', set: t => { t.media.playRejects = url => (/allowaudiostreamcopy=false/i.test(url) ? null : 'NotSupportedError'); } });
+            t.back();
+            await wait(17000);
+            check('a stream broke off, the new one unplayable as first sent: the next ask reaches jellyfin-web\'s full conversion, and the book plays', t.hub.brokeOff() === false
+                && t.player.paused() === false && t.a.paused === false && t.pm.errors.length === 2, { errors: t.pm.errors.length, paused: t.player.paused(), src: t.a.src });
+            t.w.close();
+        }
+        {
+            // The browser says "online" again and again (a phone between two networks) while jellyfin-web's request for
+            // the stream is still on its way: one ask at a time, and no giving up within seconds.
+            const t = await brokenOff(NO);
+            await wait(15500);
+            const errors = t.pm.errors.length;
+            for (let i = 0; i < 3; i++) {
+                t.w.dispatchEvent(new t.w.Event('online'));
+                await wait(500);
+            }
+            check('a stream broke off, "online" three times in a moment: asked for once, and the book isn\'t given up on', errors === 2 && t.pm.errors.length === 2
+                && t.player.paused() === false && !t.toasts().includes(STILL), { errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
+            t.w.close();
+        }
+        {
+            // The five minutes run out while the stream asked for last is loading: it isn't paused as it comes.
+            const t = await brokenOff(NONE);
+            await wait(4 * 60000 + 28000);
+            t.answer = NO;
+            t.slow = true;
+            t.back();
+            await wait(15000); // the ask at 4:45: jellyfin-web's request is answered, and the new stream loads
+            const loading = t.hub.brokeOff() === false && t.player.paused() === false;
+            await wait(35000); // past the five minutes, and the look at them after
+            const shown = t.player.paused() === false && !t.toasts().includes(STILL);
+            t.media.metadata(t.a, 300, true);
+            t.media.data(t.a);
+            await wait(1000);
+            check('a stream broke off, the five minutes over while its new stream loads: the book isn\'t paused, and plays as it comes', loading && shown
+                && t.a.paused === false && t.player.paused() === false, { loading, shown, paused: t.a.paused });
+            t.w.close();
+        }
+        {
+            // Given up on, then Play with the server still away: the next question is about all the time since the
+            // sound stopped, not since that Play, so that another device's play in between is seen.
+            const t = await brokenOff(NONE);
+            await wait(20000);
+            t.pm.playPause(); // a Pause
+            await wait(1000);
+            t.later(14 * 60000);
+            t.pm.unpause(); // asks (no answer in a second and a half), then asks for the stream
+            await wait(3000);
+            t.answer = xhr => ({ Moved: Number(new URL(xhr.url).searchParams.get('pausedMs')) > 10 * 60000 });
+            await wait(16000);
+            t.back();
+            await wait(2000);
+            const last = t.asked[t.asked.length - 1];
+            check('a stream broke off, Play with the server still away: the next question covers the time since the sound stopped', t.player.paused() === true
+                && t.pm.errors.length === 2 && Number(new URL(last.url).searchParams.get('pausedMs')) > 14 * 60000,
+            { paused: t.player.paused(), errors: t.pm.errors.length, url: last.url });
+            t.w.close();
+        }
+        {
+            // A break just before a chapter's start: the page doesn't wake again and again for a moment the stream that
+            // stands still never reaches.
+            const t = await brokenOff(NONE, { at: 299.9 });
+            let reads = 0;
+            const position = t.hub.position;
+            t.hub.position = function () { reads++; return position.apply(this, arguments); };
+            await wait(60000);
+            check('a stream broke off just before a chapter: the page doesn\'t wake for the chapter over and over', reads < 100 && t.player.paused() === false, reads);
             t.w.close();
         }
         for (const how of ['a Pause', 'a Stop', 'something else picked, whose own request fails']) {

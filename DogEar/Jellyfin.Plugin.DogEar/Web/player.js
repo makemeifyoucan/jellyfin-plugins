@@ -172,7 +172,7 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {at, left, stream, play, again}: the last stream cut short or failed, when (at: by hub.clock, moved on by each ask), a Play since, asked for again (awaitOrRetryStream)
+        var brokenOff = null;     // {at, left, stream, play, again}: the last stream cut short or failed, when (at: by hub.clock, moved on by each ask; left: see broke), a Play since, asked for again (awaitOrRetryStream)
         var asksOn = false;       // DogEar asks for the stream that broke off (hub.lost): the player says it plays
         var failing = false;      // while jellyfin-web is told of an error (fail)
         var rate = 1;
@@ -415,12 +415,13 @@
         // a minute first counts from none again (uncounted).
         function broke() {
             var at = placeMs();
-            brokenOff = { at: hub.clock(), stream: opts, left: Date.now() };
+            // left: when the sound stopped. A new stream that fails before it starts leaves that as it was.
+            brokenOff = { at: hub.clock(), stream: opts, left: errorsLive || !brokenOff ? Date.now() : brokenOff.left };
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 uncounted();
             }
             if (heard) {
-                tellDogEar('streamLost');
+                tellDogEar('streamLost', brokenOff.left);
             }
         }
 
@@ -444,8 +445,10 @@
             return true;
         }
 
-        function uncounted() {
-            if (opts.url) {
+        // used: only once both are used up, where jellyfin-web's next answer to an error is to stop the book. Until then
+        // each ask is its next step: a stream the device can't play as first sent (a copy) is converted in full.
+        function uncounted(used) {
+            if (opts.url && (!used || /AllowAudioStreamCopy=false/i.test(opts.url))) {
                 opts.url = opts.url.replace(/([?&])Allow(Video|Audio)StreamCopy=false/gi, '$1');
             }
         }
@@ -1000,8 +1003,8 @@
         // that broke off. Only the last can be left with nothing to end the wait: 15 s after it, or after the place picked
         // since, Play reports the error again, which asks for the stream there again. One pressed sooner does then,
         // unless a Pause, a Stop or a new stream came meanwhile. DogEar's own ask (byDogEar: hub.askAgain) is made as
-        // it comes, once its server has answered. Neither counts as one of jellyfin-web's two retries (broke): those are
-        // for a file the device can't play, and these end by themselves.
+        // it comes, once its server has answered. Each is jellyfin-web's next retry, and the one after its two starts
+        // them over (uncounted): a third would stop the book, and these asks end by themselves.
         function awaitOrRetryStream(byDogEar) {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {
@@ -1012,10 +1015,10 @@
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 cut.again = true; // see ended
-                uncounted();
+                uncounted(true);
                 fail('NETWORK_ERROR');
                 if (!byDogEar) {
-                    tellDogEar('streamLost'); // should this ask fail too
+                    tellDogEar('streamLost', cut.left); // should this ask fail too
                 }
             } else if (!cut.play) {
                 cut.play = setTimeout(function () {
