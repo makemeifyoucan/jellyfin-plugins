@@ -656,7 +656,7 @@ public sealed class RenameTracker : IHostedService
                 // Whatever failed (Jellyfin's database busy, a cover's address that didn't answer), the pass is made
                 // again in a minute: an address that has timed out twice by then isn't asked for a while (DownHosts).
                 left = true;
-                _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved: it tries again", book.Title);
+                _logger.LogWarning(ex, "DogEar: could not put the edits and the cover of '{Title}' back on its item in Jellyfin: it tries again", book.Title);
             }
         }
 
@@ -695,7 +695,8 @@ public sealed class RenameTracker : IHostedService
             {
                 await MigrateAsync().ConfigureAwait(false);
                 // Five more tries of what failed; a pass that something waits in isn't one of them.
-                for (var tries = 5; _owedWaits || ((_unread || _owedLeft) && tries-- > 0);)
+                var tries = 5;
+                while (_owedWaits || ((_unread || _owedLeft) && tries-- > 0))
                 {
                     await Task.Delay(RetryAfter).ConfigureAwait(false);
                     if (run != Volatile.Read(ref _run))

@@ -286,6 +286,11 @@ public sealed partial class M4bCombiner
             }
         }
 
+        if (applied > 0)
+        {
+            _index.GetBooks(); // built again when edits moved (MoveEdits), now that what moved is off the record on file
+        }
+
         return applied;
     }
 
@@ -325,7 +330,6 @@ public sealed partial class M4bCombiner
             SavePending();
         }
 
-        _index.GetBooks(); // built again when edits moved (MoveEdits), now that what moved is off the record on file
         return moved;
     }
 
@@ -498,8 +502,8 @@ public sealed partial class M4bCombiner
 
     // An admin's edits of the book, moved to its new files. They are owed to the new files' item then
     // (BookOverride.PutBackSince), noted in the same save, and RenameTracker's pass puts them on it, as after a rename:
-    // the only one that does, as it knows when to wait for Jellyfin and when to try again. The index read again (Move)
-    // makes that pass: the one over the new files' own coming may have been before the edits were owed.
+    // the only one that does, as it knows when to wait for Jellyfin and when to try again. The index read again
+    // (ApplyPendingAsync) makes that pass: the one over the new files' own coming may have been before the edits were owed.
     private void MoveEdits(PendingMigration m, Book book)
     {
         // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).

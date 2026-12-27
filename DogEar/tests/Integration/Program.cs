@@ -5748,7 +5748,7 @@ await Task.Delay(1200); // more than the five passes a failure gets, a minute ap
 var madeUnread = $"{OwedState()} saves {SavesOf(owedFolder.Id) - owedSaves}";
 owedFolder.DateLastRefreshed = DateTime.UtcNow; // Jellyfin's scan has refreshed it, which it tells of
 Raise("ItemUpdated", new ItemChangeEventArgs { Item = owedFolder });
-for (var i = 0; i < 250 && OwedState() != OwedBack; i++) { await Task.Delay(20); }
+await Comes(() => OwedState() == OwedBack);
 var madeBack = OwedState();
 await madeTracker.MigrateAsync();
 owedSaves = SavesOf(owedFolder.Id);
