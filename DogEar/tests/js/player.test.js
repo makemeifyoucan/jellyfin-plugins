@@ -133,7 +133,9 @@ async function setup(o = {}) {
         rewindSeconds: away => { rec.rewindAsked.push(away); return away >= 60000 ? 10 : away >= 5000 ? 3 : 0; }
     };
     let now = 1700000000000;
+    const started = now;
     w.Date.now = () => now;
+    w.performance.now = () => now - started; // the page's running time moves with the fake clock too (hub.clock reads both)
     // Timers of a second or more wait for the fake clock (t.clock), so no test waits for them.
     const held = [];
     const realSetTimeout = w.setTimeout, realClearTimeout = w.clearTimeout;
@@ -2732,7 +2734,7 @@ run(async () => {
     {
         // hub.clock(): the page's clock for every time the two scripts take and compare (dogear-limit-clock-deadlines):
         // Date.now() plus how far the device's clock has gone back so far. It never goes back, moves on at the real
-        // rate after a set back, and passes a jump forward through. No callers yet.
+        // rate after a set back, and passes a jump forward through.
         let back = 0;
         const t = await setup({ beforeLoad: w => { const real = w.Date.now; w.Date.now = () => real() - back; } });
         const start = t.w.Date.now();
@@ -2758,6 +2760,17 @@ run(async () => {
         check('hub.clock: a jump forward passes through', c6 === c5 + 20 * 60000 && c7 === c6 + 1000, { c5, c6, c7 });
         check('hub.clock: the same function before the player is made and after, as the player\'s answers change', typeof t.hub.clock === 'function'
             && (t.w.eval(SRC), true) && clock() === c7);
+        // Nobody reads it while a book just plays: the time since the last reading still counts when the device's
+        // clock is set back in it (by performance.now, which a set back doesn't move).
+        t.clock(10 * 60000);
+        back += 9 * 60000;
+        const c8 = clock();
+        t.clock(1000);
+        const c9 = clock();
+        back += 60 * 60000;
+        t.clock(4000);
+        const c10 = clock();
+        check('hub.clock: the time that passed unread before a set back isn\'t lost', c8 === c7 + 10 * 60000 && c9 === c8 + 1000 && c10 === c9 + 4000, { c7, c8, c9, c10 });
         done(t, 'hub.clock');
     }
     {

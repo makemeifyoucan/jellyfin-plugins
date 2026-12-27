@@ -4316,6 +4316,23 @@ run(async () => {
                 && toasts.join('|') === LOST + '|' + LOST && t.player.paused() === false, { back, toasts, paused: t.player.paused() });
             t.w.close();
         }
+        {
+            // The book came back and plays ten minutes, the device's clock is set back ten minutes in them, and the
+            // stream breaks: a new break, with its message, though the clock says no time has passed since the last.
+            const t = await brokenOff(NO);
+            const toasts = t.toastLog();
+            await wait(16000);
+            t.back();
+            await wait(5000);
+            const back = t.a.paused === false && t.hub.brokeOff() === false;
+            await wait(10 * 60000);
+            t.later(-10 * 60000);
+            t.again();
+            await wait(16000);
+            check('a stream broke off and came back, the clock set back in ten minutes of playing, and it breaks again: a new break, with its message again', back
+                && toasts.join('|') === LOST + '|' + LOST && t.player.paused() === false, { back, toasts, paused: t.player.paused() });
+            t.w.close();
+        }
         for (const [name, set] of [
             ['with no network', t => Object.defineProperty(t.w.navigator, 'onLine', { value: false, configurable: true })],
             ['in a SyncPlay group', t => { t.pm.syncPlayEnabled = true; }]]) {

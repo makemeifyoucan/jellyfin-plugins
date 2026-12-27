@@ -83,14 +83,18 @@
     hub.page = PAGE;
 
     // The page's clock for the times both scripts compare: Date.now() plus how far the device's clock went back so far,
-    // so a set back stretches no wait; a jump forward passes. Not performance.now(), which stops with a suspended page.
-    var clockBack = 0, clockLast = 0;
+    // so a set back stretches no wait; a jump forward passes. How far it went back is told by performance.now(), which
+    // a set back doesn't move: since the last reading at least that much time has passed, however long ago that was
+    // (nobody reads the clock while a book just plays). Not performance.now() alone, which stops with a suspended
+    // page. Its answers can carry a fraction of a millisecond.
+    var clockBack = 0, clockLast = 0, clockRun = 0;
     hub.clock = function () {
-        var now = Date.now() + clockBack;
-        if (now < clockLast) {
-            clockBack += clockLast - now;
-            now = clockLast;
+        var now = Date.now() + clockBack, run = performance.now(), least = clockLast + run - clockRun;
+        if (now < least) {
+            clockBack += least - now;
+            now = least;
         }
+        clockRun = run;
         return (clockLast = now);
     };
     // What DogEar (audiobooks.js) asks of the player, answered as for one with nothing loaded until jellyfin-web has
