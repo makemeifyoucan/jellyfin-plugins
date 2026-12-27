@@ -72,8 +72,8 @@ dogear-limit-start-on-its-way.
   passed on naming DogEar's player; a skip or a seek (`watchSeeks`) only once the file's `play()` has come; a speed
   never.
 - ***a stop between two items***: a Stop ends every file on its way, not only the latest. No `play()` of theirs is
-  answered: jellyfin-web would report a start, and the stopped book would show as playing. When the Stop names DogEar's
-  player is at `watchStop`.
+  answered: jellyfin-web would report a start, and the stopped book would show as playing. `watchStop`'s
+  comment says when the Stop is passed on naming DogEar's player.
 - ***the newest start wins***: every play asked of playbackManager has a number (`noteStart`), and a book's file isn't
   played while a newer play is under way (`loses`, `losesLate`). What a play started isn't taken back: a book's file
   still on its way gives way to whatever another local player starts first, older or newer (`giveWay`). Jellyfin's
