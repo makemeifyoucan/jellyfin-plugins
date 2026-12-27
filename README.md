@@ -287,6 +287,7 @@ jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
 Every plugin's settings page (`Configuration/configPage.html`) follows one design, that of Jellyfin 12's own dashboard,
 so the plugins look like each other and like Jellyfin. Copy from the page nearest to yours: Web Client Fixes' for a long
 list of switches, Home Load Probe's for a short form with results, Server Control Interface's for a page of live state.
+DogEar's page still has the earlier look, so don't copy from it (`all-task-beautify-settings-pages` in Plugin TODOs).
 
 - **Jellyfin's classes first.** The title is `h2.sectionTitle` in a `sectionTitleContainer flex align-items-center`,
   each part's `h3.sectionTitle`, in such a row too when it has buttons. Jellyfin keeps a `form` to 54em
