@@ -24,6 +24,7 @@ static class LibraryRenameTests
     {
         var before = Page(plugin, _ => { });
         var listed = new List<Lib>();
+        var itemLists = 0; // reads of Jellyfin's items: the index being built
         var failReads = 0; // how many of the next reads of the library list fail
         var handlers = new Dictionary<string, Delegate>();
         ILibraryManager library = null!; // ! : set on the next line, before anything raises an event
@@ -39,7 +40,7 @@ static class LibraryRenameTests
             {
                 "GetVirtualFolders" when failReads > 0 && failReads-- > 0 => throw new IOException("a library's folder went as it was listed"),
                 "GetVirtualFolders" => listed.Select(l => new VirtualFolderInfo { Name = l.Name, ItemId = l.Id.ToString("N"), CollectionType = l.Type, Locations = new[] { l.Folder } }).ToList(),
-                "GetItemList" => new List<BaseItem>(),
+                "GetItemList" when ++itemLists > 0 => new List<BaseItem>(),
                 _ => Fakes.Nothing(m, a)
             };
         });
@@ -184,6 +185,18 @@ static class LibraryRenameTests
                 threw = true;
             }
 
+            _ = index.GetBooks(); // built by the settings as they follow
+            var builds = itemLists;
+            try
+            {
+                await pass.ApplyAsync(); // the retry: nothing more to follow, the save fails again
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            _ = index.GetBooks();
+            check("renamed library, the settings still unsaved at the next pass: the index isn't built again for it", itemLists == builds, $"{itemLists - builds}");
             Directory.Delete(copy);
             await pass.ApplyAsync();
             check("renamed library, the settings unsaved as they follow it: its books are DogEar's, and the next pass saves the settings",

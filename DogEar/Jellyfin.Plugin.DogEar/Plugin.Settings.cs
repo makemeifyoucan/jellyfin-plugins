@@ -115,9 +115,11 @@ public partial class Plugin
     /// </summary>
     /// <param name="now">Every Books library Jellyfin has.</param>
     /// <param name="others">The ids of Jellyfin's libraries of every other kind.</param>
+    /// <param name="followed">Whether this call changed the settings, saved or not.</param>
     /// <returns>Whether the settings changed, now or at an earlier call whose save failed: they are saved (or it throws).</returns>
-    public bool FollowLibraries(IReadOnlyList<KnownLibrary> now, IReadOnlySet<Guid> others)
+    public bool FollowLibraries(IReadOnlyList<KnownLibrary> now, IReadOnlySet<Guid> others, out bool followed)
     {
+        followed = false;
         lock (_saveLock)
         {
             if (SettingsUnread)
@@ -127,7 +129,8 @@ public partial class Plugin
 
             // After a save that failed the plugin holds what was followed all the same, so the next call finds nothing
             // to follow: it saves.
-            _followUnsaved |= Library.LibraryFollow.Follow(Configuration, now, others);
+            followed = Library.LibraryFollow.Follow(Configuration, now, others);
+            _followUnsaved |= followed;
             if (!_followUnsaved)
             {
                 return false;

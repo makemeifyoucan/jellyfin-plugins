@@ -129,21 +129,25 @@ public sealed class LibraryIntegration : IHostedService
             return null;
         }
 
+        var followed = false;
         try
         {
-            if (plugin.FollowLibraries(now, others))
+            if (plugin.FollowLibraries(now, others, out followed))
             {
                 _logger.LogInformation("DogEar: its settings follow Jellyfin's libraries, which changed ({Libraries})", string.Join(", ", now.Select(n => n.Name)));
-                _index.Invalidate(); // the books are listed under the libraries picked now
             }
         }
         catch (Exception)
         {
-            // Followed, not saved: the plugin holds the settings all the same, so the books are listed by them, and
-            // the next pass saves them.
-            _index.Invalidate();
-            RetryLater();
+            RetryLater(); // followed, not saved: the next pass saves
             throw;
+        }
+        finally
+        {
+            if (followed)
+            {
+                _index.Invalidate(); // the books are listed under the libraries picked now, saved or not: the plugin holds them
+            }
         }
 
         return plugin.Configuration;
