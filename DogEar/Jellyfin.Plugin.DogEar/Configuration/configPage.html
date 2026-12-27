@@ -15,32 +15,30 @@
         #AudiobooksConfigPage .abKind { color: var(--jf-palette-text-primary, #ffffff); }
         #AudiobooksConfigPage .abHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #AudiobooksConfigPage h2.sectionTitle { font-weight: 400; }
-        #AudiobooksConfigPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; }
-        #AudiobooksConfigPage .abHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #AudiobooksConfigPage h3.sectionTitle { font-size: 1.17em; font-weight: 600; }
+        #AudiobooksConfigPage .abHead > .sectionTitle { flex-grow: 1; }
         #AudiobooksConfigPage .abHead .raised { margin: 0; padding: .6em 1em; }
         #AudiobooksConfigPage .abIntro { max-width: 62em; margin: 0 0 1.5em; }
-        #AudiobooksConfigPage .abGroup { margin: 0 0 2em; min-width: 0; }
-        #AudiobooksConfigPage .abPanel { padding: 1em 1.25em; box-sizing: border-box; overflow-wrap: break-word; }
+        #AudiobooksConfigPage .abGroup { margin: 0 0 2em; }
+        #AudiobooksConfigPage .abGroup > .sectionTitle { margin: 0 0 .6em; }
+        #AudiobooksConfigPage .abPanel { padding: 1em 1.25em; overflow-wrap: break-word; }
         #AudiobooksConfigPage .fieldDescription { padding-left: 0; font-size: .92em; }
-        #AudiobooksConfigPage .secondaryText { font-size: .92em; font-weight: 400; }
+        #AudiobooksConfigPage .secondaryText { font-size: .92em; }
         #AudiobooksConfigPage .abGroup > .fieldDescription { margin-top: .6em; }
-        #AudiobooksConfigPage .abMore > summary { cursor: pointer; }
         #AudiobooksConfigPage .abMore > div { margin-top: .3em; }
         #AudiobooksConfigPage form { max-width: none; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description, which starts under the label. */
         #AudiobooksConfigPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
         #AudiobooksConfigPage .checkboxFieldDescription { padding-left: 2.6em; }
         /* A panel's settings, a line between them. A field a switch turns on (or off) is under that switch, from its label's indent. */
-        #AudiobooksConfigPage .abItem { padding: 0 0 1em; margin: 0 0 1em; border-bottom: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
-        #AudiobooksConfigPage .abItem:last-child { padding: 0; margin: 0; border: 0; }
-        #AudiobooksConfigPage .abItem > .checkboxContainer,
-        #AudiobooksConfigPage .abItem .inputContainer,
-        #AudiobooksConfigPage .abItem .selectContainer { margin: 0; }
+        #AudiobooksConfigPage .abPanel .checkboxContainer,
+        #AudiobooksConfigPage .abPanel .inputContainer,
+        #AudiobooksConfigPage .abPanel .selectContainer { margin: 0; }
+        #AudiobooksConfigPage .abItem + .abItem { margin-top: 1em; padding-top: 1em; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
         #AudiobooksConfigPage .abItem > .checkboxContainer + .inputContainer { margin: .7em 0 0 2.4em; }
         #AudiobooksConfigPage .abShort input { max-width: 8em; }
         #AudiobooksConfigPage .abPair { display: grid; grid-template-columns: 1fr 1fr; gap: 1em 1.5em; }
         #AudiobooksConfigPage .abPairEnd { align-items: end; }
-        #AudiobooksConfigPage .abLibraries .checkboxContainer { margin: 0; }
         #AudiobooksConfigPage .abLibraries .checkboxContainer + .checkboxContainer { margin-top: .5em; }
         #AudiobooksConfigPage .abLibState { margin-left: .5em; }
         #AudiobooksConfigPage .abDot { display: inline-block; width: .55em; height: .55em; margin-right: .4em; border-radius: 50%; background: var(--jf-palette-warning-main, #f2b01e); }
@@ -58,7 +56,6 @@
         /* Jellyfin's raised buttons have no look of their own when off (jellyfin-web v12.4 emby-button.scss): faded, as the notice says Save is off. */
         #AudiobooksConfigPage .abSave button:disabled { opacity: .5; cursor: default; }
         /* Library health. */
-        #AudiobooksConfigPage .abHealth > p { margin: 0; }
         #AudiobooksConfigPage #abHealth:not(:empty) { margin-top: 1em; }
         #AudiobooksConfigPage .abKind { margin: 1.4em 0 .4em; font-weight: 600; }
         #AudiobooksConfigPage .abIssue { padding: .6em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); overflow-wrap: anywhere; }
@@ -342,9 +339,9 @@
                     <h3 class="sectionTitle">Library health</h3>
                     <button is="emby-button" type="button" id="abHealthRun" class="raised"><span>Check library</span></button>
                 </div>
-                <div class="paperList abPanel abHealth">
-                    <p class="secondaryText">Finds books that need attention: folders that don't follow the layout, duplicates, missing part
-                        numbers, files Jellyfin hasn't measured, no metadata match or cover, and long single files without chapters.</p>
+                <div class="paperList abPanel">
+                    <div class="secondaryText">Finds books that need attention: folders that don't follow the layout, duplicates, missing part
+                        numbers, files Jellyfin hasn't measured, no metadata match or cover, and long single files without chapters.</div>
                     <div id="abHealth"></div>
                 </div>
             </div>
