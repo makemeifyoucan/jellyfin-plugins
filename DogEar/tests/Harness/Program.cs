@@ -421,7 +421,7 @@ Letters("English quotes and dashes alone", 1252, "The King’s Road", "Part One 
 Letters("one French title", 1252, "Où est Hélène");
 Letters("Italian titles, few letters, which look Eastern", 1252, "La città", "Perché");
 Letters("German", 1252, "Zwölf", "Größe", "Über den Wolken", "Schönheit", "Der Schlüssel", "Mädchen", "Früher", "Nächte");
-Letters("Polish", 1250, "Żółw", "Światło", "Miłość", "Gęś", "Część druga", "Początek", "Książę", "Śmierć");
+Letters("Polish", 1250, "Rozdział", "Dzień", "Pięć", "Żółw", "Światło", "Miłość", "Gęś", "Część druga", "Początek", "Książę", "Śmierć");
 Letters("one Russian title", 1251, "Глава первая");
 Letters("Russian", 1251, "Глава первая", "Эпилог", "Дорога домой");
 Letters("Greek", 1253, "Το ταξίδι", "Η θάλασσα", "Πρόλογος");
@@ -432,6 +432,11 @@ Letters("Dutch", 1252, "Nummer één", "Tweeëntwintig", "België", "Drieëndert
 Letters("Icelandic, which looks Central European", 1252, "Ísland", "Hús", "Köttur", "Sólarljós", "Nótt", "Dauði", "Æska", "Ströndin");
 Letters("Ukrainian, one word over and over", 1251, Enumerable.Range(1, 20).Select(i => "Розділ " + i).ToArray());
 Letters("Turkish", 1254, "Birinci bölüm", "Güneş", "Işık", "Çığlık", "Gölge", "Yağmur", "Şehir", "Dağ");
+Letters("Lithuanian", 1257, "Žiema", "Širdis", "Ąžuolas", "Šeima", "Kelionė", "Mėnulis", "Paukščių takas", "Žodžiai", "Ežeras");
+Letters("French, an accented letter that is a word, in quotes", 1252, "‹ À › Paris", "Été", "À Lyon", "« Où »");
+Letters("Chinese numbered chapters", 936, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
+Letters("...in the other script", 950, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
+Letters("Japanese numbered parts", 932, Enumerable.Range(1, 20).Select(i => $"第{i}話").ToArray());
 Letters("Japanese numbered chapters", 932, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
 Letters("Japanese", 932, "はじまり", "旅立ち", "海辺のカフカ", "終わり", "第一章", "雪国");
 var utf16 = "00:00:00 Été";

@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using UtfUnknown;
 
 namespace Jellyfin.Plugin.DogEar.Metadata;
@@ -10,19 +12,15 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// <summary>
 /// The text of a chapter side-car. Most are UTF-8 (or say what they are with a byte order mark), but older rippers and
 /// Windows editors write the code page of their language, and say nothing of it. The detector Jellyfin reads playlists with
-/// (PlaylistItemsProvider.cs v12.4 line 165) guesses that one, but takes Western titles for Eastern ones when they are few,
-/// or repeat a word: so Windows-1252 it is, unless the bytes themselves say otherwise.
+/// (PlaylistItemsProvider.cs v12.4 line 165) guesses that one, but takes Western titles for others when they are few, or repeat
+/// a word: so Windows-1252 it is, unless the guess gives whole words of another script, or there is much to go by.
 /// </summary>
-public static class SidecarText
+public static partial class SidecarText
 {
     // One Latin alphabet is told from the next only by this many different words with letters outside ASCII, and by a
-    // detector this sure (Icelandic titles look Central European at 0.63).
+    // detector this sure (Icelandic titles look Central European at 0.63, Polish ones at 0.67).
     private const int ManyWords = 8;
-    private const float Sure = 0.7f;
-
-    // The curly quotes, dashes, ellipsis and the like of Windows-1252: they stand in the same places in the other Windows
-    // code pages, and say nothing of the language.
-    private static readonly byte[] Punctuation = [0x82, 0x84, 0x85, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x99, 0xA0, 0xAB, 0xBB];
+    private const float Sure = 0.65f;
 
     private static readonly Encoding Western = CodePage(1252);
 
@@ -53,40 +51,35 @@ public static class SidecarText
 
     private static string FromCodePage(byte[] bytes)
     {
-        var western = Western.GetString(bytes);
-        if (NotWestern(bytes))
+        var guesses = Guesses(bytes);
+        if (guesses.Select(g => g.Encoding.GetString(bytes)).FirstOrDefault(IsInAnotherScript) is { } other)
         {
-            // The likeliest that says so too: the detector can put Windows-1252 first, or a Mac or DOS code page.
-            return Guesses(bytes).Select(g => (g.Encoding, Text: g.Encoding.GetString(bytes)))
-                .FirstOrDefault(g => IsCentralOrTurkish(g.Encoding) || g.Text.Any(c => c >= '\u0370' && char.IsLetter(c))).Text ?? western;
+            return other;
         }
 
-        return AccentedWords(western) >= ManyWords && Guesses(bytes).FirstOrDefault() is { Encoding: { } first, Confidence: >= Sure } && IsCentralOrTurkish(first)
-            ? first.GetString(bytes)
-            : western;
+        return guesses.FirstOrDefault() is { Encoding: { CodePage: 1250 or 1254 or 1257 } latin, Confidence: >= Sure }
+            && latin.GetString(bytes) is var text && WordsIn(text).Count(w => w.Any(c => c > 127)) >= ManyWords
+            ? text
+            : Western.GetString(bytes);
     }
 
-    private static bool IsCentralOrTurkish(Encoding encoding) => encoding.CodePage is 1250 or 1254;
-
-    // Whether the bytes can't be Western titles: one that Windows-1252 leaves undefined, or three letters outside ASCII with
-    // no plain one between, as every word of another alphabet has and hardly one in a Western language.
-    private static bool NotWestern(byte[] bytes)
+    // Whether the text has words in another script than Latin that are words: of that script alone, most of them, where a
+    // Western word misread keeps its plain letters beside the odd one ("Zoлle"). One letter may be a Western "À" or "é"; one
+    // ideograph is a word.
+    private static bool IsInAnotherScript(string text)
     {
-        var letters = 0;
-        foreach (var b in bytes)
-        {
-            letters = b < 0x80 ? 0 : Punctuation.Contains(b) ? letters : letters + 1;
-            if (letters == 3 || b is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        var words = WordsIn(text).Where(w => w.Any(IsOther)).ToList();
+        var whole = words.Where(w => w.All(IsOther)).ToList();
+        return whole.Count * 2 > words.Count && (whole.Any(w => w.Length > 1) || whole.Count(w => w[0] >= '\u2E80') > 1);
     }
 
-    private static int AccentedWords(string text) =>
-        text.Split([' ', '"', '\'', '’', '-', '\r', '\n']).Where(w => w.Any(c => c > 127 && char.IsLetter(c))).Distinct().Count();
+    private static bool IsOther(char letter) => letter >= '\u0370' && letter is not (>= '\u1E00' and <= '\u1EFF'); // the last: Latin, as Vietnamese has
+
+    // The different words of a text.
+    private static List<string> WordsIn(string text) => WordRegex().Matches(text).Select(m => m.Value).Distinct().ToList();
+
+    [GeneratedRegex(@"\p{L}[\p{L}\p{M}]*", RegexOptions.CultureInvariant)]
+    private static partial Regex WordRegex();
 
     // The detector's guesses, the surest first; none when a Jellyfin comes without it.
     private static (Encoding Encoding, float Confidence)[] Guesses(byte[] bytes)
@@ -115,6 +108,7 @@ public static class SidecarText
         28597 => CodePage(1253),
         28598 => CodePage(1255),
         28599 => CodePage(1254),
+        28603 => CodePage(1257),
         _ => found
     };
 
