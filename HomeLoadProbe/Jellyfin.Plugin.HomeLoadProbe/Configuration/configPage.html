@@ -21,9 +21,9 @@
         #HomeLoadProbePage .hlpHead > h3.sectionTitle { margin: 0; }
         #HomeLoadProbePage .hlpHead .raised { margin: 0; padding: .6em 1em; }
         #HomeLoadProbePage .hlpHead .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
-        /* Jellyfin takes the outline off every button (emby-button.scss line 13, v12.4) and colours only a raised one on focus. */
-        #HomeLoadProbePage .hlpHead .button-flat:focus-visible { box-shadow: inset 0 0 0 2px currentColor; }
         #HomeLoadProbePage .hlpHead .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        /* Jellyfin takes every button's outline (emby-button.scss line 13, v12.4) and gives only the raised ones a look with the focus. */
+        #HomeLoadProbePage .hlpHead .button-flat:focus { background: var(--jf-palette-secondary-main, #00a4dc); color: var(--jf-palette-secondary-contrastText, #ffffff); }
         #HomeLoadProbePage .hlpIntro { max-width: 62em; margin: 0 0 1.75em; }
         #HomeLoadProbePage .hlpGroup { margin: 0 0 2em; min-width: 0; }
         #HomeLoadProbePage .hlpPanel { margin: 0; padding: 1em 1.25em; box-sizing: border-box; }

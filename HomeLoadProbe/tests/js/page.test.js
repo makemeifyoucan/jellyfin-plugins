@@ -105,7 +105,7 @@ run(async () => {
     }
     {
         const { doc, shown, errors } = await open([]);
-        check('page: Clear and Download show the keyboard\'s focus', /\.button-flat:focus-visible \{ box-shadow: [^}]+currentColor/.test(doc.querySelector('style').textContent));
+        check('page: Clear and Download show the keyboard\'s focus', /\.button-flat:focus \{ background: [^;]+; color: /.test(doc.querySelector('style').textContent));
         check('no reports: says so', /No measurements yet/.test(doc.querySelector('#hlpSummary').textContent) && errors.length === 0);
         check('no reports: no headings over nothing', doc.querySelectorAll('.hlpBlock h4').length === 0 && doc.querySelector('#hlpDiff').innerHTML === '' && doc.querySelector('#hlpRecent').innerHTML === '');
         doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
