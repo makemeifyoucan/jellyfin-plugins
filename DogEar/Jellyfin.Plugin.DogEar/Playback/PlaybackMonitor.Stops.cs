@@ -89,7 +89,7 @@ public sealed partial class PlaybackMonitor
             var marked = MarkedNow(e, user);
             if (e.PlaybackPositionTicks is long stoppedAt)
             {
-                if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
+                if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, KeptId.Of(e.PlaySessionId)))
                 {
                     _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
@@ -354,7 +354,7 @@ public sealed partial class PlaybackMonitor
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)
     {
         if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
-            && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
+            && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(KeptId.Of(e.PlaySessionId)))
         {
             // With the play before's id not known, this may be the new play's own Stop: after a stream change no report
             // told of, or in another file stopped as it loads, which reports no start (playbackmanager.js v12.4 lines

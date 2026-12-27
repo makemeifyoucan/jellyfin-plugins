@@ -1,0 +1,69 @@
+// ---------------- Play session ids and queue entry names of any length (dogear-bug-play-session-id-any-length)
+// What LateStopRepair and DeviceTurns keep of them; PlaybackMonitor's part is in Program.cs, among its Stops.
+using System.Collections;
+using System.Reflection;
+using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Session;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+static class LongIdTests
+{
+    public static void Run(Action<string, bool, string?> check)
+    {
+        var (first, next) = (new AudioBook { Id = Guid.NewGuid(), Name = "first" }, new AudioBook { Id = Guid.NewGuid(), Name = "next" });
+        var start = new string('i', 10_000);
+
+        var repair = new LateStopRepair(NullLogger<LateStopRepair>.Instance);
+        using var server = new ServiceCollection().AddSingleton<IEventConsumer<PlaybackStartEventArgs>>(repair)
+            .AddSingleton<IEventConsumer<PlaybackStopEventArgs>>(repair).BuildServiceProvider();
+        var session = new LateStopTests.Session(server, typeof(LateStopRepair));
+        session.Start(first, start + "a");
+        session.Start(next, start + "b");
+        session.Stop(first, start + "a");
+        var kept = LongestKept(repair);
+        check("long play session ids: a late Stop is told from the next item's own, though the ids differ only at their end", session.Shows == "next at 0", session.Shows);
+        check("long play session ids: the late Stop fix keeps no long text of a start or a Stop", kept is > 0 and < 100, kept.ToString());
+
+        var turns = new DeviceTurns();
+        QueueItem Entry(string end) => new() { Id = first.Id, PlaylistItemId = start + end };
+        turns.RecordStop("device", 1, first.Id, Entry("a"));
+        bool MovedWith(string end) => turns.Moved(new Turn("device", 2, new QueuedPlay(next.Id, null, [Entry(end)])), _ => true);
+        kept = LongestKept(turns);
+        check("long names of a queue's entries: a move is still told by them", MovedWith("a") && !MovedWith("b"), null);
+        check("long names of a queue's entries: none is kept", kept is > 0 and < 200, kept.ToString());
+    }
+
+    /// <summary>The longest text a service of DogEar's keeps in its own collections and records; what belongs to Jellyfin isn't looked into.</summary>
+    public static int LongestKept(object service) => service.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+        .Select(field => field.GetValue(service))
+        .Where(value => value is not null && (value is IEnumerable || value.GetType().Name.StartsWith("ExpiringCache", StringComparison.Ordinal)))
+        .Select(value => Longest(value, 0)).DefaultIfEmpty().Max();
+
+    private static int Longest(object? value, int depth)
+    {
+        if (value is null || depth > 12)
+        {
+            return 0;
+        }
+
+        if (value is string text)
+        {
+            return text.Length;
+        }
+
+        if (value is IEnumerable many)
+        {
+            return many.Cast<object?>().Select(one => Longest(one, depth + 1)).DefaultIfEmpty().Max();
+        }
+
+        var type = value.GetType();
+        var ours = type.Assembly == typeof(DeviceTurns).Assembly || type.Name.StartsWith("ValueTuple", StringComparison.Ordinal) || type.Name.StartsWith("KeyValuePair", StringComparison.Ordinal);
+        return ours
+            ? type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Select(field => Longest(field.GetValue(value), depth + 1)).DefaultIfEmpty().Max()
+            : 0;
+    }
+}

@@ -204,20 +204,20 @@ public sealed partial class PlaybackMonitor : IHostedService
         BookService.Pick? pick = null; // the listener picked this very file
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
-        var page = PageOf(e.PlaySessionId);
+        var (playId, page) = (KeptId.Of(e.PlaySessionId), PageOf(e.PlaySessionId));
         foreach (var u in e.Users)
         {
             lock (_lateStop)
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
-                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(e.PlaySessionId), null));
-                var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(e.PlaySessionId) : null;
+                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
+                var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(playId) : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, e.PlaySessionId));
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, playId));
                 }
 
-                NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
+                NotePlayId((u.Id, e.Session.Id), playId);
 
                 FinishPrevious(book, u, e.Session, item.Id, page);
                 var played = _books.PlayedInJellyfin(u, item);
@@ -287,10 +287,11 @@ public sealed partial class PlaybackMonitor : IHostedService
     {
         var itemId = e.Item.Id;
         var session = e.Session;
-        if (!string.IsNullOrEmpty(e.PlaySessionId) && session is not null)
+        var playId = KeptId.Of(e.PlaySessionId);
+        if (!string.IsNullOrEmpty(playId) && session is not null)
         {
             if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook
-                && _startedOver.TryGet((user.Id, session.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
+                && _startedOver.TryGet((user.Id, session.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(playId))
             {
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
@@ -299,12 +300,12 @@ public sealed partial class PlaybackMonitor : IHostedService
                 return;
             }
 
-            NotePlayId((user.Id, session.Id), e.PlaySessionId);
+            NotePlayId((user.Id, session.Id), playId);
         }
 
         var marked = MarkedByReport(e, user, pos, runtime);
         var last = LastPlaceOf(e, user);
-        if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId) || CountedOnForOther(e, pos, last)))
+        if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, playId) || CountedOnForOther(e, pos, last)))
         {
             // A report of a play that stopped, sent before its Stop and handled after it (_plays), or one whose event
             // holds another play's place: neither is this play's.
@@ -447,7 +448,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // The play whose reports these are. jellyfin-web sends no id, or an empty one, for a file it plays directly: then the
     // device's session.
     private static string SessionOf(PlaybackProgressEventArgs e) =>
-        string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : e.PlaySessionId;
+        string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : KeptId.Of(e.PlaySessionId);
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
     private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)

@@ -68,8 +68,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             Unfollow(session, eventArgs.Item);
             if (eventArgs.Item is { } item)
             {
-                var play = new Play(item, eventArgs.PlaySessionId);
-                if (_otherStops.TryTake((session, item.Id, eventArgs.PlaySessionId)))
+                var play = new Play(item, KeptId.Of(eventArgs.PlaySessionId));
+                if (_otherStops.TryTake((session, item.Id, play.Id)))
                 {
                     play.GiveUp(session);
                 }
@@ -159,7 +159,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and nothing plays after it.
     private static bool NamesPlay(PlaybackStopEventArgs stop) => !string.IsNullOrEmpty(stop.PlaySessionId);
 
-    private void KeepStop(SessionInfo session, PlaybackStopEventArgs stop) => _otherStops.Set((session, stop.Item?.Id, stop.PlaySessionId), true);
+    private void KeepStop(SessionInfo session, PlaybackStopEventArgs stop) => _otherStops.Set((session, stop.Item?.Id, KeptId.Of(stop.PlaySessionId)), true);
 
     // Jellyfin handles a request some milliseconds before its consumers. A late Stop between the two puts back an item that
     // no longer plays, so it is taken away again here, unless it is the one that plays now.
@@ -189,7 +189,6 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     /// <summary>An item that started, and what its session showed of it last.</summary>
     private sealed class Play
     {
-        private readonly string? _id;
         private BaseItemDto? _shown;
         private PlayerStateInfo? _state;
         private string? _playlistItemId;
@@ -199,13 +198,16 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         public Play(BaseItem item, string? id)
         {
             Item = item;
-            _id = id;
+            Id = id;
         }
 
         public BaseItem Item { get; }
 
+        /// <summary>Gets its play session id, as kept (KeptId).</summary>
+        public string? Id { get; }
+
         // An app can change a play's id on the way, with its audio track say. jellyfin-web has none for an item played directly.
-        public bool IsOf(PlaybackStopEventArgs stop) => stop.Item?.Id == Item.Id || (!string.IsNullOrEmpty(_id) && stop.PlaySessionId == _id);
+        public bool IsOf(PlaybackStopEventArgs stop) => stop.Item?.Id == Item.Id || (!string.IsNullOrEmpty(Id) && KeptId.Of(stop.PlaySessionId) == Id);
 
         // Jellyfin updates the state it holds in place, and makes a new one only as it clears the session.
         public void Remember(SessionInfo session)

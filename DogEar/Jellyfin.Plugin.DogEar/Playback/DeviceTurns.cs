@@ -295,7 +295,7 @@ public sealed class DeviceTurns
 
     private static string StopKey(string key, Guid item) => key + "|" + item.ToString("N", CultureInfo.InvariantCulture);
 
-    private static string EntryKey(string key, QueueItem entry) => StopKey(key, entry.Id) + "|" + entry.PlaylistItemId;
+    private static string EntryKey(string key, QueueItem entry) => StopKey(key, entry.Id) + "|" + KeptId.Of(entry.PlaylistItemId);
 
     private static void KeepLarger(ExpiringCache<string, long> numbers, string key, long number)
     {
