@@ -122,8 +122,8 @@ public sealed partial class BookService
         o.Genres = Names(req.Genres);
         // Emptied, what the book's files give stays empty; left empty on a book whose files give none, what they are
         // given later still shows (as the year above).
-        o.OverviewEmptied = o.Overview is null && FilesOverview(book) is not null;
-        o.GenresEmptied = o.Genres.Length == 0 && FilesGenres(book).Length > 0;
+        o.OverviewEmptied = o.Overview is null && FilesOverview(book, book.Files) is not null;
+        o.GenresEmptied = o.Genres.Length == 0 && FilesGenres(book, book.Files).Length > 0;
         o.Narrators = Names(req.Narrators); // each whole: a name can hold a comma, and the dialog splits those typed
         o.Publisher = Trimmed(req.Publisher);
         o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();

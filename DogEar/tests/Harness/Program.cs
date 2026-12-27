@@ -406,6 +406,55 @@ Match("'Series - Book N' isn't either", false, "Dungeon Crawler Carl - Book 3 Pa
 Match("a hyphenated series name before the dash", true, "Spider-Man - Forever Young", "Stefan Petrucha", "Forever Young");
 Match("'Series 1' is book 1, named after the series", true, "Dungeon Crawler Carl 1", "Matt Dinniman", "Dungeon Crawler Carl");
 Eq("html", "Para one.\n\nPara two & more", TextMatch.HtmlToText("<p>Para one.</p><p>Para two &amp; more</p>"));
+Eq("html: markup alone is no text", (null, null, null), (TextMatch.HtmlToText("<p></p>"), TextMatch.HtmlToText("<p>&nbsp;</p><br/>"), TextMatch.HtmlToText(" ")));
+
+// ---------------- SidecarText: a chapter file's letters
+byte[] In(int codePage, string text) => (System.Text.CodePagesEncodingProvider.Instance.GetEncoding(codePage) ?? System.Text.Encoding.GetEncoding(codePage)).GetBytes(text);
+void Letters(string what, int codePage, params string[] titles)
+{
+    var cue = "PERFORMER \"Some Author\"\r\nFILE \"Some Book.mp3\" MP3\r\n" + string.Concat(titles.Concat(["Chapter 2", "Chapter 3"]).Select((t, i) => $"  TRACK {i + 1:00} AUDIO\r\n    TITLE \"{t}\"\r\n    INDEX 01 {i * 9:00}:00:00\r\n"));
+    Eq("side-car letters: " + what, cue, SidecarText.Decode(In(codePage, cue)));
+}
+
+Letters("UTF-8", 65001, "L’été – Глава");
+Letters("English quotes and dashes alone", 1252, "The King’s Road", "Part One – Dawn", "“Home”");
+Letters("one French title", 1252, "Où est Hélène");
+Letters("Italian titles, few letters, which look Eastern", 1252, "La città", "Perché");
+Letters("German", 1252, "Zwölf", "Größe", "Über den Wolken", "Schönheit", "Der Schlüssel", "Mädchen", "Früher", "Nächte");
+Letters("Polish", 1250, "Żółw", "Światło", "Miłość", "Gęś", "Część druga", "Początek", "Książę", "Śmierć");
+Letters("Slovak, with letters Windows-1252 leaves undefined", 1250, "Piata časť", "Kôň", "Dážď", "Smrť", "Šťastie");
+Letters("Icelandic words that are two letters outside ASCII", 1252, "Hvar ert þú", "Þá kom hann", "Og þó", "Kafli 4");
+Letters("...and nothing else", 1252, "Þú", "Óð", "Áð", "Þó", "Þá");
+Letters("Chinese beside Latin letters", 936, "第1章Harry的生日", "第2章Ron来了", "第3章Hermione的书");
+Letters("Japanese beside Latin letters", 932, "Tシャツの日", "DVDを見る", "Aクラス", "CDショップ");
+Letters("...or start with three", 1252, "Óþægindi", "Hús", "Köttur", "Sólarljós");
+Letters("Spanish signs in a row", 1252, "¡¡¡Gol!!!", "Ángel", "Corazón");
+Letters("...questions too", 1252, "¿¿¿Qué???", "Corazón");
+Letters("Icelandic with a unit", 1252, "Dauði", "9 m³");
+Letters("a short Czech list", 1250, "Příští den", "Bouře", "Dům u lesa", "Setkání");
+Letters("Polish in capitals", 1250, "PÓŹNY WIECZÓR", "ŻÓŁTY LIŚĆ");
+Letters("Japanese numbered chapters in EUC-JP", 51932, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
+var pasted = In(1252, "00:00:00 Hús\n00:10:00 Dauði\n00:20:00 ").Concat("“Endir”\n"u8.ToArray()).ToArray();
+Check("side-car letters: one title pasted in as UTF-8 leaves the others as they are", SidecarText.Decode(pasted).Contains("Dauði"), SidecarText.Decode(pasted));
+Letters("one Russian title", 1251, "Глава первая");
+Letters("Russian", 1251, "Глава первая", "Эпилог", "Дорога домой");
+Letters("Greek", 1253, "Το ταξίδι", "Η θάλασσα", "Πρόλογος");
+Letters("one Western word over and over", 1252, Enumerable.Range(1, 12).Select(i => "Leçon " + i).ToArray());
+Letters("...another, a quote typed as an accent", 1252, Enumerable.Range(1, 12).Select(i => "The King´s Road " + i).ToArray());
+Letters("a Catalan title that looks like DOS letters", 1252, "Cançó");
+Letters("Dutch", 1252, "Nummer één", "Tweeëntwintig", "België", "Drieëndertig", "Ideeën", "Zeeën", "Coördinatie", "Reünie", "Financiën");
+Letters("Icelandic, which looks Central European", 1252, "Ísland", "Hús", "Köttur", "Sólarljós", "Nótt", "Dauði", "Æska", "Ströndin");
+Letters("Ukrainian, one word over and over", 1251, Enumerable.Range(1, 20).Select(i => "Розділ " + i).ToArray());
+Letters("Turkish", 1254, "Birinci bölüm", "Güneş", "Işık", "Çığlık", "Gölge", "Yağmur", "Şehir", "Dağ");
+Letters("Lithuanian", 1257, "Žiema", "Širdis", "Ąžuolas", "Šeima", "Kelionė", "Mėnulis", "Paukščių takas", "Žodžiai", "Ežeras");
+Letters("French, an accented letter that is a word, in quotes", 1252, "‹ À › Paris", "Été", "À Lyon", "« Où »");
+Letters("Chinese numbered chapters", 936, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
+Letters("...in the other script", 950, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
+Letters("Japanese numbered parts", 932, Enumerable.Range(1, 20).Select(i => $"第{i}話").ToArray());
+Letters("Japanese numbered chapters", 932, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
+Letters("Japanese", 932, "はじまり", "旅立ち", "海辺のカフカ", "終わり", "第一章", "雪国");
+var utf16 = "00:00:00 Été";
+Eq("side-car letters: a byte order mark says which", (utf16, utf16), (SidecarText.Decode([0xFF, 0xFE, .. System.Text.Encoding.Unicode.GetBytes(utf16)]), SidecarText.Decode([0xEF, 0xBB, 0xBF, .. System.Text.Encoding.UTF8.GetBytes(utf16)])));
 
 // ---------------- RenameTracker.Match
 var k1 = Guid.NewGuid(); var k2 = Guid.NewGuid(); var k3 = Guid.NewGuid();

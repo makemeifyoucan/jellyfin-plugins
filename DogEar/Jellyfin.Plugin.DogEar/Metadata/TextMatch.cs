@@ -334,7 +334,7 @@ public static partial class TextMatch
         Math.Max(Similarity(title, candidateTitle), Similarity(title, (candidateTitle + " " + candidateSubtitle).Trim()));
 
     /// <summary>
-    /// Converts HTML descriptions to plain text with paragraph breaks.
+    /// Converts HTML descriptions to plain text with paragraph breaks; null when there is no text in it.
     /// </summary>
     public static string? HtmlToText(string? html)
     {
@@ -356,7 +356,8 @@ public static partial class TextMatch
             text = text.Replace("\n\n\n", "\n\n", StringComparison.Ordinal);
         }
 
-        return text.Trim();
+        text = text.Trim();
+        return text.Length == 0 ? null : text;
     }
 
     private static string Flip(string name)

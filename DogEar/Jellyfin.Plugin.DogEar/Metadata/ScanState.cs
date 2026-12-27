@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
@@ -11,9 +12,9 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 
 /// <summary>
 /// Remembers work that found nothing, so scans don't repeat it: books no source could match (retried after
-/// <see cref="RetryAfter"/>, or at once when their title or author changes) and files already checked for chapter
+/// <see cref="RetryAfter"/>, or at once when their title or author, or the settings they are searched with, change) and files already checked for chapter
 /// side-cars (checked again when the file, its folder or its side-car changes). Also the one-file books whose search
-/// failed, which are to be searched for again. Without this every library scan
+/// failed, which are to be searched for again, and those no source could match, once the settings change. Without this every library scan
 /// would search the web again for every unmatched book. Kept in plugins/configurations/Audiobooks/scan-state.json.
 /// </summary>
 public sealed class ScanState : IDisposable
@@ -22,6 +23,9 @@ public sealed class ScanState : IDisposable
 
     /// <summary>The part of a chapter stamp (its parts are separated by ':') that can't be told now.</summary>
     public const string Unknown = "?";
+
+    // The parts of a chapter stamp (BookProcessor.ChapterStamp) before the times of its side-cars, one each.
+    private const int StampParts = 6;
 
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
@@ -35,7 +39,7 @@ public sealed class ScanState : IDisposable
         _save.ReadAgainWith<Data>(read => _data = Normalized(read));
     }
 
-    /// <summary>True when this exact book (key, title and author) was tried without result within the retry period.</summary>
+    /// <summary>True when this exact book (key, title and author, with the settings) was tried without result within the retry period.</summary>
     public bool TriedRecently(string bookKey)
     {
         lock (_lock)
@@ -64,32 +68,40 @@ public sealed class ScanState : IDisposable
     }
 
     /// <summary>
-    /// Whether the last search for this one-file book (by its key) found no description because a source couldn't be asked.
-    /// Jellyfin marks such a book refreshed (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so
-    /// <see cref="BookProcessor"/> does.
+    /// Whether a one-file book (by its key) is to be searched for again: its last search failed, or found nothing with
+    /// other settings (<see cref="BookMetadataService.SearchSettings"/>) than these and it has no match since
+    /// (<paramref name="matched"/>), from Identify, say. Jellyfin marks such a book refreshed
+    /// (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so <see cref="BookProcessor"/> does.
+    /// A renamed book is searched for anew by Jellyfin, under its new key, so its note isn't moved.
     /// </summary>
-    public bool SearchFailed(string bookKey)
+    public bool SearchAgain(string bookKey, string settings, bool matched)
     {
         lock (_lock)
         {
-            return _data.SearchFailed.ContainsKey(bookKey);
+            return _data.Searches.TryGetValue(bookKey, out var last) && (last.Settings is null || (!matched && last.Settings != settings));
         }
     }
 
-    public void MarkSearchFailed(string bookKey)
+    /// <summary>The book's last search found no description because a source couldn't be asked.</summary>
+    public void MarkSearchFailed(string bookKey) => NoteSearch(bookKey, null);
+
+    /// <summary>The book's last search, with these settings, found nothing: every source answered.</summary>
+    public void MarkUnmatched(string bookKey, string settings) => NoteSearch(bookKey, settings);
+
+    private void NoteSearch(string bookKey, string? settings)
     {
         lock (_lock)
         {
-            _data.SearchFailed[bookKey] = DateTime.UtcNow;
+            _data.Searches[bookKey] = new Search(settings, DateTime.UtcNow);
             MarkDirty();
         }
     }
 
-    public void ClearSearchFailed(string bookKey)
+    public void ClearSearch(string bookKey)
     {
         lock (_lock)
         {
-            if (_data.SearchFailed.Remove(bookKey))
+            if (_data.Searches.Remove(bookKey))
             {
                 MarkDirty();
             }
@@ -175,16 +187,17 @@ public sealed class ScanState : IDisposable
         string.Join('\n', chapters.Select(c => c.StartPositionTicks.ToString(CultureInfo.InvariantCulture) + " " + c.Name));
 
     /// <summary>
-    /// Forgets books and files that are no longer in the library, so the file doesn't grow forever. Run after a full
-    /// pass over the library. A search that failed since <paramref name="listedAt"/>, when these books were listed, may be a
-    /// newer book's, and is kept.
+    /// Forgets books and files that are no longer in the library, and tries past <see cref="RetryAfter"/> (of a title or
+    /// settings since changed), so the file doesn't grow forever. Run after a full pass over the library. A search that
+    /// failed or found nothing since <paramref name="listedAt"/>, when these books were listed, may be a newer book's, and
+    /// is kept.
     /// </summary>
     public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds, DateTime listedAt)
     {
         lock (_lock)
         {
-            var removed = RemoveWhere(_data.Tried, t => !OfBook(t.Key, bookKeys))
-                + RemoveWhere(_data.SearchFailed, f => f.Value < listedAt && !bookKeys.Contains(f.Key))
+            var removed = RemoveWhere(_data.Tried, t => DateTime.UtcNow - t.Value >= RetryAfter || !OfBook(t.Key, bookKeys))
+                + RemoveWhere(_data.Searches, s => s.Value.At < listedAt && !bookKeys.Contains(s.Key))
                 + new[] { _data.Chapters, _data.Imported, _data.LikeSidecar }.Sum(byFile => RemoveWhere(byFile, f => !fileIds.Contains(f.Key)));
             if (removed > 0)
             {
@@ -198,7 +211,7 @@ public sealed class ScanState : IDisposable
     private static int RemoveWhere<TKey, TValue>(Dictionary<TKey, TValue> from, Func<KeyValuePair<TKey, TValue>, bool> gone)
         where TKey : notnull => from.Where(gone).ToList().Count(entry => from.Remove(entry.Key));
 
-    // An attempt is "<book key>|<title>|<author>" (BookProcessor), and a folder name can hold '|' itself: any '|' may end
+    // An attempt is "<book key>|<title>|<author>|<settings>" (BookProcessor), and a folder name can hold '|' itself: any '|' may end
     // the book key.
     private static bool OfBook(string attempt, ICollection<string> bookKeys)
     {
@@ -227,7 +240,25 @@ public sealed class ScanState : IDisposable
         data.Chapters ??= new();
         data.Imported ??= new();
         data.LikeSidecar ??= new();
-        data.SearchFailed ??= new();
+        data.Searches ??= new();
+        foreach (var (book, at) in data.SearchFailed ?? new())
+        {
+            data.Searches.TryAdd(book, new Search(null, at));
+        }
+
+        data.SearchFailed = null;
+
+        // 0.11.0.0 and earlier read every side-car as UTF-8, and imported a letter of an older encoding as U+FFFD: those files
+        // are looked at again (SidecarText reads them now), as if the side-car were changed: not while it can't be read. Here,
+        // once for each start: one that stays so isn't read at every scan.
+        foreach (var file in data.Imported.Concat(data.LikeSidecar).Where(f => f.Value.Contains('\uFFFD', StringComparison.Ordinal)))
+        {
+            if (data.Chapters.TryGetValue(file.Key, out var stamp))
+            {
+                data.Chapters[file.Key] = string.Join(':', stamp.Split(':').Select((part, i) => i < StampParts ? part : "misread"));
+            }
+        }
+
         return data;
     }
 
@@ -243,7 +274,14 @@ public sealed class ScanState : IDisposable
         // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
         public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
 
-        // The keys of the books a search failed for, and when (SearchFailed).
-        public Dictionary<string, DateTime> SearchFailed { get; set; } = new();
+        // The last search for a one-file book that is to be repeated, now or with other settings, by its key (SearchAgain).
+        public Dictionary<string, Search> Searches { get; set; } = new();
+
+        // Those that failed, and when, as 0.11.0.0 and earlier kept them: read into Searches.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, DateTime>? SearchFailed { get; set; }
     }
+
+    // Settings: those it found nothing with; null: it failed.
+    private sealed record Search(string? Settings, DateTime At);
 }

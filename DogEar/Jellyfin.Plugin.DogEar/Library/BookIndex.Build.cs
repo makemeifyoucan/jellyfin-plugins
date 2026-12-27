@@ -117,13 +117,7 @@ public sealed partial class BookIndex
         var books = new List<Book>();
         foreach (var (libId, _, locations) in libraries)
         {
-            var items = _libraryManager.GetItemList(new InternalItemsQuery
-            {
-                IncludeItemTypes = new[] { BaseItemKind.AudioBook },
-                Recursive = true,
-                ParentId = libId, // with Recursive, Jellyfin maps a library id to its physical folders
-                IsVirtualItem = false
-            });
+            var items = _libraryManager.GetItemList(InLibrary(libId, locations, BaseItemKind.AudioBook));
 
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
             var kept = _kept;
@@ -138,7 +132,7 @@ public sealed partial class BookIndex
                 // The kept book keeps its item, and so its id, too: as it is saved (an edit), or as it was once Jellyfin has
                 // taken it out with the files.
                 var item = group.Key == kept?.Key ? _libraryManager.RetrieveItem(kept.Representative.Id) ?? kept.Representative : null;
-                books.Add(BookOf(libId, group, item, () => folders ??= LoadFolders(libId)));
+                books.Add(BookOf(libId, group, item, () => folders ??= LoadFolders(libId, locations)));
             }
         }
 
@@ -254,16 +248,32 @@ public sealed partial class BookIndex
         return folders().TryGetValue(loc.BookFolderPath, out var folder) ? folder : _libraryManager.FindByPath(loc.BookFolderPath, true) ?? first;
     }
 
-    private Dictionary<string, BaseItem> LoadFolders(Guid libId)
+    // The query for a library's items of one kind. Jellyfin finds them by the ids of the library's folders, which it
+    // keeps on the library's item (LibraryManager.cs v12.4 lines 2045-2057 and 2179-2182). A library just made or renamed
+    // has none there until its first refresh (SpecialFolderResolver.cs lines 55-59), which raises no event; one renamed
+    // with no refresh has no item until the next scan. Such a library would list no books, so its items are asked for by
+    // the folders themselves, whose ids a rename leaves as they are.
+    private InternalItemsQuery InLibrary(Guid libId, string[] locations, BaseItemKind kind)
+    {
+        var query = new InternalItemsQuery { IncludeItemTypes = new[] { kind }, Recursive = true, IsVirtualItem = false };
+        if (_libraryManager.GetItemById(libId) is not CollectionFolder { PhysicalFolderIds.Length: > 0 })
+        {
+            query.TopParentIds = locations.Where(l => l.Length > 0).Select(l => _libraryManager.FindByPath(l, true)?.Id).OfType<Guid>().ToArray();
+        }
+
+        // No folders found: by the library, as a query with neither would list every library's items.
+        if (query.TopParentIds.Length == 0)
+        {
+            query.ParentId = libId;
+        }
+
+        return query;
+    }
+
+    private Dictionary<string, BaseItem> LoadFolders(Guid libId, string[] locations)
     {
         var map = new Dictionary<string, BaseItem>(StringComparer.Ordinal);
-        foreach (var f in _libraryManager.GetItemList(new InternalItemsQuery
-                 {
-                     IncludeItemTypes = new[] { BaseItemKind.Folder },
-                     Recursive = true,
-                     ParentId = libId,
-                     IsVirtualItem = false
-                 }))
+        foreach (var f in _libraryManager.GetItemList(InLibrary(libId, locations, BaseItemKind.Folder)))
         {
             if (!string.IsNullOrEmpty(f.Path))
             {
