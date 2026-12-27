@@ -104,35 +104,44 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     /// <returns>The action's end.</returns>
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        if (context.ActionArguments.Values.OfType<ServerConfiguration>().FirstOrDefault() is not { CachePath: { } picked } settings
-            || !IsOn || string.IsNullOrWhiteSpace(picked) || OwnFolder.Same(picked, _config.ApplicationPaths.CachePath)
-            || !OwnFolder.Needed(picked, OwnName, HoldsAnything, _logger))
+        string? moved = null;
+        if (context.ActionArguments.Values.OfType<ServerConfiguration>().FirstOrDefault() is { CachePath: { } picked } settings
+            && IsOn && !string.IsNullOrWhiteSpace(picked) && !OwnFolder.Same(picked, _config.ApplicationPaths.CachePath))
         {
-            await next().ConfigureAwait(false);
-            return;
+            settings.CachePath = Allowed(picked);
+            moved = settings.CachePath == Own(picked) ? picked : null;
         }
 
-        string? own = null;
+        if ((await next().ConfigureAwait(false)).Exception is null && moved is not null)
+        {
+            Record(moved, Own(moved));
+        }
+    }
+
+    // The path to save for the one picked: that one, Jellyfin's own in it, or the setting as it was.
+    private string? Allowed(string picked)
+    {
+        // Jellyfin takes no cache in its transcode path or below: it stops at the cache's marker there, at each conversion
+        // and start (EncodingConfigurationExtensions.cs 38, BaseApplicationPaths.cs 124-145).
+        if (_config.GetEncodingOptions().TranscodingTempPath is { Length: > 0 } transcodes && OwnFolder.Holds(transcodes, picked))
+        {
+            _logger.LogError("Web Client Fixes: {Path} is in the transcode path {Transcodes}, where Jellyfin takes no cache: the cache path stays as it was", picked, transcodes);
+            return _config.Configuration.CachePath;
+        }
+
+        if (!OwnFolder.Needed(picked, OwnName, HoldsAnything, _logger))
+        {
+            return picked;
+        }
+
         try
         {
-            // Jellyfin takes no cache in its transcode path or below: it stops at the cache's marker there, at each
-            // conversion and start (EncodingConfigurationExtensions.cs 38, BaseApplicationPaths.cs 124-145).
-            if (_config.GetEncodingOptions().TranscodingTempPath is { Length: > 0 } transcodes && OwnFolder.Holds(transcodes, picked))
-            {
-                throw new InvalidOperationException($"It is in the transcode path, {transcodes}.");
-            }
-
-            own = OwnFolder.Make(picked, OwnName);
+            return OwnFolder.Make(picked, OwnName);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Web Client Fixes: no folder for the cache in {Path}, which holds other files: the cache path stays as it was", picked);
-        }
-
-        settings.CachePath = own ?? _config.Configuration.CachePath;
-        if ((await next().ConfigureAwait(false)).Exception is null && own is not null)
-        {
-            Record(picked, own);
+            _logger.LogError(ex, "Web Client Fixes: could not make a folder in the cache path {Path}, which holds other files: the cache path stays as it was", picked);
+            return _config.Configuration.CachePath;
         }
     }
 

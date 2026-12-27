@@ -1935,11 +1935,6 @@ var cfLibrary = Fake<ILibraryManager>.Of((m, _) => m.Name == "GetVirtualFolders"
 Action? cfListing = null; // run as the folder is listed
 var cfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) =>
 {
-    if (m.Name == "ContainsSubPath")
-    {
-        return ((string)a![1]!).Contains(((string)a[0]!).TrimEnd('/') + "/", StringComparison.Ordinal); // as in Jellyfin 12.0
-    }
-
     cfListing?.Invoke();
     return m.Name == "GetFileSystemEntryPaths" ? Directory.EnumerateFileSystemEntries((string)a![0]!) : Directory.EnumerateFiles((string)a![0]!, "*", tfEvery);
 });
@@ -2113,9 +2108,9 @@ Check("cache-folder: an empty path saved: left to Jellyfin", string.IsNullOrEmpt
 cfPicked = CfUsed("kept");
 await CfPick(CfFolder("picked, no folder", ".jellyfin"));
 Check("cache-folder: picked where its own folder can't be made: the path stays as it was", cfInUse == cfPicked && cfSettings.CachePath == cfPicked, cfInUse);
-foreach (var transcodes in new[] { "transcodes", "transcodes/below" })
+foreach (var transcodes in new[] { "transcodes", "transcodes/empty" })
 {
-    var picked = CfFolder(transcodes, ".jellyfin-transcode");
+    var picked = transcodes == "transcodes" ? CfFolder(transcodes, ".jellyfin-transcode") : CfFolder(transcodes);
     cfEncoding = new() { TranscodingTempPath = Path.Combine(cfRoot, "transcodes") };
     await CfPick(picked);
     Check($"cache-folder: the transcode path or a folder in it picked, where Jellyfin takes no cache: the path stays as it was ({transcodes})", cfInUse == cfPicked && !Directory.Exists(Path.Combine(picked, ".jellyfin")), cfInUse);

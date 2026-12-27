@@ -79,5 +79,5 @@ internal static class OwnFolder
     }
 
     private static bool Is(string folder, string name)
-        => Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + Path.Combine(Above, name), StringComparison.Ordinal);
+        => Full(folder).EndsWith(Path.DirectorySeparatorChar + Path.Combine(Above, name) + Path.DirectorySeparatorChar, Case);
 }
