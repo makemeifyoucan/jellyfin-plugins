@@ -18,7 +18,7 @@ public static class KeptId
     /// <summary>
     /// The id as kept, to compare with others kept: itself, or for one longer than any app is known to send, its hash,
     /// so that two that differ anywhere still do. The hash's own text is longer than Longest, so no id kept as it came
-    /// is the same.
+    /// is the same. Asked before a lock is taken, as a very long id takes a while to hash.
     /// </summary>
     [return: NotNullIfNotNull(nameof(id))]
     public static string? Of(string? id) =>

@@ -63,7 +63,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             return Task.CompletedTask;
         }
 
-        var playId = KeptId.Of(eventArgs.PlaySessionId); // before the lock: a very long one takes a while to hash
+        var playId = KeptId.Of(eventArgs.PlaySessionId);
         lock (_lock)
         {
             Unfollow(session, eventArgs.Item);

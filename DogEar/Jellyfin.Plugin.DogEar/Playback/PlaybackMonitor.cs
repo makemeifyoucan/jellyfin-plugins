@@ -202,9 +202,10 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         var startedAt = e.PlaybackPositionTicks ?? 0;
         BookService.Pick? pick = null; // the listener picked this very file
+        var playId = KeptId.Of(e.PlaySessionId);
+        var page = PageOf(e.PlaySessionId);
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
-        var (playId, page) = (KeptId.Of(e.PlaySessionId), PageOf(e.PlaySessionId));
         foreach (var u in e.Users)
         {
             lock (_lateStop)
@@ -269,7 +270,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null; // looked up only when needed: listening to count, or a file finished
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
-        var playId = KeptId.Of(e.PlaySessionId); // before the lock: a very long one takes a while to hash
+        var playId = KeptId.Of(e.PlaySessionId);
         // Under the lock a Stop is handled under, and a start clears the place for a "Play from beginning" under: one
         // handled at the same moment (each on a task of its own, EventHelper.cs v12.4 line 24) comes wholly before this
         // report's checks or wholly after its write.

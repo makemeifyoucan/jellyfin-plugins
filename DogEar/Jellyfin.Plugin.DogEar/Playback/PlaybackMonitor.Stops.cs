@@ -47,7 +47,7 @@ public sealed partial class PlaybackMonitor
     private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
     {
         bool wrote;
-        var playId = KeptId.Of(e.PlaySessionId); // before the lock, as in OnPlaybackProgress
+        var playId = KeptId.Of(e.PlaySessionId);
         lock (_lateStop)
         {
             wrote = Stopped(e, playId);

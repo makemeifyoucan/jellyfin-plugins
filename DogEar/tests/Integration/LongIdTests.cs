@@ -2,11 +2,11 @@
 // What LateStopRepair and DeviceTurns keep of them; PlaybackMonitor's part is in Program.cs, among its Stops.
 using System.Collections;
 using System.Reflection;
+using System.Text.Json;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Session;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -37,12 +37,13 @@ static class LongIdTests
         check("long names of a queue's entries: the late Stop fix lets go of one as it gives its play up", held > 10_000 && kept is > 0 and < 100, $"{held} {kept}");
 
         var turns = new DeviceTurns();
-        QueueItem Entry(string end) => new() { Id = first.Id, PlaylistItemId = start + end };
-        turns.RecordStop("device", 1, first.Id, Entry("a"));
-        bool MovedWith(string end) => turns.Moved(new Turn("device", 2, new QueuedPlay(next.Id, null, [Entry(end)])), _ => true);
+        QueuedPlay Body(string end) => QueuedPlay.OfBody(JsonSerializer.SerializeToUtf8Bytes(new { ItemId = first.Id, PlaylistItemId = start + end, NowPlayingQueue = new[] { new { first.Id, PlaylistItemId = start + end } } }))!;
+        turns.RecordStop("device", 1, first.Id, Body("a").Entry);
+        bool MovedWith(string end) => turns.Moved(new Turn("device", 2, Body(end)), _ => true);
         kept = LongestKept(turns);
         check("long names of a queue's entries: a move is still told by them", MovedWith("a") && !MovedWith("b"), null);
-        check("long names of a queue's entries: none is kept", kept is > 0 and < 200, kept.ToString());
+        var queued = Body("a").NowPlayingQueue![0].PlaylistItemId.Length; // a start's queue is kept with its jump (PlaybackMonitor)
+        check("long names of a queue's entries: none is kept, nor in a start's queue", kept is > 0 and < 200 && queued < 100, $"{kept} {queued}");
     }
 
     /// <summary>The longest text a service of DogEar's keeps in its own collections and records; what belongs to Jellyfin isn't looked into.</summary>

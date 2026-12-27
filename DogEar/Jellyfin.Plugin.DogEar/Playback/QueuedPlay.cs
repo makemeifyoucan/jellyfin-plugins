@@ -23,12 +23,25 @@ public sealed record QueuedPlay(Guid ItemId, string? PlaylistItemId, IReadOnlyLi
     /// <summary>Gets the item's own entry in the queue; null when the client names none.</summary>
     public QueueItem? Entry => string.IsNullOrEmpty(PlaylistItemId) ? null : new QueueItem { Id = ItemId, PlaylistItemId = PlaylistItemId };
 
-    /// <summary>What the body says; null when it can't be read. Pure, for tests.</summary>
+    /// <summary>What the body says, its entries' names as kept (KeptId); null when it can't be read. Pure, for tests.</summary>
     public static QueuedPlay? OfBody(ReadOnlySpan<byte> json)
     {
         try
         {
-            return JsonSerializer.Deserialize<QueuedPlay>(json, Json);
+            if (JsonSerializer.Deserialize<QueuedPlay>(json, Json) is not { } play)
+            {
+                return null;
+            }
+
+            foreach (var entry in play.NowPlayingQueue ?? [])
+            {
+                if (entry is not null)
+                {
+                    entry.PlaylistItemId = KeptId.Of(entry.PlaylistItemId);
+                }
+            }
+
+            return play with { PlaylistItemId = KeptId.Of(play.PlaylistItemId) };
         }
         catch (Exception ex) when (ex is JsonException or FormatException) // an id that isn't one is a FormatException
         {
