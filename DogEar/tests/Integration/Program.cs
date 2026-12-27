@@ -2683,18 +2683,19 @@ pruneState.MarkUnmatched("/books/added since, unmatched", "s");
 var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/keep, unmatched", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
 Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
     && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s")
-    && string.Concat(new[] { "keep", "gone", "added since", "keep, unmatched", "gone, unmatched", "added since, unmatched" }.Select(k => pruneState.SearchAgain("/books/" + k, "others") ? 1 : 0)) == "101101", pruned.ToString());
+    && string.Concat(new[] { "keep", "gone", "added since", "keep, unmatched", "gone, unmatched", "added since, unmatched" }.Select(k => pruneState.SearchAgain("/books/" + k, "others", false) ? 1 : 0)) == "101101", pruned.ToString());
 Check("scan state: a book with '|' in its folder name is kept", pruneState.TriedRecently("/books/Title | Part One|Title | Part One|A"));
 var retryWas = ScanState.RetryAfter;
 ScanState.RetryAfter = TimeSpan.Zero;
 var prunedOld = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/keep, unmatched", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
 ScanState.RetryAfter = retryWas;
-Check("scan state: a book no source had is searched for again with other settings alone", !pruneState.SearchAgain("/books/keep, unmatched", "s") && pruneState.SearchAgain("/books/keep", "s"));
+Check("scan state: a book no source had is searched for again with other settings alone, and not once it has a match", !pruneState.SearchAgain("/books/keep, unmatched", "s", false) && pruneState.SearchAgain("/books/keep", "s", true)
+    && !pruneState.SearchAgain("/books/keep, unmatched", "others", true));
 var failedAt = PathsAt(Directory.CreateTempSubdirectory().FullName);
 WriteOnce(failedAt, "scan-state.json", """{"Tried":{},"SearchFailed":{"/books/old":"2026-12-20T10:00:00Z"}}""");
 using (var fromEarlier = new ScanState(failedAt, NullLogger<ScanState>.Instance))
 {
-    Check("scan state: a search that failed under 0.11.0.0 is still to be repeated", fromEarlier.SearchAgain("/books/old", "s"));
+    Check("scan state: a search that failed under 0.11.0.0 is still to be repeated", fromEarlier.SearchAgain("/books/old", "s", false));
 }
 
 Check("scan state: forgets tries past their time", prunedOld == 2 && !pruneState.TriedRecently("/books/keep|T|A"), prunedOld.ToString());
@@ -8139,7 +8140,7 @@ Check("...or cover", newCovered == newDown && newOne.GetImagePath(ImageType.Prim
 var newUnknown = await NewOne(System.Net.HttpStatusCode.NotFound);
 Check("...one every source answered for isn't searched for again", newUnknown == "empty 1 1 1 1 1", newUnknown);
 // Until the settings change: then the scans ask once with the new ones, held back while the source is down, and fill it in.
-async Task<string> NewOneUnmatched()
+async Task<string> NewOneUnmatched(bool changedBack = false)
 {
     using var state = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
     var (threshold, search, detail, asked) = (Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold, System.Net.HttpStatusCode.OK, System.Net.HttpStatusCode.ServiceUnavailable, 0);
@@ -8171,14 +8172,19 @@ async Task<string> NewOneUnmatched()
     }
 
     await Scan();
-    Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = 0.99; // still nothing, and asked once
-    await Scan();
-    await Scan();
+    if (!changedBack)
+    {
+        Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = 0.99; // still nothing, and asked once
+        await Scan();
+        await Scan();
+    }
+
     (Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold, search) = (0.3, System.Net.HttpStatusCode.TooManyRequests);
     await Scan();
     search = System.Net.HttpStatusCode.OK; // matched, but its record can't be asked: again, until it can
     await Scan();
     detail = System.Net.HttpStatusCode.OK;
+    Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = changedBack ? threshold : 0.3;
     await Scan();
     Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = threshold;
     return string.Join(' ', steps);
@@ -8186,6 +8192,8 @@ async Task<string> NewOneUnmatched()
 
 var newSettings = await NewOneUnmatched();
 Check("...until the settings change: then it is, until the sources answer", newSettings == "1 2 2 3 5m 6m+", newSettings);
+var settingsBack = await NewOneUnmatched(changedBack: true);
+Check("...also when they are changed back before its match's record could be asked", settingsBack == "1 2 4m 5m+", settingsBack);
 var newLocked = await NewOne(System.Net.HttpStatusCode.TooManyRequests, locked: true);
 Check("...nor one locked in Jellyfin since", newLocked == "empty 1 1 1 1 1", newLocked);
 var newLockedDuring = await NewOne(System.Net.HttpStatusCode.TooManyRequests, lockedDuring: true);
@@ -9162,7 +9170,7 @@ async Task<string> Corrected(string kind)
 var (carRelative, carBeside, carHeld, carUpdated, carOlder) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"), await Corrected("updated"), await Corrected("older"));
 // Side-cars in the code page of an older Windows, and in UTF-8 with a damaged letter. (The detector Jellyfin has for the
 // other code pages isn't beside this suite, as it may not be in a later Jellyfin: tests/Harness has it.)
-async Task<string> InOldLetters(string titles, byte[] bytes, bool importedBroken = false, bool beforeRecords = false)
+async Task<string> InOldLetters(string titles, byte[] bytes, bool importedBroken = false, bool beforeRecords = false, bool earliest = false)
 {
     var dir = Directory.CreateTempSubdirectory("abp-letters").FullName;
     File.WriteAllBytes(Path.Combine(dir, "book.chapters.txt"), bytes);
@@ -9177,7 +9185,12 @@ async Task<string> InOldLetters(string titles, byte[] bytes, bool importedBroken
             // As 0.11.0.0 left it: every odd letter U+FFFD, the file looked at.
             var broken = chapters[file.Id].Select(c => new ChapterInfo { StartPositionTicks = c.StartPositionTicks, Name = new string(c.Name!.Select(l => l > 127 ? '\uFFFD' : l).ToArray()) }).ToArray();
             chapters[file.Id] = broken;
-            if (beforeRecords) { state.MarkChaptersImported(file.Id, []); state.MarkChaptersLikeSidecar(file.Id, broken); } else { state.MarkChaptersImported(file.Id, broken); }
+            if (earliest)
+            {
+                state.MarkChaptersImported(file.Id, []); // no record kept, and a stamp that says nothing of side-cars
+                state.MarkChaptersChecked(file.Id, EarlierStamp(dir, file, string.Empty));
+            }
+            else if (beforeRecords) { state.MarkChaptersImported(file.Id, []); state.MarkChaptersLikeSidecar(file.Id, broken); } else { state.MarkChaptersImported(file.Id, broken); }
         }
     }
 
@@ -9193,10 +9206,24 @@ var western = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)!.
 var damaged = "00:00:00 Été à Genève?\n00:10:00 Deux\n"u8.ToArray();
 damaged[Array.IndexOf(damaged, (byte)'?')] = 0xE9;
 var letters = (await InOldLetters("Prologue – L’été,Zwölf", western), await InOldLetters("Prologue – L’été,Zwölf", western, importedBroken: true),
-    await InOldLetters("Prologue – L’été,Zwölf", western, importedBroken: true, beforeRecords: true), await InOldLetters("Été à Genève\uFFFD,Deux", damaged));
+    await InOldLetters("Prologue – L’été,Zwölf", western, importedBroken: true, beforeRecords: true), await InOldLetters("Été à Genève\uFFFD,Deux", damaged),
+    await InOldLetters("Prologue – L’été,Zwölf", western, importedBroken: true, earliest: true));
 Check("side-car: one in Windows' older letters is read as it was written", letters.Item1 == "ok", letters.Item1);
-Check("side-car: ...and again after the update, where its letters were imported broken", (letters.Item2, letters.Item3) == ("ok", "ok"), letters.ToString());
+Check("side-car: ...and again after the update, where its letters were imported broken", (letters.Item2, letters.Item3, letters.Item5) == ("ok", "ok", "ok"), letters.ToString());
 Check("side-car: one in UTF-8 with a damaged letter loses that letter alone", letters.Item4 == "ok", letters.Item4);
+
+var misreadAt = PathsAt(Directory.CreateTempSubdirectory().FullName);
+var misreadFile = Guid.NewGuid();
+using (var before = new ScanState(misreadAt, NullLogger<ScanState>.Instance))
+{
+    before.MarkChaptersChecked(misreadFile, "1:2:3::True:False:99");
+    before.MarkChaptersImported(misreadFile, new[] { new ChapterInfo { Name = "Zw\uFFFDlf" } });
+}
+
+using (var after = new ScanState(misreadAt, NullLogger<ScanState>.Instance))
+{
+    Check("side-car: ...but not while it can't be read", !after.ChaptersChecked(misreadFile, "1:2:3::True:False:99") && after.ChaptersChecked(misreadFile, "1:2:3::True:False:?"));
+}
 
 // The region Audible's chapters are asked in counts: a change of it asks again. One set before it counted (its stamp
 // names none) is asked for once more, and a side-car of an earlier version's is still known for what it is.
@@ -9219,12 +9246,13 @@ foreach (var region in new[] { "us", "us", "uk", "uk" })
 }
 
 var regionChapters = ChapterNames(regionFile.Id);
-var regionOlder = await Corrected("older");
+var (regionOlder, regionHeld) = (await Corrected("older"), await Corrected("updated"));
 Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = regionWas;
 Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = carAudibleWas;
 chapters.Remove(regionFile.Id);
 Directory.Delete(regionDir, true);
 Check("Audible chapters: asked again once the region changed", string.Join(",", regionAsked) == "us,uk" && regionChapters == "Uk 1,Uk 2", $"{string.Join(",", regionAsked)} {regionChapters}");
+Check("side-car: one that can't be read on the first scan after an update keeps its chapters in another region too", regionHeld == "One,Two | One,Two | One,Two, corrected", regionHeld);
 Check("side-car: one imported before imports were recorded is read again in another region too", regionOlder == "One,Two | One,Two, corrected", regionOlder);
 Check("side-car: a relative link in a linked book folder, corrected in place, is read again", carRelative == "One,Two | One,Two, corrected", carRelative);
 Check("side-car: one corrected in place beside a dead link is read again", carBeside == "One,Two | One,Two, corrected", carBeside);

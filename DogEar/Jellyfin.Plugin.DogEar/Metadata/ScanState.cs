@@ -24,6 +24,9 @@ public sealed class ScanState : IDisposable
     /// <summary>The part of a chapter stamp (its parts are separated by ':') that can't be told now.</summary>
     public const string Unknown = "?";
 
+    // The parts of a chapter stamp (BookProcessor.ChapterStamp) before the times of its side-cars, one each.
+    private const int StampParts = 6;
+
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
     private Data _data;
@@ -66,15 +69,16 @@ public sealed class ScanState : IDisposable
 
     /// <summary>
     /// Whether a one-file book (by its key) is to be searched for again: its last search failed, or found nothing with
-    /// other settings (<see cref="BookMetadataService.SearchSettings"/>) than these. Jellyfin marks such a book refreshed
+    /// other settings (<see cref="BookMetadataService.SearchSettings"/>) than these and it has no match since
+    /// (<paramref name="matched"/>), from Identify, say. Jellyfin marks such a book refreshed
     /// (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so <see cref="BookProcessor"/> does.
     /// A renamed book is searched for anew by Jellyfin, under its new key, so its note isn't moved.
     /// </summary>
-    public bool SearchAgain(string bookKey, string settings)
+    public bool SearchAgain(string bookKey, string settings, bool matched)
     {
         lock (_lock)
         {
-            return _data.Searches.TryGetValue(bookKey, out var last) && last.Settings != settings;
+            return _data.Searches.TryGetValue(bookKey, out var last) && (last.Settings is null || (!matched && last.Settings != settings));
         }
     }
 
@@ -245,11 +249,14 @@ public sealed class ScanState : IDisposable
         data.SearchFailed = null;
 
         // 0.11.0.0 and earlier read every side-car as UTF-8, and imported a letter of an older encoding as U+FFFD: those files
-        // are looked at again (SidecarText reads them now). Here, once for each start: one that stays so isn't read at
-        // every scan.
+        // are looked at again (SidecarText reads them now), as if the side-car were changed: not while it can't be read. Here,
+        // once for each start: one that stays so isn't read at every scan.
         foreach (var file in data.Imported.Concat(data.LikeSidecar).Where(f => f.Value.Contains('\uFFFD', StringComparison.Ordinal)))
         {
-            data.Chapters.Remove(file.Key);
+            if (data.Chapters.TryGetValue(file.Key, out var stamp))
+            {
+                data.Chapters[file.Key] = string.Join(':', stamp.Split(':').Select((part, i) => i < StampParts ? part : "misread"));
+            }
         }
 
         return data;

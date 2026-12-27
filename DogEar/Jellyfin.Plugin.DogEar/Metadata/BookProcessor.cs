@@ -87,7 +87,7 @@ public sealed class BookProcessor
         var settings = BookMetadataService.SearchSettings;
         // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it, and one whose library has had
         // DogEar switched off.
-        if (item.IsLocked || (item is not Folder && (!_state.SearchAgain(book.Key, settings) || !_metadata.FetchesFor(item))))
+        if (item.IsLocked || (item is not Folder && (!_state.SearchAgain(book.Key, settings, item.HasProviderId(ProviderKeys.Match)) || !_metadata.FetchesFor(item))))
         {
             return false;
         }
@@ -162,6 +162,10 @@ public sealed class BookProcessor
         else
         {
             _unasked.Set(attempt, true);
+            if (c is not null && item is not Folder)
+            {
+                _state.MarkSearchFailed(book.Key); // matched now, but not wholly: to be asked for whatever the settings
+            }
         }
 
         return c is not null;
@@ -222,9 +226,14 @@ public sealed class BookProcessor
             // Already looked, and neither the file, its folder (a side-car added), its side-cars, the ASIN nor the region it is
             // asked in changed since.
             var folderTime = FolderTime(folderTimes, file.Path);
-            var stamp = ChapterStamp(file, folderTime, bookAsin, region) + SidecarTimes(file.Path, book.Files.Count == 1);
+            var sidecars = SidecarTimes(file.Path, book.Files.Count == 1);
+            var stamp = ChapterStamp(file, folderTime, bookAsin, region) + sidecars;
             var look = file.Id + "|" + stamp;
-            if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
+            // A stamp from before the region counted stands while a side-car can't be read, or Audible's chapters would take
+            // the place of that side-car's.
+            var checkedBefore = _state.ChaptersChecked(file.Id, stamp)
+                || (region.Length > 0 && sidecars.Contains(ScanState.Unknown, StringComparison.Ordinal) && _state.ChaptersChecked(file.Id, ChapterStamp(file, folderTime, bookAsin) + sidecars));
+            if (checkedBefore || _unasked.TryGet(look, out _))
             {
                 continue;
             }
@@ -284,23 +293,24 @@ public sealed class BookProcessor
         IReadOnlyList<ParsedChapter> parsed = Array.Empty<ParsedChapter>();
         if (Plugin.Config.ReadSidecarChapters)
         {
-            parsed = ReadSidecar(file.Path, book.Files.Count == 1);
+            parsed = ReadSidecar(file.Path, book.Files.Count == 1, SidecarText.Decode);
         }
 
         var fromSidecar = parsed.Count > 1;
         var infos = ToInfos(parsed, file);
         var stored = _chapters.GetChapters(file.Id);
+        // Imports are on record only since 0.10.0.0: chapters an earlier version saw beside a side-car that equals them, as it
+        // read side-cars, are likely its import, so a correction of the side-car is read. They may also be the file's own
+        // markers, so nothing else replaces them (dogear-limit-earlier-imports).
+        if (readByEarlier && fromSidecar && stored.Count > 1
+            && ScanState.SameChapters(stored, ToInfos(ReadSidecar(file.Path, book.Files.Count == 1, SidecarText.AsUtf8), file)))
+        {
+            _state.MarkChaptersLikeSidecar(file.Id, stored);
+        }
+
         if (stored.Count > 1 && ScanState.SameChapters(stored, infos))
         {
-            // Nothing to save. Imports are on record only since 0.10.0.0: chapters an earlier version saw beside a
-            // side-car that equals them are likely its import, so a correction of the side-car is read. They may also be
-            // the file's own markers, so nothing else replaces them (dogear-limit-earlier-imports).
-            if (readByEarlier)
-            {
-                _state.MarkChaptersLikeSidecar(file.Id, stored);
-            }
-
-            return;
+            return; // nothing to save
         }
 
         if (!Replaceable(file, stored, fromSidecar))
@@ -469,7 +479,7 @@ public sealed class BookProcessor
         return candidates.Distinct().Where(File.Exists);
     }
 
-    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook)
+    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook, Func<byte[], string> decode)
     {
         foreach (var path in SidecarPaths(audioPath, onlyFileInBook))
         {
@@ -480,7 +490,7 @@ public sealed class BookProcessor
                     continue;
                 }
 
-                var text = SidecarText.Read(path);
+                var text = decode(File.ReadAllBytes(path));
                 var parsed = path.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)
                     ? ChapterFileParser.ParseCue(text)
                     : ChapterFileParser.ParseText(text);

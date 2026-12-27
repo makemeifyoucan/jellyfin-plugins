@@ -425,6 +425,14 @@ Letters("Polish", 1250, "Żółw", "Światło", "Miłość", "Gęś", "Część 
 Letters("one Russian title", 1251, "Глава первая");
 Letters("Russian", 1251, "Глава первая", "Эпилог", "Дорога домой");
 Letters("Greek", 1253, "Το ταξίδι", "Η θάλασσα", "Πρόλογος");
+Letters("one Western word over and over", 1252, Enumerable.Range(1, 12).Select(i => "Leçon " + i).ToArray());
+Letters("...another, a quote typed as an accent", 1252, Enumerable.Range(1, 12).Select(i => "The King´s Road " + i).ToArray());
+Letters("a Catalan title that looks like DOS letters", 1252, "Cançó");
+Letters("Dutch", 1252, "Nummer één", "Tweeëntwintig", "België", "Drieëndertig", "Ideeën", "Zeeën", "Coördinatie", "Reünie", "Financiën");
+Letters("Icelandic, which looks Central European", 1252, "Ísland", "Hús", "Köttur", "Sólarljós", "Nótt", "Dauði", "Æska", "Ströndin");
+Letters("Ukrainian, one word over and over", 1251, Enumerable.Range(1, 20).Select(i => "Розділ " + i).ToArray());
+Letters("Turkish", 1254, "Birinci bölüm", "Güneş", "Işık", "Çığlık", "Gölge", "Yağmur", "Şehir", "Dağ");
+Letters("Japanese numbered chapters", 932, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
 Letters("Japanese", 932, "はじまり", "旅立ち", "海辺のカフカ", "終わり", "第一章", "雪国");
 var utf16 = "00:00:00 Été";
 Eq("side-car letters: a byte order mark says which", (utf16, utf16), (SidecarText.Decode([0xFF, 0xFE, .. System.Text.Encoding.Unicode.GetBytes(utf16)]), SidecarText.Decode([0xEF, 0xBB, 0xBF, .. System.Text.Encoding.UTF8.GetBytes(utf16)])));
