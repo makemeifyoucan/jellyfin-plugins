@@ -156,6 +156,8 @@ static class LibraryFollowTests
         check("follow: settings with no record yet, their picked library already renamed: the pick stays, the libraries there are recorded",
             Follow(old, new[] { a2, b }) && Picked(old, a) && old.KnownLibraries.Length == 2, null);
 
+        check("follow: what holds after any change to the libraries (2,000 made at random)", Random(out var broke), broke);
+
         // ---- the record is the plugin's own
         var kept = plugin.Configuration.KnownLibraries;
         plugin.UpdateConfiguration(LibraryRenameTests.Page(plugin, c => c.KnownLibraries = new[] { Lib("From the page", "/lib/page") }));
@@ -167,5 +169,89 @@ static class LibraryFollowTests
         var readBack = (PluginConfiguration)xml.Deserialize(reader)!; // ! : what was just written
         check("follow: the record is stored in the settings file and read back as written",
             !Follow(readBack, new[] { a2, b }) && Known(readBack, a2) is { Name: "A two" } && Picked(readBack, a2), written.ToString());
+    }
+
+    // Libraries come, go, change kind and folders, and picks change, at random; after every look the rule's promises hold.
+    // Says which one broke first, and at which step.
+    private static bool Random(out string? broke)
+    {
+        var random = new Random(27);
+        var ids = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid()).ToArray();
+        var folders = new[] { new[] { "/lib/a" }, new[] { "/lib/b", "/lib/c" }, new[] { "/lib/c", "/lib/b" }, Array.Empty<string>(), new[] { "/lib/o\u0001dd" } };
+        var xml = new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration));
+        var config = new PluginConfiguration();
+        for (var step = 0; step < 2000; step++)
+        {
+            var now = new List<KnownLibrary>();
+            var others = new List<Guid>();
+            foreach (var id in ids)
+            {
+                switch (random.Next(5))
+                {
+                    case 0:
+                        others.Add(id);
+                        break;
+                    case 1:
+                    case 2:
+                        now.Add(new KnownLibrary { Id = id, Name = "L" + random.Next(3), Folders = folders[random.Next(folders.Length)] });
+                        break;
+                }
+            }
+
+            if (random.Next(4) == 0)
+            {
+                config.LibraryIds = ids.Where(_ => random.Next(3) == 0).ToArray();
+            }
+
+            if (random.Next(6) == 0)
+            {
+                config.ExcludedForUsers = new[] { new UserExclusions { UserId = User, LibraryIds = now.Select(n => n.Id).Where(id => config.LibraryIds.Length == 0 || config.LibraryIds.Contains(id)).ToArray() } };
+            }
+
+            var pickedBefore = config.LibraryIds;
+            var recordBefore = config.ExcludedForUsers.SelectMany(r => r.LibraryIds).ToArray();
+            var knownBefore = config.KnownLibraries.Select(k => k.Id).ToHashSet();
+            Follow(config, now.ToArray(), others.ToArray());
+            var known = config.KnownLibraries;
+            var record = config.ExcludedForUsers.SelectMany(r => r.LibraryIds).ToArray();
+            using var written = new StringWriter();
+            using (var writer = new System.Xml.XmlTextWriter(written))
+            {
+                xml.Serialize(writer, config);
+            }
+
+            PluginConfiguration? readBack = null;
+            try
+            {
+                using var reader = System.Xml.XmlReader.Create(new StringReader(written.ToString()));
+                readBack = (PluginConfiguration?)xml.Deserialize(reader);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            broke =
+                Follow(config, now.ToArray(), others.ToArray()) ? "a second look changed the settings"
+                : !known.Select(k => k.Id).SequenceEqual(known.Select(k => k.Id).Distinct().OrderBy(id => id)) ? "the record isn't in order, each library once"
+                : !now.All(n => known.Any(k => k.Id == n.Id && !k.Gone)) ? "a library there is isn't on record as there"
+                : known.Any(k => k.Gone && (now.Any(n => n.Id == k.Id) || others.Contains(k.Id))) ? "an id Jellyfin has is on record as gone"
+                : known.Any(k => k.Gone && !(config.LibraryIds.Contains(k.Id) || (config.LibraryIds.Length == 0 && record.Contains(k.Id)))) ? "a gone library is kept that nothing means"
+                : known.Any(k => k.Gone && !knownBefore.Contains(k.Id)) ? "a library never seen is on record as gone"
+                : config.LibraryIds.Length > pickedBefore.Length ? "more libraries are picked"
+                : config.LibraryIds.Any(id => !pickedBefore.Contains(id) && (knownBefore.Contains(id) || !now.Any(n => n.Id == id))) ? "a pick moved to a library seen before, or to none"
+                : recordBefore.Any(id => !record.Contains(id)) ? "an id left Recently Added's record"
+                : record.Any(id => !recordBefore.Contains(id) && (knownBefore.Contains(id) || !now.Any(n => n.Id == id))) ? "the record got an id of a library seen before, or of none"
+                : readBack is null ? "the settings can't be read back"
+                : Follow(readBack, now.ToArray(), others.ToArray()) ? "the settings read back differ"
+                : null;
+            if (broke is not null)
+            {
+                broke += " (step " + step + ")";
+                return false;
+            }
+        }
+
+        broke = null;
+        return true;
     }
 }
