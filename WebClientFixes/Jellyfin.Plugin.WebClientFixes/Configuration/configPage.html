@@ -600,6 +600,16 @@
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18919" target="_blank" rel="noopener">jellyfin #18919</a>.</div>
                                 </details>
                             </div>
+                            <div class="wcfFix" data-fix="transcode-folder">
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixTranscodeFolder"><span>Media deleted from a folder picked for transcodes</span></label></div>
+                                <div class="wcfResult"></div>
+                                <details class="fieldDescription wcfAbout">
+                                    <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
+                                    <div>With a folder that holds media or other files picked as the transcode path (Dashboard › Playback › Transcoding), Jellyfin deletes everything in it, with no warning.</div>
+                                    <div>Jellyfin empties its transcode path when it first converts a video after a restart, and removes what is over a day old at each start and once a day, whoever put it there. With the fix, on the server, a folder that holds other files or folders is left alone: the setting becomes a folder of Jellyfin's own in it, <code>.jellyfin/transcodes</code>, which library scans skip. Where that can't be made (a full disk), it becomes a new folder among the system's temporary files, until you pick another. A folder with nothing but transcodes in it is used as it is. The fix doesn't cover the cache path. Reported to Jellyfin:
+                                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/19012" target="_blank" rel="noopener">jellyfin #19012</a>.</div>
+                                </details>
+                            </div>
                             <div class="wcfFix" data-fix="shuffle-order">
                                 <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixShuffleOrder"><span>Shuffle plays in order when the view is filtered</span></label></div>
                                 <div class="wcfResult"></div>
