@@ -446,10 +446,8 @@
             return true;
         }
 
-        // used: only once both are used up, where jellyfin-web's next answer to an error is to stop the book. Until then
-        // each ask is its next step: a stream the device can't play as first sent (a copy) is converted in full.
-        function uncounted(used) {
-            if (opts.url && (!used || /AllowAudioStreamCopy=false/i.test(opts.url))) {
+        function uncounted() {
+            if (opts.url) {
                 opts.url = opts.url.replace(/([?&])Allow(Video|Audio)StreamCopy=false/gi, '$1');
             }
         }
@@ -1007,8 +1005,9 @@
         // that broke off. Only the last can be left with nothing to end the wait: 15 s after it, or after the place picked
         // since, Play reports the error again, which asks for the stream there again. One pressed sooner does then,
         // unless a Pause, a Stop or a new stream came meanwhile. DogEar's own ask (byDogEar: hub.askAgain) is made as
-        // it comes, once its server has answered. Each is jellyfin-web's next retry, and the one after its two starts
-        // them over (uncounted): a third would stop the book, and these asks end by themselves.
+        // it comes, once its server has answered. Each is jellyfin-web's next retry (a stream the device can't play as
+        // first sent, a copy, is then converted in full), and the one after its two starts them over: a third would
+        // stop the book, and these asks end by themselves.
         function awaitOrRetryStream(byDogEar) {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {
@@ -1019,7 +1018,9 @@
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 cut.again = true; // see ended
-                uncounted(true);
+                if (/AllowAudioStreamCopy=false/i.test(opts.url)) {
+                    uncounted(); // both retries used: the next error would stop the book
+                }
                 fail('NETWORK_ERROR');
                 if (!byDogEar) {
                     tellDogEar('streamLost', cut.left); // should this ask fail too

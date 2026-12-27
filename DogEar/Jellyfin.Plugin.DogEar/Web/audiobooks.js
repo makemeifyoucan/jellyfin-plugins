@@ -2910,8 +2910,8 @@
         }
         waitingPlay = null;
         var awayMs = Date.now() - leftAt, pm = localPlayer(), file = playingId();
-        var justAnswered = answered.leftAt === leftAt && elapsed(answered.at) < LONG_PAUSE_MS;
-        if ((awayMs < LONG_PAUSE_MS && leftAt !== wentOn) || justAnswered || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
+        var justAnswered = answered.leftAt === leftAt && elapsed(answered.at) < LONG_PAUSE_MS, known = leftAt === wentOn;
+        if ((awayMs < LONG_PAUSE_MS && !known) || justAnswered || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
             || planPending() || endHandled(state.detail) || remoteDogEar()) {
             return false;
         }
@@ -2919,7 +2919,7 @@
         hub.wake('play pressed'); // while the tap still counts, as playBook does
         countPicks(play);
         waitingPlay = play;
-        if (leftAt === wentOn) {
+        if (known) {
             elsewhereAnswered(play, true); // the server said so already
         } else {
             askElsewhere(play.book, awayMs, function (moved) { elsewhereAnswered(play, moved); });
@@ -3000,7 +3000,9 @@
     // jellyfin-web's request for the stream is still on its way). With the wait for the server's answer it is under
     // the time between two looks, so that none is skipped.
     var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000, LOST_APART_MS = 4 * 1000;
-    var lost = null; // the break: {book, file, at, left, sent, starts, tries, asked, timer, asking, told}; read through reconnecting
+    // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
+    // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a row}.
+    var lost = null;
     var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play goes there
 
     // The break that still counts, or null. One rule, as waiting() is for a Play: anything asked for since ends it (a
@@ -3010,7 +3012,7 @@
         if (lost && askedSince(lost)) {
             endLost();
         } else if (lost && elapsed(lost.at) > LOST_MS) {
-            endLost(hub.brokeOff()); // not given up on while the stream asked for last is loading
+            endLost(true);
         }
         return lost;
     }
@@ -3024,6 +3026,7 @@
         }
         lost = null;
         clearTimeout(r.timer);
+        gaveUp = hub.brokeOff() && gaveUp; // not while the stream asked for last is loading
         diag('reconnect over', { gaveUp: !!gaveUp });
         hub.lost(false);
         if (gaveUp) {

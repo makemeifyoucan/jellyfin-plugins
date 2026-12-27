@@ -3913,11 +3913,9 @@ run(async () => {
             // A break just before a chapter's start: the page doesn't wake again and again for a moment the stream that
             // stands still never reaches.
             const t = await brokenOff(NONE, { at: 299.9 });
-            let reads = 0;
-            const position = t.hub.position;
-            t.hub.position = function () { reads++; return position.apply(this, arguments); };
+            const reads = countCalls(t.hub, 'position');
             await wait(60000);
-            check('a stream broke off just before a chapter: the page doesn\'t wake for the chapter over and over', reads < 100 && t.player.paused() === false, reads);
+            check('a stream broke off just before a chapter: the page doesn\'t wake for the chapter over and over', reads() < 100 && t.player.paused() === false, reads());
             t.w.close();
         }
         for (const how of ['a Pause', 'a Stop', 'something else picked, whose own request fails']) {
