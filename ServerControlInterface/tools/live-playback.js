@@ -9,7 +9,7 @@
 //   flock -o "$(tools/lock-path.sh)" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT;
 //     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
-//     node ServerControlInterface/tools/live-playback.js [restarts]'
+//     node ServerControlInterface/tools/live-playback.js [restarts: 2, and 4 at most in its 5 minutes]'
 // Uses the Playwright that comes with the cloud container, and ffmpeg from the PATH.
 const fs = require('fs');
 const path = require('path');
@@ -51,8 +51,15 @@ async function askAsItStarts(token, id) {
     makeFilm();
     const token = await adminToken(api);
     const id = liveMovies()[`movies/${FILM}/${FILM}.mp4`].Id;
+    await api('DELETE', '/UserPlayedItems/' + id, { token }); // from its beginning, not where an earlier run left it
     const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
     const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+    // What became of the film's requests, for a check that fails.
+    let from = 0, asked = [];
+    const note = what => asked.push(`${((Date.now() - from) / 1000).toFixed(1)} s ${what}`);
+    const ofFilm = request => request.url().includes('/stream.');
+    page.on('response', r => { if (ofFilm(r.request())) { note(r.status() + (r.headers()['retry-after'] ? ' (the start-up page)' : '')); } });
+    page.on('requestfailed', r => { if (ofFilm(r)) { note(r.failure().errorText); } });
     await signIn(page);
     await page.goto(BASE + '#/details?id=' + id);
     await page.locator('.btnPlay:visible, .btnReplay:visible').first().click();
@@ -77,14 +84,14 @@ async function askAsItStarts(token, id) {
             const { buffered } = document.querySelector('video');
             return buffered.end(buffered.length - 1);
         });
-        const from = Date.now();
+        [from, asked] = [Date.now(), []];
         const [back, info] = await Promise.all([restarted(api, token).then(ok => ok ? (Date.now() - from) / 1000 : Infinity), askAsItStarts(token, id)]);
         check(`restart ${n}: Jellyfin is back within 15 s with a film playing`, back < 15, back.toFixed(1) + ' s');
         check(`restart ${n}: how to play an item, asked as Jellyfin starts, is answered once it is ready`, info.status === 200, JSON.stringify(info));
         // Past what the player had loaded before the restart.
         const past = await page.waitForFunction(end => document.querySelector('video')?.currentTime > end + 2, loaded, { timeout: 60000 }).then(() => true, () => false);
         const longest = await page.evaluate(() => window.still.longest);
-        check(`restart ${n}: the film plays on`, past && longest < 3000, JSON.stringify({ past, longest }));
+        check(`restart ${n}: the film plays on`, past && longest < 3000, JSON.stringify({ past, longest, asked }));
         console.log(`     restart ${n}: back after ${back.toFixed(1)} s; the film stood still for ${(longest / 1000).toFixed(1)} s at most; PlaybackInfo waited ${info.waited} ms`);
     }
     const log = fs.readFileSync(path.join(LIVE_DIR, 'server.log'), 'utf8');

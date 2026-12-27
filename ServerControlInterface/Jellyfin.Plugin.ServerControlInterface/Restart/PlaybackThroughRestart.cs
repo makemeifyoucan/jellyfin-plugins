@@ -18,7 +18,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 /// As Jellyfin stops, the host waits for every answer still being sent, for up to 30 s (.NET's HostOptions.ShutdownTimeout,
 /// which Jellyfin leaves as it is). Jellyfin closes its web sockets for that reason (12.4's SessionManager.cs:2275), but not
 /// a film sent as it is, which its player reads only as fast as it plays. So those are ended here, when the player can ask
-/// for the rest. Everything else (a conversion sent as one file, an upload, a deletion) keeps the host's wait.
+/// for the rest. Everything else (a conversion sent as one file, an upload, a deletion) keeps the host's wait. While one of
+/// a player's does, the files are sent on too: Jellyfin isn't back before it ends, and takes no new request meanwhile.
 /// </para>
 /// <para>
 /// While Jellyfin starts, it refuses every request with 503 (12.4's ServerStartupMessageMiddleware.cs:46), about 3 s of a
@@ -34,6 +35,8 @@ public sealed class PlaybackThroughRestart : IStartupFilter
     private readonly IServerConfigurationManager _config;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<PlaybackThroughRestart> _logger;
+    private readonly CancellationTokenSource _filesEnd = new(); // Jellyfin stops, and no player's request holds it up
+    private int _holding; // players' requests under way, but for those whose answer has begun and can be asked for again
 
     public PlaybackThroughRestart(IServerApplicationHost host, IServerConfigurationManager config, IHostApplicationLifetime lifetime, ILogger<PlaybackThroughRestart> logger)
     {
@@ -50,6 +53,7 @@ public sealed class PlaybackThroughRestart : IStartupFilter
     {
         return app =>
         {
+            _lifetime.ApplicationStopping.Register(EndFilesIfFree);
             var baseUrl = _config.GetNetworkConfiguration().BaseUrl; // as Jellyfin takes it, once, as it starts (MaintenanceStartupFilter)
             // StandsAside: see the remarks on Plugin.
             app.Use((context, rest) => !Plugin.StandsAside && PlaybackRequests.Has(context.Request, baseUrl) ? PassAsync(context, rest) : rest(context));
@@ -64,15 +68,18 @@ public sealed class PlaybackThroughRestart : IStartupFilter
             await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
         }
 
-        // As the answer begins, when its headers are final. Once Jellyfin is stopping, Register ends it there and then.
+        // Told apart as the answer begins, when its headers are final. Once the files are ended, Register ends it there and then.
         // An answer without a body (a HEAD's, a 416) begins only after `rest`: there is nothing to end then.
-        CancellationTokenRegistration stopping = default;
-        var over = false;
+        CancellationTokenRegistration end = default;
+        var (holds, over) = (true, false);
+        Interlocked.Increment(ref _holding);
         context.Response.OnStarting(() =>
         {
             if (!over && CanBeResumed(context.Response))
             {
-                stopping = _lifetime.ApplicationStopping.Register(() => End(context));
+                end = _filesEnd.Token.Register(() => End(context));
+                holds = false;
+                LetGo();
             }
 
             return Task.CompletedTask;
@@ -85,7 +92,11 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         {
             over = true;
             // Waits for an End under way: the context is another request's after this.
-            await stopping.DisposeAsync().ConfigureAwait(false);
+            await end.DisposeAsync().ConfigureAwait(false);
+            if (holds)
+            {
+                LetGo();
+            }
         }
     }
 
@@ -97,6 +108,21 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
         {
             await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private void LetGo()
+    {
+        Interlocked.Decrement(ref _holding);
+        EndFilesIfFree();
+    }
+
+    // Asked as the stop begins and as each request lets go: whichever comes last sees both.
+    private void EndFilesIfFree()
+    {
+        if (_lifetime.ApplicationStopping.IsCancellationRequested && Volatile.Read(ref _holding) == 0)
+        {
+            _filesEnd.Cancel();
         }
     }
 

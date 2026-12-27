@@ -84,6 +84,18 @@ static class Playback
         check("playback: a conversion sent as one file, and an answer that isn't playback's, are sent to their end as Jellyfin stops",
             ends.All(e => e == Finite) && stopped < HostWait, $"{stopped.TotalSeconds:0.0} s, {string.Join(",", ends)}");
 
+        // A file beside a conversion: the stop waits for the conversion, so the file is sent for as long. Ended at once, its
+        // player would have to do without the server for the whole wait.
+        (app, url) = await StartAsync(root, () => true);
+        await using var beside = await Open(http, url + $"/Videos/{Item}/stream.mp4");
+        await using var held = await Open(http, url + $"/Videos/{Item}/stream.mp4?convert");
+        var watch = Stopwatch.StartNew();
+        var fileEnds = Rest(beside).ContinueWith(_ => watch.Elapsed, TaskScheduler.Default);
+        stopped = await StopAsync(app);
+        var fileEnd = await fileEnds;
+        check("playback: a file is sent on while a conversion holds the stop up, and ended with it",
+            fileEnd > TimeSpan.FromMilliseconds(600) && stopped < TimeSpan.FromSeconds(3) && await Rest(held) == Finite, $"{fileEnd.TotalSeconds:0.0} s of {stopped.TotalSeconds:0.0} s");
+
         // An answer without a body begins once its request is over: the next one on its connection has its context.
         (app, url) = await StartAsync(root, () => true);
         (await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, url + $"/Videos/{Item}/stream.mp4"))).Dispose();

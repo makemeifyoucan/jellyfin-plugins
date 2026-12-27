@@ -32,7 +32,7 @@ recordings are running, and which plugins are waiting for the restart. Then you 
 
 | When | What happens |
 |---|---|
-| **Now** | Restarts straight away. With someone watching, the button says how many streams it stops. |
+| **Now** | Restarts straight away. With someone watching, the button says how many streams it interrupts. |
 | **When nobody is watching** | Waits until nothing has played, no task has run and Live TV has recorded nothing for 30 seconds, then restarts. |
 | **In a few minutes, warning viewers** | Shows "Jellyfin restarts in 5 minutes." and your message on every screen, again a minute before, then restarts. |
 | **At a set time** | Restarts at that time today, or tomorrow if it has passed. Viewers are warned 5 minutes before, and again a minute before. |
@@ -62,7 +62,8 @@ and the card still follows them.
 Every restart is followed in a corner card, whoever started it: this dialog, Jellyfin's own button, another
 administrator, a plugin install, or `docker restart`. The card shows four stages:
 
-1. **Shutting down**: Jellyfin has said it is restarting; playback and tasks stop.
+1. **Shutting down**: Jellyfin has said it is restarting; tasks stop, and what plays is interrupted
+   (*Playback during a restart*).
 2. **Offline**: the server doesn't answer, or a reverse proxy answers that it is gone. A timer runs.
 3. **Starting**: Jellyfin answers with its "Server is loading" page.
 4. **Back**: the server answers as a new start. Each start gets its own id from the plugin, so a server that never
@@ -104,7 +105,7 @@ While Jellyfin is down:
 Left to itself, Jellyfin waits up to 30 seconds, each time it stops, for a film or song it is still sending as it is
 (Direct Play), and refuses the players while it starts, which can stop a film for good. With this plugin:
 
-- **A restart takes seconds, whatever plays.** As Jellyfin stops, the files being sent are ended, and it stops at once.
+- **A restart takes seconds, not half a minute.** As Jellyfin stops, the files being sent are ended, and it stops at once.
   This holds for every way it stops: this plugin's dialog, Jellyfin's own button, an update, or `docker stop`, which gives
   Jellyfin 10 seconds and then kills it.
 - **The players go on.** What is already loaded plays on meanwhile. As soon as Jellyfin starts, a player that asks for
@@ -114,7 +115,11 @@ What it doesn't cover:
 - A download is cut off as Jellyfin stops, even one that the 30 seconds would have been enough for. The browser may offer
   to resume it. An e-book, comic or PDF still being loaded is cut off too: open it again.
 - A Live TV channel, or a conversion sent as one file, still holds the stop up for as long as 30 seconds: neither could
-  be taken up again.
+  be taken up again. Files are sent on for as long, so their players don't run dry meanwhile.
+- A converted film (HLS) can still stop for good in jellyfin-web: a piece being made as Jellyfin stops is refused with an
+  error. Web Client Fixes has the player ask again.
+- Behind a reverse proxy, the proxy answers for Jellyfin while it is offline, often with an error (502) that stops a
+  browser's player. In jellyfin-web, Web Client Fixes has it wait that out.
 - An app decides for itself whether it asks again after a lost connection. Checked: jellyfin-web in Chromium.
 - A player that asks before Jellyfin answers through the plugin (for about 0.1 seconds of a restart, longer when the whole
   process starts, as after `docker restart`) is refused as before. Web Client Fixes has jellyfin-web's players wait that
