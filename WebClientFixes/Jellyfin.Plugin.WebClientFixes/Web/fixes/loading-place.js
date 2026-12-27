@@ -12,21 +12,23 @@
 // handed it until that player says 'playing', a state Jellyfin reads at 0 is marked Failed. The server leaves an
 // item's place and played mark as they are for a stop report marked Failed (SessionManager.cs v12.4 1178): seen live
 // on 12.4, with reports posted by hand. jellyfin-web never sets Failed, its reports are copies of that state's
-// PlayState (79-104), and only a stop report has a Failed for the server to read (PlaybackStopInfo.cs 60). So the page
-// needs no place of its own for the item: the one fetched with it is out of date once the item has played, and may be
+// PlayState (79-104), and only a stop report has a Failed for the server to read (PlaybackStopInfo.cs 60). So a stop
+// needs no place from the page: the one fetched with the item is out of date once the item has played, and may be
 // another version's.
-// Such a state also gets no position, for the server's plugins alone, and only where no start or progress report
-// can carry it:
-// - The server tells its plugins of a stop with its position, but not that it failed (1159-1173): one with none is a
-//   failed start to them (DogEar's reads it so), one at 0:00 the item stopped at its beginning.
-// - A start or progress report with none would be the session's last position, and the server's own stop of a
-//   session it hasn't heard from in five minutes (655-661), which isn't marked Failed, takes an item with no position
-//   for played (1195-1197). Seen live on 12.4: the film marked played 10 minutes after a progress report with none.
-// - So only a state read before the play is answered gets none: jellyfin-web makes no progress report of it
-//   (streamInfo.started, 3398 and 3780). The start report's own read, which names its item (3388), is left alone.
-// As without the fix, then, where a play is answered before the item plays (Jellyfin Desktop's players, a play the
-// browser refused): a progress report sent meanwhile takes the place to 0:00, and the stop, marked failed, is at
-// 0:00 for the server's plugins.
+// The position of such a state depends on what can be made of it:
+// - Only a stop report, when it is read before the play is answered and names no item: jellyfin-web makes no progress
+//   report before streamInfo.started (3398, 3780), and the start report's read names its item (3388). It gets no
+//   position, for the server's plugins: they are told of a stop with its position but not that it failed
+//   (1159-1173), and take one with none for a failed start (DogEar's reads it so).
+// - A start or progress report too, otherwise: a play answered before the item plays (Jellyfin Desktop's players,
+//   a play the browser refused, a file that failed to load, whose play Jellyfin reports as started, 2774-2782), and
+//   the start reported after a Stop for the load it ended (read from a player torn down, so with no position at
+//   all). The server saves a progress report's position as the place (979-985), and keeps a start or progress
+//   report's as the session's last, which its own stop of a session it hasn't heard from in five minutes (655-661),
+//   not marked Failed, saves: with none, it takes the item for played (1195-1197). Seen live on 12.4: a film marked
+//   played 10 minutes after a progress report with none, and at 0:00 after a start report at 0:00. So it gets the
+//   place the page has for the item (pagePlace), as close to the server's as the page can tell, else 0:00, never
+//   none. That place can be out of date for an item played since it was fetched (picked again from the queue).
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
@@ -40,8 +42,9 @@
 // Judged at a stop alone, and only for an item opened at a place (its playOptions' start: a change made before
 // anything loaded has its stream start at 0 wherever the item was opened), where a Jellyfin that handled this would
 // read that place: read at 0 is the bug, read at a place with the player itself still at 0 a clean pass (with the
-// player there too, it may be the browser's doing, as today). Counted at each stop read before its play was
-// answered (above). Watching, the bug is only told, and the fix is on from then on.
+// player there too, it may be the browser's doing, as today). Counted at each stop it gave no position, or the page's
+// place: with neither, a progress report may have taken the place already. Watching, the bug is only told, and the
+// fix is on from then on.
 var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
 function loadingPlayer(player) {
@@ -63,7 +66,15 @@ function unplayedItem(player) {
     return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 
-function loadingState(state, player) {
+// The place the page has for the item a stream is of, or 0: the one fetched with it, unless it has several versions
+// (the server books a report on the version played, and that place may be another's).
+function pagePlace(stream) {
+    var data = !(stream.mediaSource && stream.mediaSource.hasAlternateVersions) && stream.item.UserData;
+    return (data && data.PlaybackPositionTicks) || 0;
+}
+
+// named: the read names its item (the start report's).
+function loadingState(state, player, named) {
     var play = state && state.PlayState, item = play && unplayedItem(player);
     if (!item) {
         return;
@@ -78,11 +89,10 @@ function loadingState(state, player) {
     // 0, or NaN from a player already torn down
     var read = state.__wcfLoading = { bug: atPlace };
     if (repairing('loading-place')) {
+        var stream = player.streamInfo, stopOnly = !named && !stream.started; // what can be made of it (above)
         play.Failed = true;
-        if (!player.streamInfo.started) { // only a stop report is made of it (above)
-            play.PositionTicks = null;
-            read.counted = true;
-        }
+        play.PositionTicks = stopOnly ? null : pagePlace(stream);
+        read.counted = stopOnly || play.PositionTicks > 0;
     }
 }
 
@@ -106,9 +116,7 @@ function loadingStop(e, info) {
 
 function hookLoadingPlace(pm) {
     afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-        if (!args[1]) { // else the start report's read, which names its item (above)
-            loadingState(state, args[0] || currentPlayer(pm));
-        }
+        loadingState(state, args[0] || currentPlayer(pm), !!args[1]);
     }, 'playbackManager.getPlayerState');
     onPlaybackEvent(pm, 'playbackstop', loadingStop);
 }
