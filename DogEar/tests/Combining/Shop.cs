@@ -40,6 +40,7 @@ abstract class Shop : IDisposable
     protected readonly User user = new("listener", "Default", "Default");
     protected readonly Dictionary<Guid, IReadOnlyList<ChapterInfo>> chapters = new(); // Jellyfin's, of each file
     protected readonly ProgressStore store;
+    protected readonly BookOverrides overrides;
     protected readonly M4bCombiner combiner;
     // Another combiner of this shop, whose own data files are apart from the first one's.
     protected readonly Func<IMediaEncoder, M4bCombiner> NewCombiner;
@@ -59,7 +60,7 @@ abstract class Shop : IDisposable
         var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" ? chapters.GetValueOrDefault((Guid)a![0]!) ?? Array.Empty<ChapterInfo>() : Nothing(m, a));
         var sessions = Fake<ISessionManager>.Create((m, a) => m.Name == "get_Sessions" ? new List<SessionInfo>() : Nothing(m, a));
         var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Nothing(m, a));
-        var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
+        overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
         var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
         store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
         var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchState>.Instance);
