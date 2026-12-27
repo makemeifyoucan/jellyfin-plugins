@@ -314,7 +314,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
         var page = PageOf(e.PlaySessionId);
-        DateTime? playing = e.IsPaused ? null : ListeningClock();
+        DateTime? playing = (e.IsPaused || playedElsewhere) ? null : ListeningClock(); // held back once only (Outdated)
         if (session is not null && last is { } before)
         {
             NotePlace((user.Id, session.Id, itemId), before with { Ticks = pos, Page = page, Playing = playing }); // recorded below or not: the app's Stop can come there

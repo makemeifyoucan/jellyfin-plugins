@@ -5165,6 +5165,26 @@ BackAt(1, 6.3, paused: false);
 Check("back from no network: ...and played on there, its reports are the place", PlaceNow() == "1 6.3", PlaceNow());
 Check("back from no network, then Play: another device listened on, asked after its first report: moved too", await PlayOnceBack(() => { OnPhone(1, 6, 9); BackAt(1, 6.1); }) == true);
 
+// A client whose reports come more than 30 s apart (Jellyfin sets no interval), last heard before another device played
+// on: its first report since isn't the place, and its play counts from the next one on (review round 1).
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+stoppedNow += TimeSpan.FromSeconds(30);
+BackAt(1, 7, paused: false);
+Check("reports 40 s apart: the first after another device played on isn't the place", PlaceNow() == "1 9", PlaceNow());
+stoppedNow += TimeSpan.FromSeconds(30);
+BackAt(1, 8, paused: false);
+Check("reports 40 s apart: ...and the next one is", PlaceNow() == "1 8", PlaceNow());
+stoppedNow += TimeSpan.FromSeconds(40);
+Raise("PlaybackStopped", Stop(againFiles[1], 8.5, playSessionId: "tab"));
+Check("reports 40 s apart: ...and so is its Stop", PlaceNow() == "1 8.5", PlaceNow());
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+BackAt(1, 6.1);
+stoppedNow += TimeSpan.FromSeconds(40);
+Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "tab"));
+Check("back from no network: a Stop at another place, 40 s after the report that wasn't taken, is the place (played on there)", PlaceNow() == "1 7", PlaceNow());
+
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
 await ReportedAfterMarkPlayed();

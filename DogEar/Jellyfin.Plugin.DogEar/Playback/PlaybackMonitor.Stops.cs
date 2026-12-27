@@ -278,9 +278,11 @@ public sealed partial class PlaybackMonitor
     //   on undoes it, as its reports do.
     // What counts as before: a play heard all along (two devices that play at once take the place in turns), one last
     // heard paused, which moves only as its listener moves it, one that went on unheard when nothing else changed the
-    // book (it is ahead of the server), and any place after the one refused here: played on, or picked, since the
-    // server heard of the play again. Known limit: a device that did play on unheard after the other one, and is heard
-    // again standing still (dogear-limit-back-from-no-network).
+    // book (it is ahead of the server), and any place after the one refused here, however long after: played on, or
+    // picked, since the server heard of the play again. So a play is held back once, also one whose client reports
+    // less often than UnheardAfter (Jellyfin sets no interval). Known limits (dogear-limit-back-from-no-network): a
+    // device that did play on unheard after the other one, and is heard again standing still; and a place picked
+    // there, paused, before the server heard of the play again, which the next reports only repeat.
     private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
     {
         if (e.Session is not { } session || LastPlaceOf(e, user) is not { } last)
@@ -458,7 +460,8 @@ public sealed partial class PlaybackMonitor
     // null for a file with a record. Picked: where in the file the listener picked, as a page told (BookService.NotePick),
     // until the file has a place of its own (TakesPlace). Page: the page that plays it, when its play names one (PageOf).
     // Playing: when its start or its last report was handled, by ListeningClock, if that said it plays (a start tells no
-    // pause: SessionManager.cs v12.4 lines 802-814); null after a report that said paused (Outdated).
+    // pause: SessionManager.cs v12.4 lines 802-814); null after a report that said paused, or wasn't the place
+    // (Outdated).
     private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null, string? Page = null, DateTime? Playing = null);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
