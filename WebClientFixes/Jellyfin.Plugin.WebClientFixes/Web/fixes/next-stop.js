@@ -29,7 +29,7 @@
 var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
 var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused, or (underWay) withheld
 var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
-var dropped = null; // a move whose Stop still waited as something else was picked, until the playbackstop it waited for (ended: that has come) has it carried out (carryOutDropped)
+var dropped = null; // a move whose Stop still waited as something else was picked, carried out at the playbackstop it waited for (carryOutDropped). ended: that has come
 var queuePresses = []; // Next, Previous and queue entries asked for whose play hasn't come: { entry, at, stop: the Stop pressed since }
 var stopBefore = null; // the last Stop: a gap's, a move's, or one with nothing playing (first). plays: the plays numbered by then; left: those of them left to Jellyfin (stopPlays)
 var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
@@ -316,21 +316,22 @@ function afterDropped() {
 // Next, Previous or a queue entry (method, playbackManager's, and its first argument) asked for: noted by the entry it
 // goes on to, which its play's stream names, as it has no number.
 function notePress(pm, method, id) {
-    var queue = pm._playQueueManager, next = method === 'nextTrack' && queue.getNextItemInfo(), item = next && next.item;
-    if (method === 'previousTrack') {
+    var queue = pm._playQueueManager, item = { PlaylistItemId: id };
+    if (method === 'nextTrack') {
+        item = (queue.getNextItemInfo() || {}).item;
+    } else if (method === 'previousTrack') {
         item = queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
     }
-    var entry = method === 'setCurrentPlaylistItem' ? id : item && item.PlaylistItemId;
     queuePresses = queuePresses.filter(function (p) { return Date.now() - p.at < NEXT_HOLD; });
-    if (entry) {
-        queuePresses.push({ entry: entry, at: Date.now(), stop: null });
+    if (item && item.PlaylistItemId) {
+        queuePresses.push({ entry: item.PlaylistItemId, at: Date.now(), stop: null });
     }
 }
 
 // The Stop that a play with no number was asked for before, as a queue's (entry: its stream's), or null. With one entry
 // asked for before the Stop and after it, its play goes on: which of the two it is can't be told, and it is wanted.
 function stoppedPress(entry) {
-    var asked = queuePresses.filter(function (p) { return !!entry && p.entry === entry; });
+    var asked = queuePresses.filter(function (p) { return p.entry === entry; });
     return asked.length && asked.every(function (p) { return p.stop; }) ? asked[0].stop : null;
 }
 
@@ -943,18 +944,14 @@ function hookNextStops(pm) {
         onNextStop(pm, info, stop);
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) {
-        var late = lateStart(player);
-        if (!late) {
-            gap = null;
-        }
         if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
             themeOwed = themeTaken = false; // something that isn't a theme's has started, late or not (themeMediaPlayer.js v12.4 135-141)
         }
-        if (!late) {
-            dropped = null;
-        }
-        if (move && !late) {
-            endMove(move);
+        if (!lateStart(player)) {
+            gap = dropped = null;
+            if (move) {
+                endMove(move);
+            }
         }
         if (queuedPlayer(player)) {
             player.__wcfPlaying = player.streamInfo || null;

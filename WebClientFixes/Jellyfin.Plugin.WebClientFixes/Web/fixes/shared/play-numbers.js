@@ -211,10 +211,10 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2: asked(n, item) for each play playbackManager is about to choose a player for (n: 0 for one with no number).
-// One with another plugin's mark has none here: that plugin ends its own. It answers true for a play that isn't to go on. The last added is
-// asked first: next-stop's, after skipped-load's, so that a play a Stop ended is refused before skipped-load takes it
-// for the newest.
+// Step 2: asked(n, item) for each play playbackManager is about to choose a player for. n is 0 for one with no
+// number, or with another plugin's mark (that plugin ends its own). It answers true for a play that isn't to go on. The
+// last added is asked first: next-stop's, after skipped-load's, so that a play a Stop ended is refused before
+// skipped-load takes it for the newest.
 function onPlayAsked(asked) {
     playAskedFns.unshift(asked);
 }
@@ -224,7 +224,7 @@ function onPlayChosen(chosen) {
     playChosenFns.push(chosen);
 }
 
-// Step 2, for one of Jellyfin's players of songs or videos: each numbered play is asked about once, whichever of the
+// Step 2, for one of Jellyfin's players of songs or videos: each play is asked about once, whichever of the
 // players is asked first. Jellyfin's web players have no canPlayItem (a player without one can play the item,
 // 3059-3062): they are given one that says so.
 function numberAskedPlays(player) {
@@ -234,17 +234,19 @@ function numberAskedPlays(player) {
     player.__wcfPlayAsked = true;
     var make = function (before) {
         return function (item, options) {
-            var first = firstAsked(options), n = first ? numberAsked(options) : 0;
-            if (first && playAskedFns.some(function (asked) {
-                return attempt('a player asked for an item', asked, [n, item]) === true;
-            })) {
-                throw new Error('Web Client Fixes: a play that isn\'t to go on');
-            }
-            n = n || (first && markedPlays[options.aspectRatio]);
-            if (n) {
-                playChosenFns.forEach(function (chosen) {
-                    attempt('a player asked for an item', chosen, [n, item]);
-                });
+            if (firstAsked(options)) {
+                var n = numberAsked(options);
+                if (playAskedFns.some(function (asked) {
+                    return attempt('a player asked for an item', asked, [n, item]) === true;
+                })) {
+                    throw new Error('Web Client Fixes: a play that isn\'t to go on');
+                }
+                n = n || markedPlays[options.aspectRatio];
+                if (n) {
+                    playChosenFns.forEach(function (chosen) {
+                        attempt('a player asked for an item', chosen, [n, item]);
+                    });
+                }
             }
             return before ? before.apply(this, arguments) : true;
         };

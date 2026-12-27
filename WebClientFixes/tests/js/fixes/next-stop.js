@@ -1625,23 +1625,21 @@ test('next-stop', async check => {
     // the players are asked, info the oldest for a stream, fade waits for the fade-out.
     const run = async ([queue, steps, wanted, fixes = 'f=next-stop']) => {
         const t = await firstStop(fixes, { registered: true }), { pm } = t, item = id => (/^film/.test(id) ? filmItem(id) : songItem(id));
+        const pick = (ids, options) => { pm.play(Object.assign({ items: ids.split(' ').map(item) }, options)).catch(() => {}); };
         pm.unhold('playbackInfo');
-        if (/^theme/.test(queue)) {
-            pm.play(Object.assign({ items: [songItem('theme1')] }, THEME_PLAY)).catch(() => {});
-        } else {
-            pm.play({ items: queue.split(' ').map(item) }).catch(() => {});
-        }
+        pick(queue, /^theme/.test(queue) ? THEME_PLAY : {});
         const first = queue.split(' ')[0];
         await until(() => t.startedItems() === first, 30000); await followed();
         pm.hold('playbackInfo'); pm.hold('precheck');
         const does = {
             next: () => { pm.nextTrack(); }, stop: () => { pm.stop(); }, bar: () => { pm.stop(t.audio); }, fade: () => t.faded(),
-            ask: () => pm.release('precheck'), info: () => pm.release('playbackInfo'), themefilm: () => { pm.play(Object.assign({ items: [filmItem('film1')] }, THEME_PLAY)).catch(() => {}); }
+            ask: () => pm.release('precheck'), info: () => pm.release('playbackInfo'), themefilm: () => pick('film1', THEME_PLAY)
         };
-        for (const step of steps.split(' ')) { await (does[step] || (() => { pm.play({ items: [item(step)] }).catch(() => {}); }))(); await followed(); }
+        for (const step of steps.split(' ')) { await (does[step] || (() => pick(step)))(); await followed(); }
         for (let i = 0; i < 6; i++) {
-            if (pm.held('precheck')) { pm.release('precheck'); await followed(); }
-            if (pm.held('playbackInfo')) { pm.release('playbackInfo'); await followed(); }
+            for (const gate of ['precheck', 'playbackInfo']) {
+                if (pm.held(gate)) { pm.release(gate); await followed(); }
+            }
         }
         await t.arriveAll();
         const on = t.elements().filter(el => el.getAttribute('src') && !el.paused).map(el => /(film|song|theme)\d+/.exec(el.getAttribute('src'))[0]).join('+') || 'nothing';
