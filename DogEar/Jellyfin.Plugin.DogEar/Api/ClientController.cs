@@ -102,6 +102,30 @@ public sealed class ClientController : DogEarControllerBase
     /// </summary>
     public static bool AcceptsGzip(string acceptEncoding) => Quality(acceptEncoding, "gzip", true) > 0;
 
+    /// <summary>
+    /// Reads and compresses every web file now, for the first device to open Jellyfin after a start (at start-up, in the
+    /// background: <see cref="Web.WebFilePreparation"/>). A file that fails doesn't stop the others: it is read again
+    /// when a device asks for it. The script first: it takes the longest, and a request for it waits for what is left.
+    /// </summary>
+    /// <returns>What failed: none, or the exceptions.</returns>
+    public static IReadOnlyList<Exception> PrepareFiles()
+    {
+        var failures = new List<Exception>();
+        foreach (var name in FileNames)
+        {
+            try
+            {
+                Loaded(name);
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex);
+            }
+        }
+
+        return failures;
+    }
+
     // Compressed here, as the device asks. Jellyfin's own response compression (12.4 registers ASP.NET's with its
     // defaults) compresses at its fastest, and over HTTPS only jellyfin-web's files (its static files middleware asks
     // for it), never a controller's answer, so a device on HTTPS downloaded both scripts whole (420 KB) each version.
@@ -109,19 +133,7 @@ public sealed class ClientController : DogEarControllerBase
     // only to a device that takes neither br nor gzip, the only codings it has.
     private ActionResult Resource(string name, string contentType)
     {
-        var loading = Files.GetOrAdd(name, n => new Lazy<WebFile?>(() => WebFile.Load(n)));
-        WebFile? file;
-        try
-        {
-            file = loading.Value;
-        }
-        catch
-        {
-            Files.TryRemove(KeyValuePair.Create(name, loading)); // a Lazy keeps its failure: the next request loads it anew
-            throw;
-        }
-
-        if (file is null)
+        if (Loaded(name) is not { } file)
         {
             return NotFound();
         }
@@ -162,8 +174,27 @@ public sealed class ClientController : DogEarControllerBase
         return match is null ? 0 : match.Quality ?? 1;
     }
 
-    // Each file read and compressed once, the first time it is asked for (a request meanwhile waits for that one), and
-    // the three copies kept for as long as the server runs: about 440 KB in all.
+    // The file, read and compressed if it isn't yet; null for a name the plugin doesn't hold.
+    private static WebFile? Loaded(string name)
+    {
+        var loading = Files.GetOrAdd(name, n => new Lazy<WebFile?>(() => WebFile.Load(n)));
+        try
+        {
+            return loading.Value;
+        }
+        catch
+        {
+            Files.TryRemove(KeyValuePair.Create(name, loading)); // a Lazy keeps its failure: the next request loads it anew
+            throw;
+        }
+    }
+
+    // The files the routes above send, in the order PrepareFiles takes them.
+    private static readonly string[] FileNames = { "audiobooks.js", "player.js", "audiobooks.css", "jellyfin-fallback.css" };
+
+    // Each file read and compressed once, at start-up (PrepareFiles) or when it is first asked for if that comes sooner
+    // (a request meanwhile waits for that one), and the three copies kept for as long as the server runs: about 440 KB
+    // in all.
     private static readonly ConcurrentDictionary<string, Lazy<WebFile?>> Files = new(StringComparer.Ordinal);
 
     // An embedded web file as sent, as the build left it (the scripts without their comments,

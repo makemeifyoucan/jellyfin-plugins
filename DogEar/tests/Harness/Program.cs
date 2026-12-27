@@ -732,6 +732,48 @@ if (webMissing.Length > 0)
     return 1;
 }
 
+// At start-up (WebFilePreparation), before any request. audiobooks.js, the first of them, is made to wait here, then to
+// fail: the server's start doesn't wait for it, and the other files are still made.
+var clientFiles = (System.Collections.IDictionary)typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+var lazyFile = clientFiles.GetType().GetGenericArguments()[1];
+object FailingFile(Action first) // a file whose load does this, then fails
+{
+    var file = lazyFile.GetGenericArguments()[0];
+    return Activator.CreateInstance(lazyFile, System.Linq.Expressions.Expression.Lambda(typeof(Func<>).MakeGenericType(file), System.Linq.Expressions.Expression.Block(
+        System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(first)),
+        System.Linq.Expressions.Expression.Throw(System.Linq.Expressions.Expression.Constant(new IOException("once")), file))).Compile())!;
+}
+
+bool Made(string name) => clientFiles[name] is { } file && (bool)lazyFile.GetProperty("IsValueCreated")!.GetValue(file)!;
+var preparing = new ServiceCollection();
+new Jellyfin.Plugin.DogEar.PluginServiceRegistrator().RegisterServices(preparing, null!); // the host isn't used
+Check("the web files' preparation is registered as a hosted service",
+    preparing.Any(s => s.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) && s.ImplementationType == typeof(WebFilePreparation)));
+using (var begun = new ManualResetEventSlim())
+using (var letGo = new ManualResetEventSlim())
+{
+    clientFiles["audiobooks.js"] = FailingFile(() =>
+    {
+        begun.Set();
+        letGo.Wait(TimeSpan.FromSeconds(60));
+    });
+    var lifetime = new Microsoft.Extensions.Hosting.Internal.ApplicationLifetime(NullLogger<Microsoft.Extensions.Hosting.Internal.ApplicationLifetime>.Instance);
+    var preparation = new WebFilePreparation(lifetime, NullLogger<WebFilePreparation>.Instance);
+    await preparation.StartAsync(default);
+    Thread.Sleep(100); // time for a preparation that doesn't wait to begin
+    Check("web files at start-up: not begun until the server has started", !begun.IsSet);
+    lifetime.NotifyStarted();
+    Check("web files at start-up: the server's start doesn't wait for them", begun.Wait(TimeSpan.FromSeconds(30)) && !Made("player.js"));
+    letGo.Set();
+    var others = new[] { "player.js", "audiobooks.css", "jellyfin-fallback.css" };
+    SpinWait.SpinUntil(() => others.All(Made), TimeSpan.FromSeconds(30));
+    Check("web files at start-up: one that can't be made doesn't stop the others, and is let go for the next request",
+        others.All(Made) && !clientFiles.Contains("audiobooks.js"), string.Join(", ", others.Where(n => !Made(n))));
+    await preparation.StartAsync(default); // the server has started by now: at once
+    SpinWait.SpinUntil(() => Made("audiobooks.js"), TimeSpan.FromSeconds(30));
+    Check("web files at start-up: each is made before a device asks for it", others.Append("audiobooks.js").All(Made));
+}
+
 var clientWeb = Directory.CreateTempSubdirectory().FullName;
 var player = AsSent("player.js"); // DogEar's player as sent, also the bytes of a file of Jellyfin's own and of an API answer
 File.WriteAllBytes(Path.Combine(clientWeb, "main.js"), player); // a file of Jellyfin's own, the size of DogEar's player
@@ -852,11 +894,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
 
     // A file that couldn't be read once (out of memory while compressing it, say): the next request reads it anew. A
     // Lazy keeps its failure, so every request failed until the server restarted.
-    var clientFiles = typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
-    var lazyFile = clientFiles.GetType().GetGenericArguments()[1];
-    var failingLoad = System.Linq.Expressions.Expression.Lambda(typeof(Func<>).MakeGenericType(lazyFile.GetGenericArguments()[0]),
-        System.Linq.Expressions.Expression.Throw(System.Linq.Expressions.Expression.Constant(new IOException("once")), lazyFile.GetGenericArguments()[0])).Compile();
-    clientFiles.GetType().GetProperty("Item")!.SetValue(clientFiles, Activator.CreateInstance(lazyFile, failingLoad), new object[] { "player.js" });
+    clientFiles["player.js"] = FailingFile(() => { });
     var failedLoad = await Served("/Audiobooks/Client/player.js", "br");
     var loadedAnew = await Served("/Audiobooks/Client/player.js", "br");
     Check("a file that couldn't be read once is read again by the next request", (int)failedLoad.Resp.StatusCode == 500 && Decoded(loadedAnew.Resp, loadedAnew.Raw).SequenceEqual(player), $"{(int)failedLoad.Resp.StatusCode} {(int)loadedAnew.Resp.StatusCode}");
