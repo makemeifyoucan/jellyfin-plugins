@@ -5185,6 +5185,29 @@ stoppedNow += TimeSpan.FromSeconds(40);
 Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: "tab"));
 Check("back from no network: a Stop at another place, 40 s after the report that wasn't taken, is the place (played on there)", PlaceNow() == "1 7", PlaceNow());
 
+// Cut off again in the same play, after one report got through, as the other device played on (review round 2): what
+// counts is what changed since the play was last heard, recorded then or not.
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+BackAt(1, 6.1, paused: false);
+OnPhone(1, 9, 20);
+BackAt(1, 7.5, paused: false);
+Check("cut off twice: its report after the second time doesn't take back the place the other device reached since", PlaceNow() == "1 20", PlaceNow());
+BackAt(1, 7.7, paused: false);
+Check("cut off twice: ...and played on there, its next report is the place", PlaceNow() == "1 7.7", PlaceNow());
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+BackAt(1, 6.1, paused: false);
+OnPhone(1, 9, 20);
+Raise("PlaybackStopped", Stop(againFiles[1], 7.5, playSessionId: "tab"));
+Check("cut off twice: nor does its Stop, when that comes first", PlaceNow() == "1 20", PlaceNow());
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+BackAt(1, 6.1, paused: false);
+stoppedNow += TimeSpan.FromMinutes(11);
+BackAt(1, 7.5, paused: false);
+Check("cut off twice: nothing changed elsewhere the second time, so where it stands is the place", PlaceNow() == "1 7.5", PlaceNow());
+
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
 await ReportedAfterMarkPlayed();

@@ -87,8 +87,8 @@ public sealed partial class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
     // The place each device's play of a file last gave, by user and session: its start's or its last report's; when one
-    // was last recorded; and when it was last heard, if playing. Outdated says which report or Stop isn't the place by
-    // them. By file too, and for each of the device's pages that names itself (PageOf), the
+    // was last recorded; when it was last heard; and whether it said it plays then. Outdated says which report or Stop
+    // isn't the place by them. By file too, and for each of the device's pages that names itself (PageOf), the
     // latest heard first: tabs of one browser are one session, and one can be left paused as another plays, the same
     // book too. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets it):
     // some 250 bytes a file played, and about 120 more for each further page of its last PagesKept. Under _lateStop.
@@ -229,7 +229,8 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 var picked = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
                 pick ??= picked;
-                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()));
+                var now = DateTime.UtcNow;
+                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, now, now, played ? now : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()));
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -314,10 +315,11 @@ public sealed partial class PlaybackMonitor : IHostedService
         CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
         var page = PageOf(e.PlaySessionId);
-        DateTime? playing = (e.IsPaused || playedElsewhere) ? null : ListeningClock(); // held back once only (Outdated)
+        DateTime? playing = e.IsPaused ? null : ListeningClock();
         if (session is not null && last is { } before)
         {
-            NotePlace((user.Id, session.Id, itemId), before with { Ticks = pos, Page = page, Playing = playing }); // recorded below or not: the app's Stop can come there
+            // Recorded below or not: the app's Stop can come there.
+            NotePlace((user.Id, session.Id, itemId), before with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
         }
 
         var existing = _store.Get(user.Id, itemId);
@@ -355,7 +357,8 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing));
+            var now = DateTime.UtcNow;
+            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, now, now, last?.MarkedAtStart, null, Page: page, Playing: playing));
         }
     }
 
