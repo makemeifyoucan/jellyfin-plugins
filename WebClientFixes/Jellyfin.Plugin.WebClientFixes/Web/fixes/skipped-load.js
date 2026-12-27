@@ -78,8 +78,9 @@
 // of a channel) counts as picked when that answer comes. A channel is refused only where the players are asked, before
 // the server opens its stream, which only a stop report closes: once fetched it is handed on, as is any other stream
 // the server opened (liveStream), and something picked meanwhile over a playing item is lost, as before; over nothing,
-// the one whose stream comes last plays (beside a book of another plugin's player). Lost as before, too: a pick made
-// while the one before it, picked over a playing item, loads in its player.
+// the one whose stream comes last plays (beside a book of another plugin's player; so it does where rule 8 let go of
+// the player for it). Lost as before, too: a pick made while the one before it, picked over a playing item, loads in
+// its player.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; a load of a stream the server opened, a channel's (liveStream); photos and books, which play beside a song
@@ -90,6 +91,7 @@
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
 var channelPlays = {}; // the numbers of the channels' plays (playChosen)
+var stoppedFor = 0; // the last play chosen with another plugin's player current, which playbackManager stops for it
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
 
@@ -267,6 +269,9 @@ function playChosen(n, item) {
         channelPlays[n] = true;
     }
     var current = currentPlayer(foundPm);
+    if (otherLocalPlayer(current)) {
+        stoppedFor = n;
+    }
     if (fetched && webPlayer(current) && !current.streamInfo) {
         foundPm._currentPlayer = current = null;
     }
@@ -303,6 +308,12 @@ function withhold(player, stream, had, tell, current) {
     return new Promise(noop);
 }
 
+// Rule 9: whether play n gives way to a book: not one playbackManager stopped that player for, whose book loading then
+// it reports as started all the same, its play() answering as it is ended (seen live on 12.4 with DogEar).
+function givesWay(n) {
+    return n > 0 && n !== stoppedFor;
+}
+
 // Rule 9: whether another plugin's player is current with an item of the user's that playbackManager reported as
 // started, its stream being changed or not (a reload's is marked started only as it plays: 1810). One playbackManager
 // has stopped for the item now handed over has no stream (3627).
@@ -319,7 +330,7 @@ function firstPlay(stream, play, player) {
     if (n && ours && olderPlay(n) && !kept) {
         return withhold(player, stream, had, tellOlder);
     }
-    if (n && ours && !kept && startedElsewhere()) {
+    if (ours && !kept && givesWay(n) && startedElsewhere()) {
         hideSpinner();
         return withhold(player, stream, had, tellBeside);
     }
@@ -401,7 +412,9 @@ function hookSkippedLoads(pm) {
         if (stream && !themeStream(stream)) {
             themeIds = null; // rule 6: in another plugin's player too
             if (otherLocalPlayer(player)) { // rule 9
-                passLoads(openLoads, player);
+                passLoads(openLoads.filter(function (load) {
+                    return givesWay(playNumber(load.stream));
+                }), player);
             }
         }
         // Rules 7 and 8: a start names no play, and counts as the newest one's, which so is no failed one (a player

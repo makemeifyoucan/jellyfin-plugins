@@ -934,3 +934,24 @@ test('skipped-load', async check => {
         check(`skipped-load: ...${last} picked after it: it plays on, as the one a Stop reaches`, !t.pm.errors.length && t.sounding() === last && t.now() === last && !/song2/.test(t.startedItems()) && !t.failed(), t.said);
     }
 });
+test('skipped-load', async check => {
+    // The third final round. A book plays in another plugin's player, another is picked there, then a song or film as that
+    // one loads its file: playbackManager stops that player for it, and reports the book stopped so as started. The song
+    // plays: only an item picked with that player not current, which playbackManager stops nothing for, gives way.
+    const run = async (what, next, fixes = 'f=skipped-load') => {
+        const t = await besideBooks(fixes), second = songItem('songbook2');
+        await t.pick(book, MARK); await until(() => t.now() === 'songbook1', 9000); await followed();
+        await t.pickHeld('file', second, { aspectRatio: 'dogear-2-2' }); await until(() => t.loading().length, 9000);
+        t.media.defaultDuration = 180;
+        if (what === 'file') { await t.pickHeld('file', next); await wait(2500); await t.file(next.Id); } else if (what === 'info') { await t.pickHeld('info', next); t.pm.unhold('playbackInfo'); await wait(2500); t.media.defaultDuration = 180; await t.info(); } else { await t.pick(next); }
+        await wait(2500);
+        t.heard = t.sounding(); t.shown = t.now(); t.said = `${what} ${t.detail()}`;
+        await t.pm.stop(); await wait(1500);
+        return t;
+    };
+    for (const next of [song3, film1]) {
+        for (const t of await Promise.all([run('', next), run('info', next), run('file', next), run('', next, EVERY)])) {
+            check(`skipped-load: ${next.Id} picked over a book that loads where another played: it alone plays, and a Stop ends it`, t.heard === next.Id && t.shown === next.Id && !t.sounding() && !t.failed(), t.said + ' | after a Stop ' + t.detail());
+        }
+    }
+});
