@@ -48,10 +48,6 @@ public sealed partial class PlaybackMonitor : IHostedService
     // The longest page a play session id names (PageOf): the player's are 14 characters, or fewer.
     private const int PageLongest = 32;
 
-    // The longest Jellyfin counts a play on between two of its reports that is told as such (CountedOnForOther): three
-    // of jellyfin-web's reports of a playing file, one every 10 s (playbackmanager.js v12.4 lines 3343-3351).
-    private const long CountedOnMostTicks = 30 * TimeSpan.TicksPerSecond;
-
     // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
     // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
     // FinishPrevious; dogear-bug-complete-stop-other-device-finishes).

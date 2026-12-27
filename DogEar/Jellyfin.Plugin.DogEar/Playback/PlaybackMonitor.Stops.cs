@@ -283,13 +283,15 @@ public sealed partial class PlaybackMonitor
 
     // Whether a paused report's event holds another play's place, not its player's. Jellyfin counts a session's last
     // report on by 1 s a second until the next one comes, unless that one was paused (SessionInfo.cs v12.4 lines 23,
-    // 383-441), and a count-on that lands as a report is handled gives that report's event its place (SessionManager.cs
-    // v12.4 lines 448, 947). Two tabs of one browser share the session: one plays (a book, a song) and is counted on,
-    // the other's report says paused. Told by the place: whole seconds, CountedOnMostTicks at most, past the session's last
-    // report, which wasn't this play's own (a paused player's own isn't counted on).
+    // 383-441). A count-on that lands as a report is handled overwrites what that report gave the session: that it is
+    // paused, and its place, which the report's event then takes (SessionManager.cs v12.4 lines 447-448, 947). Two tabs
+    // of one browser share the session: one plays (a book, a song) and is counted on, the other's report says paused.
+    // Told by both: the session says it plays where the report says paused, and the place is whole seconds past the
+    // session's last report. Not when that report was this play's own: its count-on, at its Pause, is this play's place,
+    // a second off at most.
     private static bool CountedOnForOther(PlaybackProgressEventArgs e, long pos, LastPlace? last) =>
-        e.IsPaused && last is { } own && e.Session?.LastPlaybackCheckInPositionTicks is long checkedIn && checkedIn != own.Ticks
-        && pos - checkedIn is > 0 and <= CountedOnMostTicks and var on && on % TimeSpan.TicksPerSecond == 0;
+        e.IsPaused && last is { } own && e.Session is { PlayState.IsPaused: false, LastPlaybackCheckInPositionTicks: long checkedIn }
+        && checkedIn != own.Ticks && pos - checkedIn is > 0 and var on && on % TimeSpan.TicksPerSecond == 0;
 
     // Whether the book was changed since a play last gave its place, by another device's play, by one in another page of
     // its device (when both name theirs) or, with byHand, by hand.

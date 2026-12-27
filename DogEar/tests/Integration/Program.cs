@@ -402,7 +402,7 @@ Check("file chapters: a file with no name has its place as its title", namelessT
 // A start's or a stop's event stands for its request too, which reached Jellyfin just before (Arrivals): `arrived`
 // false where a test makes the request arrive apart from its event (out of order), or where there was none (Jellyfin's
 // idle Stop).
-void Raise(string evt, object e, bool arrived = true)
+void Raise(string evt, object e, bool arrived = true, bool? sessionPaused = null)
 {
     if (arrived && e is PlaybackProgressEventArgs { Session: { } from, Users: [var by, ..] } request)
     {
@@ -426,6 +426,13 @@ void Raise(string evt, object e, bool arrived = true)
     else if (e is PlaybackProgressEventArgs { Session: { } playing, Item: { } item })
     {
         playing.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = item.Id };
+    }
+
+    // ...and whether it is paused, as the report says (line 447). sessionPaused: what the session holds as the event is
+    // raised, when Jellyfin's count-on of an earlier report has overwritten it since (SessionInfo.cs 12.4 lines 406-441).
+    if (e is PlaybackProgressEventArgs { IsAutomated: false, Session: { } reporting } reported)
+    {
+        reporting.PlayState.IsPaused = sessionPaused ?? (reported is not PlaybackStopEventArgs && reported.IsPaused);
     }
 
     // The place its idle check stops at: a start's before its event, a report's after (lines 784, 961-965).
@@ -989,8 +996,7 @@ Check("folder play paused during the wait: Jellyfin's automated report isn't Pla
 sentPlay.Clear(); sentState.Clear();
 svc.ConsumeIntent(user.Id, ch[0].Id, true);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
-session.PlayState.IsPaused = false; // as the automated tick left it
-Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true), sessionPaused: false); // as the automated tick left it
 await Task.Delay(500);
 var heldOwnReport = sentPlay.Count == 0;
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
@@ -4910,7 +4916,8 @@ Check("two tabs: Jellyfin's idle Stop of the tab left paused, which names no pla
 
 // Jellyfin counts a session's last report on by 1 s a second until the next one comes (SessionInfo.cs 12.4 lines 23,
 // 383-441), and the tabs share the session: a count-on of the tab that plays, landing as a report of the paused tab is
-// handled, gives that report's event its place (SessionManager.cs 12.4 lines 448, 947). Review round 1.
+// handled, gives that report's event its place, and leaves the session saying it plays (SessionManager.cs 12.4 lines
+// 447-448, 947). Review rounds 1 and 2.
 PlaybackProgressEventArgs CountedOn(double fromMinutes, int seconds, bool paused = true, string playId = TabA)
 {
     var report = Prog(againFiles[1], fromMinutes, paused, playId);
@@ -4931,7 +4938,7 @@ async Task PausedBesidePlaying(int file, double from, double minutes)
 void PausedReportCountedOn(double otherAt, int seconds)
 {
     JellyfinSaves(againFiles[1], 6);
-    Raise("PlaybackProgress", CountedOn(otherAt, seconds));
+    Raise("PlaybackProgress", CountedOn(otherAt, seconds), sessionPaused: false);
     CheckedIn(session, TimeSpan.FromMinutes(6).Ticks); // where the tab said it was (StartAutomaticProgress, line 961)
 }
 
@@ -4948,13 +4955,24 @@ PausedReport(1, 6, playId: TabA);
 Check("two tabs: the same with the other tab in another file, whose place isn't given to the paused tab's file", PlaceNow() == "2 3" && store.Get(user.Id, againFiles[1].Id)?.P == TimeSpan.FromMinutes(6).Ticks,
     $"{PlaceNow()}, the paused tab's file at {store.Get(user.Id, againFiles[1].Id)?.P}");
 await PausedBesidePlaying(1, 6, 9);
-Raise("PlaybackProgress", CountedOn(9, 45));
-Check("two tabs: a place picked in the paused tab, further on than Jellyfin counts between two reports, is the place", PlaceNow() == "1 9.75", PlaceNow());
+PausedReportCountedOn(9, 45);
+Check("two tabs: the same however far Jellyfin counted on (the tab that plays reported nothing for 45 s)", PlaceNow() == "1 9", PlaceNow());
+await PausedBesidePlaying(1, 6, 9);
+Raise("PlaybackProgress", CountedOn(9, 3));
+Check("two tabs: a place picked in the paused tab, whole seconds past the other's last report, is the place: the session still says paused", PlaceNow() == "1 9.05", PlaceNow());
+await PausedInTab(1, 6);
+InOtherTab(1, 6, 9, stops: false);
+Raise("PlaybackProgress", CountedOn(9, 30));
+Check("two tabs, both paused (neither is counted on): a place picked in one, whole seconds past the other's last report, is the place", PlaceNow() == "1 9.5", PlaceNow());
 await Paused(1, 6);
 Raise("PlaybackProgress", CountedOn(6, 10, playId: "tab"));
 Check("one tab: a place picked while paused, whole seconds past its own last report, is the place", PlaceNow() == $"1 {TimeSpan.FromSeconds(370).TotalMinutes}", PlaceNow());
+Started(againFiles[1], playId: "tab", minutes: 6);
+Raise("PlaybackProgress", Prog(againFiles[1], 7, playSessionId: "tab"));
+Raise("PlaybackProgress", CountedOn(7, 3, playId: "tab"), sessionPaused: false);
+Check("one tab: its own play's count-on at its Pause is its place, a second off at most", PlaceNow() == "1 7.05", PlaceNow());
 await PausedBesidePlaying(1, 6, 9);
-Raise("PlaybackProgress", CountedOn(9, 3, paused: false));
+Raise("PlaybackProgress", CountedOn(9, 3, paused: false), sessionPaused: false);
 Check("two tabs: a report that plays, whole seconds past the other tab's, is its tab's place (played again there)", PlaceNow() == "1 9.05", PlaceNow());
 
 // A file's last places are kept for eight pages of a session (PlaybackMonitor's PagesKept): the tab left paused is still
