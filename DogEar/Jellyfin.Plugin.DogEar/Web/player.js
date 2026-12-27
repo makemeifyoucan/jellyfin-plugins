@@ -547,7 +547,7 @@
         // stream is on its way, the old one running out or failing is no end of the file, nor an error (waitsForSeek). A
         // seek's stream that comes once a newer seek has landed isn't played (staleChange).
         var SEEK_LANDS_MS = 15000;
-        var changesAsked = [], seeksMade = 0; // changes asked, all live and the last 20 old: {item, ms, n, retry, old}
+        var changesAsked = [], seeksMade = 0; // changes asked, all live and the last 20 old: {item, ms, n, retry, old, own}
 
         // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
         function seekFile(ticks) {
@@ -669,7 +669,9 @@
                 noteComing(item);
             }
             if (options && opts) {
-                changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
+                // own: asked of a file played directly, so with the play's own id, which jellyfin-web has just read
+                // (line 1723): see isChangingStream
+                changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry, own: !(heldNow && heldNow.playSessionId) });
                 // a live note stays until superseded: its stream can come after 20 newer notes (a slow server)
                 var olds = 0;
                 changesAsked = changesAsked.reverse().filter(function (c) { return !c.old || ++olds <= 20; }).reverse();
@@ -702,7 +704,8 @@
         // handler). A file played directly has no transcode to stop, and had no such request before its play had an id
         // (playSessionId, below). So as jellyfin-web sets this, its next look at the stream this player holds, which is
         // whether there is one to stop a transcode for (line 1790), is told there is none when that stream is a direct
-        // play's: the new stream is set at once, as it was.
+        // play's: the new stream is set at once, as it was. So too while a change asked of a direct play is still live
+        // (changesAsked): another's stream, a transcode, can have come before it, and it brings the play's own id.
         var changing, noStop = false;
         Object.defineProperty(self, 'isChangingStream', {
             configurable: true,
@@ -710,7 +713,7 @@
             get: function () { return changing; },
             set: function (v) {
                 changing = v;
-                noStop = v === true && !!heldNow && !heldNow.playSessionId;
+                noStop = v === true && !!heldNow && (!heldNow.playSessionId || changesAsked.some(function (c) { return !c.old && c.own; }));
             }
         });
 

@@ -794,6 +794,52 @@ run(async () => {
         done(t, 'play session id, a direct change of stream');
     }
     {
+        // Two changes of a directly played file's stream asked at once, both with the play's own id (line 1723): its
+        // retry after an error, and a seek on the failed element. The retry lands as a transcode; the seek's change,
+        // landing over it, doesn't wait for a stop of transcodes either, as it didn't without an id. Review round 4.
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, own: true, profile: g.profile, pm: { hold: ['stopEncoding'] } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns(80);
+        t.media.fail(t.el(), 2);
+        await turns(80);
+        t.pm.seek(15 * MIN);
+        await turns(80);
+        const asked = t.pm.changes.length;
+        g.release();
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        const streams = t.pm.streamInfos.filter(s => s.item === A), waits = t.pm.held('stopEncoding');
+        check('play session id: two changes asked of a direct play, the first landing as a transcode: the second doesn\'t wait for a stop of transcodes',
+            asked === 2 && waits === 0 && streams.length === 3 && streams[1].playMethod === 'Transcode' && t.player.currentSrc() === streams[2].url
+            && t.hub.position() === 15 * MIN, { asked, waits, streams: streams.length, at: t.hub.position() / MIN });
+        done(t, 'play session id, two changes at once');
+    }
+    {
+        // The retry alone: it lands as a transcode at once, and a seek in that transcode, asked with the transcode's id,
+        // still waits for its stop, which the server needs.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, own: true, pm: { hold: ['stopEncoding'] } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns(80);
+        t.media.fail(t.el(), 2);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        const retried = t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].playMethod === 'Transcode' && t.pm.held('stopEncoding') === 0
+            && t.player.currentSrc() === t.pm.streamInfos[1].url;
+        t.media.advance(t.el(), 0.5);
+        t.pm.seek(20 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        check('play session id: a direct play\'s retry comes as a transcode at once, and a seek in it still waits for the transcode\'s stop',
+            retried && t.pm.held('stopEncoding') === 1 && t.pm.streamInfos.length === 2, { retried, waits: t.pm.held('stopEncoding'), streams: t.pm.streamInfos.map(s => s.playMethod) });
+        t.pm.unhold('stopEncoding');
+        t.pm.release('stopEncoding');
+        await turns(80);
+        check('play session id: ...and comes once it is answered', t.pm.streamInfos.length === 3 && t.player.currentSrc() === t.pm.streamInfos[2].url, t.pm.streamInfos.length);
+        done(t, 'play session id, a retry then a seek');
+    }
+    {
         // A transcode has the id the server gave its stream, which the server stops it by (PlaystateController.cs 12.4
         // lines 252-255): the player answers that one, the new stream's after a seek.
         const A = book('a1', 30);
