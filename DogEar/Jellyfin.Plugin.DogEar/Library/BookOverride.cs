@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
@@ -60,6 +61,19 @@ public sealed class BookOverride
     /// <summary>Gets whether the book has a cover of its own (uploaded, or picked from a URL).</summary>
     [JsonIgnore]
     public bool HasOwnCover => CoverFile is not null || CoverUrl is not null;
+
+    /// <summary>
+    /// Gets or sets since when (UTC) the edit and the cover are owed to the book's item in Jellyfin: Jellyfin has made
+    /// the item again (a rename, a move, a convert), and they have still to be put on the new one
+    /// (BookService.ReapplyAsync, which says for how long it is tried). Null: nothing is owed.
+    /// </summary>
+    public DateTime? PutBackSince { get; set; }
+
+    /// <summary>
+    /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
+    /// details, a cover of its own) is owed to the new one from <paramref name="utcNow"/>. Nothing, when it carried none.
+    /// </summary>
+    public void ItemMadeAgain(DateTime utcNow) => PutBackSince = HasItemEdits || HasOwnCover ? utcNow : null;
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
     public long? FirstFileSize { get; set; }

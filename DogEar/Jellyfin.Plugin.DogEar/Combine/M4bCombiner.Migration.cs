@@ -504,6 +504,7 @@ public sealed partial class M4bCombiner
                 if (o is not null)
                 {
                     FollowFiles(o, m, book);
+                    o.ItemMadeAgain(DateTime.UtcNow); // owed to the new files' item, in the same save as the move
                 }
 
                 return o;
@@ -523,7 +524,8 @@ public sealed partial class M4bCombiner
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files", book.Title);
+                // Still owed (BookOverride.PutBackSince): RenameTracker's next pass tries again.
+                _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files: it tries again", book.Title);
             }
         }
     }

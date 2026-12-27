@@ -211,8 +211,10 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// Moves an override to a new book path (after the folder was renamed or moved). A path that has its own edits keeps
-    /// them, and the moved ones stay where they were.
+    /// Moves an override to a new book path (after the folder was renamed or moved), where its edit and cover are owed
+    /// to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the move,
+    /// so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
+    /// keeps them, and the moved ones stay where they were.
     /// </summary>
     public void Rekey(string from, string to)
     {
@@ -220,9 +222,19 @@ public sealed class BookOverrides : IDisposable
         {
             if (!_items.ContainsKey(to) && _items.Remove(from, out var o))
             {
+                o.ItemMadeAgain(DateTime.UtcNow);
                 _items[to] = o;
                 Save();
             }
+        }
+    }
+
+    /// <summary>Copies of the edits owed to their books' items (<see cref="BookOverride.PutBackSince"/>), by book path.</summary>
+    public List<KeyValuePair<string, BookOverride>> Owed()
+    {
+        lock (_lock)
+        {
+            return _items.Where(kv => kv.Value.PutBackSince is not null).Select(kv => KeyValuePair.Create(kv.Key, kv.Value.Copy())).ToList();
         }
     }
 

@@ -56,15 +56,21 @@ public sealed class RenameTracker : IHostedService
     // again. Under _gate.
     private bool _unread;
 
+    // Whether Jellyfin couldn't take, in this pass, an edit or a cover owed to a book's item (PutBackOwedAsync): the pass
+    // is made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
+    private bool _owedLeft;
+
     // When the last whole pass was made. Under _gate.
     private DateTime _lastPass = DateTime.MinValue;
 
-    // How long after such a pass the next one comes, and the latest rebuild's run (OnRebuilt), the only one that makes it.
-    private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
+    // The latest rebuild's run (OnRebuilt), the only one that makes a pass again.
     private int _run;
 
     // Jellyfin stops: nothing more is looked at.
     private volatile bool _stopped;
+
+    /// <summary>Gets or sets how long after a pass that Jellyfin failed (<see cref="_unread"/>, <see cref="_owedLeft"/>) the next one comes.</summary>
+    public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Gets or sets how long after the start the library is looked at, though DogEar isn't opened: what a pass can tell goes
@@ -581,21 +587,42 @@ public sealed class RenameTracker : IHostedService
                 continue;
             }
 
-            _overrides.Rekey(path, target.Key);
+            _overrides.Rekey(path, target.Key); // where its edit and cover are owed to Jellyfin's new item
             moved++;
+        }
+
+        await PutBackOwedAsync(books).ConfigureAwait(false);
+        return moved;
+    }
+
+    // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
+    // convert (M4bCombiner.MoveEditsAsync), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
+    // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
+    // is away.
+    private async Task PutBackOwedAsync(Dictionary<string, Book> books)
+    {
+        _owedLeft = false;
+        foreach (var (path, o) in _overrides.Owed())
+        {
+            if (!books.TryGetValue(path, out var book))
+            {
+                continue;
+            }
+
             try
             {
-                await _books.ReapplyAsync(target, o).ConfigureAwait(false);
+                await _books.ReapplyAsync(book, o).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 // It takes no token, so nothing it throws is this pass being cancelled: a cover address that hits
                 // HttpClient's timeout (a TaskCanceledException) is a failure like any other, and the pass goes on.
-                _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved", target.Title);
+                // What Jellyfin refused (its database busy) is tried again in a minute; a cover's address that didn't
+                // answer, at the next pass a change in the library brings, or the first after a start.
+                _owedLeft |= ex is not (System.Net.Http.HttpRequestException or OperationCanceledException);
+                _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved: it tries again", book.Title);
             }
         }
-
-        return moved;
     }
 
     // Whether a book is still at its old path, though not in the index (its library left out in the settings): its file is,
@@ -629,7 +656,7 @@ public sealed class RenameTracker : IHostedService
             try
             {
                 await MigrateAsync().ConfigureAwait(false);
-                for (var again = 0; _unread && again < 5; again++)
+                for (var again = 0; (_unread || _owedLeft) && again < 5; again++)
                 {
                     await Task.Delay(RetryAfter).ConfigureAwait(false);
                     if (run != Volatile.Read(ref _run))
