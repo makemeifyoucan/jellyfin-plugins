@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, followed, introTwice, jellyfinPlayback, shiftClock, songItem, test, THEME_PLAY, until, wait
+    appliedCount, filmItem, firstStop, followed, introTwice, jellyfinPlayback, shiftClock, songItem, test, THEME_PLAY, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -559,13 +559,15 @@ test('skipped-load', async check => {
     failed.pm.release('precheck'); await until(() => failed.now() === 'song1', 3000).catch(() => {}); await followed();
     check('skipped-load: a newer pick that fails before the older one reaches its player: the older one plays', failed.sounding() === 'song1' && failed.now() === 'song1' && !failed.counted() && !failed.failed(), failed.detail());
     // What carries the number, and who sees it: a wrapper of play under the script's reads what the play was given, the
-    // players are handed none, and the item's own options keep none.
+    // players are handed none, and the item's own options keep none (the play's copy of the item: the one handed
+    // over, a film played from its start, has no options put on it).
     const under = [];
     const carry = await skips('f=skipped-load', { made: pm => { const play = pm.play; pm.play = function (o) { under.push(String(o.aspectRatio)); return play.apply(this, arguments); }; } });
     const film = Object.assign({}, film1), asked = { items: [film], fullscreen: true };
+    const handed = () => carry.pm.streamInfos[carry.pm.streamInfos.length - 1].item; // the play's copy of the film
     carry.media.defaultDuration = 180;
     carry.pm.play(asked).catch(() => {}); await until(() => carry.now() === 'film1', 9000); await followed();
-    check('skipped-load: a play\'s number shows to playbackManager alone: not to a wrapper of play under the script\'s, nor to the player, nor in the item\'s options once it is handed over', under.join() === 'undefined' && carry.ratios() === 'undefined' && film.playOptions.aspectRatio === undefined && /^wcf-play-\d+$/.test(asked.aspectRatio) && !carry.failed(), `under ${under} handed ${carry.ratios()} item ${film.playOptions.aspectRatio} options ${asked.aspectRatio}`);
+    check('skipped-load: a play\'s number shows to playbackManager alone: not to a wrapper of play under the script\'s, nor to the player, nor in the item\'s options once it is handed over', under.join() === 'undefined' && carry.ratios() === 'undefined' && handed().playOptions.aspectRatio === undefined && film.playOptions === undefined && /^wcf-play-\d+$/.test(asked.aspectRatio) && !carry.failed(), `under ${under} handed ${carry.ratios()} item ${handed().playOptions.aspectRatio} the one handed over ${JSON.stringify(film.playOptions)} options ${asked.aspectRatio}`);
     // The same options played again get the next number, and that play is not taken for the older one.
     carry.pm.play(asked).catch(() => {}); await wait(1500);
     check('skipped-load: the same options played again are a new play', carry.now() === 'film1' && carry.startedItems() === 'film1,film1' && carry.sounding() === 'film1' && !carry.counted(), carry.detail());
@@ -672,10 +674,10 @@ test('skipped-load', async check => {
     check('skipped-load: Android app: a film picked for the app\'s player before a song isn\'t opened over the song', !app.exo.played.length && app.sounding() === 'song2' && app.counted() === 1 && !app.failed() && film1.playOptions === undefined, `${app.exo.played} ${app.detail()}`);
 });
 test('skipped-load', async check => {
-    // A film with an intro pressed twice, then a song picked. Both presses' intros have the newer press's number (the
-    // film's options by then, playbackmanager.js v12.4 2353, 2366). The first press's stream, asked of the server
-    // before the song was picked, comes after the second press was refused as older than the song: withheld too, by
-    // the number the two share. The song alone plays, whether it has started by then or not.
+    // A film with an intro pressed twice, then a song picked. Each press's intro has its own number (from the
+    // film's options, playbackmanager.js v12.4 2353, 2366, on that press's copy of the film). The first press's
+    // stream, asked of the server before the song was picked, comes after the second press was refused as older than
+    // the song: withheld too, as older. The song alone plays, whether it has started by then or not.
     const twins = async (fixes, started) => {
         const t = await introTwice(fixes);
         t.pm.release('precheck'); await followed();
@@ -691,6 +693,47 @@ test('skipped-load', async check => {
     const runs = await Promise.all([twins('f=skipped-load', false), twins('f=skipped-load', true), twins('f=next-stop,skipped-load', false)]);
     check('skipped-load: a film with an intro pressed twice, then a song picked, the first press\'s stream coming last: the song alone plays',
         runs.every(t => t.startedItems() === 'song9' && t.w.document.querySelectorAll('video').length === 0), runs.map(t => `videos ${t.w.document.querySelectorAll('video').length} ${t.detail()}`).join(' | '));
+});
+test('skipped-load', async check => {
+    // A film's Play pressed twice on its page, the server having an intro for it. The page hands over its one item at
+    // both presses (itemDetails v12.4 1973-1976), and an intro has its play's number from that item alone
+    // (playbackmanager.js 2353, 2357): each press is handed a copy of the item, so that its intro reads its own. The
+    // older press's intro is refused, whichever is asked about first; one intro plays, and a Stop ends it. Both
+    // presses reach the video player before it has an element (the page's first <video> waits for a style sheet,
+    // htmlVideoPlayer/plugin.js v12.4 1803-1806): handed both, it makes two, and the Stop ends one (seen live on 12.4
+    // with no plugin, and with one number for both presses).
+    const twice = async (fixes, newerFirst) => {
+        let sheet = null;
+        const slow = p => { const play = p.video.play, waits = new Promise(resolve => { sheet = resolve; }); p.video.play = function (s) { return waits.then(() => play.call(this, s)); }; return [p.audio, p.video]; };
+        const t = await firstStop(fixes, { slow: true, film: true, registered: true, players: slow, pm: { intros: () => [filmItem('film0')] } });
+        t.pm.hold('precheck');
+        t.pm.play({ items: [t.item] }).catch(() => {});
+        await until(() => t.pm.held('precheck') > 0, 30000);
+        if (newerFirst) { t.pm.unhold('precheck'); } // the second press is asked about first
+        t.pm.play({ items: [t.item] }).catch(() => {});
+        await until(() => t.pm.held('precheck') + t.pm.held('playbackInfo') > 1, 30000);
+        t.pm.unhold('precheck');
+        while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
+        while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        sheet(); await t.arriveAll();
+        const videos = () => Array.from(t.w.document.querySelectorAll('video'));
+        t.once = `started ${t.startedItems()} videos ${videos().length} playing ${videos().filter(el => !el.paused).length} skipped ${appliedCount(t.w, 'skipped-load')}`;
+        await t.pm.stop(); await followed(); await t.arriveAll();
+        t.after = `current ${!!t.pm.getCurrentPlayer()} videos ${videos().length} playing ${videos().filter(el => !el.paused).length} failed ${t.w.__webClientFixes.failed}`;
+        return t;
+    };
+    const runs = await Promise.all([twice('f=skipped-load', false), twice('f=next-stop,skipped-load', false), twice('f=skipped-load', true), twice('f=next-stop,skipped-load', true)]);
+    check('skipped-load: a film with an intro, its one item pressed twice, both presses on their way before the player has an element: one intro plays, the older press\'s refused, and a Stop ends it; whichever press is asked about first, with next-stop and without',
+        runs.every(t => t.once === 'started film0 videos 1 playing 1 skipped 1' && t.after === 'current false videos 0 playing 0 failed '), runs.map(t => `${t.once}; after the Stop: ${t.after}`).join(' | '));
+    check('skipped-load: ...the page\'s own item is left as it was handed over', runs.every(t => t.item.playOptions === undefined), runs.map(t => JSON.stringify(t.item.playOptions)).join(' | '));
+    // From a place (Resume), no intro is asked for (getIntros, 265-270): the item is handed on as it is, each press's
+    // options taking the last one's place on it (2353), which loading-place tells an opening by.
+    const resumed = await firstStop('f=skipped-load', { film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+    await resumed.pick(resumed.item, { startPositionTicks: 600000000 });
+    while (resumed.pm.held('playbackInfo')) { await resumed.fetched(); }
+    await resumed.arriveAll();
+    check('skipped-load: ...a film played from a place is handed on as it is: its item is the one its player is handed', resumed.startedItems() === 'film1' && resumed.pm.streamInfos.length === 1 && resumed.pm.streamInfos[0].item === resumed.item && !!resumed.item.playOptions,
+        `started ${resumed.startedItems()} handed ${resumed.pm.streamInfos.length} same ${resumed.pm.streamInfos[0] && resumed.pm.streamInfos[0].item === resumed.item}`);
 });
 test('skipped-load', async check => {
     // A song (or a film) picked, held at what (precheck: before playbackManager chooses its player), then a book of

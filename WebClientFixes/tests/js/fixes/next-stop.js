@@ -577,8 +577,8 @@ test('next-stop', async check => {
 });
 test('next-stop', async check => {
     // The page's one item pressed twice with an intro before it: each press's intro has its number from the film's
-    // options, which are the newer press's by then (playbackmanager.js v12.4 2353, 2366). Stop before the players are
-    // asked about either: the first refused leaves the number there for the second, and neither's intro plays.
+    // options (playbackmanager.js v12.4 2353, 2366), on that press's own copy of the film. Stop before the players
+    // are asked about either: both were asked for before it, and neither's intro plays.
     const t = await introTwice('f=next-stop');
     await t.pm.stop(); t.pm.unhold('precheck');
     while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
@@ -587,9 +587,8 @@ test('next-stop', async check => {
     check('next-stop: a film with an intro, its one item pressed twice, Stop before the players are asked: neither press plays, counted once', allStopped(t), t.detail());
 });
 test('next-stop', async check => {
-    // The same, the Stop between the two presses' asks: the first press's intro, asked about before the Stop (with
-    // the newer press's number, the film's by then), has its stream withheld by that number though the second
-    // press, of the same number, was refused where the players are asked.
+    // The same, the Stop between the two presses' asks: the first press's intro, asked about before the Stop, has
+    // its stream withheld by its number; the second press is refused where the players are asked.
     const between = async fixes => {
         const t = await introTwice(fixes);
         t.pm.release('precheck'); await followed();
@@ -603,6 +602,30 @@ test('next-stop', async check => {
     const runs = await Promise.all([between('f=next-stop'), between('f=next-stop,skipped-load')]);
     check('next-stop: a film with an intro pressed twice, Stop once the players were asked about the first press alone: neither press plays, counted once, with skipped-load and without',
         runs.every(allStopped), runs.map(t => t.detail()).join(' | '));
+});
+test('next-stop', async check => {
+    // The same film, Play, Stop, Play, both presses' intros asked about after the Stop: each press has a copy of the
+    // page's item, so its intro reads its own number. The first press, asked for before the Stop, goes no further;
+    // the second plays its intro, alone. (With one item for both, each intro read the second press's number, and
+    // both played: seen live on 12.4.)
+    const between = async fixes => {
+        const t = await firstStop(fixes, { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
+        t.pm.hold('precheck');
+        t.pm.play({ items: [t.item] }).catch(() => {});
+        await until(() => t.pm.held('precheck') > 0, 30000);
+        await t.pm.stop(); await followed();
+        t.pm.play({ items: [t.item] }).catch(() => {});
+        await until(() => t.pm.held('precheck') > 1, 30000);
+        t.pm.unhold('precheck');
+        while (t.pm.held('precheck')) { t.pm.release('precheck'); await followed(); }
+        while (t.pm.held('playbackInfo')) { await t.fetched(); }
+        await t.arriveAll();
+        return t;
+    };
+    const runs = await Promise.all([between('f=next-stop'), between('f=next-stop,skipped-load')]);
+    check('next-stop: a film with an intro, Play, Stop, Play, the players asked about both after the Stop: the second press\'s intro plays alone, with skipped-load and without',
+        runs.every(t => t.startedItems() === 'film0' && t.plays() && t.w.document.querySelectorAll('video').length === 1 && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length),
+        runs.map(t => `videos ${t.w.document.querySelectorAll('video').length} ${t.detail()}`).join(' | '));
 });
 test('next-stop', async check => {
     // Play All in a filtered view (filtered-play asks what is in the albums shown before playbackManager has the
@@ -714,8 +737,8 @@ test('next-stop', async check => {
     await followed();
     check('next-stop: the app\'s player, a film picked twice, Stop, the second press refused where the players are asked: the first press\'s list isn\'t handed over', waiting === 1 && !app.exo.played.length, `waiting ${waiting} handed ${app.exo.played.length} ${app.detail()}`);
     // intro: a film's Play (an intro before it, held before the players are asked) and its Resume (no intro), Stop;
-    // the Resume is asked about first and refused, then the Play's intro, which reads its number from the film's
-    // options: refused too.
+    // the Resume is asked about first and refused, then the Play's intro, which reads its number from its own copy
+    // of the film: refused too.
     const intro = await firstStop('f=next-stop', { slow: true, film: true, registered: true, pm: { intros: () => [filmItem('film0')] } });
     await heldBeforeAsked(intro);
     intro.pm.unhold('precheck');
