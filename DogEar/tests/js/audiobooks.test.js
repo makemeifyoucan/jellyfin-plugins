@@ -3758,7 +3758,7 @@ run(async () => {
             t.media.fail(a, 2);
             a.pause(); // as Chromium does
             await turns();
-            return Object.assign(t, { a, back: () => { t.pm.unhold('changeInfo'); t.pm.release('changeInfo'); },
+            return Object.assign(t, { a, back: () => { t.pm.unhold('changeInfo'); while (t.pm.held('changeInfo')) { t.pm.release('changeInfo'); } },
                 at: () => (playingItem(t) === file ? Math.round(t.hub.position() / TICKS) : playingItem(t)),
                 plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length });
         };
@@ -3849,17 +3849,19 @@ run(async () => {
             t.w.close();
         }
         {
-            // The browser says "online" again and again (a phone between two networks) while jellyfin-web's request for
-            // the stream is still on its way: one ask at a time, and no giving up within seconds.
+            // The browser says "online" again and again (a phone between two networks), in a moment and some seconds
+            // apart, while jellyfin-web's request for the stream is still on its way: no further ask until the next
+            // look, and no giving up within seconds.
             const t = await brokenOff(NO);
             await wait(15500);
             const errors = t.pm.errors.length;
-            for (let i = 0; i < 3; i++) {
+            for (const ms of [0, 500, 500, 4200, 4200]) {
+                await wait(ms);
                 t.w.dispatchEvent(new t.w.Event('online'));
-                await wait(500);
             }
-            check('a stream broke off, "online" three times in a moment: asked for once, and the book isn\'t given up on', errors === 2 && t.pm.errors.length === 2
-                && t.player.paused() === false && !t.toasts().includes(STILL), { errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
+            await wait(1000);
+            check('a stream broke off, "online" five times in the seconds after an ask: no further ask until the next look, and the book isn\'t given up on', errors === 2
+                && t.pm.errors.length === 2 && t.player.paused() === false && !t.toasts().includes(STILL), { errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
             t.w.close();
         }
         {
@@ -3871,8 +3873,10 @@ run(async () => {
                 { errors: t.pm.errors.length, asked: t.asked.length });
             t.w.close();
         }
-        {
-            // The five minutes run out while the stream asked for last is loading: it isn't paused as it comes.
+        for (const fails of [false, true]) {
+            // The five minutes run out while the stream asked for last is loading: it isn't paused as it comes. And when
+            // it fails as it starts instead, the book is given up on then: no second five minutes, and no second
+            // "Connection lost".
             const t = await brokenOff(NONE);
             await wait(4 * 60000 + 28000);
             t.answer = NO;
@@ -3882,42 +3886,22 @@ run(async () => {
             const loading = t.hub.brokeOff() === false && t.player.paused() === false;
             await wait(35000); // past the five minutes, and the look at them after
             const shown = t.player.paused() === false && !t.toasts().includes(STILL);
-            t.media.metadata(t.a, 300, true);
-            t.media.data(t.a);
-            await wait(1000);
-            check('a stream broke off, the five minutes over while its new stream loads: the book isn\'t paused, and plays as it comes', loading && shown
-                && t.a.paused === false && t.player.paused() === false, { loading, shown, paused: t.a.paused });
-            t.w.close();
-        }
-        {
-            // ...and when that stream then fails as it starts, the book is given up on at the next look: no second
-            // five minutes, and no second "Connection lost".
-            const t = await brokenOff(NONE);
-            await wait(4 * 60000 + 28000);
-            t.answer = NO;
-            t.slow = true;
-            t.back();
-            await wait(15000);
-            await wait(35000); // past the five minutes, the new stream still loading
-            const toasts = [];
-            new t.w.MutationObserver(() => { const now = t.toasts(); if (now && now !== toasts[toasts.length - 1]) { toasts.push(now); } }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
-            t.media.fail(t.a, 4);
-            await wait(31000);
-            check('a stream broke off, the five minutes over, and the stream that was loading fails: given up on at the next look, with its message alone', t.player.paused() === true
-                && t.hub.brokeOff() === false && toasts.length === 1 && toasts[0] === STILL, { paused: t.player.paused(), toasts });
-            t.w.close();
-        }
-        {
-            // The browser's "online" some seconds apart, each while jellyfin-web's request is still on its way: one ask.
-            const t = await brokenOff(NO);
-            await wait(15500);
-            for (let i = 0; i < 2; i++) {
-                await wait(4200);
-                t.w.dispatchEvent(new t.w.Event('online'));
+            if (!fails) {
+                t.media.metadata(t.a, 300, true);
+                t.media.data(t.a);
+                await wait(1000);
+                check('a stream broke off, the five minutes over while its new stream loads: the book isn\'t paused, and plays as it comes', loading && shown
+                    && t.a.paused === false && t.player.paused() === false, { loading, shown, paused: t.a.paused });
+            } else {
+                const toasts = [];
+                new t.w.MutationObserver(() => { const now = t.toasts(); if (now && now !== toasts[toasts.length - 1]) { toasts.push(now); } }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
+                t.media.fail(t.a, 4);
+                await wait(1000);
+                const atOnce = t.player.paused() === true;
+                await wait(30000);
+                check('a stream broke off, the five minutes over, and the stream that was loading fails: given up on as it fails, with its message alone', loading && shown && atOnce
+                    && t.player.paused() === true && t.hub.brokeOff() === false && toasts.length === 1 && toasts[0] === STILL, { loading, shown, atOnce, paused: t.player.paused(), toasts });
             }
-            await wait(1000);
-            check('a stream broke off, "online" twice in the seconds after an ask: no further ask until the next look', t.pm.errors.length === 2 && t.player.paused() === false,
-                { errors: t.pm.errors.length, paused: t.player.paused() });
             t.w.close();
         }
         {
@@ -3965,34 +3949,29 @@ run(async () => {
             // - jellyfin-web is asked for the stream once per look (15 s) at most, and once per press;
             // - once the server answers and its streams play, the book plays again, at a press of Play when it stands
             //   paused, and nothing more is asked.
+            // A check for every five runs: the tests' clock stops a suite that passes none in an hour of page time.
             for (let seed = 1, bad = []; seed <= 40; seed++) {
-                let n = seed * 104729;
+                let n = seed * 104729; // r: 0 to 1 from n's high bits (its low ones are lost in doubles: virtual-clock.js)
                 const r = () => { n = (n * 1103515245 + 12345) & 0x7fffffff; return n / 0x7fffffff; };
                 const t = await brokenOff(NONE, { screen: true }), trace = [], wrong = [];
                 const button = () => /pause_circle_filled/.test(t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className);
-                const look = where => {
+                const look = () => {
                     if (button() !== !t.player.paused()) {
-                        wrong.push(`shown as ${button() ? 'playing' : 'paused'} after ${where}`);
+                        wrong.push(`shown as ${button() ? 'playing' : 'paused'}`);
                     }
                     if (playingItem(t) !== MULTI_IDS[1]) {
-                        wrong.push('stopped after ' + where);
+                        wrong.push('stopped');
                     }
                 };
                 let rejects = null, presses = 0, ms = 0;
                 const errors = t.pm.errors.length;
-                const back = () => {
-                    t.pm.unhold('changeInfo');
-                    while (t.pm.held('changeInfo')) {
-                        t.pm.release('changeInfo');
-                    }
-                };
                 t.media.playRejects = () => rejects;
                 for (let i = 0; i < 10 && !wrong.length; i++) {
                     const what = ['none', 'no', 'back', 'hold', 'online', 'rejects', 'break', 'press', 'later'][Math.floor(r() * 9)];
                     if (what === 'none' || what === 'no') {
                         t.answer = what === 'no' ? NO : NONE;
                     } else if (what === 'back') {
-                        back();
+                        t.back();
                     } else if (what === 'hold') {
                         t.pm.hold('changeInfo');
                     } else if (what === 'online') {
@@ -4012,7 +3991,7 @@ run(async () => {
                     trace.push(what + (what === 'rejects' ? ':' + rejects : '') + ' ' + pause);
                     await wait(pause);
                     ms += pause;
-                    look(trace.join(', '));
+                    look();
                 }
                 const asks = t.pm.errors.length - errors;
                 if (asks > Math.ceil(ms / 15000) + presses + 1) {
@@ -4020,7 +3999,7 @@ run(async () => {
                 }
                 t.answer = NO;
                 rejects = null;
-                back();
+                t.back();
                 await wait(46000);
                 if (t.player.paused()) {
                     t.pm.unpause();
@@ -4030,11 +4009,11 @@ run(async () => {
                     wrong.push('not playing once the server answers');
                 }
                 const asked = t.asked.length, told = t.pm.errors.length;
-                await wait(60000);
+                await wait(31000); // two looks
                 if (t.asked.length !== asked || t.pm.errors.length !== told) {
                     wrong.push('asks go on once it plays');
                 }
-                look('the end');
+                look();
                 if (wrong.length) {
                     bad.push({ seed, wrong: wrong.slice(0, 2), trace: trace.join(', ') });
                 }

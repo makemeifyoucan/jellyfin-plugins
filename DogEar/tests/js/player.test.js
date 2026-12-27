@@ -1902,7 +1902,7 @@ run(async () => {
         // what the device plays only as a full conversion, the book plays within two asks.
         const bad = [];
         for (let seed = 1; seed <= 120; seed++) {
-            let n = seed * 7919;
+            let n = seed * 7919; // r: 0 to 1 from n's high bits (its low ones are lost in doubles: virtual-clock.js)
             const r = () => { n = (n * 1103515245 + 12345) & 0x7fffffff; return n / 0x7fffffff; };
             const A = book('a1', 600), trace = [];
             const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });

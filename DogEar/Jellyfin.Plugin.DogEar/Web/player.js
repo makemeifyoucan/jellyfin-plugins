@@ -408,11 +408,12 @@
             return name === 'notsupportederror' && retryPlayed(fileMs()) < 2000 && nearEnd(cutShort);
         }
 
-        // The stream playing broke off (cut short, or failed), told to jellyfin-web next: noted, for a retry that never
-        // comes (awaitOrRetryStream), and told to DogEar, which asks for it again by itself (hub.streamLost), once the
-        // file has played. jellyfin-web counts its two retries in the stream's URL (onPlaybackError, playbackmanager.js
-        // 12.4 lines 3507-3512), so a long file's third break would end the book, hours after the first: one that played
-        // a minute first counts from none again (uncounted).
+        // The stream playing broke off (cut short, or failed), told to jellyfin-web next (a break: unless its retries are
+        // used up, failBreak): noted, for a retry that never comes (awaitOrRetryStream), and told to DogEar, which asks
+        // for it again by itself (hub.streamLost), once the file has played. jellyfin-web counts its two retries in the
+        // stream's URL (onPlaybackError, playbackmanager.js 12.4 lines 3507-3512), hours apart in a long file: a stream
+        // that played a minute first counts from none again (uncounted), so that jellyfin-web answers its break at once,
+        // whatever the failure.
         function broke() {
             var at = placeMs();
             // left: when the sound stopped. A new stream that fails before it starts leaves that as it was; one that
@@ -453,17 +454,18 @@
         }
 
         // A break told to jellyfin-web, which answers with a new stream from there, or, its two retries used up (their
-        // second mark is in the stream's URL), by stopping the book. So that one, of a file that has played, isn't told:
-        // DogEar, told of it (broke), asks instead, some seconds on and a few times at most (asked: a Play's ask too),
-        // and an ask starts the retries over.
-        function failBreak(asked) {
-            var usedUp = /AllowAudioStreamCopy=false/i.test(opts.url);
-            if (usedUp && asked) {
-                uncounted();
+        // second mark is in the stream's URL, unless it played a minute: broke), by stopping the book. So that one, of
+        // a file that has played, isn't told: DogEar, told of it (broke), asks instead, some seconds on and a few times
+        // at most, and an ask (again: DogEar's, or a Play's) starts the retries over.
+        function failBreak(again) {
+            if (/AllowAudioStreamCopy=false/i.test(opts.url)) {
+                if (again) {
+                    uncounted();
+                } else if (heard) {
+                    return;
+                }
             }
-            if (asked || !heard || !usedUp) {
-                fail('NETWORK_ERROR');
-            }
+            fail('NETWORK_ERROR');
         }
 
         // Told to jellyfin-web, which asks for a new stream from currentTime(), or, as 0 is no place to it, from where the
@@ -1024,8 +1026,7 @@
         // since, Play reports the error again, which asks for the stream there again. One pressed sooner does then,
         // unless a Pause, a Stop or a new stream came meanwhile. DogEar's own ask (byDogEar: hub.askAgain) is made as
         // it comes, once its server has answered. Each is jellyfin-web's next retry (a stream the device can't play as
-        // first sent, a copy, is then converted in full), and the one after its two starts them over: a third would
-        // stop the book, and these asks end by themselves.
+        // first sent, a copy, is then converted in full), and the one after its two starts them over (failBreak).
         function awaitOrRetryStream(byDogEar) {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {

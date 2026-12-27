@@ -3001,17 +3001,20 @@
     var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
     // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
     // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a row}.
+    // It stands for what is shown and asked, until the new stream starts; what the stream itself does is the player's
+    // to say (hub.brokeOff).
     var lost = null;
     var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play goes there
 
     // The break that still counts, or null. One rule, as waiting() is for a Play: anything asked for since ends it (a
-    // Stop, another item, a start of DogEar's, the book's end), and so do five minutes, by the clock: a page the phone
-    // froze asks nothing hours later.
+    // Stop, another item, a start of DogEar's, the book's end), and so do five minutes with the stream still broken
+    // off, by the clock: a page the phone froze asks nothing hours later. Not while the stream asked for last is
+    // loading: its start, or its failure, settles it.
     function reconnecting() {
         if (lost && askedSince(lost)) {
             endLost();
         } else if (lost && hub.brokeOff() && elapsed(lost.at) > LOST_MS) {
-            endLost(true); // not while the stream asked for last is loading: its start, or its failure, settles it
+            endLost(true);
         }
         return lost;
     }
@@ -3100,8 +3103,9 @@
     // last 15 s: the server was there by then, and jellyfin-web's request for the stream may still be on its way (a
     // phone between two networks says "online" again and again).
     window.addEventListener('online', function () {
-        if (reconnecting() && elapsed(lost.asked) > LOST_EVERY_MS) {
-            lostAsk(lost);
+        var r = reconnecting();
+        if (r && elapsed(r.asked) > LOST_EVERY_MS) {
+            lostAsk(r);
         }
     });
 
