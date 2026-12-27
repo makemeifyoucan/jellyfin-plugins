@@ -101,6 +101,8 @@ static class LateStopTests
         Back("when an earlier play of it had been stopped before its Start", "next", s => { s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, null); s.Start(First, "a2"); s.Start(Next, null); s.Stop(First, "a2"); });
         Back("when it plays again after it ran out, which jellyfin-web stops twice", "next", s => { s.Start(Next, null); s.Stop(Next, null); s.Stop(Next, null); s.Start(First, "a"); s.Start(Next, null); s.Stop(First, "a"); });
 
+        Back("and stays as it starts again, though a Stop like that Start's own was kept from before", "next", s => { s.Start(Next, null); s.Start(First, "a"); s.Stop(Next, null); s.Start(Next, "b"); s.Stop(First, "a"); s.Start(Next, null); });
+
         // One of Jellyfin's 1 s ticks for the item before, under way as the next one started: it shows that item, until the
         // next item's own tick.
         var tick = newSession();
@@ -205,6 +207,13 @@ static class LateStopTests
         reported.Report(Next, "b", position: 62);
         pausedLater.Report(Next, "b", position: 63, paused: true);
         restarted.Start(Next, "b2");
+
+        // The late Stop handled between Jellyfin's part of the same item's next Start and that Start's consumers.
+        var restarting = newSession();
+        restarting.Start(First, "a");
+        restarting.Start(Next, "b");
+        restarting.Start(Next, "b2", beforeConsumers: () => restarting.Stop(First, "a"));
+        var whileRestarting = restarting.Shows;
         other.Start(Third, "c");
         revived.Info.NowPlayingItem = new BaseItemDto { Id = Next.Id, Name = Next.Name }; // Jellyfin's own, not what was put back
         var atFirst = gone.Shows;
@@ -213,8 +222,9 @@ static class LateStopTests
         twice.Stop(Song, "s"); // a second late Stop: put back again, with a wait of its own
         await Task.Delay((Limit / 2) + TimeSpan.FromMilliseconds(60));
         var twiceThen = twice.Shows;
-        SpinWait.SpinUntil(() => gone.Shows == "nothing" && ticking.Shows == "nothing" && twice.Shows == "nothing", 3000);
+        SpinWait.SpinUntil(() => gone.Shows == "nothing" && ticking.Shows == "nothing" && twice.Shows == "nothing" && restarting.Shows == "nothing", 3000);
         check("late stop: an item put back whose app sends no report is taken away again", atFirst == "next at 60" && gone.Shows == "nothing" && gone.Info.PlayState.PositionTicks is null && gone.Info.FullNowPlayingItem is null, $"{atFirst}, {gone.Shows}");
+        check("late stop: so is one put back as it was starting again", whileRestarting == "next at 0" && restarting.Shows == "nothing", $"{whileRestarting}, {restarting.Shows}");
         check("late stop: Jellyfin's own ticks between reports aren't a report", ticking.Shows == "nothing", ticking.Shows);
         check("late stop: put back twice, it waits for a report from the second time on", twiceThen == "next at 64" && twice.Shows == "nothing", $"{twiceThen}, {twice.Shows}");
         check("late stop: an item its app reported again stays", reported.Shows == "next at 62" && pausedLater.Shows == "next at 63 paused" && during.Shows == "next at 66", $"{reported.Shows}, {pausedLater.Shows}, {during.Shows}");

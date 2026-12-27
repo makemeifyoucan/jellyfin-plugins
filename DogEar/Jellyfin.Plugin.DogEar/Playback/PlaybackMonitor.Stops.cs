@@ -47,9 +47,10 @@ public sealed partial class PlaybackMonitor
     private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
     {
         bool wrote;
+        var playId = KeptId.Of(e.PlaySessionId);
         lock (_lateStop)
         {
-            wrote = Stopped(e);
+            wrote = Stopped(e, playId);
         }
 
         if (wrote)
@@ -59,7 +60,7 @@ public sealed partial class PlaybackMonitor
     }
 
     // Handles a Stop under _lateStop; false when it isn't a book's, and nothing was written.
-    private bool Stopped(PlaybackStopEventArgs e)
+    private bool Stopped(PlaybackStopEventArgs e, string? playId)
     {
         // File 1's late Stop after its jump landed (_landed) is the jump's, whatever jump the session has armed since:
         // not the place. A stop leaves the session's jump in _jumps: the stop's request, counted as it arrived
@@ -89,13 +90,13 @@ public sealed partial class PlaybackMonitor
             var marked = MarkedNow(e, user);
             if (e.PlaybackPositionTicks is long stoppedAt)
             {
-                if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
+                if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, playId))
                 {
                     _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 
-                CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
+                CountListening(e, playId, user, ref book, stoppedAt, paused: true, stopped: true);
             }
             else if (IdleStopOfNoPlace(e))
             {
@@ -103,7 +104,7 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
-            if (StopOfPlayBefore(e, user, ref book))
+            if (StopOfPlayBefore(e, playId, user, ref book))
             {
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
@@ -351,10 +352,10 @@ public sealed partial class PlaybackMonitor
         e.Item.RunTimeTicks > 0 && LastPlaceOf(e, user)?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
-    private bool StopOfPlayBefore(PlaybackStopEventArgs e, User user, ref Book? book)
+    private bool StopOfPlayBefore(PlaybackStopEventArgs e, string? playId, User user, ref Book? book)
     {
         if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
-            && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
+            && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(playId))
         {
             // With the play before's id not known, this may be the new play's own Stop: after a stream change no report
             // told of, or in another file stopped as it loads, which reports no start (playbackmanager.js v12.4 lines

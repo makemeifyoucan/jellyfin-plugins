@@ -202,22 +202,23 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         var startedAt = e.PlaybackPositionTicks ?? 0;
         BookService.Pick? pick = null; // the listener picked this very file
+        var playId = KeptId.Of(e.PlaySessionId);
+        var page = PageOf(e.PlaySessionId);
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
-        var page = PageOf(e.PlaySessionId);
         foreach (var u in e.Users)
         {
             lock (_lateStop)
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
-                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(e.PlaySessionId), null));
-                var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(e.PlaySessionId) : null;
+                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
+                var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids.Before(playId) : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, e.PlaySessionId));
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, playId));
                 }
 
-                NotePlayId((u.Id, e.Session.Id), e.PlaySessionId);
+                NotePlayId((u.Id, e.Session.Id), playId);
 
                 FinishPrevious(book, u, e.Session, item.Id, page);
                 var played = _books.PlayedInJellyfin(u, item);
@@ -233,7 +234,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()));
             }
 
-            _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), startedAt, false));
+            _reports.Set((u.Id, SessionOf(e, playId), item.Id), new Report(ListeningClock(), startedAt, false));
         }
 
         var user = e.Users[0];
@@ -269,6 +270,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null; // looked up only when needed: listening to count, or a file finished
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
+        var playId = KeptId.Of(e.PlaySessionId);
         // Under the lock a Stop is handled under, and a start clears the place for a "Play from beginning" under: one
         // handled at the same moment (each on a task of its own, EventHelper.cs v12.4 line 24) comes wholly before this
         // report's checks or wholly after its write.
@@ -276,21 +278,21 @@ public sealed partial class PlaybackMonitor : IHostedService
         {
             foreach (var user in e.Users)
             {
-                Reported(e, user, ref book, pos, runtime, jumpPending);
+                Reported(e, playId, user, ref book, pos, runtime, jumpPending);
             }
         }
     }
 
     // One user's share of a report of a book file: the play before a start-over's, a late report, listening, the place.
-    // Under _lateStop.
-    private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
+    // playId: its play session id, as kept (KeptId). Under _lateStop.
+    private void Reported(PlaybackProgressEventArgs e, string? playId, User user, ref Book? book, long pos, long runtime, bool jumpPending)
     {
         var itemId = e.Item.Id;
         var session = e.Session;
-        if (!string.IsNullOrEmpty(e.PlaySessionId) && session is not null)
+        if (!string.IsNullOrEmpty(playId) && session is not null)
         {
             if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook
-                && _startedOver.TryGet((user.Id, session.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
+                && _startedOver.TryGet((user.Id, session.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(playId))
             {
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
@@ -299,12 +301,12 @@ public sealed partial class PlaybackMonitor : IHostedService
                 return;
             }
 
-            NotePlayId((user.Id, session.Id), e.PlaySessionId);
+            NotePlayId((user.Id, session.Id), playId);
         }
 
         var marked = MarkedByReport(e, user, pos, runtime);
         var last = LastPlaceOf(e, user);
-        if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, e.PlaySessionId) || CountedOnForOther(e, pos, last)))
+        if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, playId) || CountedOnForOther(e, pos, last)))
         {
             // A report of a play that stopped, sent before its Stop and handled after it (_plays), or one whose event
             // holds another play's place: neither is this play's.
@@ -312,7 +314,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
-        CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
+        CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
         var page = PageOf(e.PlaySessionId);
         DateTime? playing = e.IsPaused ? null : ListeningClock();
@@ -421,9 +423,9 @@ public sealed partial class PlaybackMonitor : IHostedService
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
     // ends the session's reports.
-    private void CountListening(PlaybackProgressEventArgs e, User user, ref Book? book, long ticks, bool paused, bool stopped)
+    private void CountListening(PlaybackProgressEventArgs e, string? playId, User user, ref Book? book, long ticks, bool paused, bool stopped)
     {
-        var key = (user.Id, SessionOf(e), e.Item.Id);
+        var key = (user.Id, SessionOf(e, playId), e.Item.Id);
         var now = ListeningClock();
         if (_reports.TryGet(key, out var last))
         {
@@ -446,8 +448,8 @@ public sealed partial class PlaybackMonitor : IHostedService
 
     // The play whose reports these are. jellyfin-web sends no id, or an empty one, for a file it plays directly: then the
     // device's session.
-    private static string SessionOf(PlaybackProgressEventArgs e) =>
-        string.IsNullOrEmpty(e.PlaySessionId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : e.PlaySessionId;
+    private static string SessionOf(PlaybackProgressEventArgs e, string? playId) =>
+        string.IsNullOrEmpty(playId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : playId;
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
     private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)
