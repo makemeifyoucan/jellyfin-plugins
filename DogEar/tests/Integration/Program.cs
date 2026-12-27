@@ -2237,12 +2237,27 @@ var tried = counter.Count;
 ResponseCache.Clear();
 await proc2.FillMetadataAsync(multiBook, false, default);
 Check("unmatched book not searched again on the next scan", tried > afterFirst && counter.Count == tried, $"{tried} -> {counter.Count}");
+// Other settings may find it: another source, region or threshold.
+async Task<bool> AskedWith(Action change)
+{
+    var (sources, region, threshold, before) = (Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources, Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion, Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold, counter.Count);
+    change();
+    ResponseCache.Clear();
+    await proc2.FillMetadataAsync(multiBook, false, default);
+    (Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources, Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion, Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold) = (sources, region, threshold);
+    return counter.Count > before;
+}
+
+var askedWith = (await AskedWith(() => Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = new[] { "OpenLibrary" }), await AskedWith(() => Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk"),
+    await AskedWith(() => Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = 0.5), await AskedWith(() => Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = 0.5), await AskedWith(() => { }));
+Check("...but is at the first scan after the sources, the region or the threshold changed", askedWith == (true, true, true, false, false), askedWith.ToString());
+tried = counter.Count;
 await proc2.FillMetadataAsync(multiBook, true, default);
 Check("forced refresh searches again", counter.Count > tried);
 scanState.Flush();
 Check("scan state persisted", File.Exists(Path.Combine(tmp, "Audiobooks", "scan-state.json")));
 var reloaded = new ScanState(paths, NullLogger<ScanState>.Instance);
-Check("scan state survives restart", reloaded.TriedRecently(multiBook.Key + "|" + multiBook.Title + "|" + multiBook.Author));
+Check("scan state survives restart", reloaded.TriedRecently(string.Join('|', multiBook.Key, multiBook.Title, multiBook.Author, BookMetadataService.SearchSettings)));
 reloaded.Dispose();
 
 // ---------- 1.4: Recently Added = books never started; Continue Listening merges series without duplicates
@@ -2660,14 +2675,31 @@ pruneState.MarkChaptersChecked(keepFile, "s");
 pruneState.MarkChaptersChecked(goneFile, "s");
 pruneState.MarkSearchFailed("/books/keep");
 pruneState.MarkSearchFailed("/books/gone");
+pruneState.MarkUnmatched("/books/keep, unmatched", "s");
+pruneState.MarkUnmatched("/books/gone, unmatched", "s");
 await Task.Delay(5);
 var listedAt = DateTime.UtcNow;
 pruneState.MarkSearchFailed("/books/added since");
-var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
+pruneState.MarkUnmatched("/books/added since, unmatched", "s");
+var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/keep, unmatched", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
 Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
     && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s")
-    && pruneState.SearchFailed("/books/keep") && !pruneState.SearchFailed("/books/gone") && pruneState.SearchFailed("/books/added since"), pruned.ToString());
+    && string.Concat(new[] { "keep", "gone", "added since", "keep, unmatched", "gone, unmatched", "added since, unmatched" }.Select(k => pruneState.SearchAgain("/books/" + k, "others", false) ? 1 : 0)) == "101101", pruned.ToString());
 Check("scan state: a book with '|' in its folder name is kept", pruneState.TriedRecently("/books/Title | Part One|Title | Part One|A"));
+var retryWas = ScanState.RetryAfter;
+ScanState.RetryAfter = TimeSpan.Zero;
+var prunedOld = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/keep, unmatched", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
+ScanState.RetryAfter = retryWas;
+Check("scan state: a book no source had is searched for again with other settings alone, and not once it has a match", !pruneState.SearchAgain("/books/keep, unmatched", "s", false) && pruneState.SearchAgain("/books/keep", "s", true)
+    && !pruneState.SearchAgain("/books/keep, unmatched", "others", true));
+var failedAt = PathsAt(Directory.CreateTempSubdirectory().FullName);
+WriteOnce(failedAt, "scan-state.json", """{"Tried":{},"SearchFailed":{"/books/old":"2026-12-20T10:00:00Z"}}""");
+using (var fromEarlier = new ScanState(failedAt, NullLogger<ScanState>.Instance))
+{
+    Check("scan state: a search that failed under 0.11.0.0 is still to be repeated", fromEarlier.SearchAgain("/books/old", "s", false));
+}
+
+Check("scan state: forgets tries past their time", prunedOld == 2 && !pruneState.TriedRecently("/books/keep|T|A"), prunedOld.ToString());
 pruneState.Dispose();
 
 // ---------- combining files into one m4b, with real ffmpeg
@@ -7943,6 +7975,48 @@ Check("a stored match with a field that can't be read: matched, without that fie
 ResponseCache.Clear();
 var charsetMatch = await Asked(() => MetaWith(new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, "{}"), "application/json; charset=no-such-set")).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => r.Match?.MatchId ?? "none");
 Check("a stored match answered in an unknown character set: as one that couldn't be asked", charsetMatch == "threw SourceUnavailableException", charsetMatch);
+// A work merged into another answers with where it went, a deleted one with that: records of no book, which blanked it.
+async Task<string> Work(string id, int hops = 0)
+{
+    ResponseCache.Clear();
+    var http = new AnswerHandler(u => (System.Net.HttpStatusCode.OK, u.AbsolutePath switch
+    {
+        "/search.json" => """{"docs":[]}""",
+        "/works/OL1DELETED.json" => """{"type":{"key":"/type/delete"},"key":"/works/OL1DELETED"}""",
+        "/works/OL2AUTHOR.json" => """{"type":{"key":"/type/redirect"},"location":"/authors/OL1A"}""",
+        "/works/OL9W.json" => """{"type":{"key":"/type/work"},"title":"Ancillary Justice","description":"The kept record."}""",
+        var path => $$"""{"type":{"key":"/type/redirect"},"location":"/works/{{(path == "/works/OL0W.json" ? "OL9W" : "OL" + (int.Parse(path[9..^6]) - 1) + "W")}}"}""",
+    }));
+    return await Asked(() => MetaWith(http).GetByMatchIdAsync("OpenLibrary:" + id, default), r => r is null ? "none" : $"{r.MatchId} {r.Title}: {r.Description}");
+}
+
+var works = (await Work("OL0W"), await Work("OL2W"), await Work("OL3W"), await Work("OL1DELETED"), await Work("OL2AUTHOR"));
+const string KeptWork = "OpenLibrary:OL9W Ancillary Justice: The kept record.";
+Check("an Open Library work merged into another is that one, up to three merges on", (works.Item1, works.Item2, works.Item3) == (KeptWork, KeptWork, "none"), works.ToString());
+Check("...and one deleted, or merged into no work, is no record", (works.Item4, works.Item5) == ("none", "none"), works.ToString());
+// Audible sends its whole description only when it is asked for by name; without, there is the cut-off one.
+async Task<string?> Described(string audnexus, string catalog)
+{
+    ResponseCache.Clear();
+    var http = new AnswerHandler(u => u.Host == "api.audnex.us" ? (audnexus.Length == 0 ? System.Net.HttpStatusCode.NotFound : System.Net.HttpStatusCode.OK, audnexus)
+        : (System.Net.HttpStatusCode.OK, "{\"product\":{\"asin\":\"B0DESCRIBE\",\"title\":\"T\",\"merchandising_summary\":\"Cut off...\"" + (u.Query.Contains("product_extended_attrs", StringComparison.Ordinal) ? catalog : string.Empty) + "}}"));
+    return (await new AudibleSource(Http(http), NullLogger<AudibleSource>.Instance).GetAsync("B0DESCRIBE", default))?.Description;
+}
+
+var described = (await Described("", ""","publisher_summary":"<p>All of it.</p>" """), await Described("", ""","publisher_summary":"<p> </p>" """),
+    await Described("""{"asin":"B0DESCRIBE","title":"T","summary":"<p></p>","description":"The short one."}""", ""), await Described("""{"asin":"B0DESCRIBE","title":"T","summary":"<p></p>"}""", ""));
+Check("a book only Audible's catalog has gets its whole description", described.Item1 == "All of it.", described.Item1);
+Check("a description with no words in it is none: the short one is taken, if there is one", (described.Item2, described.Item3, described.Item4) == ("Cut off...", "The short one.", null), described.ToString());
+// A start that isn't a number cost Audible's whole list.
+async Task<string> Starts(string chaptersJson)
+{
+    ResponseCache.Clear();
+    var http = new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, "{\"chapters\":[" + chaptersJson + "]}"));
+    return await Asked(() => new AudibleSource(Http(http), NullLogger<AudibleSource>.Instance).GetChaptersAsync("B0STARTS01", default), r => string.Join(",", r.Select(c => c.StartMs)));
+}
+
+var starts = await Starts("""{"startOffsetMs":0,"lengthMs":30000},{"startOffsetMs":"30000","lengthMs":30000},{"startOffsetMs":null,"startOffsetSec":60,"lengthMs":50500},{"startOffsetMs":"x"},{"startOffsetMs":null},{"startOffsetSec":130},{"startOffsetMs":140000.5},7""");
+Check("Audible chapters: a start that can't be read is where the chapter before ends, or its seconds, and costs no other", starts == "0,30000,60000,110500,130000,140000", starts);
 ResponseCache.Clear();
 // The same in one result of a search: the others are still offered.
 var brokenSearch = await Asked(() => MetaWith(new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL9W","title":"\ud83d"},{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie","\ud83d"]}]}"""))).SearchAsync("Ancillary Justice", "Ann Leckie", default),
@@ -8066,6 +8140,61 @@ var newCovered = await NewOne(System.Net.HttpStatusCode.TooManyRequests, cover: 
 Check("...or cover", newCovered == newDown && newOne.GetImagePath(ImageType.Primary, 0) == "/embedded.jpg", $"{newCovered} {newOne.GetImagePath(ImageType.Primary, 0)}");
 var newUnknown = await NewOne(System.Net.HttpStatusCode.NotFound);
 Check("...one every source answered for isn't searched for again", newUnknown == "empty 1 1 1 1 1", newUnknown);
+// Until the settings change: then the scans ask once with the new ones, held back while the source is down, and fill it in.
+async Task<string> NewOneUnmatched(bool changedBack = false)
+{
+    using var state = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
+    var (threshold, search, detail, asked) = (Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold, System.Net.HttpStatusCode.OK, System.Net.HttpStatusCode.ServiceUnavailable, 0);
+    var http = new AnswerHandler(u =>
+    {
+        asked += u.AbsolutePath == "/search.json" ? 1 : 0; // each search, and once with each record
+        return u.AbsolutePath switch
+        {
+            "/search.json" => (search, """{"docs":[{"key":"/works/OL11W","title":"Provenance of the Lost","author_name":["Ann Leckie"]}]}"""),
+            "/works/OL11W.json" => (detail, """{"title":"Provenance of the Lost","description":"Ingray frees a thief."}"""),
+            _ => (System.Net.HttpStatusCode.NotFound, string.Empty)
+        };
+    });
+    var service = MetaWith(http);
+    (newOne.ProviderIds, newOne.Overview) = (new Dictionary<string, string>(), null);
+    index.Invalidate();
+    ResponseCache.Clear();
+    await new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance)
+        .GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
+    var processor = new BookProcessor(service, overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance);
+    var steps = new List<string>();
+    async Task Scan()
+    {
+        index.Invalidate(); // as Jellyfin tells of the last write
+        ResponseCache.Clear();
+        processor.AskFailedAgain();
+        await processor.FillMetadataAsync(index.GetBook(newOne.Id)!, false, default);
+        steps.Add($"{asked}{(newOne.HasProviderId(ProviderKeys.Match) ? "m" : string.Empty)}{(newOne.Overview is null ? string.Empty : "+")}");
+    }
+
+    await Scan();
+    if (!changedBack)
+    {
+        Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = 0.99; // still nothing, and asked once
+        await Scan();
+        await Scan();
+    }
+
+    (Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold, search) = (0.3, System.Net.HttpStatusCode.TooManyRequests);
+    await Scan();
+    search = System.Net.HttpStatusCode.OK; // matched, but its record can't be asked: again, until it can
+    await Scan();
+    detail = System.Net.HttpStatusCode.OK;
+    Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = changedBack ? threshold : 0.3;
+    await Scan();
+    Jellyfin.Plugin.DogEar.Plugin.Config.MatchThreshold = threshold;
+    return string.Join(' ', steps);
+}
+
+var newSettings = await NewOneUnmatched();
+Check("...until the settings change: then it is, until the sources answer", newSettings == "1 2 2 3 5m 6m+", newSettings);
+var settingsBack = await NewOneUnmatched(changedBack: true);
+Check("...also when they are changed back before its match's record could be asked", settingsBack == "1 2 4m 5m+", settingsBack);
 var newLocked = await NewOne(System.Net.HttpStatusCode.TooManyRequests, locked: true);
 Check("...nor one locked in Jellyfin since", newLocked == "empty 1 1 1 1 1", newLocked);
 var newLockedDuring = await NewOne(System.Net.HttpStatusCode.TooManyRequests, lockedDuring: true);
@@ -9042,6 +9171,89 @@ async Task<string> Corrected(string kind)
 }
 
 var (carRelative, carBeside, carHeld, carUpdated, carOlder) = (await Corrected("relative"), await Corrected("beside"), await Corrected("held"), await Corrected("updated"), await Corrected("older"));
+// Side-cars in the code page of an older Windows, and in UTF-8 with a damaged letter. (The detector Jellyfin has for the
+// other code pages isn't beside this suite, as it may not be in a later Jellyfin: tests/Harness has it.)
+async Task<string> InOldLetters(string titles, byte[] bytes, string importedBroken = "")
+{
+    var dir = Directory.CreateTempSubdirectory("abp-letters").FullName;
+    File.WriteAllBytes(Path.Combine(dir, "book.chapters.txt"), bytes);
+    var file = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(dir, "book.m4b"), Name = "Book", RunTimeTicks = Min(60) };
+    var book = new Book { Key = "letters", Id = file.Id, LibraryId = libId, Representative = file, Files = new BaseItem[] { file }, Title = "Book" };
+    var at = PathsAt(Directory.CreateTempSubdirectory().FullName);
+    using (var state = new ScanState(at, NullLogger<ScanState>.Instance))
+    {
+        await new BookProcessor(MetaWith(new NotFoundHandler()), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance).FillChaptersAsync(book, default);
+        if (importedBroken.Length > 0)
+        {
+            // As 0.11.0.0 left it: every odd letter U+FFFD, the file looked at.
+            var broken = chapters[file.Id].Select(c => new ChapterInfo { StartPositionTicks = c.StartPositionTicks, Name = new string(c.Name!.Select(l => l > 127 ? '\uFFFD' : l).ToArray()) }).ToArray();
+            chapters[file.Id] = broken;
+            state.MarkChaptersImported(file.Id, importedBroken == "on record" ? broken : []);
+            if (importedBroken == "before records") state.MarkChaptersLikeSidecar(file.Id, broken);
+            if (importedBroken == "never updated since") state.MarkChaptersChecked(file.Id, EarlierStamp(dir, file, string.Empty));
+        }
+    }
+
+    using var restarted = new ScanState(at, NullLogger<ScanState>.Instance);
+    await new BookProcessor(MetaWith(new NotFoundHandler()), overrides, chapterMgr, restarted, NullLogger<BookProcessor>.Instance).FillChaptersAsync(book, default);
+    var got = ChapterNames(file.Id);
+    chapters.Remove(file.Id);
+    Directory.Delete(dir, true);
+    return got == titles ? "ok" : got;
+}
+
+var western = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1252)!.GetBytes("00:00:00 Prologue – L’été\n00:10:00 Zwölf\n");
+var damaged = "00:00:00 Été à Genève?\n00:10:00 Deux\n"u8.ToArray();
+damaged[Array.IndexOf(damaged, (byte)'?')] = 0xE9;
+var letters = (await InOldLetters("Prologue – L’été,Zwölf", western), await InOldLetters("Prologue – L’été,Zwölf", western, "on record"),
+    await InOldLetters("Prologue – L’été,Zwölf", western, "before records"), await InOldLetters("Été à Genève\uFFFD,Deux", damaged),
+    await InOldLetters("Prologue – L’été,Zwölf", western, "never updated since"));
+Check("side-car: one in Windows' older letters is read as it was written", letters.Item1 == "ok", letters.Item1);
+Check("side-car: ...and again after the update, where its letters were imported broken", (letters.Item2, letters.Item3, letters.Item5) == ("ok", "ok", "ok"), letters.ToString());
+Check("side-car: one in UTF-8 with a damaged letter loses that letter alone", letters.Item4 == "ok", letters.Item4);
+
+var misreadAt = PathsAt(Directory.CreateTempSubdirectory().FullName);
+var misreadFile = Guid.NewGuid();
+using (var before = new ScanState(misreadAt, NullLogger<ScanState>.Instance))
+{
+    before.MarkChaptersChecked(misreadFile, "1:2:3::True:False:99");
+    before.MarkChaptersImported(misreadFile, new[] { new ChapterInfo { Name = "Zw\uFFFDlf" } });
+}
+
+using (var after = new ScanState(misreadAt, NullLogger<ScanState>.Instance))
+{
+    Check("side-car: ...but not while it can't be read", !after.ChaptersChecked(misreadFile, "1:2:3::True:False:99") && after.ChaptersChecked(misreadFile, "1:2:3::True:False:?"));
+}
+
+// The region Audible's chapters are asked in counts: a change of it asks again. One set before it counted (its stamp
+// names none) is asked for once more, and a side-car of an earlier version's is still known for what it is.
+var regionDir = Directory.CreateTempSubdirectory("abp-region").FullName;
+var regionFile = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(regionDir, "book.m4b"), Name = "Book", RunTimeTicks = Min(60) };
+regionFile.SetProviderId(ProviderKeys.Audible, "B0REGION01");
+var regionBook = new Book { Key = "region", Id = regionFile.Id, LibraryId = libId, Representative = regionFile, Files = new BaseItem[] { regionFile }, Title = "Book" };
+var regionAsked = new List<string>();
+var regionProc = new BookProcessor(MetaWith(new NotFoundHandler(), new AnswerHandler(u =>
+{
+    regionAsked.Add(u.Query[^2..]);
+    return u.Query.EndsWith("uk", StringComparison.Ordinal) ? (System.Net.HttpStatusCode.OK, """{"chapters":[{"startOffsetMs":0,"title":"Uk 1"},{"startOffsetMs":3300000,"title":"Uk 2"}]}""") : (System.Net.HttpStatusCode.NotFound, string.Empty);
+})), overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
+var regionWas = Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion;
+foreach (var region in new[] { "us", "us", "uk", "uk" })
+{
+    Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = region;
+    await regionProc.FillChaptersAsync(regionBook, default);
+}
+
+var regionChapters = ChapterNames(regionFile.Id);
+var (regionOlder, regionHeld) = (await Corrected("older"), await Corrected("updated"));
+Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = regionWas;
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = carAudibleWas;
+chapters.Remove(regionFile.Id);
+Directory.Delete(regionDir, true);
+Check("Audible chapters: asked again once the region changed", string.Join(",", regionAsked) == "us,uk" && regionChapters == "Uk 1,Uk 2", $"{string.Join(",", regionAsked)} {regionChapters}");
+Check("side-car: one that can't be read on the first scan after an update keeps its chapters in another region too", regionHeld == "One,Two | One,Two | One,Two, corrected", regionHeld);
+Check("side-car: one imported before imports were recorded is read again in another region too", regionOlder == "One,Two | One,Two, corrected", regionOlder);
 Check("side-car: a relative link in a linked book folder, corrected in place, is read again", carRelative == "One,Two | One,Two, corrected", carRelative);
 Check("side-car: one corrected in place beside a dead link is read again", carBeside == "One,Two | One,Two, corrected", carBeside);
 Check("side-car: one corrected and held by another program keeps its chapters meanwhile, and is read once let go", carHeld == "One,Two | One,Two | One,Two, corrected", carHeld);
