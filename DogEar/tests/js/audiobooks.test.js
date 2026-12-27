@@ -4098,6 +4098,7 @@ run(async () => {
         {
             // The server away for long: asked for five minutes, by the clock, then the book stands paused, and says so.
             const t = await brokenOff(NONE);
+            const toasts = t.toastLog(); // the message is gone 3.6 s on, and the look below comes every 5 s
             await wait(4 * 60000);
             const early = t.asked.length, shown = t.player.paused() === false;
             for (let i = 0; i < 30 && !t.player.paused(); i++) {
@@ -4106,7 +4107,7 @@ run(async () => {
             const over = t.asked.length;
             check('a stream broke off, the server away for long: asked during five minutes, shown as playing', early >= 10 && shown && over > early && over <= 21, { early, over, shown });
             check('a stream broke off, the server away for long: the book then stands paused, and a message says to press Play', t.player.paused() === true
-                && t.hub.brokeOff() === false && t.toasts().endsWith(STILL), { paused: t.player.paused(), toasts: t.toasts() });
+                && t.hub.brokeOff() === false && toasts.join('|') === LOST + '|' + STILL, { paused: t.player.paused(), toasts });
             await wait(60000);
             check('a stream broke off, the server away for long: nothing is asked after that', t.asked.length === over && t.pm.errors.length === 1, t.asked.length - over);
             t.answer = NO;
@@ -4130,12 +4131,13 @@ run(async () => {
             // The server answers, but no stream comes (jellyfin-web's request for it never answered): asked three times in a
             // row, no more, as an answer that carries an error opens a dialog each time. No answer in between starts the count over.
             const t = await brokenOff(NO);
+            const toasts = t.toastLog();
             await wait(40000);
             for (let i = 0; i < 12 && !t.player.paused(); i++) {
                 await wait(5000);
             }
             check('a stream broke off, the server answers but no stream comes: jellyfin-web is asked three times, then the book stands paused', t.pm.errors.length === 4
-                && t.asked.length === 3 && t.player.paused() === true && t.toasts().endsWith(STILL), { errors: t.pm.errors.length, asked: t.asked.length, toasts: t.toasts() });
+                && t.asked.length === 3 && t.player.paused() === true && toasts.join('|') === LOST + '|' + STILL, { errors: t.pm.errors.length, asked: t.asked.length, toasts });
             await wait(60000);
             check('a stream broke off, the server answers but no stream comes: nothing is asked after that', t.pm.errors.length === 4 && t.asked.length === 3, t.asked.length);
             t.w.close();
