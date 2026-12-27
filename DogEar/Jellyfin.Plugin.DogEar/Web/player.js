@@ -686,8 +686,32 @@
         Object.defineProperty(self, 'streamInfo', {
             configurable: true,
             enumerable: true,
-            get: function () { return heldNow; },
+            get: function () {
+                if (noStop) {
+                    noStop = false;
+                    return null;
+                }
+                return heldNow;
+            },
             set: function (v) { heldBefore = heldNow; heldNow = v; }
+        });
+
+        // Whether jellyfin-web is changing this player's stream, which it writes here (lines 1788, 1809, 1815). A stream
+        // with a play session id it changes only once the server has answered a request to stop the play's transcodes,
+        // and it asks again after (lines 1790-1797); a request that fails leaves the change undone (line 1791 has no
+        // handler). A file played directly has no transcode to stop, and had no such request before its play had an id
+        // (playSessionId, below). So as jellyfin-web sets this, its next look at the stream this player holds, which is
+        // whether there is one to stop a transcode for (line 1790), is told there is none when that stream is a direct
+        // play's: the new stream is set at once, as it was.
+        var changing, noStop = false;
+        Object.defineProperty(self, 'isChangingStream', {
+            configurable: true,
+            enumerable: true,
+            get: function () { return changing; },
+            set: function (v) {
+                changing = v;
+                noStop = v === true && !!heldNow && !heldNow.playSessionId;
+            }
         });
 
         // The play session id jellyfin-web reports this player's play by (`playbackmanager.js` 12.4 lines 773-784, 2223):
@@ -695,9 +719,8 @@
         // 12.4 lines 252-255). A file played directly has none (line 2942): its play gets one here, the same until the
         // file's next start, that names this page. Two tabs of one browser are one device to Jellyfin, and one session,
         // and the server tells by it which tab a report is from (PlaybackMonitor's PageOf), so that a tab left paused
-        // doesn't take back the place another tab reached (dogear-bug-two-tabs-same-book). With an id, jellyfin-web
-        // asks the server to stop the play's transcodes before and after each change of its stream (lines 1789-1797),
-        // as it does for Jellyfin's own audio player, whose files all have one (lines 312-331).
+        // doesn't take back the place another tab reached (dogear-bug-two-tabs-same-book). It is no transcode's id:
+        // isChangingStream, above, keeps a change of such a play's stream as it was without one.
         var playMade = null;
         self.playSessionId = function () {
             return heldNow ? heldNow.playSessionId || playMade : null;

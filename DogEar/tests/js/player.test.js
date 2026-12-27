@@ -771,6 +771,29 @@ run(async () => {
         done(t, 'play session id');
     }
     {
+        // A change of a directly played file's stream (a seek while it loads, its length not known yet) doesn't wait for
+        // jellyfin-web's stop of the play's transcodes (`playbackmanager.js` 12.4 lines 1788-1797): it has none, and
+        // had no such request before the player gave its play an id. Review round 3.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, own: true, durationOf: () => null, pm: { hold: ['stopEncoding'] } });
+        t.pm.play({ items: [A] }); // its promise waits for the file to play
+        await turns(80);
+        t.pm.seek(10 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        const streams = t.pm.streamInfos.filter(s => s.item === A), waits = t.pm.held('stopEncoding');
+        check('play session id: a change of a directly played file\'s stream doesn\'t wait for a stop of transcodes', waits === 0 && streams.length === 2
+            && streams[1].resetSubtitleOffset === false && t.player.currentSrc() === streams[1].url, { waits, streams: streams.length });
+        t.media.metadata(t.el(), 1800);
+        await turns(80);
+        t.clock(10000);
+        await turns();
+        const ids = [...new Set(t.pm.reports.map(r => r.PlaySessionId))], at = (lastProgress(t) || {}).PositionTicks;
+        check('play session id: ...and its reports go on with the play\'s id, from the place sought', ids.length === 1 && /^dogear-/.test(ids[0])
+            && near(at, 10 * MIN, 15 * S) && t.player.isChangingStream === false && t.pm.held('stopEncoding') === 0, { ids, at: at / S, changing: t.player.isChangingStream });
+        done(t, 'play session id, a direct change of stream');
+    }
+    {
         // A transcode has the id the server gave its stream, which the server stops it by (PlaystateController.cs 12.4
         // lines 252-255): the player answers that one, the new stream's after a seek.
         const A = book('a1', 30);
@@ -5395,8 +5418,6 @@ run(async () => {
         const started = reportsOf(t, 'start', 'a2').length === 1 && el.paused === false, changing = t.hub.changing();
         g.release();
         await turns(80);
-        await new Promise(r => setTimeout(r, 100)); // the seek's stream, once jellyfin-web has asked the server to stop the play's
-        await turns(80); // transcodes (it has an id of the player's: `playbackmanager.js` 12.4 lines 1789-1797)
         const seeked = then.startsWith('Next') ? t.rec.seeked.length === 1 && t.hub.position() === 10 * MIN : t.rec.seeked.length === 0;
         check(`Next while the next file loads, then ${then}: no file comes, and the change of item is over as that file starts`, loading && started
             && changing === 0 && seeked && t.hub.item() === A2 && t.hub.changing() === 0 && t.pm.streamInfos.filter(s => s.item === A2 && s.resetSubtitleOffset !== false).length === 1,
