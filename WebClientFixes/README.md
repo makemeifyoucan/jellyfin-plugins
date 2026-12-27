@@ -517,10 +517,10 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
 data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
 only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
-build embeds it without its opening comment, whole-line comments, blank lines and indentation (as it does every script a plugin
-embeds: `tools/strip-scripts.targets`; 169 KB of `fixes.js`'s 405; every other line break stays, so the script runs as
+build embeds it without its opening comment, `//` comments, blank lines and indentation (as it does every script a plugin
+embeds: `tools/strip-scripts.targets`; 227 KB of `fixes.js`'s 619; every other line break stays, so the script runs as
 written); the server reads and compresses it once, at start-up, and sends it Brotli-compressed
-(about 40 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped (about 48 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
+(about 52 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped (about 62 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
 compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
 back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB). Like Jellyfin's own
 page, it is compressed only over plain HTTP: Jellyfin leaves compression off over HTTPS it serves itself (ASP.NET
@@ -571,7 +571,7 @@ shared helpers (`Web/fixes/shared/`), then a file per fix (`Web/fixes/<id>.js`) 
 per fix (the server counts no more), anything else once a page, for each user of the page; the bug also brings a watched
 fix back on this device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin
 handles the bug) has the fix stand down on this page (the server retires it once enough people say so). Comments are for
-people: the build drops whole-line ones from the script devices get, so they cost devices nothing. `Retirement/` holds
+people: the build drops the `//` ones from the script devices get, so they cost devices nothing. `Retirement/` holds
 the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and the fixes' parts on the
 server.
 
