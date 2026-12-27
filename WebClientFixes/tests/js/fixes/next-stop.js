@@ -1752,6 +1752,18 @@ test('next-stop', async check => {
     check('next-stop: a book in another plugin\'s player, Stop before the players are asked for the next item, then a pick: it plays on', !wrong.length, wrong.join(' | '));
 });
 test('next-stop', async check => {
+    // One item picked twice over a song (Resume, then Play from the beginning), both presses asked about within one
+    // turn, the first one's own stop naming that item in it: the second press is asked about, and plays.
+    const t = await firstStop('f=next-stop,skipped-load', { registered: true }), { pm } = t, item = songItem('song3');
+    await playFirst(t, [songItem('song1')]);
+    pm.hold('playbackInfo'); pm.hold('precheck');
+    pm.play({ items: [item], startPositionTicks: 600000000 }).catch(() => {}); await followed();
+    pm.play({ items: [item] }).catch(() => {}); await followed();
+    pm.release('precheck'); await null; pm.release('precheck'); await followed();
+    await runSteps(t, 'done', { done: () => {} }, null, 6);
+    check('next-stop: one item picked twice, both presses asked about within one turn: the second one plays, from the beginning', t.startedItems() === 'song1,song3' && t.plays() && !/StartTimeTicks=6/.test(t.element().getAttribute('src')) && t.element().currentTime < 5 && quiet(t), `${t.element() && t.element().currentTime} ${t.detail()}`);
+});
+test('next-stop', async check => {
     // The first item picked, gone back to and stopped at once, then added to the queue behind something else: as that
     // ends, Jellyfin asks the players about it for no play (3584) before it asks for the next one. Not refused there: it plays.
     const t = await firstStop('f=next-stop', { registered: true }), { pm } = t, song1 = songItem('song1');

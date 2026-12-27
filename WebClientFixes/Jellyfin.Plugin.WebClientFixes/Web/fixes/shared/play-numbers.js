@@ -301,8 +301,9 @@ if (on['skipped-load'] || on['next-stop']) {
             };
         });
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
-            var next = info && info.nextItem;
-            askedAhead = (next && (next.item || next).playOptions) || null; // the item, or its queue entry (nextOf)
+            // One made for a pick or Next names the item about to play, asked about already: its player has no stream
+            // by then (3638-3648), as an item's that ends has.
+            askedAhead = (info && info.player && info.player.streamInfo && info.nextItem && info.nextItem.playOptions) || null;
             Promise.resolve().then(function () { askedAhead = null; });
         });
     });
