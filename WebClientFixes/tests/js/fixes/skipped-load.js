@@ -915,14 +915,22 @@ test('skipped-load', async check => {
     }
 });
 test('skipped-load', async check => {
-    // The last round. A converted song waiting for hls.js, another picked that plays in the same <audio>; hls.js comes,
-    // takes the element, and its playlist fails: Jellyfin hears of it (an error, or its retry), and shows no song as
-    // playing that isn't heard.
-    const t = await skips('f=skipped-load', { head: url => Promise.resolve(/song2/.test(url) ? 'application/x-mpegurl' : 'audio/mpeg') }), waiting = holdHls(t);
-    t.media.defaultDuration = 180;
-    await t.pick(song2); await until(() => waiting.length, 9000);
-    await t.pick(song3); await until(() => t.now() === 'song3', 9000); await followed();
-    t.Hls.hold = true; waiting.forEach(fn => fn()); await wait(300);
-    t.Hls.instances.forEach(h => h.fail({ type: 'networkError', fatal: true, response: { code: 404 } })); await wait(1500);
-    check('skipped-load: a skipped song whose late hls.js took the element of the song playing, then failed: Jellyfin hears of the failure', t.pm.errors.length > 0 && !t.failed(), `${waiting.length} errors ${t.pm.errors.length} ${t.detail()}`);
+    // The last rounds. A converted song waiting for hls.js, then others picked, the last of them playing; hls.js comes,
+    // and its playlist fails. Where it took the playing song's element, the one <audio>, Jellyfin hears of it (an error,
+    // or its retry), or a silent song stays shown as playing. A film or a book plays on, still the one a Stop reaches.
+    const fails = async (...picks) => {
+        const t = await besideBooks('f=skipped-load', { head: url => Promise.resolve(/song2/.test(url) ? 'application/x-mpegurl' : 'audio/mpeg') }), waiting = holdHls(t);
+        await t.pick(song2); await until(() => waiting.length, 9000);
+        for (const item of picks) { await t.pick(item, item === book ? MARK : {}); await until(() => t.now() === item.Id, 9000); await followed(); await wait(1000); }
+        t.Hls.hold = true; waiting.forEach(fn => fn()); await wait(300);
+        t.Hls.instances.forEach(h => h.fail({ type: 'networkError', fatal: true, response: { code: 404 } })); await wait(1500);
+        t.said = `${t.Hls.instances.length} errors ${t.pm.errors.length} ${t.detail()}`;
+        return t;
+    };
+    const song = await fails(song3);
+    check('skipped-load: a skipped song whose late hls.js took the element of the song playing, then failed: Jellyfin hears of the failure', song.pm.errors.length > 0 && !song.failed(), song.said);
+    for (const picks of [[film1], [book], [song3, film1], [song3, book]]) {
+        const t = await fails(...picks), last = picks[picks.length - 1].Id;
+        check(`skipped-load: ...${picks.map(p => p.Id)} picked after it: ${last} plays on, as the one a Stop reaches`, !t.pm.errors.length && t.sounding() === last && t.now() === last && !/song2/.test(t.startedItems()) && !t.failed(), t.said);
+    }
 });

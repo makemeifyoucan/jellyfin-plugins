@@ -158,11 +158,13 @@ function holdsElement(load) {
     return load.player.__wcfLastLoad === load && !!el && hasSource(el);
 }
 
-// Whether a load's hls.js, come late, took the element of the item its player was handed after it, and may have failed
-// there since: the audio player's one element, not a film's own, out of the page by then.
+// Whether a load's hls.js, come late, took the element of the item playing, which its player, the current one, was
+// handed after it (it may have failed there since): the audio player's one element, not a film's own, out of the page
+// by then.
 function tookElement(load) {
     var player = load.player;
-    return !!player._hlsPlayer && !(load.el && !load.el.isConnected) && isStreamUrl(player.currentSrc(), load);
+    return player === currentPlayer(foundPm) && player.__wcfLastLoad !== load && !!player._hlsPlayer &&
+        !(load.el && !load.el.isConnected) && isStreamUrl(player.currentSrc(), load);
 }
 
 // Whether a load is over (rules 2 and 6).
