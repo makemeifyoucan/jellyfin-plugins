@@ -892,3 +892,25 @@ test('skipped-load', async check => {
     tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now() === 'film1', 5000).catch(() => {});
     check('skipped-load: a channel fetched once a book has started plays, as before', tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
 });
+test('skipped-load', async check => {
+    // The final round after round 8. DogEar's player not there, a marked book plays in Jellyfin's audio player, and is
+    // one of the numbered plays there: picked over a film that played, held at what, then another film. That one plays,
+    // but, as after a song, it is lost where the book already loads in its player (rule 8). Never both.
+    const run = async what => {
+        const t = await skips('f=skipped-load');
+        await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
+        await t.pickHeld(what, book, MARK); t.pm.unhold('playbackInfo'); if (what === 'file') { await until(() => t.loading().length, 9000); }
+        await wait(3000);
+        await t.pickHeld('info', film2); t.pm.unhold('playbackInfo'); t.media.defaultDuration = 180;
+        if (what === 'file') { await t.file('songbook1'); await wait(1000); }
+        while (t.pm.held('playbackInfo')) { await t.info(); }
+        await wait(4000);
+        t.heard = t.sounding(); t.shown = t.now(); t.said = t.detail();
+        await t.pm.stop(); await wait(1500);
+        return t;
+    };
+    for (const [what, plays] of [['file', 'songbook1'], ['info', 'film2']]) {
+        const t = await run(what);
+        check(`skipped-load: a marked book in Jellyfin's audio player, held at its ${what}, then a film: ${plays} alone plays, and a Stop ends it`, t.heard === plays && t.shown === plays && !t.sounding() && !t.failed(), t.said + ' | after a Stop ' + t.detail());
+    }
+});

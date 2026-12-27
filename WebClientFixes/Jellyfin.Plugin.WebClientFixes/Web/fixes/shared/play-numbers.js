@@ -11,8 +11,8 @@
 //    items first, 2139-2145, and copies it at 2353); another script's wrapper of play reads what was there, during the
 //    call. Not for theme media ('cover'), nor a play for another device's player, which is handed the options
 //    themselves (2124). A play with another plugin's mark there (DogEar's plays of its books) has a number too, kept
-//    here by its mark (markedPlays): its options, its stream and that plugin's player never see it, and it is that
-//    plugin's to end. It only counts, in step 2, as something picked after the older plays. A fix that holds a play
+//    here by its mark (markedPlays): its options, its stream and that plugin's player never see it, and in that
+//    player it is that plugin's to end: it only counts, in step 2, as something picked after the older plays. A fix that holds a play
 //    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
 //    (keepPlayNumber).
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
@@ -255,7 +255,8 @@ function numberAskedPlays(player) {
 // none of the play's options (2493-2505): the number is its items'. An item picked again before this stream reached
 // its player (a film's Play pressed twice: the page hands over its one item each time, itemDetails v12.4 1973-1976)
 // has the newer play's options by now (2353), whose number stays there for that play's stream (2761): a change's
-// stream of the item (isReload), which has none of its own (1763), leaves it there too.
+// stream of the item (isReload), which has none of its own (1763), leaves it there too. A play with another plugin's
+// mark that one of Jellyfin's players is handed (DogEar's own player not there) is a play of Jellyfin's, its mark left.
 function playNumber(stream) {
     if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
         var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
@@ -266,7 +267,8 @@ function playNumber(stream) {
         if (listed && (!n || listed === n)) {
             asked.aspectRatio = undefined;
         }
-        Object.defineProperty(stream, '__wcfPlay', { value: n || listed }); // not enumerable: copied nowhere
+        n = n || listed || markedPlays[stream.aspectRatio] || 0;
+        Object.defineProperty(stream, '__wcfPlay', { value: n }); // not enumerable: copied nowhere
     }
     return stream.__wcfPlay;
 }
