@@ -5161,7 +5161,7 @@
                 safely('page change', function () { dropDialog(d); });
             }
         });
-        screens.slice().reverse().forEach(function (s) {
+        screens.slice().forEach(function (s) { // from the bottom, as in onLocation
             if (!s.bound && !has[s.key]) {
                 safely('page change', function () { dropScreen(s, true); });
             }
@@ -5186,7 +5186,9 @@
         // change still reported, so that its route runs (pageChecks, popstate, hashchange); the next call sees the same
         // page and reports none.
         dialogs.slice().reverse().forEach(function (d) { safely('page change', function () { dropDialog(d); }); });
-        screens.slice().reverse().forEach(function (s) { safely('page change', function () { dropScreen(s, false); }); });
+        // From the bottom: from the top, each page underneath showed as the one over it went, and drew or asked for its
+        // book again, only to close.
+        screens.slice().forEach(function (s) { safely('page change', function () { dropScreen(s, false); }); });
         if (cfg) {
             safely('take over', takeOver);
         }

@@ -3263,6 +3263,31 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- pages open over one another, the top one's book changed, all left at once: they close from the bottom, so
+    // none underneath shows on the way and asks for its book again (dogear-bug-pages-review-low, 9)
+    for (const how of ['another page of Jellyfin\'s', 'Back past them all']) {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(1200);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        doc.querySelector('.abp-browser [data-card-act="info"]').click();
+        await wait(150);
+        doc.querySelector('.abp-book:not(.hide) [data-act="favorite"]').click();
+        await wait(1500);
+        const open = doc.querySelectorAll('.abp-page').length;
+        calls.length = 0;
+        if (how === 'Back past them all') {
+            w.history.go(-2);
+        } else {
+            w.location.hash = '#/mypreferencesmenu';
+        }
+        await wait(800);
+        const asked = calls.filter(c => /^Audiobooks\/Books/.test(c.path)).map(c => c.path);
+        check('pages left at once (' + how + '): all closed, nothing asked for those underneath', open === 2 && !doc.querySelector('.abp-page') && !asked.length
+            && !doc.documentElement.classList.contains('abp-cover'), { open, asked });
+        w.close();
+    }
+
     // ---------------- a menu item tapped twice before the menu's Back has come (a double tap, an OK pressed twice on a slow
     // TV): Back once (twice closed the page under the menu too, and the item's page opened over the one before it)
     {
