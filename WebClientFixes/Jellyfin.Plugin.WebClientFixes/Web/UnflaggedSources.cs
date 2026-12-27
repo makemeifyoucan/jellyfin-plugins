@@ -129,8 +129,9 @@ public class UnflaggedSources : DispatchProxy
     private bool NamesAnother(MediaSourceInfo source, MediaStream pick)
         => _request.Track != pick.Index && source.MediaStreams.Any(s => s.Type == MediaStreamType.Audio && s.Index == _request.Track);
 
-    // Not one its provider says can't be converted, nor one converted to ts alone (Jellyfin's tuners; StreamBuilder.cs
-    // 866-869) for an app that takes no ts.
+    // Not a stream opened from a provider that says it can't be converted (in GetPlaybackMediaSources, SupportsTranscoding is
+    // the user's right alone: MediaSourceManager.cs 220-225, 415), nor a source converted to ts alone (Jellyfin's tuners;
+    // StreamBuilder.cs 866-869) for an app that takes no ts.
     private bool Convertible(MediaSourceInfo source)
         => source.SupportsTranscoding
             && (!source.UseMostCompatibleTranscodingProfile || _request.Conversions.Any(c => string.Equals(c.Container, "ts", StringComparison.OrdinalIgnoreCase)));
