@@ -13,14 +13,19 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// The text of a chapter side-car. Most are UTF-8 (or say what they are with a byte order mark), but older rippers and
 /// Windows editors write the code page of their language, and say nothing of it. The detector Jellyfin reads playlists with
 /// (PlaylistItemsProvider.cs v12.4 line 165) guesses that one, but takes Western titles for others when they are few, or repeat
-/// a word: so Windows-1252 it is, unless the guess gives whole words of another script, or there is much to go by.
+/// a word: so Windows-1252 it is, unless the bytes speak against it. The rule was chosen by measuring it on random lists in 28
+/// languages (dogear-bug-metadata-review-low): no Western one may be lost by it, and each other language's are read as often
+/// as that allows.
 /// </summary>
 public static partial class SidecarText
 {
-    // One Latin alphabet is told from the next only by this many different words with letters outside ASCII, and by a
-    // detector this sure (Icelandic titles look Central European at 0.63, Polish ones at 0.67).
+    // Without such bytes, one Latin alphabet is told from the next only by this many different words with letters outside
+    // ASCII, and by a detector this sure.
     private const int ManyWords = 8;
-    private const float Sure = 0.65f;
+    private const float Sure = 0.7f;
+
+    // How sure the detector is of a Chinese, Japanese or Korean text that keeps to the form of its encoding.
+    private const float SureOfForm = 0.9f;
 
     private static readonly Encoding Western = CodePage(1252);
 
@@ -52,28 +57,61 @@ public static partial class SidecarText
     private static string FromCodePage(byte[] bytes)
     {
         var guesses = Guesses(bytes);
-        if (guesses.Select(g => g.Encoding.GetString(bytes)).FirstOrDefault(IsInAnotherScript) is { } other)
+        var (inPairs, inRow, undefined) = Look(bytes);
+        var first = guesses.FirstOrDefault();
+
+        // Another script: its letters stand side by side, where Western ones stand among plain letters.
+        if (inPairs && (inRow || undefined || (IsEastAsian(first.Encoding) && first.Confidence >= SureOfForm))
+            && guesses.Select(g => g.Encoding.GetString(bytes)).FirstOrDefault(HasOtherScript) is { } other)
         {
             return other;
         }
 
-        return guesses.FirstOrDefault() is { Encoding: { CodePage: 1250 or 1254 or 1257 } latin, Confidence: >= Sure }
-            && latin.GetString(bytes) is var text && WordsIn(text).Count(w => w.Any(c => c > 127)) >= ManyWords
-            ? text
-            : Western.GetString(bytes);
+        // Another Latin alphabet: Central European, Turkish or Baltic.
+        var latin = guesses.FirstOrDefault(g => g.Encoding.CodePage is 1250 or 1254 or 1257);
+        if (latin.Encoding is not null)
+        {
+            var text = latin.Encoding.GetString(bytes);
+            var western = guesses.FirstOrDefault(g => g.Encoding.CodePage == Western.CodePage).Confidence;
+            if (undefined || (inRow && latin.Confidence > western)
+                || (latin == first && latin.Confidence >= Sure && WordsIn(text).Count(w => w.Any(c => c > 127)) >= ManyWords))
+            {
+                return text;
+            }
+        }
+
+        return Western.GetString(bytes);
     }
 
-    // Whether the text has words in another script than Latin that are words: of that script alone, most of them, where a
-    // Western word misread keeps its plain letters beside the odd one ("Zoлle"). One letter may be a Western "À" or "é"; one
-    // ideograph is a word.
-    private static bool IsInAnotherScript(string text)
+    // What speaks against Windows-1252: most bytes outside ASCII stand side by side; three letters among them do, as in hardly
+    // any Western word; one is a byte it leaves undefined.
+    private static (bool InPairs, bool InRow, bool Undefined) Look(byte[] bytes)
     {
-        var words = WordsIn(text).Where(w => w.Any(IsOther)).ToList();
-        var whole = words.Where(w => w.All(IsOther)).ToList();
-        return whole.Count * 2 > words.Count && (whole.Any(w => w.Length > 1) || whole.Count(w => w[0] >= '\u2E80') > 1);
+        var (all, paired, row, inRow) = (0, 0, 0, false);
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] < 0x80)
+            {
+                row = 0;
+                continue;
+            }
+
+            all++;
+            paired += (i > 0 && bytes[i - 1] >= 0x80) || (i + 1 < bytes.Length && bytes[i + 1] >= 0x80) ? 1 : 0;
+            row += IsPunctuation(bytes[i]) ? 0 : 1;
+            inRow |= row >= 3;
+        }
+
+        return (paired >= all * 0.6, inRow, bytes.Any(b => b is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D));
     }
 
-    private static bool IsOther(char letter) => letter >= '\u0370' && letter is not (>= '\u1E00' and <= '\u1EFF'); // the last: Latin, as Vietnamese has
+    // The quotes, dashes, ellipsis and the like: they stand in the same places in the other Windows code pages.
+    private static bool IsPunctuation(byte b) => b is 0x82 or 0x84 or 0x85 or 0x8B or (>= 0x91 and <= 0x97) or 0x99 or 0x9B or 0xA0 or 0xAB or 0xBB;
+
+    private static bool HasOtherScript(string text) => text.Any(c => c >= '\u0370' && char.IsLetter(c));
+
+    // Shift-JIS, GBK, Korean, Big5, EUC-JP, EUC-CN, EUC-KR and GB18030.
+    private static bool IsEastAsian(Encoding? encoding) => encoding?.CodePage is 932 or 936 or 949 or 950 or 51932 or 51936 or 51949 or 54936;
 
     // The different words of a text.
     private static List<string> WordsIn(string text) => WordRegex().Matches(text).Select(m => m.Value).Distinct().ToList();

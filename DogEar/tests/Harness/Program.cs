@@ -421,7 +421,12 @@ Letters("English quotes and dashes alone", 1252, "The King’s Road", "Part One 
 Letters("one French title", 1252, "Où est Hélène");
 Letters("Italian titles, few letters, which look Eastern", 1252, "La città", "Perché");
 Letters("German", 1252, "Zwölf", "Größe", "Über den Wolken", "Schönheit", "Der Schlüssel", "Mädchen", "Früher", "Nächte");
-Letters("Polish", 1250, "Rozdział", "Dzień", "Pięć", "Żółw", "Światło", "Miłość", "Gęś", "Część druga", "Początek", "Książę", "Śmierć");
+Letters("Polish", 1250, "Żółw", "Światło", "Miłość", "Gęś", "Część druga", "Początek", "Książę", "Śmierć");
+Letters("Slovak, with letters Windows-1252 leaves undefined", 1250, "Piata časť", "Kôň", "Dážď", "Smrť", "Šťastie");
+Letters("Icelandic words that are two letters outside ASCII", 1252, "Hvar ert þú", "Þá kom hann", "Og þó", "Kafli 4");
+Letters("...and nothing else", 1252, "Þú", "Óð", "Áð", "Þó", "Þá");
+Letters("Chinese beside Latin letters", 936, "第1章Harry的生日", "第2章Ron来了", "第3章Hermione的书");
+Letters("Japanese beside Latin letters", 932, "Tシャツの日", "DVDを見る", "Aクラス", "CDショップ");
 Letters("one Russian title", 1251, "Глава первая");
 Letters("Russian", 1251, "Глава первая", "Эпилог", "Дорога домой");
 Letters("Greek", 1253, "Το ταξίδι", "Η θάλασσα", "Πρόλογος");
