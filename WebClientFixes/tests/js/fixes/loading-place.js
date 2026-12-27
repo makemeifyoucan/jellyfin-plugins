@@ -437,6 +437,16 @@ test('loading-place', async check => {
     check('loading-place: ...off: each at 0:00, which the server keeps', meanwhile(off).join() === 'start 0,progress 0,progress 0' && off.stopped() === '0', `${meanwhile(off).join()} ${off.told()}`);
 });
 test('loading-place', async check => {
+    // A film that plays, resumed again from its page, and buffering ('playing' again) while Jellyfin measures the
+    // bitrate for the new press, whose playOptions the item has by then (playbackmanager.js v12.4 2353). The new
+    // press's file fails: that opening hasn't played, so what is reported of it is at its saved place.
+    const t = await loadingAt('f=loading-place');
+    await t.begin(); await t.resumedAgain();
+    t.w.Events.trigger(t.video, 'playing');
+    await t.letOn(); t.pm.reports.length = 0; await t.fails();
+    check('loading-place: a film resumed again while it plays, buffering meanwhile, the new press\'s file failing: reported at the saved place, counted once', meanwhile(t).join() === `start ${AT_PAGE},progress ${AT_PAGE},progress ${AT_PAGE}` && placeKept(t), `${meanwhile(t).join()} ${t.told()}`);
+});
+test('loading-place', async check => {
     // The start Jellyfin reports after a Stop for the load it ended, with next-stop off, which else keeps that play from
     // starting: read from a player torn down, with no position (NaN, sent as null). At the saved place the film was
     // opened at instead. No progress follows: the Stop has marked its stream ended (playbackmanager.js v12.4 3569,

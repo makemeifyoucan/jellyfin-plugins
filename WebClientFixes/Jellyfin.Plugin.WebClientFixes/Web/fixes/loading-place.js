@@ -137,10 +137,12 @@ FIXES['loading-place'] = function () {
     });
     onTrigger('playing', function (player, args, dispatch) {
         if (loadingPlayer(player)) {
-            var stream = player.streamInfo, opened = stream && stream.item && stream.item.playOptions;
+            var item = !player.__wcfItemPlayed && player.streamInfo && player.streamInfo.item;
             player.__wcfItemPlayed = true;
-            if (opened) {
-                opened.__wcfPlayed = true; // (openedPlace)
+            // Its first 'playing' alone: each unpause and rebuffer fires one too (htmlVideoPlayer/plugin.js 1135), and
+            // the item may have the options of a new press of Resume by then (2353), an opening that hasn't played.
+            if (item && item.playOptions) {
+                item.playOptions.__wcfPlayed = true; // (openedPlace)
             }
         }
         return dispatch();
