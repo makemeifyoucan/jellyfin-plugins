@@ -119,7 +119,7 @@ check(`strip: the plugins' ${pinned.length} other cases give what they gave when
 // The line as strip() leaves it, after one that isn't the opening block's.
 const line = src => strip(`x;\n${src}`).slice(3);
 for (const src of [
-    'a();', '}', '});', 's = \'it\\\'s // here\';', 's = "a // b";', 's = "\\\\";', 't = `a // b $ {c} \\` \\${`;', 'a /* b // c */;',
+    'a();', '}', '});', 's = \'it\\\'s // here\';', 's = "a // b";', 's = "\\\\";', 't = `a // b $ {c \\` \\${`;', 'a /* b // c */;',
 ]) {
     for (const comment of ['// why', '//why', '  // it\'s "why"', '\t// a / b // c', '// $1 */ /* [', '// a\r// b\u2028']) {
         const got = line(`  ${src}${comment}\r`);
@@ -134,6 +134,8 @@ for (const [what, src] of [
     ['in the text of a template literal begun above, after its ${ } part', '} b // c`;'],
     ['...or before another ${ } part of it', '} b // c ${'],
     ['...or with a quote before it', '} \'b\' // c`;'],
+    ['in a string after such a literal closed, a quote in its text', '}>it\'s</a>` + \'http://x\';'],
+    ['...or a /* in its text', '} /* ` + a(\'*/ //\');'],
 ]) {
     check(`strip: a // that isn't a comment stays: ${what}`, line(src) === src, line(src));
 }
@@ -145,12 +147,14 @@ for (const [what, src] of [
     ['a template literal with a ${ } part', 'a = `b ${c}`; // d'],
     ['a string that doesn\'t end on its line', 'a\'; // b'],
     ['a /* */ comment that doesn\'t end on its line', 'a; /* b // c'],
-    ['a ` in the comment', 'a; // `b`'],
-    ['a ${ in the comment', 'a; // ${b}'],
+    ['a } and then a `, which may be the end of a template literal begun above', '} // `b`'],
+    ['a } and then a ${', '} // ${b}'],
     ...TERMINATORS.map(([end, name]) => [`a ${name} in the comment`, `a; // b${end}c();`]),
 ]) {
     check(`strip: a // comment after code stays with ${what}`, line(src) === src, line(src));
 }
+check('strip: a // comment after code goes with a ` and a ${ in it, when no } is before them', line('a; // `b` ${c}') === 'a;',
+    line('a; // `b` ${c}'));
 const kept = strip('/* a\n// b */ c(); // d\ne(); // f');
 check('strip: ...and on the line of an opening block that stays', kept === '/* a\n// b */ c(); // d\ne();', kept);
 check('strip: the line break after a comment that goes stays', strip('return // a\nb') === 'return\nb');

@@ -87,12 +87,13 @@ const CODE = /^(?:[^'"`/]+|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\$]|\\.|\
 // - after a / that divides or opens a regular expression, a template literal with a ${ } part, or a string or /* */
 //   comment that doesn't end on the line;
 // - before a \r, U+2028 or U+2029 with code after it;
-// - after code, with a ` or a ${ behind it: the line may start inside the ${ } part of a template literal begun above,
-//   and the // be in that literal's text, which ends on this line (check-served.js) with one of the two.
+// - after code, on a line with a } and, past it, a ` or a ${: the line may start inside the ${ } part of a template
+//   literal begun above, and go on in that literal's text after the }, up to one of those two (that text can't span
+//   lines: check-served.js). What CODE reads there is no code.
 function uncommented(line) {
     const at = CODE.exec(line)[0].length;
     const rest = line.slice(at);
-    const comment = rest.startsWith('//') && onlyComments(rest) && (at === 0 || !/`|\$\{/.test(rest));
+    const comment = rest.startsWith('//') && onlyComments(rest) && (at === 0 || !/\}.*(?:`|\$\{)/s.test(line));
     return comment ? trimEnd(line.slice(0, at)) : line;
 }
 
