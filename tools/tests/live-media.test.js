@@ -23,9 +23,9 @@ if ([['ffmpeg', '-version'], ['ffprobe', '-version'], ['python3', '--version']].
 }
 
 let dirs = 0;
-function run(args, dir, env) {
-    dir = dir || path.join(scratch, 'live-' + dirs++);
-    const r = spawnSync('python3', [TOOL, ...args], { env: { ...process.env, JELLYFIN_LIVE_DIR: dir, ...env }, encoding: 'utf8' });
+const run = (args, dir, env) => python([TOOL, ...args], dir || path.join(scratch, 'live-' + dirs++), env);
+function python(args, dir, env) {
+    const r = spawnSync('python3', args, { env: { ...process.env, JELLYFIN_LIVE_DIR: dir, ...env }, encoding: 'utf8' });
     return { dir, media: path.join(dir, 'media'), status: r.status, out: r.stdout + r.stderr };
 }
 const list = (root) => fs.existsSync(root)
@@ -192,25 +192,24 @@ check('a file no other folder has: made, the rest linked', partly.status === 0 &
 // ---- Files a check removed ----
 
 // A check adds books and films of its own and removes them, and Jellyfin lists them until a scan. The tool's server side
-// runs on a stand-in for its calls: a list of items per library, which a scan makes that of the files on disk (all but
-// the items it is told to keep, as for a folder it can't read).
+// runs on a stand-in for its calls: a list of items per library, which a scan makes that of the files on disk (and the
+// gone ones it is told to keep, as for a folder it can't read).
 const standIn = path.join(scratch, 'stand-in.py');
 fs.writeFileSync(standIn, `
 import importlib.util, json, pathlib, sys
 spec = importlib.util.spec_from_file_location('live_media', sys.argv[1])
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
-gone, keep, sets = json.loads(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
-kinds = ['movies', 'books']
-ids = {tool.LIBRARIES[k][0]: k for k in kinds}
+case, kinds = json.loads(sys.argv[2]), ['movies', 'books']
+def listing(gone):
+    return {k: [*tool.media_files(k), *(str(tool.MEDIA / g) for g in gone if g.startswith(k + '/'))] for k in kinds}
 def item(path):
     return {'Id': path, 'Name': pathlib.PurePath(path).stem, 'Type': 'File', 'Path': path, 'ImageTags': {'Primary': 'x'},
             'MediaStreams': [{'IsExternal': True, 'Path': str(p)} for p in pathlib.Path(path).parent.glob('*.srt')]}
-disk = {k: sorted(tool.media_files(k)) for k in kinds}
-listed = {k: disk[k] + [str(tool.MEDIA / g) for g in gone if g.startswith(k + '/')] for k in kinds}
+listed = listing(case['gone'])
 def call(method, path, token=None, body=None):
     if path == '/Library/VirtualFolders':
-        return [{'Name': n, 'ItemId': k, 'Locations': [str(tool.MEDIA / k)]} for n, k in ids.items()]
+        return [{'Name': tool.LIBRARIES[k][0], 'ItemId': k, 'Locations': [str(tool.MEDIA / k)]} for k in kinds]
     if path == '/LiveTv/Channels':
         return {'Items': []}
     query = tool.urllib.parse.parse_qs(path.partition('?')[2])
@@ -219,36 +218,26 @@ def call(method, path, token=None, body=None):
     raise SystemExit(f'not expected: {method} {path}')
 def run_task(token, key, what):
     print('SCAN', key)
-    for k in kinds:
-        listed[k] = disk[k] + [str(tool.MEDIA / g) for g in keep if g.startswith(k + '/')]
+    listed.update(listing(case['keep']))
 tool.call, tool.run_task = call, run_task
-tool.libraries('token', sets)
+tool.libraries('token', case['sets'])
 tool.item_map('token')
 `);
-function removed(gone, { keep = [], named = ['movies', 'books'] } = {}) {
-    const r = spawnSync('python3', [standIn, TOOL, JSON.stringify(gone), JSON.stringify(keep), JSON.stringify(named)],
-        { env: { ...process.env, JELLYFIN_LIVE_DIR: all.dir }, encoding: 'utf8' });
-    const map = path.join(all.media, 'items.json');
-    const items = fs.existsSync(map) ? Object.keys(JSON.parse(fs.readFileSync(map, 'utf8'))) : [];
-    fs.rmSync(map, { force: true });
-    return { status: r.status, out: r.stdout + r.stderr, scans: (r.stdout.match(/^SCAN RefreshLibrary$/gm) || []).length, items };
+// The run ends well, with this many scans, this line among its output, and the nine files on disk alone in items.json.
+function removed(name, scans, line, { gone = [], keep = [], sets = ['movies', 'books'] }) {
+    const r = python(['-B', standIn, TOOL, JSON.stringify({ gone, keep, sets })], all.dir);
+    check(name, r.status === 0 && (r.out.match(/^SCAN RefreshLibrary$/gm) || []).length === scans
+        && r.out.split('\n').includes(line) && /^9 items: /m.test(r.out), r.out);
 }
 const probeBook = 'books/Probe Author/Four Book/01 Four.mp3';
-const nothing = removed([]);
-check('nothing removed: no scan, and all nine files in the map', nothing.status === 0 && nothing.scans === 0
-    && nothing.items.length === 9, nothing);
-const folderGone = removed([probeBook]);
-check('a listed book whose folder is gone: one scan, and it is out of the count and the map', folderGone.status === 0
-    && folderGone.scans === 1 && /^Books: 5 files scanned$/m.test(folderGone.out) && folderGone.items.length === 9, folderGone);
-const fileGone = removed(['movies/Alpha (2020)/Gone.mp4']);
-check('a listed film gone from a folder still there: one scan, and it is out of the count and the map', fileGone.status === 0
-    && fileGone.scans === 1 && /^Movies: 4 files scanned$/m.test(fileGone.out) && fileGone.items.length === 9, fileGone);
-const kept = removed([probeBook], { keep: [probeBook] });
-check('a gone book the scan keeps: left out, and the run goes on', kept.status === 0 && kept.scans === 1
-    && /^Books: 5 files scanned$/m.test(kept.out) && kept.items.length === 9, kept);
-const unnamed = removed([probeBook], { named: ['movies'] });
-check('a gone book in a set not named: no scan, and out of the map', unnamed.status === 0 && unnamed.scans === 0
-    && unnamed.items.length === 9, unnamed);
+removed('nothing removed: no scan', 0, 'Books: 5 files scanned', {});
+removed('a listed book whose folder is gone: one scan, and left out', 1, 'Books: 5 files scanned', { gone: [probeBook] });
+removed('a listed film gone from a folder still there: one scan, and left out', 1, 'Movies: 4 files scanned',
+    { gone: ['movies/Alpha (2020)/Gone.mp4'] });
+removed('a gone book the scan keeps: left out, and the run goes on', 1, 'Books: 5 files scanned',
+    { gone: [probeBook], keep: [probeBook] });
+removed('a gone book in a set not named: no scan, and left out of items.json', 0, 'Movies: 4 files scanned',
+    { gone: [probeBook], sets: ['movies'] });
 
 console.log(`live-media: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
