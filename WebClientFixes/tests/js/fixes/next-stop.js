@@ -371,6 +371,8 @@ test('next-stop', async check => {
     await named.pick(); await named.pm.stop(named.video); await named.fetched();
     check('next-stop: ...a stop naming a player: left to Jellyfin, the song plays, nothing counted', named.startedItems() === 'song1' && !appliedCount(named.w, 'next-stop'), named.detail());
 });
+// Whether nothing plays or is current, the spinner off, and nothing failed.
+const nothingOn = t => !t.plays() && !t.elements().some(el => el.getAttribute('src') && !el.paused) && !t.pm.getCurrentPlayer() && !t.spinner.shown && !t.w.__webClientFixes.failed.length;
 // Whether nothing plays, loads or is shown as playing, the spinner off, the fix having stepped in once and nothing failed.
 const allStopped = t => !t.startedItems() && !t.element() && !t.loading().length && !t.pm.getCurrentPlayer() && !t.spinner.shown && appliedCount(t.w, 'next-stop') === 1 && !t.w.__webClientFixes.failed.length;
 test('next-stop', async check => {
@@ -421,7 +423,6 @@ test('next-stop', async check => {
         return t;
     };
     const [loads, asked, both, bothAsked, off] = await Promise.all([twice('f=next-stop'), twice('f=next-stop', true), twice('f=next-stop,skipped-load'), twice('f=next-stop,skipped-load', true), twice('f=skipped-load')]);
-    const nothingOn = t => !t.plays() && !t.elements().some(el => el.getAttribute('src') && !el.paused) && !t.pm.getCurrentPlayer() && !t.spinner.shown && !t.w.__webClientFixes.failed.length;
     check('next-stop: a film picked twice with nothing playing, Stop while the second press\'s file loads: nothing plays or is shown as playing, the spinner hidden', nothingOn(loads) && nothingOn(both), `${loads.detail()} | ${both.detail()}`);
     check('next-stop: ...Stop while the server is asked for the second press\'s stream: the same', nothingOn(asked) && nothingOn(bothAsked), `${asked.detail()} | ${bothAsked.detail()}`);
     check('next-stop: ...counted once each, skipped-load on too', [loads, asked, both, bothAsked].every(t => appliedCount(t.w, 'next-stop') === 1), [loads, asked, both, bothAsked].map(t => t.detail()).join(' | '));
@@ -1435,7 +1436,7 @@ test('next-stop', async check => {
         await until(() => asked() === 2, 30000);
         for (let i = { move: 0, gap: 1, fetched: 2 }[at]; i > 0; i--) { await ask(); await until(() => t.pm.held('playbackInfo') > 0, 30000); }
         await t.pm.stop(named ? t.audio : undefined); await followed();
-        if (after) { t.pm.play({ items: [songItem('song4')] }).catch(() => {}); await until(() => asked() > 0, 30000); }
+        if (after) { await heldBeforeAsked(t, [songItem('song4')]); }
         for (let i = 0; i < 4; i++) {
             while (asked()) { await ask(); }
             await wait(1000);
@@ -1446,7 +1447,7 @@ test('next-stop', async check => {
     const song = () => songItem('song2'), film = () => filmItem('film1'), both = 'f=next-stop,skipped-load';
     const cases = ['f=next-stop', both].flatMap(f => ['move', 'gap', 'fetched'].flatMap(at => [song, film].flatMap(second => [false, true].map(named => [f, at, second, named]))));
     const runs = await Promise.all(cases.map(c => two(...c)));
-    const wrong = runs.map((t, i) => [t, cases[i]]).filter(([t]) => t.startedItems() !== 'song0' || t.plays() || t.pm.getCurrentPlayer() || t.spinner.shown || appliedCount(t.w, 'next-stop') !== 1 || t.w.__webClientFixes.failed.length)
+    const wrong = runs.map((t, i) => [t, cases[i]]).filter(([t]) => t.startedItems() !== 'song0' || !nothingOn(t) || appliedCount(t.w, 'next-stop') !== 1)
         .map(([t, c]) => `${c[0]} ${c[1]} ${c[2]().Id} ${c[3]}: ${t.detail()}`);
     check('next-stop: two items picked over a playing song, then Stop: neither plays, counted once, with skipped-load and without', !wrong.length, wrong.join(' | '));
     const later = await Promise.all(['move', 'gap', 'fetched'].map(at => two(both, at, song, false, true)));

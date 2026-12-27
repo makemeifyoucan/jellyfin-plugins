@@ -2425,8 +2425,7 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
         slow.Set();
         await Task.Delay(50);
         given = await Next(own);
-        rsUsers[rsOwn.Id] = rsOwn;
-        rsClock.Now += TimeSpan.FromSeconds(6);
+        RsSave(rsOwn, rsOwn);
         givenBack = await Becomes(own, "of-own");
         Check("remote-sessions: ...an older read answering after it doesn't take the permission back", given.Contains("phone", StringComparison.Ordinal) && givenBack == "of-own", $"{given} {givenBack}");
     }

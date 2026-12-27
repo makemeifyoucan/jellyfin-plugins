@@ -3,7 +3,8 @@
  *   next-stop: what it fixes, and its state
  *   the gap, the move and the players: when a Stop counts as pressed while the next item is coming
  *   a Stop in a gap or a move: whose it is, and whether to hold it
- *   a Stop before a first start: every play asked for before it goes no further
+ *   a Stop before a first start, and what any Stop does by the plays' numbers: every play asked for before it goes no
+ *     further
  *   the Stop carried out
  *   the next item's plays: refused or withheld after a Stop
  *   a load a stop ended
@@ -28,7 +29,7 @@
 var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
 var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused, or (underWay) withheld
 var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
-var stopBefore = null; // the last Stop every play asked for before goes no further after: a gap or move, or one of its own (first: pressed with nothing playing); with plays, the plays numbered by then, and left, those of them it left to Jellyfin
+var stopBefore = null; // the last Stop: a gap's, a move's, or one with nothing playing (first). plays: the plays numbered by then; left: those of them left to Jellyfin (stopPlays)
 var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
 var NEXT_CLEAN_AFTER = 10000;
 var NEXT_HOLD = 30000;
@@ -255,7 +256,7 @@ function stopInGap(g, p, run) {
     g.player = p;
     g.empty = !holdsSource(p); // where a buggy Jellyfin hears nothing (the audio player after an item's end)
     g.heard = stopsWithoutNext;
-    stopPlays(g, function () { return true; });
+    stopPlays(g);
     setTimeout(function () {
         if (heldGap === g) {
             heldGap = null;
@@ -302,7 +303,7 @@ function stopInMove(m, p, run) {
     m.stopped = true;
     m.player = p;
     m.heard = stopsWithoutNext;
-    stopPlays(m, function () { return true; });
+    stopPlays(m);
     setTimeout(function () {
         if (move === m) {
             endMove(m);
@@ -383,9 +384,9 @@ function firstStopRule(player, stream) {
     return queuedPlayer(player) && stream.mediaType === 'Audio' ? 3 : 0;
 }
 
-// s, a Stop: every play asked for before it goes no further, but for those a player has under way that leaves(player,
-// stream) says are left to it.
-function stopPlays(s, leaves) {
+// s, a Stop: every play asked for before it goes no further, but those a player has under way (before a first start:
+// those that no rule above is for).
+function stopPlays(s) {
     if (foundPm.syncPlayEnabled) {
         return;
     }
@@ -393,7 +394,7 @@ function stopPlays(s, leaves) {
     s.plays = playsNumbered;
     s.left = foundPm.getPlayers().filter(function (player) {
         var stream = player.streamInfo;
-        return stream && !stream.started && leaves(player, stream);
+        return stream && !stream.started && !(s.first && firstStopRule(player, stream));
     }).map(function (player) {
         return player.streamInfo.__wcfPlay || numberIn(player.streamInfo.aspectRatio); // another plugin's player still has it there
     });
@@ -403,9 +404,7 @@ function stopPlays(s, leaves) {
 function stopFirst(pm) {
     var s = newGap(null, null);
     s.first = true;
-    stopPlays(s, function (player, stream) {
-        return !firstStopRule(player, stream);
-    });
+    stopPlays(s);
     pm.getPlayers().forEach(function (player) {
         var stream = player.streamInfo;
         if (!stream || stream.started || firstStopRule(player, stream) !== 2) {
@@ -429,20 +428,23 @@ function stoppedBefore(n) {
     return s && n > 0 && n <= s.plays && s.left.indexOf(n) < 0 ? s : null;
 }
 
-// What Stop s kept from playing, for its count.
-function keptBy(s) {
-    return s.first ? 'kept an item from playing after a Stop pressed before it started' :
-        s.item ? 'kept the next item from playing after a Stop pressed as it was starting' :
-            'kept an item from playing after a Stop pressed just after Next or a pick';
+// What to say of a play Stop s keeps from starting: the bug, and what the fix did.
+function stopWords(s) {
+    if (s.first) {
+        return { bug: 'Stop pressed before an item started: it was about to play', kept: 'kept an item from playing after a Stop pressed before it started' };
+    }
+    return s.item ?
+        { bug: 'Stop pressed as the next item was starting: its play came after the Stop', kept: 'kept the next item from playing after a Stop pressed as it was starting' } :
+        { bug: 'Stop pressed just after Next or a pick: the new item played after it', kept: 'kept an item from playing after a Stop pressed just after Next or a pick' };
 }
 
 // Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
 function askedAfterStop(n) {
     var s = stoppedBefore(n);
-    if (!s || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, 'Stop pressed before an item started: it was about to play')) {
+    if (!s || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
         return false;
     }
-    stepped(s, keptBy(s));
+    stepped(s, stopWords(s).kept);
     return true;
 }
 
@@ -551,15 +553,13 @@ function heldPlay(g, play, player, streamInfo) {
         g.played = true; // left to Jellyfin (see liveStream), nothing judged: no clean pass either
         return play();
     }
-    if (!notedBug(g, g.first ? 'Stop pressed before an item started: it played after the Stop' :
-        g.item ? 'Stop pressed as the next item was starting: its play came after the Stop' :
-            'Stop pressed just after Next or a pick: the new item played after it')) {
+    if (!notedBug(g, stopWords(g).bug)) {
         return play();
     }
     try {
         letGo(g, player, streamInfo);
         finishStop(g, player);
-        stepped(g, keptBy(g));
+        stepped(g, stopWords(g).kept);
     } catch (e) {
         hookFailed('a player\'s play', e); // not started all the same
     }
@@ -600,7 +600,8 @@ function ownQueuePlay(options, play, player) {
     return after ? after[0] : play();
 }
 
-// Whether a Stop held a play begun on a player (nextPlay's note of it): one in its gap, or one before a first start.
+// Whether a Stop held a play begun on a player (nextPlay's note of it): one in its gap, one that ended its load, or one it
+// was asked for before.
 function stoppedPlay(begun) {
     return !!((begun.gap && begun.gap.stopped) || (begun.load && begun.load.stopped) || stoppedBefore(begun.n));
 }
