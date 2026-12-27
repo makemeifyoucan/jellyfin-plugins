@@ -209,18 +209,24 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         const players = await page.evaluate(() => window.__dogearPlayer.deps.playbackManager.getPlayers().map(p => `${p.id}:${p.priority}`));
         check('registered as a player, ahead of Jellyfin\'s audio player', players.indexOf('dogearplayer:-0.5') >= 0 && players.indexOf('dogearplayer:-0.5') < players.indexOf('htmlaudioplayer:1'), players);
 
-        // 2. Play from the home page: DogEar's player plays the first file directly; Jellyfin's own player stays idle.
-        // The page's first play: DogEar watches playbackManager from it on (for a leftover player, step 12), though a
-        // fresh page's playbackManager has no current player yet.
-        await playBook(() => {
-            const pm = window.__dogearPlayer.deps.playbackManager;
-            window.__fresh = { current: '_currentPlayer' in pm, play: pm.play };
+        // DogEar watches playbackManager before the page's first play, whoever asks it (player.js, "the newest start
+        // wins"): that play is under way for DogEar at once. This one names nothing to play, and jellyfin-web rejects it
+        // before it asks the server or shows anything (playbackmanager.js 12.4 line 2136).
+        const firstPlay = await page.evaluate(async () => {
+            const hub = window.__dogearPlayer, pm = hub.deps.playbackManager;
+            const landedBefore = '_currentPlayer' in pm, before = hub.moving(); // no _currentPlayer until a play has landed
+            const asked = pm.play({}), during = hub.moving();
+            const refused = await asked.then(() => '', e => e.message);
+            return { landedBefore, before, during, refused, after: hub.moving() };
         });
+        check('the page\'s first play is under way for DogEar as it is asked, and over once jellyfin-web refuses it', !firstPlay.landedBefore && !firstPlay.before
+            && firstPlay.during > 0 && /serverId required/.test(firstPlay.refused) && !firstPlay.after, firstPlay);
+
+        // 2. Play from the home page: DogEar's player plays the first file directly; Jellyfin's own player stays idle.
+        await playBook();
         await playingItem(f1);
         let n = await look();
         check('Play: the first file plays directly on DogEar\'s player; Jellyfin\'s own player idle', n.player === 'dogearplayer' && n.item === f1 && n.method === 'DirectPlay' && !n.ownPlaying, n);
-        const fresh = await page.evaluate(() => ({ currentBefore: window.__fresh.current, watched: window.__dogearPlayer.deps.playbackManager.play !== window.__fresh.play }));
-        check('Play: the page\'s first play, and DogEar watches playbackManager from it on', fresh.watched, fresh);
         check('Play: the speed saved for the book (1x)', n.el.rate === 1, n.el);
         const norm = id => String(id || '').replace(/-/g, '').toLowerCase();
         const started = playerLog.filter(l => /^started /.test(l)).map(l => JSON.parse(l.slice(8)));
