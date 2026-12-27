@@ -120,8 +120,7 @@ been written in one file.
 - Every `.js` file under `x/` has its one line in `x.js`. A part with no line, a line with no part, or one named twice
   stops the build. The project embeds `x.js` alone (not `Web\**\*.js`): the build refuses a part embedded by itself.
 - The organization rules hold for `x.js` and for each part by itself: a part over 500 lines opens with its own map.
-- The parts share the names of the function they are in. A name two of them declare stops the build
-  (`tools/check-served.js`), naming both places.
+- The parts share the names of the function they are in, so a name two of them declare stops the build (*Build*).
 - What reads the script as devices get it, a test say, reads it whole: `whole(file).text` from `tools/strip.js` in
   Node.js, or `node tools/join.js <script.js> [<commit>]`, which prints it as it is or as it was at a commit.
   The checks name a finding by the part's own file and line, and `tools/check-moves.sh` compares the whole script, so
