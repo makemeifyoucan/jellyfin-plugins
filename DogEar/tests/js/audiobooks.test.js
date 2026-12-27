@@ -3709,9 +3709,9 @@ run(async () => {
         w.close();
     }
 
-    // The page's own requests (the Elsewhere question, by XMLHttpRequest) are answered by t.answer(xhr), 200 ms on (never,
-    // when it gives nothing: the request's own timeout), and t.later(ms) moves the page's clock on. For the two sections
-    // below.
+    // The page's own requests (the Elsewhere question, by XMLHttpRequest) are answered by t.answer(xhr), 200 ms on, or
+    // t.answerIn ms (never, when it gives nothing: the request's own timeout), and t.later(ms) moves the page's clock on.
+    // For the two sections below.
     const fakeElsewhere = (t, answer) => {
         const { w } = t, asked = [];
         let shift = 0;
@@ -3728,7 +3728,7 @@ run(async () => {
                 setTimeout(() => {
                     Object.assign(xhr, a ? { status: 200, responseText: typeof a === 'string' ? a : JSON.stringify(a) } : { status: 0, responseText: '' });
                     xhr.onloadend();
-                }, a ? 200 : xhr.timeout);
+                }, a ? t.answerIn || 200 : xhr.timeout);
             };
         };
         return Object.assign(t, { answer, asked, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
@@ -3860,6 +3860,15 @@ run(async () => {
             }
             check('a stream broke off, "online" three times in a moment: asked for once, and the book isn\'t given up on', errors === 2 && t.pm.errors.length === 2
                 && t.player.paused() === false && !t.toasts().includes(STILL), { errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
+            t.w.close();
+        }
+        {
+            // A server slow to answer the question (7 s): the next look, 15 s after the last, still asks.
+            const t = await brokenOff(NO);
+            t.answerIn = 7000;
+            await wait(55000);
+            check('a stream broke off, the server slow to answer: asked for at each look all the same', t.pm.errors.length === 4 && t.asked.length === 3,
+                { errors: t.pm.errors.length, asked: t.asked.length });
             t.w.close();
         }
         {

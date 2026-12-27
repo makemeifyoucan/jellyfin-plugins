@@ -2996,7 +2996,10 @@
     // Meanwhile the player says it plays (hub.lost), and so does the button here: a press on any control is a Pause,
     // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
     // dogear-bug-broken-stream-silent.
-    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
+    // LOST_APART_MS: no ask of the player sooner after the last (the browser's "online" can come in a burst, while
+    // jellyfin-web's request for the stream is still on its way). With the wait for the server's answer it is under
+    // the time between two looks, so that none is skipped.
+    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000, LOST_APART_MS = 4 * 1000;
     var lost = null; // the break: {book, file, at, left, sent, starts, tries, asked, timer, asking, told}; read through reconnecting
     var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play goes there
 
@@ -3058,7 +3061,7 @@
             return;
         }
         lostSoon(r);
-        if (!hub.brokeOff() || r.asking || elapsed(r.asked) < LOST_WAIT_MS) {
+        if (!hub.brokeOff() || r.asking || elapsed(r.asked) < LOST_APART_MS) {
             return; // a stream is on its way, or an answer is, or jellyfin-web's request for the stream may still be
         }
         if (!r.told) {
