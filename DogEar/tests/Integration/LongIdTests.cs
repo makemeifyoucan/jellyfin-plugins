@@ -19,7 +19,7 @@ static class LongIdTests
 
         var repair = new LateStopRepair(NullLogger<LateStopRepair>.Instance);
         using var server = new ServiceCollection().AddSingleton<IEventConsumer<PlaybackStartEventArgs>>(repair)
-            .AddSingleton<IEventConsumer<PlaybackStopEventArgs>>(repair).BuildServiceProvider();
+            .AddSingleton<IEventConsumer<PlaybackProgressEventArgs>>(repair).AddSingleton<IEventConsumer<PlaybackStopEventArgs>>(repair).BuildServiceProvider();
         var session = new LateStopTests.Session(server, typeof(LateStopRepair));
         session.Start(first, start + "a");
         session.Start(next, start + "b");
@@ -27,6 +27,14 @@ static class LongIdTests
         var kept = LongestKept(repair);
         check("long play session ids: a late Stop is told from the next item's own, though the ids differ only at their end", session.Shows == "next at 0", session.Shows);
         check("long play session ids: the late Stop fix keeps no long text of a start or a Stop", kept is > 0 and < 100, kept.ToString());
+
+        // A session's queue entry is named after its item here (LateStopTests.Session).
+        var longNamed = new AudioBook { Id = Guid.NewGuid(), Name = start };
+        session.Start(longNamed, "c");
+        var held = LongestKept(repair);
+        session.Report(next, "d");
+        kept = LongestKept(repair);
+        check("long names of a queue's entries: the late Stop fix lets go of one as it gives its play up", held > 10_000 && kept is > 0 and < 100, $"{held} {kept}");
 
         var turns = new DeviceTurns();
         QueueItem Entry(string end) => new() { Id = first.Id, PlaylistItemId = start + end };
