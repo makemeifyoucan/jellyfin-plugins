@@ -19,16 +19,16 @@
 //   report before streamInfo.started (3398, 3780), and the start report's read names its item (3388). It gets no
 //   position, for the server's plugins: they are told of a stop with its position but not that it failed
 //   (1159-1173), and take one with none for a failed start (DogEar's reads it so).
-// - Otherwise a start or progress report too: it gets the place the page has for the item (pagePlace), else 0:00,
-//   never none.
-//   When: a play answered before the item plays (Jellyfin Desktop's players, a play the browser refused, a file that
-//   failed to load, whose play Jellyfin reports as started, 2774-2782), and the start reported after a Stop for the
-//   load it ended (read from a player torn down, so with no position at all).
-//   Why: the server saves a progress report's position as the place (979-985). It keeps a start or progress report's
-//   as the session's last, which its own stop of a session it hasn't heard from in five minutes (655-661), not marked
-//   Failed, saves: with none, it takes the item for played (1195-1197). Seen live on 12.4: a film marked played 10
-//   minutes after a progress report with none, and at 0:00 after a start report at 0:00.
-//   That place is out of date for an item played since it was fetched (picked again from the queue).
+// - Otherwise a start or progress report too: a play answered before the item plays (Jellyfin Desktop's players, a play
+//   the browser refused, a file that failed to load, whose play Jellyfin reports as started, 2774-2782), and the start
+//   reported after a Stop for the load it ended (from a player torn down, so read with no position at all; no
+//   progress follows it, its stream has ended, 3569 and 3784). It gets the saved place the item was opened at
+//   (openedPlace), since the server saves a progress report's position as the place (979-985). Where there is none to
+//   trust it says 0:00, as Jellyfin does: opened at its beginning, or picked again from the queue once it has played,
+//   when the place the page has is out of date, and may be of a film since finished.
+//   Never none: the server keeps a start or progress report's position as the session's last, and its own stop of a
+//   session it hasn't heard from in five minutes (655-661), not marked Failed, takes an item with none for played
+//   (1195-1197). Seen live on 12.4: a film marked played 10 minutes after a progress report with none.
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
@@ -42,8 +42,8 @@
 // Judged at a stop alone, and only for an item opened at a place (its playOptions' start: a change made before
 // anything loaded has its stream start at 0 wherever the item was opened), where a Jellyfin that handled this would
 // read that place: read at 0 is the bug, read at a place with the player itself still at 0 a clean pass (with the
-// player there too, it may be the browser's doing, as today). Counted at each stop it gave no position, or the page's
-// place: with neither, a progress report may have taken the place already. Watching, the bug is only told, and the
+// player there too, it may be the browser's doing, as today). Counted at each stop, unless a progress report may
+// have taken the item to 0:00 before it. Watching, the bug is only told, and the
 // fix is on from then on.
 var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
@@ -55,7 +55,7 @@ function loadingPlayer(player) {
 // has its play wrapped only at its first start (onEachPlayer): its first item is one it hasn't played either.
 function handedItem(stream, play, player) {
     if (!isReload(stream)) {
-        player.__wcfItemPlayed = false;
+        player.__wcfItemPlayed = player.__wcfItemAtZero = false;
     }
     return play();
 }
@@ -66,11 +66,15 @@ function unplayedItem(player) {
     return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 
-// The place the page has for the item a stream is of, or 0: the one fetched with it, unless it has several versions
-// (the server books a report on the version played, and that place may be another's).
-function pagePlace(stream) {
-    var data = !(stream.mediaSource && stream.mediaSource.hasAlternateVersions) && stream.item.UserData;
-    return (data && data.PlaybackPositionTicks) || 0;
+// The saved place the item of a stream was opened at, or 0: the one fetched with it, for one opened at a place that
+// hasn't played since (its playOptions are one opening, kept for a pick from the queue, 3100). Not for one with several
+// versions: the server books a report on the version played, and that place may be another's.
+function openedPlace(stream) {
+    var item = stream.item, opened = item.playOptions, data = item.UserData;
+    if (!opened || !opened.startPositionTicks || opened.__wcfPlayed) {
+        return 0;
+    }
+    return (!(stream.mediaSource && stream.mediaSource.hasAlternateVersions) && data && data.PlaybackPositionTicks) || 0;
 }
 
 // named: the read names its item (the start report's).
@@ -91,8 +95,11 @@ function loadingState(state, player, named) {
     if (repairing('loading-place')) {
         var stream = player.streamInfo;
         play.Failed = true;
-        play.PositionTicks = named || stream.started ? pagePlace(stream) : null; // null: only a stop report (above)
-        read.counted = play.PositionTicks !== 0;
+        play.PositionTicks = named || stream.started ? openedPlace(stream) : null; // null: only a stop report (above)
+        if (stream.started && play.PositionTicks === 0) { // a progress report may have said so: the place is gone
+            player.__wcfItemAtZero = true;
+        }
+        read.counted = !player.__wcfItemAtZero;
     }
 }
 
@@ -130,7 +137,11 @@ FIXES['loading-place'] = function () {
     });
     onTrigger('playing', function (player, args, dispatch) {
         if (loadingPlayer(player)) {
+            var stream = player.streamInfo, opened = stream && stream.item && stream.item.playOptions;
             player.__wcfItemPlayed = true;
+            if (opened) {
+                opened.__wcfPlayed = true; // (openedPlace)
+            }
         }
         return dispatch();
     });
