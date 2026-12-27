@@ -721,7 +721,8 @@ test('server-wait', async check => {
     const entry = (t, i) => t.pm._playQueueManager.getPlaylist()[i].PlaylistItemId;
     for (const [name, change, expected] of [
         ['the song that waits removed', t => t.pm.removeFromPlaylist([entry(t, 1)]), 'song1,song3'],
-        ['another put before it (Play next)', t => t.pm.queueNext({ items: [songItem('sooner')] }), 'song1,song2'],
+        ['another put before it (Play next)', t => t.pm.queueNext({ items: [songItem('sooner')] }), 'song1,sooner'],
+        ['another then after the one played (moved, as Shuffle does)', t => t.pm.movePlaylistItem(entry(t, 1), 2), 'song1,song3'],
         ['Repeat One turned on', t => t.pm.setRepeatMode('RepeatOne'), 'song1,song2'],
         ['one added at its end', t => t.pm.queue({ items: [songItem('later')] }), 'song1,song2'],
         ['every song after this one removed', t => t.pm.removeFromPlaylist([entry(t, 1), entry(t, 2)]), 'song1']
@@ -777,6 +778,42 @@ test('server-wait', async check => {
             check('a pick on its way as the server is back, ' + name + ': it ' + what, waits && t.starts.join() === expected && !t.said(), waits + ' ' + t.detail());
         }
     }
+});
+test('server-wait', async check => {
+    // A photo or a book whose player never says it plays (its import failed); a pick as the five minutes end.
+    const photo = await waiting(songs());
+    photo.pm.hold('items');
+    photo.pm.play({ ids: ['photo1'], serverId: 'srv1' });
+    await photo.back(20000);
+    check('a play that never settles while a song waits: the song plays all the same', photo.starts.join() === 'song1,song2', photo.detail());
+    const late = await waiting(songs(), {}, 292000);
+    late.pm.hold('precheck');
+    pick(late, filmItem('picked'));
+    await late.back(10000);
+    late.pm.release('precheck');
+    await wait(5000);
+    check('a pick on its way as the five minutes end: no message, it plays', late.starts.join() === 'song1,picked' && !late.said(), late.detail());
+});
+test('server-wait', async check => {
+    // An entry tapped is no Next, whatever comes after what played now.
+    const t = await queue(songs());
+    t.server.status = 0;
+    t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[1].PlaylistItemId, t.pm.getCurrentPlayer());
+    await wait(5000);
+    t.pm.queueNext({ items: [songItem('sooner')] });
+    await t.back(5000);
+    check('queue: an entry tapped, another then put before it: the one tapped plays', t.starts.join() === 'song1,song2', t.detail());
+});
+test('server-wait', async check => {
+    // Answered at the first ask, with a play on its way that never settles: nothing waited, so nothing is asked again.
+    const t = await queue(songs()), asked = t.asked.length;
+    t.server.fetch = () => wait(50).then(() => fetched(200));
+    t.next();
+    await wait(10);
+    t.pm.hold('items');
+    t.pm.play({ ids: ['photo1'], serverId: 'srv1' });
+    await wait(5000);
+    check('a server that answers at once: nothing asked twice, whatever is picked', t.asked.length === asked + 1 && t.starts.join() === 'song1,song2', t.detail());
 });
 test('server-wait', async check => {
     // A web trailer: an address, no id. The fake has no player for it: jellyfin-web's throws on one that holds nothing (3617).
