@@ -29,6 +29,7 @@
 var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
 var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused, or (underWay) withheld
 var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
+var dropped = null; // a move whose Stop still waited as something else was picked, until its player is stopped for another item; next: its own item (finishDropped)
 var stopBefore = null; // the last Stop: a gap's, a move's, or one with nothing playing (first). plays: the plays numbered by then; left: those of them left to Jellyfin (stopPlays)
 var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
 var NEXT_CLEAN_AFTER = 10000;
@@ -209,6 +210,11 @@ function onNextStop(pm, info, stop) {
     if (!next) {
         return;
     }
+    if (dropped && !dropped.next) {
+        dropped.next = next; // the stop its Stop waited for
+    } else {
+        dropped = null;
+    }
     var m = move;
     move = null; // its gap from here
     if (!gap || gap.item !== next) {
@@ -290,6 +296,7 @@ function endMove(m, drop) {
     var d = m.deferred;
     m.deferred = null;
     if (d) {
+        dropped = drop ? m : null;
         try {
             d.resolve(drop ? undefined : d.run());
         } catch (e) {
@@ -553,15 +560,15 @@ function letGo(g, player, streamInfo) {
     }
 }
 
-// item's play refused after a Stop that a pick since has dropped (stopInMove's wait, for the player's fade-out), the
-// player that item stopped still current and holding nothing: the Stop is carried out now. The pick then plays as with
-// nothing playing, a Stop before it starts included (stopFirst); left as it was, playbackManager throws there at that
-// pick (3617), which is lost. Not in another item's gap: that one stopped the player, and its queue is to stay.
+// item's play, refused after a Stop. Where that Stop waited in item's move and a pick since has dropped it (dropped),
+// Jellyfin has the player it stopped for item still current, with no stream, and would throw there at that pick (3617),
+// which is lost: the Stop is carried out now. The pick then plays as with nothing playing, a Stop before it starts
+// included (stopFirst).
 function finishDropped(item) {
-    var current = currentPlayer(foundPm);
-    if ((!gap || gap.item === item) && queuedPlayer(current) && !current.streamInfo && listening(current, 'stopped')) {
-        gap = null;
-        handStopped(current);
+    var m = dropped, player = m && m.player;
+    if (m && m.next === item && currentPlayer(foundPm) === player && !player.streamInfo && listening(player, 'stopped')) {
+        dropped = gap = null;
+        handStopped(player);
     }
 }
 
@@ -577,7 +584,7 @@ function heldPlay(g, play, player, streamInfo) {
     }
     try {
         letGo(g, player, streamInfo);
-        if (!finishStop(g, player) && g.picked) {
+        if (!finishStop(g, player)) {
             finishDropped(streamItem(streamInfo));
         }
         stepped(g, stopWords(g).kept);
