@@ -252,33 +252,52 @@ public sealed partial class PlaybackMonitor
         return page.All(char.IsAsciiLetterOrDigit) ? page : null;
     }
 
-    // Whether a Stop only repeats the place its play last gave, and the book was changed since: by another device's play, by
-    // one in another page of this device, or by hand (Mark played or unplayed, a place set). It is no place then, nor its
-    // file's end. Jellyfin's idle check raises one 5-10 min after an app died (SessionManager.cs v12.4 lines 639-662),
-    // and an app that sat paused sends one as it closes. A play that went on unheard (no network, the file already
-    // loaded) stops at another place, and counts.
-    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) => RepeatsChanged(e, user, ref book, byHand: true);
+    // Whether a Stop isn't the place, nor its file's end, as the book was changed since its play last told of itself
+    // (Outdated), a change by hand included (Mark played or unplayed, a place set) where the Stop only repeats the place
+    // its play last gave. Jellyfin's idle check raises such a repeat 5-10 min after an app died (SessionManager.cs v12.4
+    // lines 639-662), and an app that sat paused sends one as it closes.
+    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: true);
 
-    // Whether a report only repeats the place its play last gave, and another device, or another page of this one, played
-    // the book since: it was left paused here, where jellyfin-web goes on reporting every 10 s (playbackmanager.js v12.4
-    // lines 3343-3351). Unlike a Stop, such a report still undoes a change made by hand: Mark played on a book open here
-    // is undone by its next reports (the user's decision, dogear-limit-mark-played-playing-undone).
-    private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => RepeatsChanged(e, user, ref book, byHand: false);
+    // Whether a report isn't the place, as another device, or another page of this one, played the book since its play
+    // last told of itself (Outdated). Unlike a Stop, a report that repeats its play's last place still undoes a change
+    // made by hand: Mark played on a book open here is undone by its next reports (the user's decision,
+    // dogear-limit-mark-played-playing-undone).
+    private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: false);
 
-    // Whether a report or Stop is at the very place its device's play last gave, or gives none as it did, and the book was
-    // changed since. The session keeps that place too, as the app sent it (its idle Stop's place), until it ends; the
-    // report's event can hold one Jellyfin's 1 s tick put there as it was handled (SessionManager.cs v12.4 lines 448, 661,
-    // 947).
-    private bool RepeatsChanged(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
+    // Whether the book was changed since a report's or a Stop's play last gave a place that was recorded, so that what it
+    // tells now was heard before that change, as far as anyone knows:
+    // - at the very place its play last gave, or with none as it gave none: changed by another device's play, by one in
+    //   another page of this device or, with byHand, by hand. It was left paused there, where jellyfin-web goes on
+    //   reporting every 10 s (playbackmanager.js v12.4 lines 3343-3351). The session keeps that place too, as the app
+    //   sent it (its idle Stop's place), until it ends; the report's event can hold one Jellyfin's 1 s tick put there as
+    //   it was handled (SessionManager.cs v12.4 lines 448, 661, 947).
+    // - at another place, its play last heard playing, and not for UnheardAfter: changed by such a play. Its reports
+    //   stopped coming as it lost the server, and its player went on to the end of what it had loaded, seconds or
+    //   minutes, heard or not (dogear-bug-offline-report-hides-elsewhere, seen live). Jellyfin itself takes every
+    //   report (SessionManager.cs v12.4 lines 929-936). A report carries no time heard, so the order the server heard
+    //   the devices in decides, as it does between a device back from no network and the server in audiobookshelf, by
+    //   the times both give (PlaybackSessionManager.js lines 249-251). Not after a change by hand: the play that went
+    //   on undoes it, as its reports do.
+    // What counts as before: a play heard all along (two devices that play at once take the place in turns), one last
+    // heard paused, which moves only as its listener moves it, one that went on unheard when nothing else changed the
+    // book (it is ahead of the server), and any place after the one refused here: played on, or picked, since the
+    // server heard of the play again. Known limit: a device that did play on unheard after the other one, and is heard
+    // again standing still (dogear-limit-back-from-no-network).
+    private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
     {
-        if (e.Session is not { } session || LastPlaceOf(e, user) is not { } last
-            || (e.PlaybackPositionTicks != last.Ticks && e.PlaybackPositionTicks != session.LastPlaybackCheckInPositionTicks))
+        if (e.Session is not { } session || LastPlaceOf(e, user) is not { } last)
+        {
+            return false;
+        }
+
+        var repeats = e.PlaybackPositionTicks == last.Ticks || e.PlaybackPositionTicks == session.LastPlaybackCheckInPositionTicks;
+        if (!repeats && !(last.Playing is { } heard && ListeningClock() - heard > UnheardAfter))
         {
             return false;
         }
 
         book ??= _books.Index.FindByAnyId(e.Item.Id);
-        return book is not null && ChangedSince(last, user, book, session, byHand);
+        return book is not null && ChangedSince(last, user, book, session, byHand && repeats);
     }
 
     // Whether a paused report's event holds another play's place, not its player's. Jellyfin counts a session's last
@@ -439,7 +458,9 @@ public sealed partial class PlaybackMonitor
     // SessionManager.cs v12.4 lines 844-863). Elsewhere: whether the book's place was in another file then (PlaceElsewhere);
     // null for a file with a record. Picked: where in the file the listener picked, as a page told (BookService.NotePick),
     // until the file has a place of its own (TakesPlace). Page: the page that plays it, when its play names one (PageOf).
-    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null, string? Page = null);
+    // Playing: when its start or its last report was handled, by ListeningClock, if that said it plays (a start tells no
+    // pause: SessionManager.cs v12.4 lines 802-814); null after a report that said paused (Outdated).
+    private readonly record struct LastPlace(long? Ticks, DateTime At, DateTime? MarkedAtStart, bool? Elsewhere, long? Picked = null, string? Page = null, DateTime? Playing = null);
 
     // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)

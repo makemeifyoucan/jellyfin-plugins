@@ -114,6 +114,10 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   or more first asks the server whether its place moved elsewhere (another device, another tab of this one, a change by
   hand), and goes there if so. One rule, `waiting()`, says whether a held Play still counts: add no flags beside it.
   The page compares no places itself: a device that played on with no network is ahead of the server.
+- **A device heard again after its reports stopped coming** (`PlaybackMonitor.Outdated`): where it stands is the book's
+  place when nothing else changed the book meanwhile (it is ahead of the server). After another device played on, it
+  isn't: it counts again once it plays on there or its listener moves it. A device heard all along is never held back
+  so: holding back every report that follows another device's change broke two devices that play at once.
 - **A seek or a speed from Jellyfin's controls that comes before the book's file** is let go: keeping it for later, or
   blocking the controls, was turned down (dogear-limit-start-on-its-way, case 13). A further Next or Previous is kept
   (`audiobooks.js`, *a Next or Previous while the last one's file comes*). What DogEar's own controls do then is another

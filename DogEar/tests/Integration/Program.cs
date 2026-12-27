@@ -4752,10 +4752,12 @@ Check("dead app: ...and near its file's end, the file is finished", deadPlace ==
 deadPlace = await Dead(1, null, () => { }, reports: false);
 Check("dead app: started with no position and never heard again, its file isn't finished", deadPlace == "none" && RecordOf(1) is null, deadPlace);
 
-// The app heard on with no network, and its own Stop gets through: another place than the last it gave, so it counts.
+// The app played on with no network, and its own Stop gets through, at another place than the last it gave. It counts
+// when nobody else played since (below, back from no network). After another device went on, nothing tells that it was
+// heard later than that (dogear-bug-offline-report-hides-elsewhere).
 await Dead(1, 6, () => OnPhone(1, 6, 9));
 Raise("PlaybackStopped", Stop(againFiles[1], 14, playSessionId: "dead"));
-Check("dead app: back after listening on with no network, its own Stop is the place", PlaceNow() == "1 14", PlaceNow());
+Check("dead app: back after another device went on, its own Stop where it played on to unheard isn't the place", PlaceNow() == "1 9", PlaceNow());
 
 // ---------- a book left paused on one device (dogear-bug-paused-player-takes-place-back, seen live 24 Dec): its player
 // goes on reporting the same place (jellyfin-web every 10 s), which isn't the place once another device played on.
@@ -5142,6 +5144,45 @@ async Task<bool?> PlayOnceBack(Action meanwhile, bool reportsFirst = true)
 
 Check("back from no network, then Play: another device listened on, asked before its first report: moved", await PlayOnceBack(() => OnPhone(1, 6, 9), reportsFirst: false) == true);
 Check("back from no network, then Play: nobody else played: not moved", await PlayOnceBack(() => { }) == false);
+
+// Another device played on meanwhile: where the one cut off stands was heard before that, as far as anyone knows.
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+BackAt(1, 6.1);
+Check("back from no network: its first report doesn't take back the place another device reached meanwhile", PlaceNow() == "1 9", PlaceNow());
+Check("back from no network: ...and Jellyfin's own copy is put back to it", userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks.ToString());
+BackAt(1, 6.1);
+BackAt(1, 6.1);
+Check("back from no network: ...nor do its next reports, where it stands", PlaceNow() == "1 9", PlaceNow());
+Raise("PlaybackStopped", Stop(againFiles[1], 6.1, playSessionId: "tab"));
+Check("back from no network: ...nor does its Stop there", PlaceNow() == "1 9", PlaceNow());
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+BackAt(1, 6.1, paused: false);
+BackAt(1, 6.1, paused: false);
+Check("back from no network: the same for a player that still says it plays (it asks for its stream again)", PlaceNow() == "1 9", PlaceNow());
+await HeardPlaying(1, 6);
+OnPhone(2, 0, 9);
+BackAt(1, 6.1);
+Check("back from no network: the same when the other device went on to another file", PlaceNow() == "2 9", PlaceNow());
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+Raise("PlaybackStopped", Stop(againFiles[1], 6.1, playSessionId: "tab"));
+Check("back from no network: the same when its Stop comes first (closed as its connection returns)", PlaceNow() == "1 9", PlaceNow());
+await HeardPlaying(1, 6, TabA);
+InOtherTab(1, 6, 9);
+BackAt(1, 6.1, playId: TabA);
+Check("back from no network: the same for a tab last heard playing, once another tab of its browser played on", PlaceNow() == "1 9", PlaceNow());
+
+// Play pressed there once it is back: no place where it stands, the place once it plays on.
+await HeardPlaying(1, 6);
+OnPhone(1, 6, 9);
+BackAt(1, 6.1);
+BackAt(1, 6.1, paused: false);
+Check("back from no network: Play there, where it stands, is no place yet", PlaceNow() == "1 9", PlaceNow());
+BackAt(1, 6.3, paused: false);
+Check("back from no network: ...and played on there, its reports are the place", PlaceNow() == "1 6.3", PlaceNow());
+Check("back from no network, then Play: another device listened on, asked after its first report: moved too", await PlayOnceBack(() => OnPhone(1, 6, 9)) == true);
 
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
