@@ -217,15 +217,16 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
 
     private void Record(string picked, string own) => _log.Record(FixId, "the server", "Jellyfin", $"{picked} holds other files: {own} is used");
 
-    // For a path being picked: anything in it but a disk's own lost+found, or a library around it.
-    private bool HoldsAnything(string folder)
-        => HoldsKnown(folder) || (!OwnFolder.Is(folder, OwnName)
-            && (_files.GetFileSystemEntryPaths(folder).Any(f => Path.GetFileName(f) != "lost+found") || IsInLibrary(folder)));
+    // For a path being picked: anything in it but a disk's own lost+found.
+    private bool HoldsAnything(string folder) => Holds(folder, () => _files.GetFileSystemEntryPaths(folder).Any(f => Path.GetFileName(f) != "lost+found"));
 
-    // For the path in use.
+    // For the path in use: media.
     private bool HoldsOthers(string folder)
-        => HoldsKnown(folder) || (!OwnFolder.Is(folder, OwnName)
-            && (IsInLibrary(folder) || _files.GetFilePaths(folder, true).Any(f => _media.Contains(Path.GetExtension(f)) && !TranscodeFolder.IsTranscode(Path.GetFileName(f)))));
+        => Holds(folder, () => _files.GetFilePaths(folder, true).Any(f => _media.Contains(Path.GetExtension(f)) && !TranscodeFolder.IsTranscode(Path.GetFileName(f))));
+
+    // In its own folder, what other files there are is Jellyfin's.
+    private bool Holds(string folder, Func<bool> othersFiles)
+        => HoldsKnown(folder) || (!OwnFolder.Is(folder, OwnName) && (IsInLibrary(folder) || othersFiles()));
 
     // A library, or Jellyfin's data, settings or metadata, is in it: looked at in its own folder too.
     private bool HoldsKnown(string folder)
