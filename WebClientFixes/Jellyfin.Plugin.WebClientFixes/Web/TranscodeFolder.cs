@@ -198,25 +198,7 @@ public sealed partial class TranscodeFolder : IHostedService
         options.TranscodingTempPath = own;
     }
 
-    // Whether the folder holds others' files or folders, or can't be read. One not there (a disk not mounted) holds nothing
-    // to lose.
-    private bool NeedsOwn(string? folder)
-    {
-        if (string.IsNullOrWhiteSpace(folder) || OwnFolder.Is(folder, OwnName) || !Directory.Exists(folder))
-        {
-            return false;
-        }
-
-        try
-        {
-            return HoldsOthers(folder);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Web Client Fixes: could not read the transcode path {Path}: taken as holding other files", folder);
-            return true;
-        }
-    }
+    private bool NeedsOwn(string? folder) => OwnFolder.Needed(folder, OwnName, HoldsOthers, _logger);
 
     // Listed as Jellyfin lists what it deletes. It keeps no folders there, and deletes empty ones too (FileSystemHelper.cs
     // 43-64); lost+found is a disk's own.

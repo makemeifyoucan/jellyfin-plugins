@@ -54,7 +54,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
 
     // BookResolver.cs 17, private there.
-    private static readonly string[] _books = [".azw", ".azw3", ".cb7", ".cbr", ".cbt", ".cbz", ".epub", ".mobi", ".pdf"];
+    internal static readonly string[] Books = [".azw", ".azw3", ".cb7", ".cbr", ".cbt", ".cbz", ".epub", ".mobi", ".pdf"];
 
     // One delete at a time in a folder: the mark is on the item every request shares, and one refused takes its own off again.
     // A small object stays for each folder something was deleted from.
@@ -192,7 +192,7 @@ public sealed class DeleteFolderFilter : IAsyncActionFilter
     // Jellyfin makes no item of (AudioResolver.cs 99-103), and beside a book any book. A video's own sound can't be told from a
     // song (MediaInfoResolver takes both as sound), so what is named after that stays, as the sound itself does.
     private bool IsOther(BaseItem item, string file) => Path.GetExtension(file).ToLowerInvariant() is var extension
-        && (item is Book or AudioBook && _books.Contains(extension) || (extension != ".cue" && IsMedia(file)));
+        && (item is Book or AudioBook && Books.Contains(extension) || (extension != ".cue" && IsMedia(file)));
 
     // Whether it was marked.
     private async Task<bool> DeleteVideo(Video found, NamedAfter names, Func<Task> delete)

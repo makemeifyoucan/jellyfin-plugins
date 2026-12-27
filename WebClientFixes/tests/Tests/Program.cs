@@ -1984,18 +1984,7 @@ async Task CfPick(string path)
     });
 }
 
-string CfFolder(string name, params string[] files)
-{
-    var folder = Path.Combine(cfRoot, name);
-    foreach (var file in files.Append(".keep"))
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, file))!);
-        File.WriteAllText(Path.Combine(folder, file), "x");
-    }
-
-    File.Delete(Path.Combine(folder, ".keep"));
-    return folder;
-}
+string CfFolder(string name, params string[] files) => TfFolder(Path.Combine(cfRoot, name), files); // an absolute path stands in TfFolder
 
 // A folder in use as the cache, as after a start.
 string CfUsed(string name, params string[] files)
@@ -2101,7 +2090,7 @@ await CfPick(cfPicked);
 Check("cache-folder: an empty folder picked is used as it is, a disk's lost+found aside", cfInUse == cfPicked, cfInUse);
 cfPicked = CfFolder("an old cache", [.. cfOurs, ".jellyfin-cache"]);
 await CfPick(cfPicked);
-Check("cache-folder: a folder that was the cache before is used as it is", cfInUse == cfPicked, cfInUse);
+Check("cache-folder: a folder that was the cache before is picked as any other", cfInUse == CacheFolder.Own(cfPicked), cfInUse);
 CfUsed("in use, another setting", "Film.mkv");
 cfListing = () => throw new InvalidOperationException("listed");
 await CfPick(cfInUse);

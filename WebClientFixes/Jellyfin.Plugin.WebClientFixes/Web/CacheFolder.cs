@@ -28,9 +28,9 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// goes; with Jellyfin's metadata kept in it, the artwork (jellyfin #15849). Seen live on 12.4 with no plugin.
 /// Here, before the task and as another path is saved, a folder that holds others' files gives way to a folder of Jellyfin's
 /// own in it (<see cref="Own"/>), on the disk that was picked, and the task then cleans only that one.
-/// A path being picked holds others' files where Jellyfin never used it as its cache (its marker isn't there) and anything
-/// is in it. One in use can't be told so: plugins and graphics drivers keep files of any name in the cache too. It does
-/// where a library, or Jellyfin's data, settings or metadata, is in it, or a video, song or book that isn't a transcode.
+/// A path being picked does where anything is in it, a former cache's files included: Jellyfin's marker there would not say
+/// whose the rest is. One in use can't be told so: plugins and graphics drivers keep files of any name in the cache too. It
+/// does where a library, or Jellyfin's data, settings or metadata, is in it, or a video, song or book that isn't a transcode.
 /// Before the task: ITaskManager.TaskExecuting, raised on the task's thread before it reads the path (ScheduledTaskWorker.cs
 /// 314). Saving the settings moves the path in use (BaseConfigurationManager.cs 159-179 and 202-231). Another path is saved
 /// by ConfigurationController.UpdateConfiguration alone, which this filters (ConfigurationController.cs 65).
@@ -42,11 +42,7 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     public const string FixId = "cache-folder";
 
     private const string CleanTask = "DeleteCacheFiles"; // DeleteCacheFileTask's Key
-    private const string Marker = ".jellyfin-cache"; // Jellyfin's, in every folder used as its cache (BaseApplicationPaths.cs 91)
     private const string OwnName = "cache"; // the folder's, in .jellyfin (OwnFolder)
-
-    // BookResolver.cs 17.
-    private static readonly string[] _books = [".azw", ".azw3", ".cb7", ".cbr", ".cbt", ".cbz", ".epub", ".mobi", ".pdf"];
 
     private readonly IServerConfigurationManager _config;
     private readonly ILibraryManager _library;
@@ -64,7 +60,7 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
         _tasks = tasks;
         _log = log;
         _logger = logger;
-        _media = new HashSet<string>([.. naming.VideoFileExtensions, .. naming.AudioFileExtensions, .. _books], StringComparer.OrdinalIgnoreCase);
+        _media = new HashSet<string>([.. naming.VideoFileExtensions, .. naming.AudioFileExtensions, .. DeleteFolderFilter.Books], StringComparer.OrdinalIgnoreCase);
         _media.Remove(".bin"); // also graphics drivers' caches, which XDG_CACHE_HOME can put here
     }
 
@@ -107,7 +103,7 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         if (context.ActionArguments.Values.OfType<ServerConfiguration>().FirstOrDefault() is { CachePath: { } picked } settings
-            && IsOn && !Same(picked, _config.ApplicationPaths.CachePath) && NeedsOwn(picked, IsNew(picked)))
+            && IsOn && !Same(picked, _config.ApplicationPaths.CachePath) && OwnFolder.Needed(picked, OwnName, HoldsAnything, _logger))
         {
             try
             {
@@ -125,8 +121,6 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     }
 
     private static bool Same(string path, string other) => string.Equals(Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(other), StringComparison.Ordinal);
-
-    private static bool IsNew(string folder) => !File.Exists(Path.Combine(folder, Marker));
 
     // Nothing may be thrown from here: TaskManager would never run the task again (ScheduledTaskWorker.cs 298-314).
     private void OnTask(object? sender, GenericEventArgs<IScheduledTaskWorker> e)
@@ -148,7 +142,7 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     private bool Look()
     {
         var picked = _config.ApplicationPaths.CachePath;
-        if (!NeedsOwn(picked, false))
+        if (!OwnFolder.Needed(picked, OwnName, HoldsOthers, _logger))
         {
             return true;
         }
@@ -186,26 +180,8 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
 
     private void Record(string picked, string own) => _log.Record(FixId, "the server", "Jellyfin", $"{picked} holds other files: {own} is used");
 
-    // Whether the folder holds others' files, or can't be read. One not there (a disk not mounted) holds nothing to lose.
-    private bool NeedsOwn(string folder, bool isNew)
-    {
-        if (string.IsNullOrWhiteSpace(folder) || OwnFolder.Is(folder, OwnName) || !Directory.Exists(folder))
-        {
-            return false;
-        }
-
-        try
-        {
-            return isNew
-                ? _files.GetFileSystemEntryPaths(folder).Any(f => Path.GetFileName(f) != "lost+found") // a disk's own
-                : HoldsOthers(folder);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Web Client Fixes: could not read the cache path {Path}: taken as holding other files", folder);
-            return true;
-        }
-    }
+    // Anything but a disk's own lost+found.
+    private bool HoldsAnything(string folder) => _files.GetFileSystemEntryPaths(folder).Any(f => Path.GetFileName(f) != "lost+found");
 
     private bool HoldsOthers(string folder)
     {
