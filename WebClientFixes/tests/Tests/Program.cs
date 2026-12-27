@@ -1608,11 +1608,13 @@ var tfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) =>
     tfListing?.Invoke();
     return m.Name == "GetDirectoryPaths" ? Directory.EnumerateDirectories((string)a![0]!) : Directory.EnumerateFiles((string)a![0]!, "*", tfEvery);
 });
+var tfCancelled = false; // the task about to run: it deletes nothing (DeleteTranscodeFileTask.cs 112)
 var tfTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
 {
     switch (m.Name)
     {
         case "add_TaskExecuting": tfExecuting += (EventHandler<TaskExecutingArgs>)a![0]!; break;
+        case "Cancel": tfCancelled = true; break;
         case "remove_TaskExecuting": tfExecuting -= (EventHandler<TaskExecutingArgs>)a![0]!; break;
     }
 
@@ -1643,8 +1645,9 @@ void TfConvert()
 void TfTask(string key)
 {
     var task = Fake<MediaBrowser.Model.Tasks.IScheduledTask>.Of((m, _) => m.Name == "get_Key" ? key : null);
+    tfCancelled = false;
     tfExecuting?.Invoke(null, new(Fake<MediaBrowser.Model.Tasks.IScheduledTaskWorker>.Of((m, _) => m.Name == "get_ScheduledTask" ? task : null)));
-    if (key == "DeleteTranscodeFiles")
+    if (key == "DeleteTranscodeFiles" && !tfCancelled)
     {
         TfTranscodes.Empty(tfConfig); // all of it taken as over a day old
     }
@@ -1747,15 +1750,40 @@ Check("transcode-folder: a setting that can't be written still keeps the media",
 tfSaveFails = false;
 tfSaved = 0;
 var tfCounted = TfStepped();
-tfPicked = TfFolder("no folder", ".jellyfin"); // a file where the folder would go
+foreach (var (name, files, fails) in new (string, string[], bool)[] { ("no folder", [".jellyfin"], false), ("not listed", [TfHash + ".mkv", "odd.txt"], true) }) // a file where the folder would go; a disk's error
+{
+    tfPicked = TfFolder(name, files);
+    tfOptions = new() { TranscodingTempPath = tfPicked };
+    tfListing = fails ? () => throw new IOException("Input/output error") : null;
+    TfConvert();
+    using (var tfServer = TfServer())
+    {
+        await tfServer.GetRequiredService<TranscodeFolder>().StartAsync(default);
+        TfTask("DeleteTranscodeFiles");
+        await tfServer.GetRequiredService<TranscodeFolder>().StopAsync(default);
+    }
+
+    Check($"transcode-folder: a folder that can't be read, or its own not made: neither delete touches it, and the setting stays ({name})", tfOptions.TranscodingTempPath == tfPicked && TfLeft(tfPicked) == string.Join(",", files) && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+}
+
+int tfAtOnce = 0, tfMost = 0;
+tfPicked = TfFolder("at once", tfMedia);
 tfOptions = new() { TranscodingTempPath = tfPicked };
-TfConvert();
-Check("transcode-folder: where its own folder can't be made, Jellyfin's default is used, and not saved", tfOptions.TranscodingTempPath.Length == 0 && TfLeft(tfPicked) == ".jellyfin" && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
-tfPicked = TfFolder("not listed", tfOurs);
-tfOptions = new() { TranscodingTempPath = tfPicked };
-tfListing = () => throw new IOException("Input/output error");
-TfConvert();
-Check("transcode-folder: a folder that can't be read: Jellyfin's default is used, and not saved", tfOptions.TranscodingTempPath.Length == 0 && TfLeft(tfPicked).Length > 0 && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {tfSaved}");
+tfListing = () =>
+{
+    tfMost = Math.Max(tfMost, Interlocked.Increment(ref tfAtOnce));
+    Thread.Sleep(50);
+    Interlocked.Decrement(ref tfAtOnce);
+};
+using (var tfServer = TfServer())
+{
+    await tfServer.GetRequiredService<TranscodeFolder>().StartAsync(default);
+    await Task.WhenAll(Task.Run(() => TfTask("DeleteTranscodeFiles")), Task.Run(() => tfServer.GetService(typeof(MediaBrowser.Controller.MediaEncoding.ITranscodeManager))), Task.Run(() => TfTask("DeleteTranscodeFiles")));
+    await tfServer.GetRequiredService<TranscodeFolder>().StopAsync(default);
+}
+
+tfListing = null;
+Check("transcode-folder: looks at the same time wait for each other", tfMost == 1 && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept(), $"{tfMost} {tfOptions.TranscodingTempPath}");
 tfPicked = TfFolder("saved meanwhile", tfMedia);
 tfOptions = new() { TranscodingTempPath = tfPicked };
 tfListing = () =>
