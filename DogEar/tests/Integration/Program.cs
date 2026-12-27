@@ -6177,6 +6177,23 @@ midAsked = OwedAsked();
 await midTracker.MigrateAsync();
 Check("a renamed book's cover given by address during a scan, the copy kept of it gone: put back from its address",
     owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked + 1 && MidOwed() == "nothing", $"{OwedState()} asked {OwedAsked() - midAsked}");
+// The cover set again from the same address while the pass downloads it: the admin's save is the last.
+overrides.Update(owedDir, o =>
+{
+    o!.CoverFile = "gone.jpg"; // ! : the book has a record
+    return o;
+});
+OwedRename($"{Root}/Owed Author/Owed (14)");
+var midImages = savedImages.Count;
+var midGate = imageHosts.Hold();
+var midDownloading = midTracker.MigrateAsync();
+await Task.WhenAny(imageHosts.Waiting.Task, midDownloading);
+imageHosts.Gate = null;
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+midGate.SetResult();
+await midDownloading;
+Check("a cover set again from the same address while a renamed book's is downloaded from it: the older download isn't written over it",
+    savedImages.Count == midImages + 1 && MidOwed() == "nothing", $"{savedImages.Count - midImages} {OwedState()}");
 imageHosts.Image = new byte[] { 0, 0, 0, 0x1C, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66 }; // an AVIF one, which DogEar keeps no copy of
 scanRunning = true;
 MidLoad();

@@ -335,12 +335,14 @@ public sealed partial class BookService
                 reason = ItemUpdateType.MetadataEdit;
             }
 
-            if (copy is not null && now?.CoverFile == o.CoverFile)
+            // Not over a cover set, or taken away by an Identify, since the caller read the record.
+            var sameCover = now?.CoverFile == o.CoverFile && now?.CoverUrl == o.CoverUrl;
+            if (copy is not null && sameCover)
             {
                 await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
                 reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
             }
-            else if (downloaded is { } image && now?.CoverUrl == o.CoverUrl)
+            else if (downloaded is { } image && sameCover)
             {
                 await _covers.SaveAsync(item, image).ConfigureAwait(false);
                 reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
