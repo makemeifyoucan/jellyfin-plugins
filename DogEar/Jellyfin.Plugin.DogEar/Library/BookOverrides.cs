@@ -71,6 +71,20 @@ public sealed class BookOverrides : IDisposable
     /// <summary>Gets the folder for copies of uploaded covers.</summary>
     public string CoverDirectory { get; }
 
+    /// <summary>
+    /// Where the copy kept of an uploaded cover is now: in <see cref="CoverDirectory"/>, by the file name of what the
+    /// book's edit keeps of it (<see cref="BookOverride.CoverFile"/>). Records of 0.11.0.0 and earlier keep the whole
+    /// path it had when it was uploaded, a Windows one too, which leads nowhere once Jellyfin's data folder has moved
+    /// (another container layout, a restore on another machine): only its last part is read. Jellyfin keeps its own
+    /// paths under its data folder free of where that is, too (Emby.Server.Implementations/ApplicationHost.cs v12.4
+    /// lines 286-304). Null for no cover kept, or one without a file name.
+    /// </summary>
+    public string? CoverCopy(string? kept)
+    {
+        var name = kept?[(kept.LastIndexOfAny(['/', '\\']) + 1)..];
+        return name is null or "" or "." or ".." ? null : Path.Combine(CoverDirectory, name);
+    }
+
     public BookOverride? Get(string key)
     {
         lock (_lock)

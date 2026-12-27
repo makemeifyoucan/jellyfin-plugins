@@ -288,6 +288,8 @@ BaseItem.LibraryManager = library;
 BaseItem.ConfigurationManager = Fake<IServerConfigurationManager>.Create((m, a) => m.Name == "get_Configuration" ? serverConfig : Common(m, a));
 
 var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
+// Where the copy of an uploaded cover is, by what a book's edit keeps of it (its file name); "" for none.
+string CoverAt(string? kept) => overrides.CoverCopy(kept) ?? "";
 var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 var savedImages = new List<string>(); // each image save, an address or a stream
@@ -2068,7 +2070,7 @@ Check("rename: bookmarks follow", bms.Count >= 1 && bms.Any(b => b.Note == "Vin 
 Check("rename: speed and voice boost follow", svc.ToDetail(renamed, user).Settings is { Speed: 1.75, Boost: true, DefaultSpeed: 1.75 });
 Check("rename: edits re-applied", newFolder.Overview == "Edited description." && newFolder.LockedFields.Contains(MetadataField.Overview));
 Check("rename: override follows path", overrides.Get(NewDir)?.Overview == "Edited description." && overrides.Get(mistFolder.Path) is null);
-Check("rename: cover re-applied", savedImages.Count(x => x.Contains("Stream")) >= 2 && File.Exists(overrides.Get(NewDir)?.CoverFile ?? ""), string.Join(",", savedImages));
+Check("rename: cover re-applied", savedImages.Count(x => x.Contains("Stream")) >= 2 && File.Exists(CoverAt(overrides.Get(NewDir)?.CoverFile)), string.Join(",", savedImages));
 Check("rename: jellyfin watched state copied", userData.TryGetValue((user.Id, moved[0].Id), out var ud0) && ud0.Played && userData[(user.Id, moved[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(15).Ticks);
 // Whole-plugin review before 0.10.0.0: the place goes onto the new file as Jellyfin has it now, so a favourite set on it
 // meanwhile stays. Found, it was saved from the index's copy, and the favourite was lost.
@@ -2106,14 +2108,48 @@ foreach (var (kindHead, _, _) in kinds)
 {
     var kindKept = await svc.SaveCoverAsync(renamed, new MemoryStream(kindHead), default);
     var kindFile = overrides.Get(NewDir)!.CoverFile!;
-    kindsSeen.Add($"{kindKept} {Path.GetExtension(kindFile)} {lastImageType} {File.ReadAllBytes(kindFile).AsSpan().SequenceEqual(kindHead)}");
+    kindsSeen.Add($"{kindKept} {Path.GetExtension(kindFile)} {lastImageType} {File.ReadAllBytes(CoverAt(kindFile)).AsSpan().SequenceEqual(kindHead)}");
 }
 
 Check("a cover upload: a JPEG, PNG, GIF or WebP is kept whole, named and handed to Jellyfin by its own type",
     kindsSeen.SequenceEqual(kinds.Select(k => $"True {k.Extension} {k.Mime} True")), string.Join(" | ", kindsSeen));
 coverCopy = overrides.Get(NewDir)!.CoverFile!;
 svc.ForgetItemEdits(renamed, coverReplaced: true);
-Check("identify: the replaced cover's copy is deleted", !File.Exists(coverCopy) && overrides.Get(NewDir) is { CoverFile: null, Overview: null });
+Check("identify: the replaced cover's copy is deleted", !File.Exists(CoverAt(coverCopy)) && overrides.Get(NewDir) is { CoverFile: null, Overview: null });
+
+// ---------- a cover's copy is found by its file name, wherever Jellyfin's data folder is now
+// (dogear-bug-edits-not-put-back, case 3). 0.11.0.0 and earlier kept its whole path. Seen live on 12.4: the data folder
+// moved (and the libraries added again, as Jellyfin needs then), a rename didn't put the cover back.
+await svc.SaveCoverAsync(renamed, Png(7, 8, 9), default);
+var keptName = overrides.Get(NewDir)!.CoverFile!;
+Check("a cover upload: the edit keeps its copy's file name, not where the data folder is",
+    keptName == Path.GetFileName(keptName) && !keptName.Contains('\\') && File.Exists(Path.Combine(overrides.CoverDirectory, keptName)), keptName);
+// The record as 0.11.0.0 wrote it, on a server whose data folder was elsewhere then.
+void KeptElsewhere(string folder) { var o = overrides.Get(NewDir)!; o.CoverFile = folder + keptName; overrides.Set(NewDir, o); }
+var elsewhere = new[] { "/var/lib/jellyfin/plugins/configurations/Audiobooks/covers/", @"C:\ProgramData\Jellyfin\Server\plugins\configurations\Audiobooks\covers\" };
+var putBack = new List<string>();
+foreach (var folder in elsewhere)
+{
+    KeptElsewhere(folder);
+    var streams = savedImages.Count(x => x.Contains("Stream"));
+    await svc.ReapplyAsync(renamed, overrides.Get(NewDir)!); // as a rename does
+    putBack.Add($"{savedImages.Count(x => x.Contains("Stream")) - streams} {lastImageType} {overrides.Get(NewDir)!.CoverFile == folder + keptName}");
+}
+
+Check("a cover kept by 0.11.0.0 under its whole path, the data folder moved since (Linux, Windows): put back from the copy in the folder now",
+    putBack.SequenceEqual(new[] { "1 image/png True", "1 image/png True" }), string.Join(" | ", putBack));
+KeptElsewhere(elsewhere[0]);
+copies = Directory.GetFiles(overrides.CoverDirectory).Length;
+await svc.SaveCoverAsync(renamed, Png(10, 11), default);
+Check("a cover kept under its whole path, the data folder moved since: a new cover takes its copy's place",
+    Directory.GetFiles(overrides.CoverDirectory).Length == copies && !File.Exists(Path.Combine(overrides.CoverDirectory, keptName)),
+    $"{Directory.GetFiles(overrides.CoverDirectory).Length - copies} {File.Exists(Path.Combine(overrides.CoverDirectory, keptName))}");
+keptName = overrides.Get(NewDir)!.CoverFile!;
+KeptElsewhere(elsewhere[1]);
+svc.ForgetItemEdits(renamed, coverReplaced: true);
+Check("a cover kept under its whole path, the data folder moved since: a match's cover deletes its copy",
+    !File.Exists(Path.Combine(overrides.CoverDirectory, keptName)) && overrides.Get(NewDir) is { CoverFile: null });
+Check("a cover's copy: no file name, no copy", new[] { null, "", "/data/covers/", ".", "/data/covers/..", @"C:\covers\" }.All(kept => overrides.CoverCopy(kept) is null));
 
 // ---------- 1.2: rename a single file (name changes, size identifies it)
 Raise("PlaybackProgress", Prog(phm, 42));
@@ -6802,7 +6838,7 @@ raceGate.SetResult(); // the cover's host answers
 var raceMatched = await raceScan;
 var raceRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(raceRequests).Contains(CoverHttpCover);
 Check("overwrite: a cover uploaded while the scan downloads the match's stays the cover",
-    raceMatched && raceRaced && savedImages.Count == raceImages + 1 && raceUpload is not null && overrides.Get(relisten.Key)?.CoverFile == raceUpload && File.Exists(raceUpload),
+    raceMatched && raceRaced && savedImages.Count == raceImages + 1 && raceUpload is not null && overrides.Get(relisten.Key)?.CoverFile == raceUpload && File.Exists(CoverAt(raceUpload)),
     $"{raceMatched} raced {raceRaced} {string.Join(",", savedImages.Skip(raceImages))} {overrides.Get(relisten.Key)?.CoverFile}");
 var raceStored = againFolder.GetImagePath(ImageType.Primary, 0);
 Check("overwrite: ...and Jellyfin's stored item ends with the upload's cover, its image row and its file",
@@ -6966,7 +7002,7 @@ fillState.Dispose();
 Directory.Delete(fillDir, true);
 if (overrides.Get(relisten.Key)?.CoverFile is { } fillUpload)
 {
-    File.Delete(fillUpload);
+    File.Delete(CoverAt(fillUpload));
 }
 
 // A book whose item Jellyfin removed since the request or the scan read it (a rename, before the index's rebuild): no
@@ -8728,7 +8764,7 @@ Check("edit cut off at the people: the item saved whole, its fields locked, and 
 var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, overrides.Get(cutBook.Key)!));
 Check("an edit put back after a rename: Jellyfin saves its people, then the item", cutReapply);
 var cutCover = await CutOff(ct => svc.SaveCoverAsync(cutBook, Png(1, 2, 3), ct));
-Check("cover upload cut off once Jellyfin has the image: the item saved, the cover kept with the book", cutCover && File.Exists(overrides.Get(cutBook.Key)?.CoverFile ?? ""), $"{cutCover} {overrides.Get(cutBook.Key)?.CoverFile}");
+Check("cover upload cut off once Jellyfin has the image: the item saved, the cover kept with the book", cutCover && File.Exists(CoverAt(overrides.Get(cutBook.Key)?.CoverFile)), $"{cutCover} {overrides.Get(cutBook.Key)?.CoverFile}");
 var cutUrl = await CutOff(ct => svc.SaveCoverFromUrlAsync(cutBook, "https://example.org/dawn.jpg", ct));
 Check("cover from an address cut off once Jellyfin has it: the item saved, the address kept with the book", cutUrl && overrides.Get(cutBook.Key)?.CoverUrl == "https://example.org/dawn.jpg", $"{cutUrl} {overrides.Get(cutBook.Key)?.CoverUrl}");
 using (var cutFirst = new CancellationTokenSource())
@@ -8776,7 +8812,7 @@ using (var abandon = new CancellationTokenSource())
     }
 
     Check("cover from an address, its request cut off during the download, then a cover uploaded: the download stops there, the upload stays the cover",
-        abandonEnd != "ran" && savedImages.Count == abandonImages + 1 && overrides.Get(cutBook.Key) is { CoverUrl: null } abandonAfter && abandonAfter.CoverFile == abandonUpload && File.Exists(abandonUpload),
+        abandonEnd != "ran" && savedImages.Count == abandonImages + 1 && overrides.Get(cutBook.Key) is { CoverUrl: null } abandonAfter && abandonAfter.CoverFile == abandonUpload && File.Exists(CoverAt(abandonUpload)),
         $"{abandonEnd} {savedImages.Count - abandonImages} {overrides.Get(cutBook.Key)?.CoverUrl} {File.Exists(abandonUpload ?? "")}");
 }
 
@@ -8791,7 +8827,7 @@ cutWhileWriting = true;
 var cutWriting = await CutOff(ct => svc.SaveCoverAsync(cutBook, Png(4, 5, 6), ct));
 var cutWritingToken = LastImageToken();
 var cutWritingCover = overrides.Get(cutBook.Key)?.CoverFile;
-var cutWritingCoverKept = File.Exists(cutWritingCover ?? "");
+var cutWritingCoverKept = File.Exists(CoverAt(cutWritingCover));
 var cutWritingUrl = await CutOff(ct => svc.SaveCoverFromUrlAsync(cutBook, "https://example.org/dawn-2.jpg", ct));
 var cutWritingUrlToken = LastImageToken();
 cutWhileWriting = false;
@@ -8830,8 +8866,8 @@ using (var abandonIdentify = new CancellationTokenSource())
     var abandonIdRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(abandonIdRequests).Contains(CoverHttpCover);
     Check("Identify cut off during its cover's download, then a cover uploaded: the match saved whole without its cover, the upload stays the cover with its copy",
         abandonIdEnd == nameof(Microsoft.AspNetCore.Mvc.NoContentResult) && abandonIdRaced && cutFile.Overview == "Breq was a ship." && SavesOf(cutFile.Id) >= abandonIdSaves + 2
-        && savedImages.Count == abandonIdImages + 1 && overrides.Get(cutBook.Key)?.CoverFile is { } abandonIdKept && abandonIdKept == abandonIdUpload && File.Exists(abandonIdKept),
-        $"{abandonIdEnd} raced {abandonIdRaced} {cutFile.Overview} {SavesOf(cutFile.Id) - abandonIdSaves} {savedImages.Count - abandonIdImages} {overrides.Get(cutBook.Key)?.CoverFile} {File.Exists(abandonIdUpload ?? "")}");
+        && savedImages.Count == abandonIdImages + 1 && overrides.Get(cutBook.Key)?.CoverFile is { } abandonIdKept && abandonIdKept == abandonIdUpload && File.Exists(CoverAt(abandonIdKept)),
+        $"{abandonIdEnd} raced {abandonIdRaced} {cutFile.Overview} {SavesOf(cutFile.Id) - abandonIdSaves} {savedImages.Count - abandonIdImages} {overrides.Get(cutBook.Key)?.CoverFile} {File.Exists(CoverAt(abandonIdUpload))}");
 }
 
 // ---------- the cover upload's endpoint: the request as the edit dialog sent it (a File through ApiClient.ajax) is

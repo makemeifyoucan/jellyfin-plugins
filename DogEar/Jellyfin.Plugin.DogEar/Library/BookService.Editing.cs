@@ -141,9 +141,9 @@ public sealed partial class BookService
                 : Task.CompletedTask).ConfigureAwait(false);
         }
 
-        if (o.CoverFile is not null && System.IO.File.Exists(o.CoverFile))
+        if (_overrides.CoverCopy(o.CoverFile) is { } copy && System.IO.File.Exists(copy))
         {
-            await SetCoverAsync(book, o.CoverFile, MimeFor(o.CoverFile), wanted: () => _overrides.Get(book.Key)?.CoverFile == o.CoverFile).ConfigureAwait(false);
+            await SetCoverAsync(book, copy, MimeFor(copy), wanted: () => _overrides.Get(book.Key)?.CoverFile == o.CoverFile).ConfigureAwait(false);
         }
         else if (!string.IsNullOrEmpty(o.CoverUrl))
         {
@@ -458,7 +458,7 @@ public sealed partial class BookService
             return false;
         }
 
-        // Keep a copy so the cover survives a rename of the book's folder (the override stores its full path). The
+        // Keep a copy so the cover survives a rename of the book's folder (the override stores its file name). The
         // upload is written straight there and Jellyfin reads it from there, so it is never held in memory whole.
         var copy = System.IO.Path.Combine(_overrides.CoverDirectory, Guid.NewGuid().ToString("N") + extension);
         _overrides.MakeCoverDirectory(); // its folder may have been out of reach when the plugin started
@@ -471,7 +471,7 @@ public sealed partial class BookService
                 await image.CopyToAsync(output, ct).ConfigureAwait(false);
             }
 
-            await SetCoverAsync(book, copy, MimeFor(copy), record: () => RememberCover(book, copy, null)).ConfigureAwait(false);
+            await SetCoverAsync(book, copy, MimeFor(copy), record: () => RememberCover(book, System.IO.Path.GetFileName(copy), null)).ConfigureAwait(false);
         }
         catch
         {
@@ -563,8 +563,14 @@ public sealed partial class BookService
         }
     }
 
-    private void DeleteCoverCopy(string path)
+    // Deletes a cover's copy, named as a record keeps it (BookOverrides.CoverCopy).
+    private void DeleteCoverCopy(string kept)
     {
+        if (_overrides.CoverCopy(kept) is not { } path)
+        {
+            return;
+        }
+
         try
         {
             System.IO.File.Delete(path);

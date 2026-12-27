@@ -49,7 +49,10 @@ public sealed class BookOverride
 
     public string? Asin { get; set; }
 
-    /// <summary>Gets or sets a copy of an uploaded cover in the plugin's data folder.</summary>
+    /// <summary>
+    /// Gets or sets the file name of the copy kept of an uploaded cover, in the plugin's covers folder
+    /// (<see cref="BookOverrides.CoverCopy"/> finds it). Records of 0.11.0.0 and earlier have its whole path there.
+    /// </summary>
     public string? CoverFile { get; set; }
 
     public string? CoverUrl { get; set; }
