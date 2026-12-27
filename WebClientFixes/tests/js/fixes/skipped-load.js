@@ -914,3 +914,15 @@ test('skipped-load', async check => {
         check('skipped-load: a marked book in Jellyfin\'s audio player counts as any other play', t.right && !t.sounding() && !t.failed(), t.said + ' | after a Stop ' + t.detail());
     }
 });
+test('skipped-load', async check => {
+    // The last round. A converted song waiting for hls.js, another picked that plays in the same <audio>; hls.js comes,
+    // takes the element, and its playlist fails: Jellyfin hears of it (an error, or its retry), and shows no song as
+    // playing that isn't heard.
+    const t = await skips('f=skipped-load', { head: url => Promise.resolve(/song2/.test(url) ? 'application/x-mpegurl' : 'audio/mpeg') }), waiting = holdHls(t);
+    t.media.defaultDuration = 180;
+    await t.pick(song2); await until(() => waiting.length, 9000);
+    await t.pick(song3); await until(() => t.now() === 'song3', 9000); await followed();
+    t.Hls.hold = true; waiting.forEach(fn => fn()); await wait(300);
+    t.Hls.instances.forEach(h => h.fail({ type: 'networkError', fatal: true, response: { code: 404 } })); await wait(1500);
+    check('skipped-load: a skipped song whose late hls.js took the element of the song playing, then failed: Jellyfin hears of the failure', t.pm.errors.length > 0 && !t.failed(), `${waiting.length} errors ${t.pm.errors.length} ${t.detail()}`);
+});
