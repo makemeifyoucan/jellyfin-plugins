@@ -232,6 +232,8 @@ changes):
   `tests/organization.json` lists what it still carries, with ceilings; the list only shrinks. A plugin without the file
   fails.
 - A helper two sections use goes in the shared helpers.
+- A name is declared once in a function, the parts of a script together: `tools/check-served.js` stops the build on a
+  second one. Rename it.
 - Comments say why (often a Jellyfin bug, with its file and line). Names say what.
 
 **Scripts every device loads:**
