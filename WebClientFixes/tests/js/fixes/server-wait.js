@@ -721,8 +721,10 @@ test('server-wait', async check => {
     const entry = (t, i) => t.pm._playQueueManager.getPlaylist()[i].PlaylistItemId;
     for (const [name, change, expected] of [
         ['the song that waits removed', t => t.pm.removeFromPlaylist([entry(t, 1)]), 'song1,song3'],
-        ['another put before it (Play next)', t => t.pm.queueNext({ items: [songItem('sooner')] }), 'song1,sooner'],
-        ['another then after the one played (moved, as Shuffle does)', t => t.pm.movePlaylistItem(entry(t, 1), 2), 'song1,song3'],
+        ['another put before it (Play next)', t => t.pm.queueNext({ items: [songItem('sooner')] }), 'song1,song2'],
+        ['the song that waits moved to the end', t => t.pm.movePlaylistItem(entry(t, 1), 2), 'song1,song2'],
+        ['the queue turned round', t => { t.pm.movePlaylistItem(entry(t, 0), 2); t.pm.movePlaylistItem(entry(t, 0), 1); }, 'song1,song2'],
+        ['Repeat One turned on, and another put before it', t => { t.pm.setRepeatMode('RepeatOne'); t.pm.queueNext({ items: [songItem('sooner')] }); }, 'song1,song2'],
         ['Repeat One turned on', t => t.pm.setRepeatMode('RepeatOne'), 'song1,song2'],
         ['one added at its end', t => t.pm.queue({ items: [songItem('later')] }), 'song1,song2'],
         ['every song after this one removed', t => t.pm.removeFromPlaylist([entry(t, 1), entry(t, 2)]), 'song1']
@@ -786,6 +788,15 @@ test('server-wait', async check => {
     photo.pm.play({ ids: ['photo1'], serverId: 'srv1' });
     await photo.back(20000);
     check('a play that never settles while a song waits: the song plays all the same', photo.starts.join() === 'song1,song2', photo.detail());
+    const two = await waiting(songs());
+    two.pm.hold('precheck');
+    pick(two, filmItem('picked'));
+    await wait(10);
+    Promise.resolve(two.pm.play({ items: [{ Id: 'photo1', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' }] })).catch(() => {});
+    await two.back(5000);
+    two.pm.release('precheck');
+    await wait(5000);
+    check('a photo opened with a pick on its way: the pick plays', two.starts.join() === 'song1,picked', two.detail());
     const late = await waiting(songs(), {}, 292000);
     late.pm.hold('precheck');
     pick(late, filmItem('picked'));
@@ -795,9 +806,9 @@ test('server-wait', async check => {
     check('a pick on its way as the five minutes end: no message, it plays', late.starts.join() === 'song1,picked' && !late.said(), late.detail());
 });
 test('server-wait', async check => {
-    // An entry tapped is no Next, whatever comes after what played now.
-    const t = await queue(songs());
-    t.server.status = 0;
+    // An entry tapped, the one a Next pressed twice already waits for.
+    const t = await waiting(songs());
+    t.next();
     t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[1].PlaylistItemId, t.pm.getCurrentPlayer());
     await wait(5000);
     t.pm.queueNext({ items: [songItem('sooner')] });
