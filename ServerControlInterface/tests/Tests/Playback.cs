@@ -6,10 +6,7 @@ using System.Diagnostics;
 using System.Net;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
-using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
-using MediaBrowser.Controller;
-using MediaBrowser.Controller.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -38,26 +35,27 @@ static class Playback
 
     private static void RequestChecks(Action<string, bool, string?> check)
     {
-        (string Method, string Path, PlaybackRequest Kind)[] requests =
+        (string Method, string Path, bool Playback)[] requests =
         [
-            ("GET", $"/Videos/{Item}/stream.mp4", PlaybackRequest.Stream),
-            ("GET", $"/jellyfin/videos/{Item}/hls1/main/7.mp4", PlaybackRequest.Stream),
-            ("HEAD", $"/Audio/{Item}/universal", PlaybackRequest.Stream),
-            ("GET", $"/jellyfin/Items/{Item}/Download", PlaybackRequest.Download),
-            ("GET", $"/Items/{Item}/File", PlaybackRequest.Download),
-            ("POST", $"/Items/{Item}/PlaybackInfo", PlaybackRequest.Info),
-            ("POST", "/Videos/MergeVersions", PlaybackRequest.None),
-            ("DELETE", $"/Videos/{Item}/AlternateSources", PlaybackRequest.None),
-            ("GET", "/Items", PlaybackRequest.None),
-            ("GET", $"/Items/{Item}/Images/Primary", PlaybackRequest.None),
-            ("GET", "/ServerControlInterface/Ping", PlaybackRequest.None),
-            ("GET", "/web/index.html", PlaybackRequest.None),
+            ("GET", $"/Videos/{Item}/stream.mp4", true),
+            ("GET", $"/jellyfin/videos/{Item}/hls1/main/7.mp4", true),
+            ("HEAD", $"/Audio/{Item}/universal", true),
+            ("GET", $"/jellyfin/Items/{Item}/Download", true),
+            ("GET", $"/Items/{Item}/File", true),
+            ("POST", $"/Items/{Item}/PlaybackInfo", true),
+            ("POST", $"/Items/{Item}/PlaybackInfo/", true),
+            ("POST", "/Videos/MergeVersions", false),
+            ("DELETE", $"/Videos/{Item}/AlternateSources", false),
+            ("GET", "/Items", false),
+            ("GET", $"/Items/{Item}/Images/Primary", false),
+            ("GET", "/ServerControlInterface/Ping", false),
+            ("GET", "/web/index.html", false),
         ];
         var wrong = requests.Where(r =>
         {
             var request = new DefaultHttpContext().Request;
             (request.Method, request.Path) = (r.Method, r.Path);
-            return PlaybackRequests.Of(request, "/jellyfin") != r.Kind;
+            return PlaybackRequests.Has(request, "/jellyfin") != r.Playback;
         }).Select(r => $"{r.Method} {r.Path}").ToList();
         check("playback: a player's requests and downloads are told from the others, with and without a Base URL", wrong.Count == 0, string.Join(", ", wrong));
     }
@@ -65,22 +63,23 @@ static class Playback
     private static async Task StopChecks(Action<string, bool, string?> check, string root)
     {
         // Files alone: the stop doesn't wait for them, whatever player or download reads them.
-        var server = await StartAsync(root, () => true);
+        var late = false;
+        var (app, url) = await StartAsync(root, () => true, () => Volatile.Write(ref late, true));
         using var http = new HttpClient();
-        await using var film = await Open(http, server.Url + $"/Videos/{Item}/stream.mp4");
-        await using var download = await Open(http, server.Url + $"/Items/{Item}/Download");
-        var late = Open(http, server.Url + $"/Audio/{Item}/stream.mp3?late"); // its answer begins once the server stops
-        await TwoCopies.Until(() => server.Late);
-        var stopped = await StopAsync(server.App);
-        var ends = await Task.WhenAll(Rest(film), Rest(download), Rest(await late));
+        await using var film = await Open(http, url + $"/Videos/{Item}/stream.mp4");
+        await using var download = await Open(http, url + $"/Items/{Item}/Download");
+        var begunLate = Open(http, url + $"/Audio/{Item}/stream.mp3?late"); // its answer begins once the server stops
+        await TwoCopies.Until(() => Volatile.Read(ref late));
+        var stopped = await StopAsync(app);
+        var ends = await Task.WhenAll(Rest(film), Rest(download), Rest(await begunLate));
         check("playback: files being sent, one begun after the stop, don't hold it up, and their players see the connection go",
             stopped < TimeSpan.FromSeconds(3) && ends.All(e => e is null), $"{stopped.TotalSeconds:0.0} s, {string.Join(",", ends)}");
 
         // What can't be asked for again is sent to its end, within the host's wait: a conversion, and any other answer.
-        server = await StartAsync(root, () => true);
-        await using var conversion = await Open(http, server.Url + $"/Videos/{Item}/stream.mp4?convert");
-        await using var other = await Open(http, server.Url + "/Else");
-        stopped = await StopAsync(server.App);
+        (app, url) = await StartAsync(root, () => true);
+        await using var conversion = await Open(http, url + $"/Videos/{Item}/stream.mp4?convert");
+        await using var other = await Open(http, url + "/Else");
+        stopped = await StopAsync(app);
         ends = await Task.WhenAll(Rest(conversion), Rest(other));
         check("playback: a conversion sent as one file, and an answer that isn't playback's, are sent to their end as Jellyfin stops",
             ends.All(e => e == Finite) && stopped < HostWait, $"{stopped.TotalSeconds:0.0} s, {string.Join(",", ends)}");
@@ -89,12 +88,12 @@ static class Playback
     private static async Task StartChecks(Action<string, bool, string?> check, string root)
     {
         var ready = false;
-        var server = await StartAsync(root, () => Volatile.Read(ref ready));
+        var (app, url) = await StartAsync(root, () => Volatile.Read(ref ready));
         using var http = new HttpClient();
-        var stream = http.GetAsync(server.Url + $"/Videos/{Item}/stream.mp4?convert");
-        var book = http.GetAsync(server.Url + $"/Items/{Item}/Download?convert"); // how jellyfin-web opens an e-book
-        var info = http.PostAsync(server.Url + $"/Items/{Item}/PlaybackInfo", null);
-        var other = await http.GetAsync(server.Url + "/Else");
+        var stream = http.GetAsync(url + $"/Videos/{Item}/stream.mp4", HttpCompletionOption.ResponseHeadersRead);
+        var book = http.GetAsync(url + $"/Items/{Item}/Download", HttpCompletionOption.ResponseHeadersRead); // how jellyfin-web opens an e-book
+        var info = http.PostAsync(url + $"/Items/{Item}/PlaybackInfo", null);
+        var other = await http.GetAsync(url + "/Else");
         await Task.Delay(500);
         var waited = !stream.IsCompleted && !book.IsCompleted && !info.IsCompleted;
         Volatile.Write(ref ready, true);
@@ -102,55 +101,33 @@ static class Playback
         check("playback: while Jellyfin starts, a player's requests wait and are then answered; any other gets its 503 at once",
             waited && other.StatusCode == HttpStatusCode.ServiceUnavailable && answers.All(a => a.StatusCode == HttpStatusCode.OK),
             $"waited={waited} other={(int)other.StatusCode} {string.Join(",", answers.Select(a => (int)a.StatusCode))}");
-        await server.App.StopAsync();
-        await server.App.DisposeAsync();
+        await StopAsync(app);
 
         // One that never gets ready: the wait ends, and Jellyfin answers. A stop meanwhile ends it at once.
-        server = await StartAsync(root, () => false);
-        var playback = server.App.Services.GetRequiredService<PlaybackThroughRestart>();
+        (app, url) = await StartAsync(root, () => false);
+        var playback = app.Services.GetServices<IStartupFilter>().OfType<PlaybackThroughRestart>().Single();
         playback.ReadyWait = TimeSpan.FromMilliseconds(300);
-        var refused = await http.GetAsync(server.Url + $"/Videos/{Item}/stream.mp4");
+        var refused = await http.GetAsync(url + $"/Videos/{Item}/stream.mp4");
         playback.ReadyWait = TimeSpan.FromSeconds(30);
-        var held = http.GetAsync(server.Url + $"/Videos/{Item}/stream.mp4");
+        var held = http.GetAsync(url + $"/Videos/{Item}/stream.mp4");
         await Task.Delay(300);
         var stillHeld = !held.IsCompleted;
-        var stopped = await StopAsync(server.App);
+        var stopped = await StopAsync(app);
         check("playback: a player's request waits for so long at most, and a stop isn't held up by one waiting",
             refused.StatusCode == HttpStatusCode.ServiceUnavailable && stillHeld && stopped < TimeSpan.FromSeconds(3),
             $"{(int)refused.StatusCode} held={stillHeld} {stopped.TotalSeconds:0.0} s");
         await held.ContinueWith(_ => { }, TaskScheduler.Default);
     }
 
-    // How many bytes an answer with an end has, sent over two seconds.
-    private const long Finite = 20 * 1000;
+    // How many bytes an answer with an end has, sent over a second.
+    private const long Finite = 10 * 1000;
 
-    private sealed class Server
-    {
-        public required WebApplication App { get; init; }
+    private static Task<(WebApplication App, string Url)> StartAsync(string root, Func<bool> ready, Action? late = null) =>
+        TwoCopies.Host(Directory.CreateDirectory(Path.Combine(root, "web")).FullName, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
+            services => services.Configure<HostOptions>(o => o.ShutdownTimeout = HostWait),
+            services => services.AddSingleton<IStartupFilter>(new Around(async (context, _) => await Answer(context, ready, late))), ready);
 
-        public required string Url { get; init; }
-
-        public bool Late { get; set; } // the late request has come in
-    }
-
-    private static async Task<Server> StartAsync(string root, Func<bool> ready)
-    {
-        var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
-        {
-            "get_ApplicationVersion" => new Version(12, 4, 0),
-            "get_CoreStartupHasCompleted" => ready(),
-            _ => null
-        });
-        var network = Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new NetworkConfiguration() : null);
-        var web = Directory.CreateDirectory(Path.Combine(root, "web")).FullName;
-        Server? server = null;
-        var (app, url) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.AddSingleton(host).AddSingleton(network).Configure<HostOptions>(o => o.ShutdownTimeout = HostWait),
-            services => services.AddSingleton<IStartupFilter>(new Around(async (context, _) => await Answer(context, ready, () => server!.Late = true))));
-        return server = new Server { App = app, Url = url };
-    }
-
-    private static async Task Answer(HttpContext context, Func<bool> ready, Action late)
+    private static async Task Answer(HttpContext context, Func<bool> ready, Action? late)
     {
         if (!ready())
         {
@@ -176,7 +153,7 @@ static class Playback
 
         if (query.Contains("late", StringComparison.Ordinal))
         {
-            late();
+            late?.Invoke();
             var stopping = context.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
             await Task.Delay(Timeout.Infinite, stopping).ContinueWith(_ => { }, TaskScheduler.Default);
             await Task.Delay(400);

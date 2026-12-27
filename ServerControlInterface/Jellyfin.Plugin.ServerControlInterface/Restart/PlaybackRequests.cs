@@ -7,26 +7,26 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 /// <summary>Tells playback's requests from the others.</summary>
 public static class PlaybackRequests
 {
-    /// <summary>What the request is, by its path: every request comes through here, so the rest are let go at the first look.</summary>
-    public static PlaybackRequest Of(HttpRequest request, string? baseUrl)
+    /// <summary>
+    /// Whether the request is a player's: an item's stream, its parts or its subtitles; its own file (a download, or an
+    /// e-book, comic or PDF opened in jellyfin-web); or how to play it. Every request comes through here, so the rest are
+    /// let go at the first look.
+    /// </summary>
+    public static bool Has(HttpRequest request, string? baseUrl)
     {
-        var path = MaintenanceRules.Relative((request.PathBase + request.Path).Value ?? "/", baseUrl);
+        var path = MaintenanceRules.Relative(request, baseUrl);
         if (Starts(path, "/Videos/") || Starts(path, "/Audio/"))
         {
-            return MaintenanceRules.StreamItem(request.Method, path) is null ? PlaybackRequest.None : PlaybackRequest.Stream;
+            return MaintenanceRules.StreamItem(request.Method, path) is not null;
         }
 
         if (!Starts(path, "/Items/"))
         {
-            return PlaybackRequest.None;
+            return false;
         }
 
-        if (Ends(path, "/PlaybackInfo"))
-        {
-            return PlaybackRequest.Info;
-        }
-
-        return HttpMethods.IsGet(request.Method) && (Ends(path, "/Download") || Ends(path, "/File")) ? PlaybackRequest.Download : PlaybackRequest.None;
+        path = MaintenanceRules.WithoutEndSlash(path);
+        return Ends(path, "/PlaybackInfo") || (HttpMethods.IsGet(request.Method) && (Ends(path, "/Download") || Ends(path, "/File")));
     }
 
     private static bool Starts(string path, string with) => path.StartsWith(with, StringComparison.OrdinalIgnoreCase);

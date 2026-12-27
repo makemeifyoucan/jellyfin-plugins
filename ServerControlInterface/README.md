@@ -1,15 +1,15 @@
 # Server Control Interface (Jellyfin 12.x plugin)
 
 Admin control of a Jellyfin server from its dashboard, in seven parts. **Restarting**: you choose when Jellyfin
-restarts, without cutting anyone off by surprise, a card in the corner tells you when it's back, and what plays goes on
-through it. **Sessions**: who
-is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
-message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
-log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow,
-each error with its exception. **Updates**: what is newer than what you have, Jellyfin and plugins, and a button to
-install each plugin's. **Settings backups**: copies of Jellyfin's, your libraries' and your plugins' settings, made
-before each plugin install, at each stop and every day. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
-Only administrators see any of it (but the maintenance screen).
+restarts, without cutting anyone off by surprise, a card in the corner tells you when it's back, and what plays goes
+on through it. **Sessions**: who is playing what, how the server delivers it and why it converts, with the server's
+load, and a way to stop playback or message everyone. **Server health**: what needs a look, from full disks to missing
+library folders and errors in the log, and a card on the dashboard when something turns bad. **Server log**:
+Jellyfin's log to search, filter and follow, each error with its exception. **Updates**: what is newer than what you
+have, Jellyfin and plugins, and a button to install each plugin's. **Settings backups**: copies of Jellyfin's, your
+libraries' and your plugins' settings, made before each plugin install, at each stop and every day. **Maintenance
+mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message. Only
+administrators see any of it (but the maintenance screen).
 
 ## Install
 
@@ -372,11 +372,10 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   `Backups/{id}` (DELETE), `Backups/{id}/File`, `Backups/Upload` (POST, a copy's zip as base64 text), `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
-- Playback through a restart is a check in front of Jellyfin's own request handling too: the start of each request's
-  path. The plugin remembers the requests for a stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download`
-  or `File`, which a download and an open e-book ask for) while they are answered. When the host says it stops, those answered with `Accept-Ranges: bytes` are ended,
-  so their players can ask for the rest. Any other request (an upload, a deletion) keeps the host's 30 seconds. Until
-  Jellyfin says its start is complete, these wait, and those for `PlaybackInfo`, for 30 seconds at most.
+- Playback through a restart (*Playback during a restart*) is a check in front of Jellyfin's own request handling too: the
+  start of each request's path. A stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download` or `File`, which
+  a download and an open e-book ask for) whose answer says `Accept-Ranges: bytes` is ended when the host says it stops.
+  These requests, and those for `PlaybackInfo`, wait for Jellyfin's start to be complete, for 30 seconds at most.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
   `X-Sci-Maintenance`, with when maintenance began) unless it is an administrator's, an API key's, from a device
@@ -437,9 +436,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 
 Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script injection, the load and session words,
 the disk levels, the log grouping, the health findings, what counts as an update, playback through a restart, and the
-settings backup) and `tests/js` (the page script in
-jsdom against a fake server that restarts, the settings page, and the Sessions, Server health, Server log, Updates
-and Settings backups pages).
+settings backup) and `tests/js` (the page script in jsdom against a fake server that restarts, the settings page, and
+the Sessions, Server health, Server log, Updates and Settings backups pages).
 
 In a real Jellyfin, with this plugin alone:
 
