@@ -5634,7 +5634,7 @@ var owedDownAgain = OwedTries();
 imageHosts.Hanging = null;
 Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 await renames.MigrateAsync();
-// The edit waited for the cover (review, round 1): with its address down it wasn't on Jellyfin's item, nor on DogEar's
+// The edit waited for the cover (dogear-bug-edits-not-put-back): with its address down it wasn't on Jellyfin's item, nor on DogEar's
 // page, which reads it there, and with the address gone for good it never came.
 Check("a renamed book whose cover's address doesn't answer: the edit is put back at once, and once; the cover stays owed, and is put back when the address answers",
     owedDown == "[Kept.] [Kept genre] cover False owed True asked 1 saves 1 edit written 1 noted True"
@@ -5694,7 +5694,7 @@ Check("an edit and a cover owed, then a match picked with a cover of its own: no
 // never put back. Jellyfin tells of each item it makes, and what is kept for a book whose own item is one of them is owed.
 await svc.EditAsync(OwedBook(), new EditRequest { Title = "Owed", Author = "Owed Author", Overview = "Kept.", Genres = new[] { "Kept genre" } }, default);
 await svc.SaveCoverAsync(OwedBook(), Png(22), default);
-// What is put back waits until Jellyfin has read the item it made (review, round 1; seen live on 12.4): its scan saves
+// What is put back waits until Jellyfin has read the item it made (seen live on 12.4 without the wait): its scan saves
 // the item as it made or loaded it, at its first refresh, over an edit put on it before.
 RenameTracker.RetryAfter = TimeSpan.FromMilliseconds(100);
 var madeTracker = Tracker();

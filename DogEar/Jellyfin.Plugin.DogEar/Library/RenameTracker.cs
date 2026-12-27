@@ -248,7 +248,7 @@ public sealed class RenameTracker : IHostedService
             moved += MoveByFirstFile(byId, files, keyed);
             moved += MoveOverrides(byPath, keyed, files);
             OweToItemsMadeAgain(books);
-            (_owedLeft, _owedWaits) = await PutBackOwedAsync(byPath).ConfigureAwait(false);
+            _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
             {
@@ -634,10 +634,10 @@ public sealed class RenameTracker : IHostedService
     // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
     // convert (M4bCombiner.MoveEditsAsync), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
     // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
-    // is away. Tells whether one couldn't be (_owedLeft), and whether one waits for Jellyfin to read its item (_owedWaits).
-    private async Task<(bool Left, bool Waits)> PutBackOwedAsync(Dictionary<string, Book> books)
+    // is away. True when one couldn't be (_owedLeft); one that waits for Jellyfin to read its item is noted (_owedWaits).
+    private async Task<bool> PutBackOwedAsync(Dictionary<string, Book> books)
     {
-        var (left, waits) = (false, false);
+        var left = false;
         foreach (var (path, o) in _overrides.Owed())
         {
             if (!books.TryGetValue(path, out var book))
@@ -647,7 +647,7 @@ public sealed class RenameTracker : IHostedService
 
             try
             {
-                waits |= !await _books.ReapplyAsync(book, o).ConfigureAwait(false);
+                _owedWaits |= !await _books.ReapplyAsync(book, o).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -660,7 +660,7 @@ public sealed class RenameTracker : IHostedService
             }
         }
 
-        return (left, waits);
+        return left;
     }
 
     // Whether a book is still at its old path, though not in the index (its library left out in the settings): its file is,

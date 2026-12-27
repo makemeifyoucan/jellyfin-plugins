@@ -187,19 +187,21 @@ public sealed partial class BookService
     // Changes the book's record while it still has the mark the caller read (<paramref name="o"/>'s), if any.
     private void UpdateOwed(Book book, BookOverride o, Action<BookOverride> change)
     {
-        if (o.PutBackSince is not null)
+        if (o.PutBackSince is null)
         {
-            _overrides.Update(book.Key, now =>
-            {
-                if (now?.PutBackSince != o.PutBackSince)
-                {
-                    return null;
-                }
-
-                change(now);
-                return now;
-            });
+            return;
         }
+
+        _overrides.Update(book.Key, now =>
+        {
+            if (now?.PutBackSince != o.PutBackSince)
+            {
+                return null;
+            }
+
+            change(now);
+            return now;
+        });
     }
 
     // The edit and the cover go on the item in one write with one save at its end, so a put-back that fails part way
@@ -215,7 +217,7 @@ public sealed partial class BookService
     {
         var copy = _overrides.CoverCopy(o.CoverFile);
         (byte[] Image, string MimeType)? downloaded = null;
-        System.Runtime.ExceptionServices.ExceptionDispatchInfo? unanswered = null;
+        var editOwed = o.HasItemEdits && !o.EditPutBack;
         if (o.CoverFile is not null)
         {
             if (copy is null || !System.IO.File.Exists(copy))
@@ -243,22 +245,18 @@ public sealed partial class BookService
                 // CoverDownloader throws as not found): asked again, it would say the same.
                 _logger.LogWarning(ex, "DogEar: the cover of '{Title}' can't be put back, as its address no longer gives an image: set it again in the book's edit dialog", book.Title);
             }
-            catch (Exception ex)
+            catch (Exception) when (editOwed)
             {
-                unanswered = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                // No answer: the edit alone, noted as on the item, and the failure goes to the caller.
+                await WriteBackAsync(book, o, true, null, null).ConfigureAwait(false);
+                UpdateOwed(book, o, now => now.EditPutBack = true);
+                throw;
             }
         }
 
-        var editOwed = o.HasItemEdits && !o.EditPutBack;
         if (editOwed || copy is not null || downloaded is not null)
         {
             await WriteBackAsync(book, o, editOwed, copy, downloaded).ConfigureAwait(false);
-        }
-
-        if (unanswered is not null)
-        {
-            UpdateOwed(book, o, now => now.EditPutBack = true);
-            unanswered.Throw();
         }
     }
 
