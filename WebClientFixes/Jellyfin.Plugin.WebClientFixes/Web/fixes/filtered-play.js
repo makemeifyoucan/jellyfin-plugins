@@ -12,17 +12,18 @@
 // never play, and the page's own items lack the chapters and the scrubbing pictures play asks for (playbackmanager.js
 // 152). Home videos' Videos tab does all this with no filter on. Seen live on 12.4.
 // So the library is asked first for all the filters leave (wholeView), 300 at most as play asks for with no filter on.
-// Then, of shows, albums and folders, play is handed what is in them: Shuffle a random mix, Play All each in the view's order, a show
-// from its next unwatched episode. The filters chose the items, and aren't put on what is in them, but for Unplayed, which
-// is as much about an episode or a song: with it on, what is played already is left out. For Play All each
-// item's contents are asked for as Jellyfin does for an item played by itself (translateItemsForPlayback).
+// Then, of shows, albums and folders, play is handed what is in them: Shuffle a random mix, Play All each in the
+// view's order, a show from its next unwatched episode. The filters chose the items, and aren't put on what is in
+// them, but for Unplayed, which is as much about an episode or a song: with it on, what is played already is left
+// out. For Play All each item's contents are asked for as Jellyfin does for an item played by itself
+// (translateItemsForPlayback).
 // They are fetched before play hears of the pick, which list-pick avoids: these take several requests, and play makes
 // one. The fixes that count plays (next-stop, skipped-load, early-pause) wrap play later, so around this one: each
 // sees one play, from the press on. The plays' numbers are given under this one (play-numbers.js, step 1): the play
 // keeps the number of its press (keepPlayNumber), so that a Stop pressed while its queue is asked for comes after it.
-// Left alone: photos and their albums (play's own rules for them), a SyncPlay group, and another device's player but for
-// Shuffle of films or songs, which it gets from every page, as many as the page has (their ids go to the server in the
-// address, which holds no more than some 200). Not checked: these calls are the same once play copes.
+// Another device's player is sent ids, in an address that holds some 200: of films, episodes and songs, Shuffle picks as
+// many as the page has, from every page. The rest is left to Jellyfin there. So are photos and their albums (play has
+// rules of its own for them), and a SyncPlay group. Not checked: these calls are the same once play copes.
 var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for a folder (getItemsForPlayback, 150)
 var FILTERED_AT_ONCE = 6; // the items whose contents are asked for at a time
 var FILTERED_MIN = 10; // Shuffle: at least so many of an item's (up to 30 items make up a queue)
@@ -39,18 +40,20 @@ function photo(item) {
     return item.Type === 'PhotoAlbum' || item.MediaType === 'Photo';
 }
 
-// Whether a play is of several items (or of a library's page of one, its filters with it) from the first, with one
-// among them that play opens. Not of seasons: play goes on from the one picked by itself (2001).
+// Whether a play is of a list, from the first, that can be asked about. Not of seasons: play goes on from the one
+// picked by itself (2001).
+function listPlay(pm, options) {
+    var items = options && options.items;
+    return Array.isArray(items) && !!items.length && !options.startIndex &&
+        typeof pm.translateItemsForPlayback === 'function' && typeof pm.getItemsForPlayback === 'function' &&
+        !items.some(function (i) { return i.Type === 'Season' || photo(i); });
+}
+
+// Whether such a play is of several items (or of a library's page of one, its filters with it), with one among them that play
+// opens.
 function opensFiltered(pm, options) {
-    var q = options && options.queryOptions, items = options && options.items;
-    if (!Array.isArray(items) || options.startIndex || !playsHere(pm) ||
-        !(items.length > 1 || (q && Object.prototype.hasOwnProperty.call(q, 'ParentId'))) ||
-        typeof pm.translateItemsForPlayback !== 'function' || typeof pm.getItemsForPlayback !== 'function') {
-        return false;
-    }
-    return items.some(opens) && !items.some(function (i) {
-        return i.Type === 'Season' || photo(i);
-    });
+    var q = options.queryOptions, items = options.items;
+    return playsHere(pm) && (items.length > 1 || (!!q && Object.prototype.hasOwnProperty.call(q, 'ParentId'))) && items.some(opens);
 }
 
 // The filters for what is in the items shown: Unplayed if a library page has it on (getFiltersQuery, items.ts v12.4
@@ -119,29 +122,24 @@ var FILTERED_BY_ID = 100; // the items asked for by their ids, which go in the a
 var FILTERS_PIPED = ['genres', 'tags', 'officialRatings']; // a pipe between these (ItemsController.cs v12.4 222-224)
 var filteredViews = null; // the query cache, once found
 
-// The library view a play was handed the list of: { parent, type, kinds, letter, start }. Null for any other play and
-// for those left alone.
+// The library view (libraryView) a list play was handed the list of. Null for any other play, for those left alone, and
+// where the page has all there is and only what is in its shows or albums to ask for.
 function viewHandedOver(pm, options) {
-    var items = options && options.queryOptions && options.items;
-    if (!filteredViews || !Array.isArray(items) || !items.length || options.startIndex || pm.syncPlayEnabled ||
-        typeof pm.getItemsForPlayback !== 'function' || items.some(photo) ||
+    var items = options.items;
+    if (!filteredViews || !options.queryOptions || pm.syncPlayEnabled ||
         !(playsHere(pm) || (shufflePressed(options) && !items.some(opens)))) {
         return null;
     }
     var query = filteredViews.getQueryCache().findAll({ queryKey: ['User'] }).filter(function (q) {
         return q.state.data && q.state.data.Items === items && libraryView(q.queryKey);
     })[0];
-    if (!query) {
-        return null;
-    }
-    var key = query.queryKey, settings = key[6].libraryViewSettings;
-    return { parent: key[3], type: key[5], kinds: key[6].itemType || [], letter: settings.Alphabet, start: settings.StartIndex || 0 };
+    return query && !(query.state.data.TotalRecordCount === items.length && items.every(opens)) ? libraryView(query.queryKey) : null;
 }
 
-// The view's items as the page asked for them (useFetchItems.ts v12.4 296-353), the filters and the order as
-// the button handed them over, from the page shown on; by Random from all of it, each answer being mixed anew.
+// The view's items as the page asked for them (useFetchItems.ts v12.4 296-353), the filters and the order as the button
+// handed them over, from the page shown on; by Random from all of it, each answer being mixed anew.
 function askView(pm, options, view, limit) {
-    var q = options.queryOptions, query = {};
+    var q = options.queryOptions, letter = view.settings.Alphabet, query = {};
     Object.keys(q).forEach(function (name) {
         var value = Array.isArray(q[name]) ? q[name].join(FILTERS_PIPED.indexOf(name) >= 0 ? '|' : ',') : q[name];
         if (value !== undefined && value !== null && value !== '') {
@@ -151,10 +149,12 @@ function askView(pm, options, view, limit) {
     query.ParentId = view.parent;
     query.Recursive = view.type !== 'folders';
     query.IncludeItemTypes = view.kinds.join(',');
-    query.StartIndex = randomSort(q) ? 0 : view.start;
+    query.StartIndex = randomSort(q) ? 0 : view.settings.StartIndex || 0;
     query.Limit = limit;
-    if (view.letter) { // getAlphaPickerQuery, items.ts v12.4
-        query[view.letter === '#' ? 'NameLessThan' : 'NameStartsWith'] = view.letter === '#' ? 'A' : view.letter;
+    if (letter === '#') { // getAlphaPickerQuery, items.ts v12.4
+        query.NameLessThan = 'A';
+    } else if (letter) {
+        query.NameStartsWith = letter;
     }
     return pm.getItemsForPlayback(options.items[0].ServerId, query).then(function (result) {
         return result.Items.filter(function (i) { return !photo(i); });
@@ -185,21 +185,24 @@ function pageDetailed(pm, shown) {
 // by Random, the page as shown, then others. At most FILTERED_QUEUE, but never fewer than the page shows (its size is
 // the user's setting, none included). The page itself when the server doesn't answer, or when Play All's answer
 // doesn't begin where the page does: play's requests don't group films into collections, where a server is set to, so
-// there a later page is counted otherwise.
-function wholeView(pm, options, view, shuffle) {
+// there a later page is counted otherwise. here: whether it plays on this device.
+function wholeView(pm, options, view, shuffle, here) {
     var shown = options.items, mixed = randomSort(options.queryOptions) && !shuffle;
-    var limit = playsHere(pm) ? FILTERED_QUEUE : Math.min(FILTERED_QUEUE, shown.length);
-    return Promise.all([askView(pm, options, view, limit), mixed ? pageDetailed(pm, shown) : null]).then(function (answers) {
-        var found = answers[0], list = found;
-        if (!found.length || !(shuffle || mixed || found[0].Id === shown[0].Id)) {
+    var limit = here ? FILTERED_QUEUE : Math.min(FILTERED_QUEUE, shown.length);
+    return Promise.resolve().then(function () {
+        return Promise.all([askView(pm, options, view, limit), mixed ? pageDetailed(pm, shown) : null]);
+    }).then(function (answers) {
+        var found = answers[0];
+        if (!found.length) {
             return shown;
         }
         if (mixed) {
-            list = joined(answers[1], found);
-        } else if (shown.length > limit) {
-            list = joined(found, shuffle ? shuffled(shown) : shown);
+            return joined(answers[1], found).slice(0, Math.max(limit, shown.length));
         }
-        return list.slice(0, Math.max(limit, shown.length));
+        if (!shuffle && found[0].Id !== shown[0].Id) {
+            return shown;
+        }
+        return shown.length > limit ? joined(found, shuffle ? shuffled(shown) : shown).slice(0, shown.length) : found;
     }).catch(function () { return shown; });
 }
 
@@ -217,9 +220,12 @@ function playFiltered(pm, play, self, args, view) {
         }
     };
     spinner('showLoadingMsg');
-    return (view ? wholeView(pm, options, view, shuffle) : Promise.resolve(options.items)).then(function (found) {
+    return (view ? wholeView(pm, options, view, shuffle, here) : Promise.resolve(options.items)).then(function (found) {
         opened = found.some(opens);
-        return opened && here && wanted() ? filteredQueue(pm, options, shuffle ? shuffled(found) : found, shuffle, wanted) : found;
+        if (opened && !here) {
+            return options.items; // shows on another device: Jellyfin's
+        }
+        return opened && wanted() ? filteredQueue(pm, options, shuffle ? shuffled(found) : found, shuffle, wanted) : found;
     }).then(function (queue) {
         // Whatever follows, a spinner shown here isn't left on once another device's player is the current one: its
         // plays show none, and hide none (2118-2125). A play here hides it as its item plays.
@@ -232,9 +238,8 @@ function playFiltered(pm, play, self, args, view) {
             return undefined;
         }
         return withPlayNumber(n, function () {
-            // Nothing found (or no more than was handed over), another device picked meanwhile, or shows for one: as
-            // Jellyfin has it.
-            if (!queue.length || queue === options.items || playsHere(pm) !== here || (opened && !here)) {
+            // Nothing found but what was handed over, or another device picked meanwhile: as Jellyfin has it.
+            if (!queue.length || queue === options.items || playsHere(pm) !== here) {
                 return play.apply(self, args);
             }
             // No startIndex added (none, or 0, as it came): to DogEar a play naming one is a pick in a list. One
@@ -253,8 +258,9 @@ function hookFilteredPlays(pm) {
             if (!themePlay(options)) {
                 filteredPlays++;
             }
-            var view = attempt('playbackManager.play', viewHandedOver, [pm, options]);
-            if (!view && !attempt('playbackManager.play', opensFiltered, [pm, options])) {
+            var list = attempt('playbackManager.play', listPlay, [pm, options]);
+            var view = list && attempt('playbackManager.play', viewHandedOver, [pm, options]);
+            if (!view && !(list && attempt('playbackManager.play', opensFiltered, [pm, options]))) {
                 return play.apply(this, arguments);
             }
             return playFiltered(pm, play, this, arguments, view);

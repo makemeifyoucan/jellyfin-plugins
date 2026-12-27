@@ -1,6 +1,6 @@
 // ================================================================ filtered-play (#8505, #8834, #6955)
 'use strict';
-const { THEME_PLAY, appliedCount, fakePm, jellyfinEvents, jellyfinQueries, renderReact, setup, test, viewKey, wait } = require('../shared');
+const { THEME_PLAY, appliedCount, cachedView, fakePm, jellyfinEvents, setup, test, viewDefaults, viewKey, wait } = require('../shared');
 
 const show = Id => ({ Id, Type: 'Series', IsFolder: true });
 const album = Id => ({ Id, Type: 'MusicAlbum', IsFolder: true });
@@ -17,7 +17,7 @@ const playAll = items => ({ items, autoplay: true, queryOptions: { ParentId: 'li
 // folder's 300; a query (getItemsForPlayback, 134-159), its Limit.
 const filteredPage = async (contents, opts = {}) => {
     const ev = jellyfinEvents(), asked = [], spinner = [];
-    const s = await setup(opts.fixes || ['filtered-play'], { events: ev, react: !!opts.react });
+    const s = await setup(opts.fixes || ['filtered-play'], { events: ev, react: !!opts.library });
     s.w.Dashboard = Object.assign(s.w.Dashboard || {}, { showLoadingMsg: () => spinner.push(1), hideLoadingMsg: () => spinner.pop() });
     let open = 0;
     const answer = async (id, how, filters) => {
@@ -201,9 +201,8 @@ test('filtered-play', async check => {
 const detailed = i => Object.assign({}, i, { Chapters: [{}, {}] });
 const numbered = (n, make = film, name = 'f') => Array.from({ length: n }, (_, i) => make(name + (i + 1)));
 const libraryView = async (all, opts = {}) => {
-    const asks = [], start = opts.start || 0;
+    const asks = [];
     const s = await filteredPage(opts.contents || {}, Object.assign({}, opts, {
-        react: true,
         library: async query => {
             asks.push(Object.assign({}, query));
             await wait(opts.wait || 1);
@@ -212,14 +211,10 @@ const libraryView = async (all, opts = {}) => {
             return { Items: by.slice(0, query.Limit || 300).map(detailed) };
         }
     }));
-    const client = jellyfinQueries(s.w), settings = Object.assign({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: start }, opts.settings);
-    renderReact(s.w, client);
-    await wait(20);
-    const key = viewKey('lib', opts.type || 'movies', settings);
-    key[6].itemType = opts.itemType || ['Movie'];
+    const settings = Object.assign(viewDefaults(), { StartIndex: opts.start || 0 }, opts.settings);
+    const { client, items } = await cachedView(s.w, viewKey('lib', opts.type || 'movies', settings, opts.itemType), all, opts.size);
     client.setQueryData(viewKey('lib', 'movies', Object.assign({}, settings, { StartIndex: 700 })), { Items: numbered(3, film, 'other'), TotalRecordCount: 703 });
-    client.setQueryData(key, { Items: all.slice(start, start + (opts.size || 100)), TotalRecordCount: all.length });
-    const items = client.getQueryData(key).Items, q = Object.assign({ ParentId: 'lib' }, opts.query || { genres: ['Drama'] });
+    const q = Object.assign({ ParentId: 'lib' }, opts.query || { genres: ['Drama'] });
     const press = button => s.pm.play({
         items, autoplay: true,
         queryOptions: Object.assign({}, q, button === 'Shuffle' ? { SortBy: ['Random'] } : { SortBy: settings.SortBy, SortOrder: [settings.SortOrder] })
@@ -227,13 +222,13 @@ const libraryView = async (all, opts = {}) => {
     return Object.assign(s, { asks, items, press, last: () => s.pm.plays[s.pm.plays.length - 1] });
 };
 const everyId = all => all.map(i => i.Id).join();
-const sorted = play => play.items.map(i => i.Id).sort().join();
+const sorted = all => all.map(i => i.Id).sort().join();
 
 test('filtered-play', async check => {
     const all = numbered(254), t = await libraryView(all);
     await t.press('Shuffle');
     const played = t.last();
-    check('filtered play: Shuffle of films with a filter on queues them all, not the 100 of the page', sorted(played) === all.map(i => i.Id).sort().join(), played.items.length);
+    check('filtered play: Shuffle of films with a filter on queues them all, not the 100 of the page', sorted(played.items) === sorted(all), played.items.length);
     check('...with their chapters', played.items.every(i => i.Chapters));
     check('...one request, for at most 300 in a random order', t.asks.length === 1 && t.asks[0].SortBy === 'Random' && t.asks[0].Limit === 300 && t.asks[0].StartIndex === 0 && !('SortOrder' in t.asks[0]), JSON.stringify(t.asks));
     check('...the call\'s query kept, for shuffle-order to judge', played.queryOptions && played.queryOptions.SortBy[0] === 'Random' && played.autoplay === true);
@@ -274,7 +269,7 @@ test('filtered-play', async check => {
     const all = numbered(250), t = await libraryView(all, { start: 100, settings: { SortBy: ['Random'] } });
     await t.press('Play All');
     const played = t.last();
-    check('filtered play: Play All of a view by Random plays the page as shown, then others, each once', ids(played).startsWith(everyId(all.slice(100, 200)) + ',') && sorted(played) === all.map(i => i.Id).sort().join(), played.items.length);
+    check('filtered play: Play All of a view by Random plays the page as shown, then others, each once', ids(played).startsWith(everyId(all.slice(100, 200)) + ',') && sorted(played.items) === sorted(all), played.items.length);
     check('...all with their chapters', played.items.every(i => i.Chapters));
     const long = await libraryView(numbered(900), { settings: { SortBy: ['Random'] } });
     await long.press('Play All');
@@ -286,7 +281,7 @@ test('filtered-play', async check => {
     await t.press('Play All');
     check('filtered play: a page of more than 300 is queued whole, in order', ids(t.last()) === everyId(all), t.last().items.length);
     await t.press('Shuffle');
-    check('...and shuffled whole', sorted(t.last()) === all.map(i => i.Id).sort().join(), t.last().items.length);
+    check('...and shuffled whole', sorted(t.last().items) === sorted(all), t.last().items.length);
     check('...300 asked for all the same', t.asks.every(a => a.Limit === 300));
 });
 test('filtered-play', async check => {
@@ -297,6 +292,9 @@ test('filtered-play', async check => {
     check('filtered play: Play All of albums goes on past the page', ids(t.last()) === all.map(i => i.Id + '-1,' + i.Id + '-2').join() && !t.last().queryOptions, t.last().items.length);
     await t.press('Shuffle');
     check('...and Shuffle mixes the songs of every page', t.last().items.length === 260 && t.last().items.some(i => i.of === 'm130'), t.last().items.length);
+    const few = await libraryView(all, { contents, type: 'albums', itemType: ['MusicAlbum'], size: 130 });
+    await few.press('Play All');
+    check('...where the page has them all, only their songs are asked for', few.last().items.length === 260 && !few.asks.length);
     // Films on the page, a show past it: play would look at the first item alone.
     const mixed = numbered(100).concat(show('s')), u = await libraryView(mixed, { contents: { s: inside('s', 3) }, type: 'mixed', itemType: ['Movie', 'Series'] });
     await u.press('Play All');
