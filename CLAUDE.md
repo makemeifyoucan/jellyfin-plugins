@@ -236,10 +236,11 @@ changes):
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- The build strips the comments, and the white space around each line, from each script a plugin embeds, and the plugin
-  sends it as embedded, never stripped again (README *Build*). So only a script's opening `/* */` comment may span
-  lines: no string or template literal text, and no other comment. Every build that runs the tests checks all of this,
-  the sending in each plugin's own tests. Comments cost devices nothing: write them where they help.
+- The build strips each script a plugin embeds: the opening `/* */` comment, lines that hold only a `//` comment, and
+  the white space around each line go. The plugin sends it as embedded, never stripped again (README *Build*). So only a
+  script's opening `/* */` comment may span lines: no string or template literal text, and no other comment. Every build
+  that runs the tests checks all of this, the sending in each plugin's own tests. A comment on a line of its own costs
+  devices nothing: write it where it helps. One after code on its line is sent to every device.
 - Over 500 lines: a test enforces its size as devices get it (compressed) and its list of wraps. Over 2,000 lines: also
   its start-up time (`tools/live-start.js`). When a budget fails, make the change cheaper first. Raise one only
   on purpose, and say why in the commit. Adding a wrap to the list raises one too.
