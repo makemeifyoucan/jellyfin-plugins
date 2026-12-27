@@ -88,8 +88,7 @@ function fillEpisodes(api, icons, items) {
     var wanted = icons.filter(function (bare) {
         return pictures[bare.id] && stillBare(bare);
     });
-    var what = wanted.length + (wanted.length === 1 ? ' episode' : ' episodes');
-    if (wanted.some(posterPassedOver)) {
+    if (posterPassedOver(wanted)) {
         bug('episode-poster', 'an episode without a picture drawn as an icon, though its show has a poster');
     }
     if (!wanted.length || !repairing('episode-poster')) {
@@ -98,17 +97,20 @@ function fillEpisodes(api, icons, items) {
     wanted.forEach(function (bare) {
         fillEpisode(api, bare.icon, pictures[bare.id]);
     });
-    applied('episode-poster', 'showed the show\'s picture on ' + what + ' without one');
+    applied('episode-poster', 'showed the show\'s picture on ' + wanted.length + (wanted.length === 1 ? ' episode' : ' episodes') + ' without one');
 }
 
-// Whether a home row's answer, which Jellyfin drew the card from, had the poster of the episode's show.
-function posterPassedOver(bare) {
-    var rows = episodeQueries ? userQueries(episodeQueries, signedInUser(), function (key) {
+// Whether a home row's answer in Jellyfin's query cache has the poster of the show of one of these episodes.
+function posterPassedOver(icons) {
+    if (!episodeQueries) {
+        return false;
+    }
+    var ids = icons.map(function (bare) { return bare.id; });
+    return userQueries(episodeQueries, signedInUser(), function (key) {
         return key[2] === 'NextUp' || key[2] === 'ResumeItems';
-    }) : [];
-    return rows.some(function (q) {
+    }).some(function (q) {
         return ((q.state.data && q.state.data.Items) || []).some(function (item) {
-            return idOf(item.Id) === bare.id && item.SeriesPrimaryImageTag;
+            return item.SeriesPrimaryImageTag && ids.indexOf(idOf(item.Id)) >= 0;
         });
     });
 }

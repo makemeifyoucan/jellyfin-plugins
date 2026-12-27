@@ -27,6 +27,7 @@ const cardsPage = async (fixes, opts = {}) => {
     let release = () => {};
     const held = opts.hold ? new Promise(r => { release = r; }) : Promise.resolve();
     const s = await setup(fixes, {
+        react: !!opts.row,
         before: w => {
             Object.assign(w.ApiClient, {
                 getItems: (user, o) => {
@@ -45,8 +46,7 @@ const cardsPage = async (fixes, opts = {}) => {
     });
     const { w, doc } = s;
     if (opts.row) {
-        const root = doc.body.appendChild(doc.createElement('div')), client = jellyfinQueries(w);
-        root.id = 'reactRoot';
+        const client = jellyfinQueries(w);
         renderReact(w, client);
         await wait(20);
         client.setQueryData(['User', 'user', 'NextUp', {}], { Items: Object.keys(opts.row).map(id => Object.assign({ Id: id }, opts.row[id])) });
