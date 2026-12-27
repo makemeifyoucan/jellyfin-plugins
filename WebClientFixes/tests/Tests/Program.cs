@@ -1602,7 +1602,12 @@ var tfConfig = Fake<MediaBrowser.Controller.Configuration.IServerConfigurationMa
     return null;
 });
 var tfEvery = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 }; // ManagedFileSystem.cs 718-727
-var tfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) => m.Name == "GetFilePaths" ? Directory.EnumerateFiles((string)a![0]!, "*", tfEvery) : null);
+Action? tfListing = null; // run as the folder is listed
+var tfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) =>
+{
+    tfListing?.Invoke();
+    return m.Name == "GetDirectoryPaths" ? Directory.EnumerateDirectories((string)a![0]!) : Directory.EnumerateFiles((string)a![0]!, "*", tfEvery);
+});
 var tfTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
 {
     switch (m.Name)
@@ -1664,7 +1669,7 @@ int TfStepped() => tfLog.Status().Single(x => x.Id == "transcode-folder").Count;
 var tfRetire = Retirement("transcodes");
 tfRetire.OnStartup(new Version(12, 4, 0), cfg);
 const string TfHash = "80cc939345cc205d50e1b33849f2eb5c";
-string[] tfOurs = [".jellyfin-transcode", TfHash + ".m3u8", TfHash + "0.ts", TfHash + "-1.mp4", TfHash + "12.mp4.tmp", TfHash + ".mkv"];
+string[] tfOurs = [".jellyfin-transcode", TfHash + ".m3u8", TfHash + "0.ts", TfHash + "-1.mp4", TfHash + "12.mp4.tmp", TfHash + ".mkv", TfHash + ".pcm", TfHash + ".m2ts", TfHash + ".mka"];
 string[] tfMedia = ["Film (2001)/Film (2001).mkv", "letter.txt"];
 
 cfg.FixTranscodeFolder = false;
@@ -1740,10 +1745,36 @@ tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
 Check("transcode-folder: a setting that can't be written still keeps the media", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept(), TfLeft(tfPicked));
 tfSaveFails = false;
+tfSaved = 0;
+var tfCounted = TfStepped();
 tfPicked = TfFolder("no folder", ".jellyfin"); // a file where the folder would go
 tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
-Check("transcode-folder: where its own folder can't be made, Jellyfin's default is set", tfOptions.TranscodingTempPath.Length == 0 && TfLeft(tfPicked) == ".jellyfin", $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)}");
+Check("transcode-folder: where its own folder can't be made, Jellyfin's default is used, and not saved", tfOptions.TranscodingTempPath.Length == 0 && TfLeft(tfPicked) == ".jellyfin" && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+tfPicked = TfFolder("not listed", tfOurs);
+tfOptions = new() { TranscodingTempPath = tfPicked };
+tfListing = () => throw new IOException("Input/output error");
+TfConvert();
+Check("transcode-folder: a folder that can't be read: Jellyfin's default is used, and not saved", tfOptions.TranscodingTempPath.Length == 0 && TfLeft(tfPicked).Length > 0 && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {tfSaved}");
+tfPicked = TfFolder("saved meanwhile", tfMedia);
+tfOptions = new() { TranscodingTempPath = tfPicked };
+tfListing = () =>
+{
+    tfListing = null;
+    tfConfig.SaveConfiguration("encoding", new EncodingOptions { TranscodingTempPath = tfPicked, EncodingThreadCount = 3 }); // the admin's
+};
+TfConvert();
+Check("transcode-folder: playback settings saved while the folder is looked at are kept", tfOptions.EncodingThreadCount == 3 && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept(), $"{tfOptions.EncodingThreadCount} {tfOptions.TranscodingTempPath}");
+tfPicked = TfFolder("empty libraries");
+Directory.CreateDirectory(Path.Combine(tfPicked, "Movies"));
+tfOptions = new() { TranscodingTempPath = tfPicked };
+TfConvert();
+Check("transcode-folder: a folder with nothing but empty folders in it, which Jellyfin deletes too", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked), tfOptions.TranscodingTempPath);
+tfPicked = TfFolder("a disk of its own", tfOurs);
+Directory.CreateDirectory(Path.Combine(tfPicked, "lost+found"));
+tfOptions = new() { TranscodingTempPath = tfPicked };
+TfConvert();
+Check("transcode-folder: a disk's lost+found isn't another's folder", tfOptions.TranscodingTempPath == tfPicked, tfOptions.TranscodingTempPath);
 Directory.Delete(tfRoot, true);
 
 // ---------------- delete-folder on the server: a deleted video doesn't take what else its folder holds
