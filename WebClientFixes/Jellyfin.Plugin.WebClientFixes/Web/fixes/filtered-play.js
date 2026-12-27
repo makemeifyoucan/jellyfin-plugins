@@ -139,7 +139,7 @@ function viewHandedOver(pm, options) {
 // The view's items: the page's own request (useFetchItems.ts v12.4 296-353) with what play asks for (playbackmanager.js
 // 152), the filters and the order as the button handed them over, from the page shown on; by Random from all of it,
 // each answer being mixed anew.
-function askView(options, view, limit) {
+function askView(options, view, limit, here) {
     var q = options.queryOptions, random = randomSort(q), letter = view.settings.Alphabet;
     var query = copyOf(q, {
         userId: signedInUser(),
@@ -150,6 +150,9 @@ function askView(options, view, limit) {
         NameLessThan: letter === '#' ? 'A' : undefined, // getAlphaPickerQuery, items.ts v12.4
         NameStartsWith: letter === '#' ? undefined : letter,
         StartIndex: random ? 0 : view.settings.StartIndex,
+        // Films by themselves, not in collections: the filters are on them, where a collection is opened whole. Not with a
+        // letter on, the collection's own; but always for another device, which is sent no collection.
+        CollapseBoxSetItems: random && !(letter && here) ? false : undefined,
         Limit: limit,
         Fields: 'Chapters,MediaSources,Trickplay',
         EnableTotalRecordCount: false
@@ -163,7 +166,7 @@ function askView(options, view, limit) {
     // ApiClient.getItems without a user asks at the page's address; it drops what is null or undefined and puts commas
     // in a list.
     return window.ApiClient.getItems(null, query).then(function (result) {
-        return result.Items.filter(function (i) { return !photo(i); });
+        return result.Items.filter(function (i) { return !photo(i) && i.LocationType !== 'Virtual'; }); // Virtual: no file
     });
 }
 
@@ -196,7 +199,7 @@ function wholeView(pm, options, view, shuffle, here) {
     var shown = options.items, mixed = randomSort(options.queryOptions) && !shuffle;
     var limit = here ? FILTERED_QUEUE : Math.min(FILTERED_QUEUE, shown.length);
     return Promise.resolve().then(function () {
-        return Promise.all([askView(options, view, limit), mixed ? pageDetailed(pm, shown) : null]);
+        return Promise.all([askView(options, view, limit, here), mixed ? pageDetailed(pm, shown) : null]);
     }).then(function (answers) {
         var found = answers[0];
         if (!found.length) {

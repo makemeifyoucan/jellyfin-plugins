@@ -308,6 +308,21 @@ test('filtered-play', async check => {
     const set = { Id: 'set', Type: 'BoxSet', IsFolder: true }, grouped = await libraryView(numbered(100).concat(set, film('z')), { contents: { set: inside('set', 2) } });
     await grouped.press('Play All');
     check('filtered play: a collection of films on a later page is opened', ids(grouped.last()) === everyId(numbered(100)) + ',set-1,set-2,z', ids(grouped.last()).slice(-30));
+    // For Shuffle the server doesn't group them, so that the filters are on the films: a collection is opened whole.
+    const french = { Id: 'fr', Type: 'Movie', MediaType: 'Video' }, group = query => ({ Items: [query.CollapseBoxSetItems === 'false' ? french : set] });
+    const some = await libraryView(numbered(101), { answer: group, query: { audioLanguages: ['fre'] } });
+    await some.press('Shuffle');
+    check('...but Shuffle asks for the films themselves, which the filters are on', ids(some.last()) === 'fr', ids(some.last()));
+    const letter = await libraryView(numbered(101), { answer: group, contents: { set: inside('set', 2) }, settings: { Alphabet: 'J' } });
+    await letter.press('Shuffle');
+    check('...unless a letter is picked, which is the collection\'s own', sorted(letter.last().items) === 'set-1,set-2', ids(letter.last()));
+    const far = await libraryView(numbered(101), { answer: group, settings: { Alphabet: 'J' }, pm: { getCurrentPlayer: () => ({ isLocalPlayer: false }) } });
+    await far.press('Shuffle');
+    check('...and another device, which can\'t be sent a collection, gets films then too', ids(far.last()) === 'fr', ids(far.last()));
+    // Episodes with Unaired on: most have no file yet.
+    const unaired = numbered(120, Id => ({ Id, Type: 'Episode', MediaType: 'Video', LocationType: Id === 'f7' ? 'FileSystem' : 'Virtual' })), soon = await libraryView(unaired, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true } });
+    await soon.press('Shuffle');
+    check('filtered play: Shuffle leaves out episodes with no file', ids(soon.last()) === 'f7', soon.last().items.length);
     const photo = Id => ({ Id, Type: 'Photo', MediaType: 'Photo' }), photos = await libraryView(numbered(100).concat(photo('p'), film('z')), { type: 'folders' });
     await photos.press('Play All');
     check('filtered play: photos on a later page are left out', ids(photos.last()) === everyId(numbered(100)) + ',z', ids(photos.last()).slice(-20));
