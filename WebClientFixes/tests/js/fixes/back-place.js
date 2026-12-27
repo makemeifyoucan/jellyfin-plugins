@@ -122,6 +122,51 @@ test('back-place', async check => {
     await moved.home();
     await sleep(50);
     check('back-place: scrolled on before the page is still, then left: that place is kept', moved.y === 900, moved.y);
+    const redrawn = await placePage(['back-place']); // drawn shorter again after the early scroll: the browser clamps it
+    await redrawn.leave();
+    const again = await redrawn.home();
+    await sleep(50);
+    const cut = [];
+    for (const h of [800, 1200]) {
+        redrawn.grow(again, h);
+        await redrawn.scroll(h - 800);
+        await sleep(50);
+        cut.push(redrawn.y);
+        redrawn.grow(again, 2000);
+        await sleep(50);
+        cut.push(redrawn.y);
+    }
+    await sleep(1200);
+    check('back-place: shorter again after the early scroll, then whole: put back again, told once, the anchoring as it was in the end',
+        cut.join() === '0,694,400,694' && appliedCount(redrawn.w, 'back-place') === 1 && !redrawn.doc.documentElement.style.overflowAnchor, `${cut} ${appliedCount(redrawn.w, 'back-place')}`);
+    await redrawn.open('#/details?id=b', 'itemDetailPage', 900);
+    await redrawn.home();
+    await sleep(50);
+    check('back-place: ...and its place isn\'t lost', redrawn.y === 694, redrawn.y);
+    const read = await placePage(['back-place']);
+    await read.leave();
+    await read.home();
+    await sleep(50);
+    await read.scroll(100);
+    check('back-place: scrolled with no touch, wheel or key after the early scroll: the restore over, the anchoring back on at once', !read.doc.documentElement.style.overflowAnchor && read.heard === read.listening && read.y === 100, read.y);
+    const tried = await placePage(['back-place']); // a tap between a trial scroll and its scroll event
+    await tried.leave();
+    await tried.scroll(100);
+    await tried.open('#/details?id=b', 'itemDetailPage', 900);
+    tried.back();
+    tried.put('itemDetailPage', 800);
+    await sleep(50);
+    const to = tried.w.scrollTo;
+    let trials = 0;
+    tried.w.scrollTo = (...a) => { to(...a); if (typeof a[0] === 'object' && ++trials === 2) { tried.w.dispatchEvent(new tried.w.Event('pointerdown')); } };
+    tried.grow(tried.doc.querySelector('.page'), 850);
+    await sleep(50);
+    tried.w.scrollTo = to;
+    await tried.home();
+    tried.back(1);
+    tried.put('itemDetailPage', 900);
+    await sleep(50);
+    check('back-place: a tap on Back just after a trial scroll loses no place', trials === 2 && tried.y === 100, `${trials} ${tried.y}`);
     const many = await placePage(['back-place']);
     let frames = 0;
     const frame = many.w.requestAnimationFrame;
