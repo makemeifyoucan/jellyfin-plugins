@@ -8,102 +8,150 @@
 <div id="HomeLoadProbePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #HomeLoadProbePage .hlpIntro { margin: 0 0 2em; }
-        #HomeLoadProbePage .hlpGroup > .sectionTitle,
-        #HomeLoadProbePage .hlpHead > .sectionTitle { font-weight: 700; }
-        #HomeLoadProbePage .hlpGroup > .sectionTitle { margin: 0 0 1em; }
-        /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
-        #HomeLoadProbePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
-        #HomeLoadProbePage .hlpSave { margin-top: 1em; }
-        #HomeLoadProbePage .hlpSteps { padding-left: 1.2em; margin: 0 0 1em; }
+        /* The look every plugin's pages share (README, Settings pages): Jellyfin's own dashboard's. */
+        #HomeLoadProbePage .sectionTitleContainer { margin: 0; }
+        #HomeLoadProbePage .hlpHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
+        #HomeLoadProbePage .hlpHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #HomeLoadProbePage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage .hlpHead > h3.sectionTitle { margin: 0; }
+        #HomeLoadProbePage .hlpHead .raised { margin: 0; padding: .6em 1em; }
+        #HomeLoadProbePage .hlpHead .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
+        #HomeLoadProbePage .hlpHead .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #HomeLoadProbePage .hlpIntro { max-width: 62em; margin: 0 0 1.75em; }
+        #HomeLoadProbePage .hlpGroup { margin: 0 0 2em; min-width: 0; }
+        #HomeLoadProbePage .hlpPanel { margin: 0; padding: 1em 1.25em; box-sizing: border-box; }
+        #HomeLoadProbePage .hlpPanel p { margin: 0; }
+        #HomeLoadProbePage .fieldDescription { padding-left: 0; font-size: .92em; }
+        #HomeLoadProbePage .secondaryText { font-size: .92em; font-weight: 400; }
+        #HomeLoadProbePage .hlpNothing { opacity: .7; }
+        #HomeLoadProbePage form { max-width: none; }
+        /* Jellyfin's checkbox label is one line high: let a long label wrap above its description, which starts under the label. */
+        #HomeLoadProbePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage .checkboxFieldDescription { padding-left: 2.6em; }
+        #HomeLoadProbePage .hlpItem { padding: 0 0 1em; margin: 0 0 1em; border-bottom: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #HomeLoadProbePage .hlpItem:last-child { padding: 0; margin: 0; border: 0; }
+        #HomeLoadProbePage .hlpItem > .checkboxContainer,
+        #HomeLoadProbePage .hlpItem > .inputContainer { margin: 0; }
+        #HomeLoadProbePage .hlpShort input { max-width: 8em; }
+        #HomeLoadProbePage .hlpSave { margin: 0 0 2em; }
+        #HomeLoadProbePage .hlpMore > summary { cursor: pointer; }
+        #HomeLoadProbePage .hlpMore > div { margin-top: .3em; }
+        #HomeLoadProbePage .hlpSteps { padding-left: 1.2em; margin: 0 0 .8em; }
         #HomeLoadProbePage .hlpSteps > li + li { margin-top: .4em; }
-        #HomeLoadProbePage .hlpResults { margin-top: 2em; }
-        #HomeLoadProbePage .hlpHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
-        #HomeLoadProbePage .hlpHead > .sectionTitle { flex-grow: 1; }
-        #HomeLoadProbePage .hlpBlock { margin-bottom: 2em; }
-        #HomeLoadProbePage .hlpBlock > h4 { margin: 0 0 .5em; }
+        /* The results: a heading and its table, one below the other. */
+        #HomeLoadProbePage .hlpBlock { margin-bottom: 1.25em; }
+        #HomeLoadProbePage .hlpBlock:empty { display: none; }
+        #HomeLoadProbePage .hlpBlock h4 { margin: 0 0 .5em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage .hlpNote { margin-top: .6em; }
         #HomeLoadProbePage .hlpTable { overflow-x: auto; }
-        #HomeLoadProbePage .hlpTable table { font-variant-numeric: tabular-nums; }
-        #HomeLoadProbePage .hlpTable .detailTableHeaderCell,
-        #HomeLoadProbePage .hlpTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; }
+        #HomeLoadProbePage .hlpTable table { width: 100%; font-variant-numeric: tabular-nums; }
+        #HomeLoadProbePage .hlpTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; vertical-align: bottom; }
+        #HomeLoadProbePage .hlpTable .detailTableBodyCell { padding: .5em .8em .5em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage .hlpTable .detailTableBodyCell:last-child { padding-right: 0; }
         #HomeLoadProbePage .hlpTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
         #HomeLoadProbePage .hlpLabel { display: none; }
-        #HomeLoadProbePage .hlpNote { margin-top: .5em; }
-        /* Phones: each row becomes a block, with the column names beside the values. */
+        /* Wide screens: the settings and how to compare side by side, the results under both. */
+        @media all and (min-width: 75em) {
+            #HomeLoadProbePage .hlpTwo { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.5em; align-items: start; }
+            #HomeLoadProbePage .hlpTwo > form { grid-column: 1; grid-row: 1; }
+            #HomeLoadProbePage .hlpTwo > .hlpHow { grid-column: 2; grid-row: 1; }
+            #HomeLoadProbePage .hlpTwo > .hlpWide { grid-column: 1 / -1; }
+        }
+        /* Phones: each row becomes a block, its values three to a line, each under its column's name. */
         @media all and (max-width: 40em) {
+            #HomeLoadProbePage .hlpHead { gap: .5em .25em; }
+            #HomeLoadProbePage .hlpPanel { padding: 1em; }
             #HomeLoadProbePage .hlpTable thead { display: none; }
             #HomeLoadProbePage .hlpTable table,
-            #HomeLoadProbePage .hlpTable tbody,
-            #HomeLoadProbePage .hlpTable tr { display: block; }
-            #HomeLoadProbePage .hlpTable tbody tr { padding: .6em 0; }
-            /* The name floats in the cell's left padding, so a long one wraps there instead of running into the value. */
-            #HomeLoadProbePage .hlpTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 9em; }
-            #HomeLoadProbePage .hlpTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
+            #HomeLoadProbePage .hlpTable tbody { display: block; }
+            #HomeLoadProbePage .hlpTable tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35em .75em; padding: .8em 0; }
+            #HomeLoadProbePage .hlpTable tbody tr:first-child { padding-top: 0; border-top: 0; }
+            #HomeLoadProbePage .hlpTable tbody tr:last-child { padding-bottom: 0; }
+            #HomeLoadProbePage .hlpTable .detailTableBodyCell { display: block; padding: 0; overflow-wrap: anywhere; }
+            #HomeLoadProbePage .hlpTable .detailTableBodyCell:first-child { grid-column: 1 / -1; font-weight: 600; }
+            #HomeLoadProbePage .hlpTable .hlpLine { grid-column: 1 / -1; }
             #HomeLoadProbePage .hlpTable .hlpEmpty { display: none; }
-            #HomeLoadProbePage .hlpLabel { display: block; float: left; width: 8.5em; margin-left: -9em; }
+            #HomeLoadProbePage .hlpLabel { display: block; }
+            #HomeLoadProbePage .hlpBare > .hlpLabel { display: none; }
         }
     </style>
     <div data-role="content">
         <div class="content-primary">
-            <form id="HomeLoadProbeForm">
-                <div class="sectionTitleContainer flex align-items-center">
-                    <h2 class="sectionTitle">Home Load Probe</h2>
-                </div>
-                <p class="hlpIntro">While this is on, every device that opens Jellyfin's web client times how long its home screen takes to
-                    load and reports it here. That includes browsers and the Android app, which loads the same page. Each load is measured
-                    once the home screen has settled (nothing changed for 3 seconds). Loads that end anywhere else, sign-ins, and loads
-                    where the app or tab went to the background are skipped.</p>
-
-                <div class="verticalSection hlpGroup">
-                    <h3 class="sectionTitle">Measuring</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="Enabled"><span>Measure home screen loading on every device</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Turned off, nothing is added to the page.</div>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="ShowResultOnDevice"><span>Show the result on the device</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">For a few seconds after each measured load.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <input is="emby-input" type="number" id="MaxSamples" min="50" max="10000" label="Measurements to keep">
-                    </div>
-                </div>
-                <div class="fieldDescription">Turning it on or off applies to the next page load on each device: reload the browser tab, or close
-                    the Android app from the recent apps screen and open it again.</div>
-                <div class="hlpSave">
-                    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
-                </div>
-            </form>
-
-            <div class="readOnlyContent verticalSection hlpGroup hlpResults">
-                <h3 class="sectionTitle">Comparing with and without a plugin</h3>
-                <ol class="fieldDescription hlpSteps">
-                    <li>Load the home screen 5–10 times on each device: reload the tab, or reopen the app.</li>
-                    <li>Switch the other plugin's web part off. For DogEar: its settings › untick <i>Add the audiobook player to the web
-                        client</i> › Save. Or disable the plugin under Dashboard › Plugins and restart.</li>
-                    <li>Load the home screen the same number of times again, then switch the plugin back on.</li>
-                </ol>
-                <div class="fieldDescription">Each measurement records whether DogEar was active, so the results list both side by side.
-                    "Warm" loads had Jellyfin's files cached, as on most opens; "cold" loads downloaded them, as after a server update.</div>
+            <div class="sectionTitleContainer flex align-items-center hlpHead">
+                <h2 class="sectionTitle">Home Load Probe</h2>
             </div>
+            <p class="hlpIntro">While this is on, every device that opens Jellyfin's web client times how long its home screen takes to
+                load and reports it here. That includes browsers and the Android app, which loads the same page.</p>
 
-            <div class="hlpResults">
-                <div class="sectionTitleContainer flex align-items-center hlpHead">
-                    <h3 class="sectionTitle">Results</h3>
-                    <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
-                    <button is="emby-button" type="button" class="raised" id="hlpDownload"><span>Download</span></button>
-                    <button is="emby-button" type="button" class="raised" id="hlpClear"><span>Clear</span></button>
+            <div class="hlpTwo">
+                <form id="HomeLoadProbeForm">
+                    <div class="hlpGroup">
+                        <h3 class="sectionTitle">Measuring</h3>
+                        <div class="paperList hlpPanel">
+                            <div class="hlpItem">
+                                <div class="checkboxContainer checkboxContainer-withDescription">
+                                    <label><input is="emby-checkbox" type="checkbox" id="Enabled"><span>Measure home screen loading on every device</span></label>
+                                    <div class="fieldDescription checkboxFieldDescription">Turned off, nothing is added to the page.</div>
+                                    <details class="fieldDescription checkboxFieldDescription hlpMore">
+                                        <summary class="button-link focusable">What is measured</summary>
+                                        <div>Each load is measured once the home screen has settled (nothing changed for 3 seconds). Loads that
+                                            end anywhere else, sign-ins, and loads where the app or tab went to the background are skipped.</div>
+                                    </details>
+                                </div>
+                            </div>
+                            <div class="hlpItem">
+                                <div class="checkboxContainer checkboxContainer-withDescription">
+                                    <label><input is="emby-checkbox" type="checkbox" id="ShowResultOnDevice"><span>Show the result on the device</span></label>
+                                    <div class="fieldDescription checkboxFieldDescription">For a few seconds after each measured load.</div>
+                                </div>
+                            </div>
+                            <div class="hlpItem">
+                                <div class="inputContainer hlpShort">
+                                    <input is="emby-input" type="number" id="MaxSamples" min="50" max="10000" label="Measurements to keep">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="fieldDescription">Turning it on or off applies to the next page load on each device: reload the browser tab, or close
+                        the Android app from the recent apps screen and open it again.</div>
+                    <div class="hlpSave">
+                        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+                    </div>
+                </form>
+
+                <div class="hlpGroup hlpWide">
+                    <div class="sectionTitleContainer flex align-items-center hlpHead">
+                        <h3 class="sectionTitle">Results</h3>
+                        <button is="emby-button" type="button" class="button-flat" id="hlpClear"><span>Clear</span></button>
+                        <button is="emby-button" type="button" class="button-flat" id="hlpDownload"><span>Download</span></button>
+                        <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
+                    </div>
+                    <div id="hlpDiff" class="hlpBlock"></div>
+                    <div id="hlpSummary" class="hlpBlock"></div>
+                    <div id="hlpRecent" class="hlpBlock"></div>
+                    <details class="fieldDescription hlpMore">
+                        <summary class="button-link focusable">What the columns mean</summary>
+                        <div>Medians in seconds. <b>First row</b>: the first card of a Jellyfin home row on screen.
+                            <b>Home complete</b>: the last change to the home rows (the screen stops changing). <b>Largest paint</b>: the largest image
+                            or text painted. <b>DogEar rows</b>: that plugin's first card. <b>Busy</b>: total time the device was too busy to react
+                            (long tasks). <b>Requests</b>: requests made until the screen settled, and their size. <b>Warm</b> loads had Jellyfin's
+                            files cached, as on most opens; <b>cold</b> loads downloaded them, as after a server update.</div>
+                    </details>
                 </div>
-                <div id="hlpDiff" class="hlpBlock"></div>
-                <div id="hlpSummary" class="hlpBlock"></div>
-                <div class="hlpBlock">
-                    <h4>Latest measurements</h4>
-                    <div id="hlpRecent"></div>
+
+                <div class="hlpGroup hlpHow">
+                    <h3 class="sectionTitle">Comparing with and without a plugin</h3>
+                    <div class="paperList hlpPanel">
+                        <ol class="hlpSteps">
+                            <li>Load the home screen 5–10 times on each device: reload the tab, or reopen the app.</li>
+                            <li>Switch the other plugin's web part off. For DogEar: its settings › untick <i>Add the audiobook player to the web
+                                client</i> › Save. Or disable the plugin under Dashboard › Plugins and restart.</li>
+                            <li>Load the home screen the same number of times again, then switch the plugin back on.</li>
+                        </ol>
+                        <p class="secondaryText">Each measurement records whether DogEar was active, so the results list both side by side.</p>
+                    </div>
                 </div>
-                <div class="fieldDescription">Medians in seconds. <b>First row</b>: the first card of a Jellyfin home row on screen.
-                    <b>Home complete</b>: the last change to the home rows (the screen stops changing). <b>Largest paint</b>: the largest image
-                    or text painted. <b>DogEar rows</b>: that plugin's first card. <b>Busy</b>: total time the device was too busy to react
-                    (long tasks). <b>Requests</b>: requests made until the screen settled, and their size.</div>
             </div>
         </div>
     </div>
@@ -136,15 +184,18 @@
                 return { n: n, kb: kb };
             }
 
-            // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
+            // On phones these take the row's whole width, the device without its column's name.
+            var WHOLE_LINE = { Device: ' hlpLine hlpBare', 'DogEar requests': ' hlpLine' };
+            // A detailTable in a panel; on phones each row becomes a block, each value under its column's name (an empty cell
+            // hidden there).
             function table(heads, rows) {
-                return '<div class="hlpTable"><table class="detailTable"><thead><tr>' +
+                return '<div class="paperList hlpPanel"><div class="hlpTable"><table class="detailTable"><thead><tr>' +
                     heads.map(function (h) { return '<th class="detailTableHeaderCell">' + h + '</th>'; }).join('') + '</tr></thead><tbody>' +
                     rows.map(function (cells) {
                         return '<tr class="detailTableBodyRow">' + cells.map(function (c, i) {
-                            return '<td class="detailTableBodyCell' + (c === '' ? ' hlpEmpty' : '') + '">' + (i ? '<span class="hlpLabel secondaryText">' + heads[i] + '</span>' : '') + c + '</td>';
+                            return '<td class="detailTableBodyCell' + (c === '' ? ' hlpEmpty' : '') + (i && WHOLE_LINE[heads[i]] || '') + '">' + (i ? '<span class="hlpLabel secondaryText">' + heads[i] + '</span>' : '') + c + '</td>';
                         }).join('') + '</tr>';
-                    }).join('') + '</tbody></table></div>';
+                    }).join('') + '</tbody></table></div></div>';
             }
 
             function render() {
@@ -156,7 +207,7 @@
                 });
                 order.sort();
                 if (!order.length) {
-                    q('hlpSummary').innerHTML = '<p>No measurements yet.</p>';
+                    q('hlpSummary').innerHTML = '<div class="paperList hlpPanel"><p class="hlpNothing">No measurements yet.</p></div>';
                     q('hlpDiff').innerHTML = '';
                     q('hlpRecent').innerHTML = '';
                     return;
@@ -184,14 +235,14 @@
                     var g = groups[key], parts = key.split('|');
                     var med = function (f) { return median(g.map(f)); };
                     var withAb = parts[1] === 'with';
-                    return [esc(parts[0]), withAb ? '<b>with</b>' : 'without', esc(parts[2]), String(g.length),
+                    return [esc(parts[0]), withAb ? '<b>with</b>' : '<span class="hlpNothing">without</span>', esc(parts[2]), String(g.length),
                         sec(med(function (s) { return s.t.fcp; })),
                         sec(med(function (s) { return s.t.firstRow; })),
                         '<b>' + sec(med(function (s) { return s.t.homeDone; })) + '</b>',
                         sec(med(function (s) { return s.t.lcp; })),
                         withAb ? sec(med(function (s) { return s.t.audiobooksRows; })) : '',
                         sec(med(function (s) { return s.long.totalMs; })),
-                        Math.round(med(function (s) { return reqTotal(s).n; })) + ' / ' + Math.round(med(function (s) { return reqTotal(s).kb; })) + ' KB'];
+                        Math.round(med(function (s) { return reqTotal(s).n; })) + ' / ' + Math.round(med(function (s) { return reqTotal(s).kb; })) + '&nbsp;KB'];
                 });
                 q('hlpSummary').innerHTML = '<h4>Per device</h4>' +
                     table(['Device', 'DogEar', 'Cache', 'Loads', 'First paint', 'First row', 'Home complete', 'Largest paint', 'DogEar rows', 'Busy', 'Requests'], rows);
@@ -201,11 +252,11 @@
                     var active = s.audiobooks.active;
                     return [esc(new Date(s.received).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })),
                         esc(s.device || '') + '<br><small class="secondaryText">' + esc(clientLabel(s)) + '</small>',
-                        active ? 'with' : 'without', esc(s.cache || ''),
+                        active ? 'with' : '<span class="hlpNothing">without</span>', esc(s.cache || ''),
                         sec(s.t.firstRow), '<b>' + sec(s.t.homeDone) + '</b>', active ? sec(s.t.audiobooksRows) : '',
                         abReq ? '<small class="secondaryText">' + abReq + '</small>' : ''];
                 });
-                q('hlpRecent').innerHTML = table(['When', 'Device', 'DogEar', 'Cache', 'First row', 'Home complete', 'DogEar rows', 'DogEar requests'], recent);
+                q('hlpRecent').innerHTML = '<h4>Latest measurements</h4>' + table(['When', 'Device', 'DogEar', 'Cache', 'First row', 'Home complete', 'DogEar rows', 'DogEar requests'], recent);
             }
 
             // An object without the values in it that are objects themselves, its texts cut to 200 characters (the probe's own
