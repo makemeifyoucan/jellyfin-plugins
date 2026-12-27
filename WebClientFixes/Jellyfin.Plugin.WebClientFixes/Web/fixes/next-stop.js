@@ -313,17 +313,20 @@ function afterDropped() {
     });
 }
 
-// Next, Previous or a queue entry (method, playbackManager's, and its first argument) asked for: noted by the entry it
-// goes on to, which its play's stream names, as it has no number.
-function notePress(pm, method, id) {
-    var queue = pm._playQueueManager, item = { PlaylistItemId: id };
-    if (method === 'nextTrack') {
-        item = (queue.getNextItemInfo() || {}).item;
-    } else if (method === 'previousTrack') {
+// Next, Previous or a queue entry (method, playbackManager's, and its first argument: the player, or the entry) asked
+// for: noted by the entry it goes on to, which its play's stream names, as it has no number.
+function notePress(pm, method, asked) {
+    var queue = pm._playQueueManager, item;
+    if (method === 'setCurrentPlaylistItem') {
+        item = queue.getPlaylist().filter(function (i) { return i.PlaylistItemId === asked; })[0];
+    } else if (method === 'nextTrack') {
+        item = ((fixing('next-repeat') && nextOnRepeat(pm, asked)) || queue.getNextItemInfo() || {}).item;
+    } else {
         item = queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
     }
     queuePresses = queuePresses.filter(function (p) { return Date.now() - p.at < NEXT_HOLD; });
     if (item && item.PlaylistItemId) {
+        askAgain(item.playOptions);
         queuePresses.push({ entry: item.PlaylistItemId, at: Date.now(), stop: null });
     }
 }
@@ -516,10 +519,11 @@ function stopWords(s) {
 }
 
 // Rule 1, where the players are asked (onPlayAsked): whether play n (0: one with no number, a queue's by item's entry)
-// goes no further.
+// goes no further. A queue's after a Stop in a gap of another plugin's player is left to that player (nextPlay holds it
+// if it comes in one of Jellyfin's).
 function askedAfterStop(n, item) {
     var s = n ? stoppedBefore(n) : stoppedPress(item.PlaylistItemId);
-    if (!s || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
+    if (!s || (!n && s.other) || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
         return false;
     }
     if (!n && heldGap && heldGap.item === item.Id) {
@@ -661,7 +665,9 @@ function heldPlay(g, play, player, streamInfo) {
 function playAfterStop(held, play, player, streamInfo) {
     var n = playNumber(streamInfo), s = stoppedBefore(n);
     if (held) {
-        s = s || heldGap;
+        if (!s && !(n > heldGap.plays)) { // else asked for since that Stop (an album that begins with it): it goes on
+            s = heldGap;
+        }
         heldGap = null; // its one play, whichever Stop keeps it from starting
     }
     var entry = streamInfo.item && streamInfo.item.PlaylistItemId;
@@ -941,6 +947,7 @@ function hookNextStops(pm) {
         });
     });
     onPlaybackEvent(pm, 'playbackstop', function (e, info) {
+        playersLookedAhead();
         onNextStop(pm, info, stop);
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) {

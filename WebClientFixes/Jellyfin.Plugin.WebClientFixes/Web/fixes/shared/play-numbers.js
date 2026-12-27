@@ -44,6 +44,8 @@ var earlierPlays = []; // the newest ones before it, oldest first: [number, hand
 var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 var playChosenFns = []; // and (onPlayChosen)
+var askedNow = null; // the options the players are being asked about (firstAsked)
+var askingAhead = false; // whether they are asked for no play (playersLookedAhead)
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
 var numbersUnderWay = {}; // the numbers of the plays whose playbackManager.play hasn't settled
 var markedPlays = Object.create(null); // the numbers of those with another plugin's mark, by their mark
@@ -198,17 +200,41 @@ function numberAsked(options) {
 
 // Whether options are a play's, asked about for the first time (step 2): playbackManager gives a play's options
 // isFirstItem as the play begins (2395), and asks about the options of an item that may come next too (3469, 3584),
-// which have it only once the item has been played.
+// which have it only once the item has been played. asked: how often they were, may: how often they may be.
 function firstAsked(options) {
-    if (!options || !Object.prototype.hasOwnProperty.call(options, 'isFirstItem') || options.__wcfAsked) {
+    if (!options || !Object.prototype.hasOwnProperty.call(options, 'isFirstItem') || askingAhead || options === askedNow) {
         return false;
     }
-    try {
-        Object.defineProperty(options, '__wcfAsked', { value: true }); // not enumerable: copied nowhere
-    } catch (e) {
+    var asks = options.__wcfAsks;
+    if (!asks) {
+        asks = { asked: 0, may: 1 };
+        try {
+            Object.defineProperty(options, '__wcfAsks', { value: asks }); // not enumerable: copied nowhere
+        } catch (e) {
+            return false;
+        }
+    }
+    if (asks.asked >= asks.may) {
         return false;
     }
+    asks.asked++;
+    askedNow = options; // every player is asked within the turn
+    Promise.resolve().then(function () { askedNow = null; });
     return true;
+}
+
+// One more play of a queue's entry is asked for, by Next, Previous or in the queue: with options it was played by
+// before (the first item picked has the pick's), the players are asked about it again.
+function askAgain(options) {
+    if (options && options.__wcfAsks) {
+        options.__wcfAsks.may++;
+    }
+}
+
+// A playbackstop: playbackManager asks about the item that comes next within the turn, for no play (3469, 3584).
+function playersLookedAhead() {
+    askingAhead = true;
+    Promise.resolve().then(function () { askingAhead = false; });
 }
 
 // Step 2: asked(n, item) for each play playbackManager is about to choose a player for. n is 0 for one with no
@@ -235,7 +261,7 @@ function numberAskedPlays(player) {
     var make = function (before) {
         return function (item, options) {
             if (firstAsked(options)) {
-                var n = numberAsked(options);
+                var n = options.__wcfAsks.asked > 1 ? 0 : numberAsked(options); // the queue's: a number there is an older press's
                 if (playAskedFns.some(function (asked) {
                     return attempt('a player asked for an item', asked, [n, item]) === true;
                 })) {
