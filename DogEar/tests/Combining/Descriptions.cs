@@ -1,0 +1,50 @@
+// The description and genres in the new files: the ones the book's page shows (dogear-bug-combine-drops-file-tags).
+using Jellyfin.Plugin.DogEar.Combine;
+using Jellyfin.Plugin.DogEar.Library;
+using static Sound;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
+
+sealed class Descriptions : Shop
+{
+    private const string First = "The first; a = b.\nLine two, \u00e9.", FirstMade = First + " | Fantasy; Epic", Second = "The second. | Horror";
+
+    public static IEnumerable<Func<Descriptions, Task>> Tests()
+    {
+        foreach (var format in AudioFormat.All)
+        {
+            yield return t => t.Written("only its files have, combined", format, true, _ => { }, FirstMade);
+            yield return t => t.Written("only its files have, each converted", format, false, _ => { }, FirstMade, Second);
+        }
+
+        yield return t => t.Written("its second file alone has, combined", AudioFormat.Aac, true, b => (b.Files[0].Overview, b.Files[0].Genres) = (" ", ["Epic"]), "The second. | Epic");
+        foreach (var oneFile in new[] { true, false })
+        {
+            var how = oneFile ? "combined" : "each converted";
+            string[] Each(string made) => oneFile ? [made] : [made, made];
+            yield return t => t.Written($"its own item has, {how}", AudioFormat.Mp3, oneFile, b => (b.Representative.Overview, b.Representative.Genres) = ("The book's.", ["Epic"]), Each("The book's. | Epic"));
+            yield return t => t.Written($"an edit emptied, {how}", AudioFormat.Mp3, oneFile, b => t.overrides.Set(b.Key, new BookOverride { HasItemEdits = true, OverviewEmptied = true, GenresEmptied = true }), Each(" | "));
+            yield return t => t.Written($"an edit still owed to its item has, {how}", AudioFormat.Aac, oneFile, b => t.overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited.", Genres = ["Edited"], PutBackSince = DateTime.UtcNow }), Each("Edited. | Edited"));
+        }
+    }
+
+    // What the new files say, "description | genres" each, of a book whose two files have a description and genres.
+    private async Task Written(string what, AudioFormat format, bool oneFile, Action<Book> change, params string[] expected)
+    {
+        var (book, files) = await MixedBook("Described", [(".flac", ["-c:a", "flac"]), (".flac", ["-c:a", "flac"])], 1);
+        (book.Files[0].Overview, book.Files[0].Genres) = (First, ["Fantasy", "Epic"]);
+        (book.Files[1].Overview, book.Files[1].Genres) = ("The second.", ["Horror"]);
+        change(book);
+        var refused = await combiner.StartAsync(book, oneFile, format, default);
+        var status = await Done(book);
+        var made = oneFile ? [Path.Combine(book.FolderPath!, "Described" + format.Extension)] : files.Select(f => Path.ChangeExtension(f, format.Extension)).ToArray(); // ! : MixedBook gives it a folder
+        var said = new List<string>();
+        foreach (var file in made)
+        {
+            var tags = await ProbeAll(file);
+            // Jellyfin reads an MP3's description from TIT3, not from what ffmpeg writes as its comment.
+            said.Add($"{Tag(tags, format.Mp4 ? "comment" : "TIT3")} | {Tag(tags, "genre")}");
+        }
+
+        Check($"description and genres {what} ({format.Name}): in the new files", said.SequenceEqual(expected), $"{refused}{status.Message} [{string.Join("] [", said)}]");
+    }
+}

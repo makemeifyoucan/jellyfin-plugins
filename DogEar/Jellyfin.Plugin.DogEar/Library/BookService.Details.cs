@@ -256,26 +256,28 @@ public sealed partial class BookService
     // the files' once an edit has emptied them (BookOverride.OverviewEmptied): they would come back.
     // An edit still owed to the item (BookOverrides.ItemEdit) is shown as the item will have it: the item has none of it, and
     // the dialog, which reads these, would save that over the edit.
-    private string? OverviewOf(Book book)
+    // files: those of the book's files that can stand in, for a new file made from them (M4bCombiner.Tags). All of them
+    // when not given.
+    public string? OverviewOf(Book book, IReadOnlyList<BaseItem>? files = null)
     {
         var edit = _overrides.ItemEdit(book.Key);
-        return (edit.Owed ? edit.Overview : book.Representative.Overview) ?? (edit.OverviewEmptied ? null : FilesOverview(book));
+        return (edit.Owed ? edit.Overview : book.Representative.Overview) ?? (edit.OverviewEmptied ? null : FilesOverview(book, files));
     }
 
-    private string[] GenresOf(Book book)
+    public string[] GenresOf(Book book, IReadOnlyList<BaseItem>? files = null)
     {
         var edit = _overrides.ItemEdit(book.Key);
         var own = edit.Owed ? edit.Genres : book.Representative.Genres;
-        return own is { Length: > 0 } ? own : edit.GenresEmptied ? Array.Empty<string>() : FilesGenres(book);
+        return own is { Length: > 0 } ? own : edit.GenresEmptied ? Array.Empty<string>() : FilesGenres(book, files);
     }
 
     // What the files give a book whose own item isn't one of them: none for a book that is its one file, whose item has
     // them itself.
-    private static string? FilesOverview(Book book) =>
-        ItemIsAFile(book) ? null : book.Files.Select(f => f.Overview).FirstOrDefault(o => !string.IsNullOrWhiteSpace(o));
+    private static string? FilesOverview(Book book, IReadOnlyList<BaseItem>? files = null) =>
+        ItemIsAFile(book) ? null : (files ?? book.Files).Select(f => f.Overview).FirstOrDefault(o => !string.IsNullOrWhiteSpace(o));
 
-    private static string[] FilesGenres(Book book) =>
-        ItemIsAFile(book) ? Array.Empty<string>() : book.Files[0].Genres ?? Array.Empty<string>();
+    private static string[] FilesGenres(Book book, IReadOnlyList<BaseItem>? files = null) =>
+        ItemIsAFile(book) ? Array.Empty<string>() : (files ?? book.Files)[0].Genres ?? Array.Empty<string>();
 
     private static bool ItemIsAFile(Book book) => book.Representative is not Folder;
 
