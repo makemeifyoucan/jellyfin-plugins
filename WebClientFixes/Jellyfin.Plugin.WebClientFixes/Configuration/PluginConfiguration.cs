@@ -126,7 +126,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Stop pressed while jellyfin-web moves on to the next item in the queue (a song, chapter or episode ending with another after it, Next, or another item picked) stops playback, instead of being lost while the next item plays (not reported).</summary>
     public bool FixNextStop { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether a film or audiobook stopped or left while it still loads is reported with no position and as failed, so that the server keeps the place it has, instead of at 0:00, which the server keeps as its new place (not reported).</summary>
+    /// <summary>Gets or sets a value indicating whether a film or audiobook stopped or left while it still loads is reported stopped as failed, so that the server keeps the place it has, instead of taking the 0:00 it is stopped at as its new place (not reported).</summary>
     public bool FixLoadingPlace { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether a stream change made while a new item's first stream loads (a seek in a transcode, a quality, audio or subtitle change) asks for that item's audio and subtitle tracks, instead of the previous item's (not reported).</summary>

@@ -8,18 +8,17 @@
 // item's place. Seen live on 12.4 with no plugin: a film opened at 5:00 over another film or a theme video, then Stop,
 // Home or Back while its file loaded; and a film left at 6:40, picked again from the queue (3100), then Stop while its
 // file loaded.
-// Here an item that hasn't played tells the server no position: from its player being handed it until that player
-// says 'playing', a position Jellyfin reads as 0 is reported as none, and a stop as failed. The server leaves an
-// item's place and played mark as they are for a stop report marked Failed (SessionManager.cs v12.4 1178) and for a
-// progress report with no position (979), and a start report's position is never saved (844): seen live on 12.4, with
-// reports posted by hand. jellyfin-web never sets Failed, and its reports are copies of that state's PlayState
-// (79-104).
-// Both go together: a stop report with no position that isn't marked Failed has the server take the item for played
-// (1195-1197). So the page needs no place of its own for the item: the one fetched with it is out of date once the
-// item has played, and may be another version's.
-// Whatever else reads getPlayerState meanwhile gets no position either: jellyfin-web's pages show none or 0:00
-// (nowPlayingBar.js 417), and an item moved to another player before it played starts there at 0:00, as in Jellyfin
-// (remotecontrolautoplay.js 15).
+// Here an item that hasn't played has its stop reported as failed: from its player being handed it until that player
+// says 'playing', a state Jellyfin reads at 0 is marked Failed. The server leaves an item's place and played mark as
+// they are for a stop report marked Failed (SessionManager.cs v12.4 1178): seen live on 12.4, with reports posted by
+// hand. jellyfin-web never sets Failed, its reports are copies of that state's PlayState (79-104), and only a stop
+// report has a Failed for the server to read (PlaybackStopInfo.cs 60). So the page needs no place of its own for the
+// item: the one fetched with it is out of date once the item has played, and may be another version's.
+// The position stays as Jellyfin read it. A start report's is never saved (844). A progress report sent before the
+// item plays (a player that answers its play before it plays, as Jellyfin Desktop's; a play the browser refused)
+// still takes the place to 0:00, as without the fix: one with no position would be left out (979), but the server
+// keeps it as the session's last position, and its own stop of a session it hasn't heard from in five minutes
+// (655-661), which isn't marked Failed, takes an item with no position for played (1195-1197).
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
@@ -41,17 +40,18 @@ function loadingPlayer(player) {
     return !!player && LOADING_PLAYERS.indexOf(player.id) >= 0;
 }
 
-// A player handed an item (above): the mark is on the player, until it says 'playing'.
+// A player handed an item (above): not played, until the player says 'playing'. A player the page had before the fixes
+// has its play wrapped only at its first start (onEachPlayer): its first item is one it hasn't played either.
 function handedItem(stream, play, player) {
     if (!isReload(stream)) {
-        player.__wcfUnplayed = true;
+        player.__wcfItemPlayed = false;
     }
     return play();
 }
 
 // The item player was handed and hasn't played, of a kind the server keeps a place for (above); else null.
 function unplayedItem(player) {
-    var stream = !!player && player.__wcfUnplayed && loadingPlayer(player) && player.streamInfo, item = stream && stream.item;
+    var stream = !!player && !player.__wcfItemPlayed && loadingPlayer(player) && player.streamInfo, item = stream && stream.item;
     return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 
@@ -70,7 +70,6 @@ function loadingState(state, player) {
     // 0, or NaN from a player already torn down
     state.__wcfLoading = atPlace ? 'bug' : 'left';
     if (repairing('loading-place')) {
-        play.PositionTicks = null;
         play.Failed = true;
     }
 }
@@ -108,8 +107,8 @@ FIXES['loading-place'] = function () {
         }
     });
     onTrigger('playing', function (player, args, dispatch) {
-        if (player && player.__wcfUnplayed) {
-            player.__wcfUnplayed = false;
+        if (loadingPlayer(player)) {
+            player.__wcfItemPlayed = true;
         }
         return dispatch();
     });
