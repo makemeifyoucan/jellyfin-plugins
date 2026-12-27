@@ -113,17 +113,26 @@ public class UnflaggedSources : DispatchProxy
         return opened;
     }
 
-    // Whether to have StreamBuilder check the track the server picked, where it would look at none: it looks only at those
-    // flagged default, and none is. Not:
-    // - a pick with no codec known (a Live TV channel not opened yet), which Jellyfin answers itself;
-    // - another track than the one the app named: converted, the video would hold the pick alone;
-    // - a source StreamBuilder would find no way to convert (858-869), which would have no picture either.
+    // Whether to have StreamBuilder check the sound of the track the server picked: only where it wouldn't by itself, and
+    // where the check can cost the app neither the track it named nor the picture. A pick with no codec known (a Live TV
+    // channel not opened yet) can't be checked: Jellyfin answers that itself.
     private bool Unchecked(MediaSourceInfo source)
-        => source.DefaultAudioIndexSource.HasFlag(AudioIndexSource.Default)
-            && !source.MediaStreams.Any(s => s.Type == MediaStreamType.Audio && s.IsDefault)
-            && source.GetDefaultAudioStream(source.DefaultAudioStreamIndex) is { Codec: { Length: > 0 } } pick
-            && (_request.Track is null || _request.Track == pick.Index)
-            && source.SupportsTranscoding
+        => PassedOver(source) && source.GetDefaultAudioStream(source.DefaultAudioStreamIndex) is { Codec: { Length: > 0 } } pick
+            && !NamesAnother(source, pick) && Convertible(source);
+
+    // StreamBuilder looks only at the tracks flagged default, and none is.
+    private static bool PassedOver(MediaSourceInfo source)
+        => source.DefaultAudioIndexSource.HasFlag(AudioIndexSource.Default) && !source.MediaStreams.Any(s => s.Type == MediaStreamType.Audio && s.IsDefault);
+
+    // The app named another of this source's tracks: converted, the video would hold the pick alone. A number the source
+    // doesn't have (the last episode's, say) names nothing.
+    private bool NamesAnother(MediaSourceInfo source, MediaStream pick)
+        => _request.Track != pick.Index && source.MediaStreams.Any(s => s.Type == MediaStreamType.Audio && s.Index == _request.Track);
+
+    // Not one its provider says can't be converted, nor one converted to ts alone (Jellyfin's tuners; StreamBuilder.cs
+    // 866-869) for an app that takes no ts.
+    private bool Convertible(MediaSourceInfo source)
+        => source.SupportsTranscoding
             && (!source.UseMostCompatibleTranscodingProfile || _request.Conversions.Any(c => string.Equals(c.Container, "ts", StringComparison.OrdinalIgnoreCase)));
 
     // A copy: the source may be one its provider hands out again, to a user the mark isn't for (a channel's, kept five

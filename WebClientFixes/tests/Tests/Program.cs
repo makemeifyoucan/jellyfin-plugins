@@ -1599,6 +1599,8 @@ using (var ufHttp = new HttpClient())
     Check("unflagged-sound: a source handed out again isn't marked for the next user, who can't have it converted", ufCachedOne == "v1:converted:1" && ufCachedOther == "v1:direct:1", $"{ufCachedOne} {ufCachedOther}");
     var ufOtherTrack = await UfAsk(UfFilm("other track", "ac3,aac"), new { audioStreamIndex = 2 });
     Check("unflagged-sound: another track than the server's pick named, without its version: not converted to the pick", ufOtherTrack == "v1:direct:1", ufOtherTrack);
+    var ufNoSuchTrack = await UfAsk(plain, new { audioStreamIndex = 2 });
+    Check("unflagged-sound: a track named that the video doesn't have (the last episode's): the pick is checked", ufNoSuchTrack == "v1:converted:1", ufNoSuchTrack);
     var ufMp4Only = MediaInfoController.Browser();
     ufMp4Only.TranscodingProfiles[0].Container = "mp4";
     ufWorld.Opening = channel => channel.UseMostCompatibleTranscodingProfile = true; // Jellyfin's tuners
@@ -1610,7 +1612,7 @@ using (var ufHttp = new HttpClient())
     ufWorld.Opening = channel => channel.SupportsTranscoding = channel.SupportsDirectStream = false; // the provider's own word: OpenLiveStreamInternal leaves it
     var ufUnconvertible = await UfPost("/LiveStreams/Open");
     ufWorld.Opening = null;
-    Check("unflagged-sound: an opened source its provider lets nobody convert keeps the picture", ufUnconvertible == "live:direct:1" && UfStepped() == ufBefore + 3, $"{ufUnconvertible} stepped {UfStepped() - ufBefore}");
+    Check("unflagged-sound: an opened source its provider lets nobody convert keeps the picture", ufUnconvertible == "live:direct:1" && UfStepped() == ufBefore + 4, $"{ufUnconvertible} stepped {UfStepped() - ufBefore}");
 
     // A Jellyfin whose MediaInfoHelper takes no media sources: its own, said once.
     var ufChanged = new ServiceCollection();
