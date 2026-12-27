@@ -28,14 +28,12 @@
 // item picked has (2353): another press of that item object may still have it to read (an intro's ask, the app's
 // player's list), so it isn't taken out. Such an item, played again from a queue with no new press (a queue an older
 // press of it left, a later play holding the same item object where it isn't first), has that number on its stream
-// (3222, 2761) and is taken for that play there, once: step 3 takes the number out. That play is over by then
-// (numberUnderWay).
+// (3222, 2761) and is taken for that play there, once: step 3 takes the number out.
 // Played from the queue while a press of it is still on its way, it has that press's number the same way: it is that
 // press's play for the fixes from then on, and the press's own stream has no number.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
-// a Stop goes no further: playsNumbered at that Stop). loading-place reads them, where either is on, to tell which press
-// of one item has played.
+// a Stop goes no further: playsNumbered at that Stop).
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
@@ -45,7 +43,6 @@ var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
 var playChosenFns = []; // and (onPlayChosen)
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
-var numbersUnderWay = {}; // the numbers of the plays whose playbackManager.play hasn't settled
 var markedPlays = Object.create(null); // the numbers of those with another plugin's mark, by their mark
 
 function numberIn(value) {
@@ -92,12 +89,6 @@ function playSettled(n) {
 // Whether the newest play is still on its way to its player.
 function playPending() {
     return !!newestPlay && !newestHanded;
-}
-
-// Whether play n's playbackManager.play hasn't settled: a play's own stream reaches its player before then (the
-// play settles as the player answers, 2770). A number read after is one left on an item (above).
-function numberUnderWay(n) {
-    return numbersUnderWay[n] === true;
 }
 
 // Play n's stream is handed to a player.
@@ -157,12 +148,10 @@ function numberPlay(pm, play, self, args) {
 // run, a call of playbackManager.play, as play n (mark: another plugin's, which it carries).
 function countPlay(n, run, mark) {
     playsNumbered = Math.max(playsNumbered, n);
-    numbersUnderWay[n] = true;
     if (mark) {
         markedPlays[mark] = n;
     }
     return afterSettling(run, function () {
-        delete numbersUnderWay[n];
         if (mark && markedPlays[mark] === n) {
             delete markedPlays[mark];
         }
