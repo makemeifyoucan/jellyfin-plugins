@@ -3001,12 +3001,11 @@
     var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
     var LOST_SAME_MS = 60 * 1000; // a break this soon after a new stream's start is the same break still (streamLost)
     // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
-    // five minutes' start), left and leftRun: when the sound stopped, by hub.clock and by performance.now (lostAsk),
-    // asked: the player's last ask, tries: asks answered in a row}; at, tries and told go on from the break before,
-    // when it is that one still (streamLost). Its other times are hub.clock's, which a device's clock set back
-    // doesn't take back: the five minutes neither end for it nor start again. It stands for what is shown and
-    // asked, until the new stream starts or stands paused; what the stream itself does is the player's to say
-    // (hub.brokeOff).
+    // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a
+    // row}; at, tries and told go on from the break before, when it is that one still (streamLost). Its times are
+    // hub.clock's, which a device's clock set back doesn't take back: the five minutes neither end for it nor start
+    // again, and the time away the server is asked about stays whole. It stands for what is shown and asked, until
+    // the new stream starts or stands paused; what the stream itself does is the player's to say (hub.brokeOff).
     var lost = null;
     // The last one a new stream's start ended, with when (back), until anything is asked for: see streamLost.
     var lostBefore = null;
@@ -3069,7 +3068,7 @@
         if (hub.brokeOff()) {
             var now = hub.clock(), away = Math.max(0, Date.now() - left), b = lostBefore;
             var same = !!b && !askedSince(b) && now - b.back < LOST_SAME_MS;
-            var r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: now - away, leftRun: performance.now() - away,
+            var r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: now - away,
                 at: same ? now - (b.back - b.at) : now, tries: same ? b.tries : 0, told: same && b.told };
             countPicks(r);
             diag('stream lost');
@@ -3106,9 +3105,7 @@
             return;
         }
         r.asking = true;
-        // Away for the longer of what the two clocks say: hub.clock loses the time between its last reading and a set
-        // back, performance.now the time a phone slept.
-        askElsewhere(r.book, Math.max(hub.clock() - r.left, performance.now() - r.leftRun), function (moved, answered) {
+        askElsewhere(r.book, hub.clock() - r.left, function (moved, answered) {
             r.asking = false;
             if (reconnecting() !== r || !hub.brokeOff()) {
                 return;
