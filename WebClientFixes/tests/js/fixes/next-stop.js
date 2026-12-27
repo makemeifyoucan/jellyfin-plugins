@@ -1765,15 +1765,24 @@ test('next-stop', async check => {
 });
 test('next-stop', async check => {
     // The first item picked, gone back to and stopped at once, then added to the queue behind something else: as that
-    // ends, Jellyfin asks the players about it for no play (3584) before it asks for the next one. Not refused there: it plays.
-    const t = await firstStop('f=next-stop', { registered: true }), { pm } = t, song1 = songItem('song1');
-    await playFirst(t, [song1, songItem('song2')]);
-    pm.nextTrack(); await until(() => t.startedItems() === 'song1,song2', 30000); await followed();
-    pm.previousTrack(); pm.stop(); await wait(1500);
-    pm.play({ items: [songItem('song3')] }).catch(() => {}); await until(() => t.startedItems() === 'song1,song2,song3', 30000); await followed();
-    pm.queue({ items: [song1] }); await followed();
-    t.media.finish(t.element()); await wait(1500); await t.arriveAll();
-    check('next-stop: a stopped Previous\'s item added to the queue later: it plays as the one before it ends', t.startedItems() === 'song1,song2,song3,song1' && t.plays() && appliedCount(t.w, 'next-stop') === 1 && quiet(t), t.detail());
+    // ends, Jellyfin asks the players about it for no play (3584) before it asks for the next one. Not refused there: it
+    // plays. The same as a book's reader opened over the song closes: its player, which has no stream (playOther, 2289),
+    // says 'stopped' within its own stop.
+    const run = async closes => {
+        let reader = null;
+        const t = await firstStop('f=next-stop', { registered: true, players: p => { reader = Object.assign(p.another('bookplayer'), { canPlayMediaType: type => type === 'Book' }); return [reader, p.audio, p.video]; } }), { pm } = t, song1 = songItem('song1');
+        await playFirst(t, [song1, songItem('song2')]);
+        pm.nextTrack(); await until(() => t.startedItems() === 'song1,song2', 30000); await followed();
+        pm.previousTrack(); pm.stop(); await wait(1500);
+        pm.play({ items: [songItem('song3')] }).catch(() => {}); await until(() => t.startedItems() === 'song1,song2,song3', 30000); await followed();
+        pm.queue({ items: [song1] }); await followed();
+        let threw = null;
+        if (closes) { try { t.w.Events.trigger(reader, 'stopped', [{}]); } catch (e) { threw = e; } } else { t.media.finish(t.element()); }
+        await wait(1500); await t.arriveAll();
+        return !threw && t.startedItems() === 'song1,song2,song3,song1' && t.plays() && appliedCount(t.w, 'next-stop') === 1 && quiet(t) ? '' : `${closes ? 'reader closed' : 'song ended'}: ${threw} ${t.detail()}`;
+    };
+    const wrong = (await Promise.all([false, true].map(run))).filter(Boolean);
+    check('next-stop: a stopped Previous\'s item added to the queue later: it plays as the one before it ends, or as a reader opened over it closes', !wrong.length, wrong.join(' | '));
 });
 test('next-stop', async check => {
     // An item stopped as it is fetched with nothing playing, then a list picked, and Next: that item's play, coming once
