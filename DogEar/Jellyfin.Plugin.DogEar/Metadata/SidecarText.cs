@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -74,7 +73,7 @@ public static partial class SidecarText
             var text = latin.Encoding.GetString(bytes);
             var western = guesses.FirstOrDefault(g => g.Encoding.CodePage == Western.CodePage).Confidence;
             if (undefined || (inRow && latin.Confidence > western)
-                || (latin == first && latin.Confidence >= Sure && WordsIn(text).Count(w => w.Any(c => c > 127)) >= ManyWords))
+                || (latin == first && latin.Confidence >= Sure && AccentedWords(text) >= ManyWords))
             {
                 return text;
             }
@@ -113,8 +112,8 @@ public static partial class SidecarText
     // Shift-JIS, GBK, Korean, Big5, EUC-JP, EUC-CN, EUC-KR and GB18030.
     private static bool IsEastAsian(Encoding? encoding) => encoding?.CodePage is 932 or 936 or 949 or 950 or 51932 or 51936 or 51949 or 54936;
 
-    // The different words of a text.
-    private static List<string> WordsIn(string text) => WordRegex().Matches(text).Select(m => m.Value).Distinct().ToList();
+    // How many different words have letters outside ASCII.
+    private static int AccentedWords(string text) => WordRegex().Matches(text).Select(m => m.Value).Where(w => w.Any(c => c > 127)).Distinct().Count();
 
     [GeneratedRegex(@"\p{L}[\p{L}\p{M}]*", RegexOptions.CultureInvariant)]
     private static partial Regex WordRegex();
