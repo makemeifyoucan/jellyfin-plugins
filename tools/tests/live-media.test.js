@@ -1,5 +1,6 @@
 // tools/live-media.py --files-only: the files each set makes, what's in them, and a rerun making nothing; the server's
-// side (libraries, the scan, Live TV, items.json) is checked live. Needs Python 3 and ffmpeg (ffprobe): without them it
+// side (libraries, the scan, Live TV, items.json) is checked live, except for files a check removed, on a stand-in for
+// the server's answers. Needs Python 3 and ffmpeg (ffprobe): without them it
 // says so and passes. Run: node tools/tests/live-media.test.js
 'use strict';
 const fs = require('fs');
@@ -187,6 +188,67 @@ const unstable = path.join(share, 'jellyfin-live-unstable-2026120716');
 const partly = run(['--files-only', '--sets', 'movies'], unstable);
 check('a file no other folder has: made, the rest linked', partly.status === 0 && /movies: 1 files made, 7 linked from /.test(partly.out)
     && fs.statSync(path.join(unstable, 'media', 'movies/Bravo (2021)/poster.jpg')).nlink === 1, partly.out);
+
+// ---- Files a check removed ----
+
+// A check adds books and films of its own and removes them, and Jellyfin lists them until a scan. The tool's server side
+// runs on a stand-in for its calls: a list of items per library, which a scan makes that of the files on disk (all but
+// the items it is told to keep, as for a folder it can't read).
+const standIn = path.join(scratch, 'stand-in.py');
+fs.writeFileSync(standIn, `
+import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location('live_media', sys.argv[1])
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+gone, keep, sets = json.loads(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
+kinds = ['movies', 'books']
+ids = {tool.LIBRARIES[k][0]: k for k in kinds}
+def item(path):
+    return {'Id': path, 'Name': pathlib.PurePath(path).stem, 'Type': 'File', 'Path': path, 'ImageTags': {'Primary': 'x'},
+            'MediaStreams': [{'IsExternal': True, 'Path': str(p)} for p in pathlib.Path(path).parent.glob('*.srt')]}
+disk = {k: sorted(tool.media_files(k)) for k in kinds}
+listed = {k: disk[k] + [str(tool.MEDIA / g) for g in gone if g.startswith(k + '/')] for k in kinds}
+def call(method, path, token=None, body=None):
+    if path == '/Library/VirtualFolders':
+        return [{'Name': n, 'ItemId': k, 'Locations': [str(tool.MEDIA / k)]} for n, k in ids.items()]
+    if path == '/LiveTv/Channels':
+        return {'Items': []}
+    query = tool.urllib.parse.parse_qs(path.partition('?')[2])
+    if method == 'GET' and path.startswith('/Items?'):
+        return {'Items': [item(p) for p in listed[query['ParentId'][0]]]}
+    raise SystemExit(f'not expected: {method} {path}')
+def run_task(token, key, what):
+    print('SCAN', key)
+    for k in kinds:
+        listed[k] = disk[k] + [str(tool.MEDIA / g) for g in keep if g.startswith(k + '/')]
+tool.call, tool.run_task = call, run_task
+tool.libraries('token', sets)
+tool.item_map('token')
+`);
+function removed(gone, { keep = [], named = ['movies', 'books'] } = {}) {
+    const r = spawnSync('python3', [standIn, TOOL, JSON.stringify(gone), JSON.stringify(keep), JSON.stringify(named)],
+        { env: { ...process.env, JELLYFIN_LIVE_DIR: all.dir }, encoding: 'utf8' });
+    const map = path.join(all.media, 'items.json');
+    const items = fs.existsSync(map) ? Object.keys(JSON.parse(fs.readFileSync(map, 'utf8'))) : [];
+    fs.rmSync(map, { force: true });
+    return { status: r.status, out: r.stdout + r.stderr, scans: (r.stdout.match(/^SCAN RefreshLibrary$/gm) || []).length, items };
+}
+const probeBook = 'books/Probe Author/Four Book/01 Four.mp3';
+const nothing = removed([]);
+check('nothing removed: no scan, and all nine files in the map', nothing.status === 0 && nothing.scans === 0
+    && nothing.items.length === 9, nothing);
+const folderGone = removed([probeBook]);
+check('a listed book whose folder is gone: one scan, and it is out of the count and the map', folderGone.status === 0
+    && folderGone.scans === 1 && /^Books: 5 files scanned$/m.test(folderGone.out) && folderGone.items.length === 9, folderGone);
+const fileGone = removed(['movies/Alpha (2020)/Gone.mp4']);
+check('a listed film gone from a folder still there: one scan, and it is out of the count and the map', fileGone.status === 0
+    && fileGone.scans === 1 && /^Movies: 4 files scanned$/m.test(fileGone.out) && fileGone.items.length === 9, fileGone);
+const kept = removed([probeBook], { keep: [probeBook] });
+check('a gone book the scan keeps: left out, and the run goes on', kept.status === 0 && kept.scans === 1
+    && /^Books: 5 files scanned$/m.test(kept.out) && kept.items.length === 9, kept);
+const unnamed = removed([probeBook], { named: ['movies'] });
+check('a gone book in a set not named: no scan, and out of the map', unnamed.status === 0 && unnamed.scans === 0
+    && unnamed.items.length === 9, unnamed);
 
 console.log(`live-media: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
