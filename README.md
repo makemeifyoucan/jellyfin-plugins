@@ -284,55 +284,87 @@ jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
 
 ## Settings pages
 
-Every plugin's settings page (`Configuration/configPage.html`) follows one design, so the plugins look like each other
-and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Load Probe's follow it.
+Every plugin's settings page (`Configuration/configPage.html`) follows one design, that of Jellyfin 12's own dashboard,
+so the plugins look like each other and like Jellyfin. Copy from the page nearest to yours: Web Client Fixes' for a long
+list of switches, Home Load Probe's for a short form with results, Server Control Interface's for a page of live state.
+DogEar's page still has the earlier look, so don't copy from it (`all-task-beautify-settings-pages` in Plugin TODOs).
 
-- **Jellyfin's classes first.** The title in `sectionTitleContainer` with `h2.sectionTitle`. Each section a
-  `verticalSection verticalSection-extrabottompadding` with an `h3.sectionTitle` (the last before Save a plain
-  `verticalSection`). Switches in `checkboxContainer`, with
-  `checkboxContainer-withDescription` and a `fieldDescription checkboxFieldDescription` when they need a sentence.
-  Fields in `inputContainer` and `selectContainer`. Save is `raised button-submit block`; other buttons are `raised`.
-  Tables are `detailTable` with `detailTableHeaderCell` and `detailTableBodyCell`. A notice is an `infoBanner`, quiet
-  text `secondaryText`, a link `button-link`. In Jellyfin's Dark theme `secondaryText` is the page's own text colour, so
-  it quiets nothing there: a value with nothing to report ("never", "0", "Off") is faded with `opacity: .7` instead
+- **Jellyfin's classes first.** The title is `h2.sectionTitle` in a `sectionTitleContainer flex align-items-center`,
+  each part's `h3.sectionTitle`, in such a row too when it has buttons. Jellyfin keeps a `form` to 54em
+  (`site.scss:134-136`, v12.4), narrower than the parts outside it: give it `max-width: none`. Switches in
+  `checkboxContainer`, with `checkboxContainer-withDescription` and a `fieldDescription checkboxFieldDescription` when
+  they need a sentence. Fields in `inputContainer` and `selectContainer`. Tables are `detailTable` with
+  `detailTableHeaderCell` and `detailTableBodyCell`. A notice is an `infoBanner`, quiet text `secondaryText`, a link
+  `button-link`.
+- **Panels.** Each part of a page is a heading and, under it, a panel: a `div` with Jellyfin's class `paperList`, right
+  in every theme, and padding of its own (`1em 1.25em`, `1em` at the sides on phones). A check's verdict and the short
+  facts beside it have their heading inside the panel; a panel of filters, or with the one switch that governs the
+  others, has none. Things in a panel are divided by 1px `--jf-palette-divider` lines. A long word breaks inside its
+  panel (`overflow-wrap: break-word`; `anywhere` for a path, a file name or a result), or it scrolls a phone's page
+  sideways.
+- **Text colours.** A page's own text is Jellyfin's secondary colour: titles, labels and values take
+  `--jf-palette-text-primary`, small print stays as it is, at .92em. A value with nothing to report ("never", "0",
+  "Off") is faded with `opacity: .7`, since `secondaryText` quiets nothing where a theme's two colours are the same
   (4.5:1 still on Dark).
+- **Buttons.** Save is `raised button-submit block`. A part's action is `raised`, and so are another way to do it
+  (*Upload a copy…* beside *Back up now*) and the way out of a form (*Keep playing*, *Cancel*). Side actions on what is
+  shown (Clear, Download, Delete…) are `button-flat`. Jellyfin shows nothing when a flat button has the keyboard's
+  focus, so the page does: `--jf-palette-secondary-main` behind it, its words in `--jf-palette-secondary-contrastText`,
+  as on Save.
 - **Colours only from Jellyfin.** Use those classes and Jellyfin's theme variables, each with a fallback:
   `var(--jf-palette-warning-main, #f2b01e)`, `var(--jf-palette-error-light, #f44336)` and
   `var(--jf-palette-divider, rgba(255, 255, 255, .12))`. Never hand-pick a colour, so every Jellyfin theme applies.
   Layout goes in one `<style>` at the top of the page, scoped under the page's id (`#MyPluginPage .myGap { … }`), not
   in `style=""` attributes.
-- **Settings at the top, results below.** Read-only parts (status, library health, measurements) come after Save, each
-  with its action button beside its heading. A result that belongs to one switch sits beside that switch instead, in a
-  switch table (below).
-- **Switch tables.** Many switches that each have a result of their own (Web Client Fixes' fixes) are one `detailTable`:
-  the first column is the switch, its `checkboxContainer` whole (label, description, *Details*), and the result's
-  columns follow, every cell `vertical-align: baseline` so their first lines sit on the label's. Rows are grouped in
-  `tbody`s, each opened by a row holding an `h4` title across all columns, and each row carries the id its result is
-  found by (`data-fix="<id>"`), so the page keeps no list of its own. A row the server says nothing about leaves its
-  result cells empty; a switch changed and not saved says so in its row (dot, "Turns off when you save"). A setting
-  that governs every switch sits on its own under the intro, above the sections, and says the same under its
-  description when changed. The table's heading has a one-line summary under it and its action button beside it.
+- **Settings first, then results.** Read-only parts (status, library health, measurements) come after the settings, each
+  with its action button beside its heading: below them, or beside them from 75em wide when both are short enough to be
+  seen together. A result that belongs to one switch sits beside that switch
+  instead (*A long list of switches*, below).
+- **Fields.** A number's field is short (8em to 16em), not as wide as the page.
+- **Save stays in view** on a form many screens long (Web Client Fixes'): `position: sticky` at the bottom, on the
+  page's ground (`--jf-palette-background-default`). That takes three things (copy them from that page): the page's
+  `div[data-role=content]` is `overflow: visible`, since Jellyfin hides its overflow from 50em wide, which stops a
+  sticky part; Save sits above the now-playing bar while one shows; and `scroll-padding-bottom` on `html` keeps what
+  the Tab key reaches clear of both. Jellyfin keeps a page it left in the document, only hidden, so that rule is
+  `html:has(#MyPluginPage:not(.hide)) { … }`. It reads the now-playing bar's height from a variable, which is set on
+  `html` for that reason. These two are the only rules not scoped under the page's id.
+- **A long list of switches** that each have a result of their own (Web Client Fixes' fixes): a panel for each group,
+  its name and count above it ("Android 12 fixes"). A row is a `div` with the id its result is found by
+  (`data-fix="<id>"`), so the page keeps no list of its own, and holds the switch, its result beside it (under it on
+  phones, from the label's indent), and at the row's end an arrow (`<details>`, its `summary` with an `aria-label`) that
+  opens what the switch is about. The result says only what there is to report: nothing beside a switch that is simply
+  on, or that the server says nothing about; "Off", "Retired", what it did and when; for one changed and not saved, a
+  dot and "Turns off when you save". One line above the list sums it up and says what an empty row means. **Search** and
+  **Show** (a select: what stepped in, is being checked, is off) hide rows and whole groups, never what Save writes;
+  Enter in Search doesn't save, a curled apostrophe finds a straight one, and nothing found says so
+  (`role="status"`). A setting that governs every switch sits in a panel of its own above the list, and says the same
+  under its description when changed.
 - **Words first.** A switch's label says what the user gets or sees, in a few words; detail goes in its description;
   a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
   beside the words for something in progress or needing attention, and a failure is error-light text.
 - **Pages of their own.** A plugin's tools that aren't settings (Server Control Interface's *Sessions*, *Server
-  health*, *Server log*, *Updates* and *Settings backups*) are pages of their own in the dashboard's side panel (`EnableInMainMenu` and a
-  Material icon, `MenuIcon`), each with an intro saying what it shows. Jellyfin 12.4 lists every such page under Plugins,
-  whatever `MenuSection` says (jellyfin-web v12.4, `PluginDrawerSection.tsx:47-57`); Server Control Interface's own script
-  puts its five beneath Dashboard instead, on a page that loads the script. A page that shows live state says how often
-  it updates and only asks the server while it is open and the tab is in front; a page that checks something slow asks
-  once when opened and has a **Check again** button beside its heading.
+  health*, *Server log*, *Updates* and *Settings backups*) are pages of their own in the dashboard's side panel
+  (`EnableInMainMenu` and a Material icon, `MenuIcon`), each with an intro saying what it shows. Jellyfin 12.4 lists
+  every such page under Plugins, whatever `MenuSection` says (jellyfin-web v12.4, `PluginDrawerSection.tsx:47-57`);
+  Server Control Interface's own script puts its five beneath Dashboard instead, on a page that loads the script. A
+  page that shows live state says how often it updates and only asks the server while it is open and the tab is in
+  front; a page that checks something slow asks once when opened and has a **Check again** button beside its heading.
 - **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
-  about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Problems are error-light text, things
-  to look at have the warning dot. The heading above counts them in words ("2 problems and 1 thing to look at"), or
-  says "Nothing wrong found" with nothing under it. The detail sections follow, each with a faded line when it has
-  nothing to show ("None failed the last time they ran.").
+  about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Each starts with a Material icon in
+  its state's colour (error-light or warning), beside words that say the same. The panel opens with the verdict: a
+  larger icon (success when nothing is wrong, the accent for news such as an update) and a heading that counts them in
+  words ("2 problems and 1 thing to look at"), or says "Nothing wrong found" with nothing under it. While checking
+  again, the icon goes back to the hourglass. The detail sections follow, each with a faded line when it has nothing to
+  show ("None failed the last time they ran.").
+- **A share of something** (a disk's use, the server's load, how far something has played): a 4px bar beside words that
+  give the figure, so nothing is said by the bar alone. It shows the share used, also where the words give what is
+  free. It is in the accent, or in the success, warning or error-light colour when the share means that.
 - **An action on one row:** a button at the row's end ("Stop…", the ellipsis because it asks first) opens a form in a
-  row under it, across every column: an optional field, then the action named by what it does ("Stop playback") and a
-  way out named by what stays ("Keep playing"). The field takes the focus. While the form is open, refreshing leaves
-  that table alone. A row that can't take the action says why in faded words instead of a button ("Takes no
-  commands").
+  row under it, across every column: an optional field, then the action named by what it does ("Stop playback", `raised
+  button-submit`) and a way out named by what stays ("Keep playing"). The field takes the focus. While the form is
+  open, refreshing leaves that table alone. A row that can't take the action says why in faded words instead of a
+  button ("Takes no commands").
 - **A button that picks a file** (Server Control Interface's **Upload a copy…** on *Settings backups*): a `raised`
   button like the ones beside it, with an ellipsis because it opens the browser's file picker. The file input itself is
   hidden (`class="hide"`) and offers only the page's kind of file (`accept=".zip"`); the server still checks what it
@@ -346,11 +378,15 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   only copies you downloaded yourself").
 - **Facts:** names and values (a version, a path, "Running for") are a two-column `detailTable` with no header row,
   the name in the first column; they stay two columns on phones.
+- **A result line that takes the focus** of a button that goes isn't `display: none` while empty: it has no margin then,
+  so it takes no room.
+- **A mark on a table's row** (an inset `box-shadow`) goes on its first cell, since a `detailTable` collapses its
+  borders and such a row shows no shadow of its own; under 40em, where the row is a block, on the row.
 - **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
-  padding-bottom: .35em; }`). Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block with the
-  column names beside the values (Home Load Probe's `table()` helper). In a switch table the result's cells go under
-  the switch's description, each value's column name floated beside it from the label's indent (2.4em); empty cells are
-  hidden.
+  padding-bottom: .35em; }`), and a description starts under its label, not its box (`padding-left: 2.6em` at .92em).
+  Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block, its first cell in bold as its
+  title. The other values each have their column's name: beside them, or above them, three to a line, in a table of
+  numbers (Home Load Probe's `table()` helper). Empty cells are hidden. No page scrolls sideways.
 
 What a plugin adds to jellyfin-web follows the same rules, built from Jellyfin's own parts (cards, list items, action
 sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, first used by DogEar's *Listening stats*:
@@ -398,8 +434,9 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   the row, one sentence says what is shown ("The newest 200 entries: warnings and errors, matching "image"."), and
   nothing found says so in the same words. More comes from a **Show older** `button-link` under the table, not paging.
 - **A table that follows:** a *Follow* checkbox adds what's new at the top, each new row marked by a 3px
-  `--jf-palette-primary-main` left border, and says so in the sentence ("Following: new entries come in at the top.").
-  It asks only while the page is open and the tab is in front, and keeps a bounded number of rows.
+  `--jf-palette-primary-main` line at its left (*A mark on a table's row*, above), and says so in the sentence
+  ("Following: new entries come in at the top."). It asks only while the page is open and the tab is in front, and
+  keeps a bounded number of rows.
 - **A dialog of the plugin's own:** where jellyfin-web's dialog isn't loaded (the React dashboard), as Server Control
   Interface's Restart dialog: a centred `--jf-palette-background-paper` panel, 34em wide, on a dark backdrop, with
   `role="dialog"`, `aria-modal`, focus kept inside, and Escape or the backdrop to cancel. A choice inside it uses *A

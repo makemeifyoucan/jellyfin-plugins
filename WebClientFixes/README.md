@@ -25,8 +25,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
    settings are saved.
 2. The fixes are on by default. Reload the web client; in the Android app, close it from the recent apps screen and
    open it again.
-3. Dashboard › Web Client Fixes lists the fixes in one table, each fix's switch beside its *State*, how often it
-   *Stepped in* and when it was *Last* needed. The server log gets a line such as
+3. Dashboard › Web Client Fixes lists the fixes by device, each with its switch and, once it was needed, how often it
+   stepped in and when it last did. *Search* and *Show* find one, or those that stepped in. The server log gets a line such as
    `Web Client Fixes cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900) on Pixel 8 (Jellyfin Android)`,
    at most once every 10 minutes per device and fix.
 
@@ -136,7 +136,7 @@ Any signed-in user can post a report by hand, and name any device in the request
 that Jellyfin handled a bug (a clean pass, `fixed`) turn a fix off only when one of the check's came from an
 administrator, or when they came from two different users. Jellyfin takes both the role and the user from the sign-in's
 token (`CustomAuthenticationHandler.cs` 53-64 at v12.4), so a request can't fake them. The bug counts from anyone. With
-reports from one other user alone, the fix's *State* says what is still needed, and the check ends after 30 days with
+reports from one other user alone, the fix's row says what is still needed, and the check ends after 30 days with
 the fix on. What the server sees by itself needs nobody to agree. This isn't proof against someone with two accounts, or
 against one user adding made-up reports to another's real one.
 
@@ -239,7 +239,7 @@ What counts, for each fix:
   the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's way).
   Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired, on an administrator's word or
   two users'. It looks only outside fullscreen, and three times a page at most, and not again when someone else signs in
-  on that page (their look comes with their next page load). Meanwhile its *State* on the settings page shows what the
+  on that page (their look comes with their next page load). Meanwhile its row on the settings page shows what the
   check waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
 - `mkv-sound`: the profile jellyfin-web's video player gives as a video opens, in a Chromium browser on a computer. One
   look settles it. MP2 listed for MKV files is the bug; an MKV entry without it, where another video entry has it, is
@@ -771,7 +771,7 @@ What it leaves:
      (`watching('<id>')`) let Jellyfin's own code run until then (the bug brings the fix back on, so `repairing('<id>')`
      is true from then on); where one look leaves no doubt (as `native-subtitles`' does), `fixed('<id>', detail)` when
      Jellyfin handled it by itself, which retires the fix with no count or watch: such a fix has a `Waiting` in
-     `Fixes.cs` (what the look waits for, shown in its *State*), and the server takes `fixed` only from a fix with one,
+     `Fixes.cs` (what the look waits for, shown in its row), and the server takes `fixed` only from a fix with one,
      and counts no clean passes for it; a fix that can't be checked without letting the bug happen isn't checked
      (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
@@ -783,11 +783,11 @@ What it leaves:
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
      (and `Waiting` for a check one look settles)
-   - `configPage.html`: a row in its device's group of the fixes table, `<tr class="wcfFix" data-fix="<id>">`, with the
-     checkbox in its first cell, its id the setting's name (every checkbox on the form is loaded and saved as its
-     setting), then the empty `wcfState`, `wcfCount` and `wcfLast` cells the status fills (copy a row next to it). The
-     label is the symptom, then the scope in parentheses; below it one or two
-     sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
+   - `configPage.html`: a row in its device's group, `<div class="wcfFix" data-fix="<id>">` (copy a row next to it),
+     with the checkbox, its id the setting's name (every checkbox on the form is loaded and saved as its setting), then
+     the empty `wcfResult` the status fills, then *About this fix* (`wcfAbout`). The label is the symptom, then the scope
+     in parentheses; *About this fix* has one or two sentences on what the user sees, then the cause, what the fix does,
+     who it affects and the
      Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
    - in a file of its own, `tests/js/fixes/<id>.js` (`tests/js/fixes.test.js` finds it), a fake
