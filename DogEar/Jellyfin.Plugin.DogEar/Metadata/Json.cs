@@ -60,16 +60,19 @@ internal static class Json
         return null;
     }
 
-    /// <summary>A number, or a string holding one (as ffprobe writes most of its numbers); 0 when there is none.</summary>
-    public static double Num(this JsonElement e, string name)
+    /// <summary>As <see cref="NumOrNull"/>; 0 when there is none.</summary>
+    public static double Num(this JsonElement e, string name) => e.NumOrNull(name) ?? 0;
+
+    /// <summary>A number, or a string holding one (as ffprobe writes most of its numbers); null when there is none.</summary>
+    public static double? NumOrNull(this JsonElement e, string name)
     {
         if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out var v))
         {
-            return 0;
+            return null;
         }
 
         return v.ValueKind == JsonValueKind.Number ? v.GetDouble()
-            : v.ValueKind == JsonValueKind.String && double.TryParse(v.Text(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
+            : v.ValueKind == JsonValueKind.String && double.TryParse(v.Text(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : null;
     }
 
     public static IEnumerable<JsonElement> Arr(this JsonElement e, string name)

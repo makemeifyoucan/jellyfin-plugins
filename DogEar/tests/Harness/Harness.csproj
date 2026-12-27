@@ -15,5 +15,10 @@
        same switch the plugin's own build takes; the repository's Directory.Build.targets gives the references). -->
   <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
     <PackageReference Include="Jellyfin.Controller" Version="12.*" />
+    <!-- The plugin's guess of an old side-car's letters: Jellyfin has it beside its own DLLs. -->
+    <PackageReference Include="UTF.Unknown" Version="2.6.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
+    <Reference Include="UtfUnknown" HintPath="$(JellyfinRefDir)/UtfUnknown.dll" />
   </ItemGroup>
 </Project>

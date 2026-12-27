@@ -23,13 +23,15 @@ public static class Regions
         ["es"] = ("es", "ES")
     };
 
-    /// <summary>Gets the configured region code (us when unset or unknown).</summary>
+    public const string Default = "us";
+
+    /// <summary>Gets the configured region code (<see cref="Default"/> when unset or unknown).</summary>
     public static string Code
     {
         get
         {
             var r = Plugin.Config.AudibleRegion;
-            return r is not null && Map.ContainsKey(r) ? r.ToLowerInvariant() : "us";
+            return r is not null && Map.ContainsKey(r) ? r.ToLowerInvariant() : Default;
         }
     }
 
