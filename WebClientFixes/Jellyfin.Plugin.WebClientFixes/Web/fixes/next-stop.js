@@ -324,10 +324,10 @@ function notePress(pm, method, asked) {
     } else {
         item = queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
     }
-    if (item && item.PlaylistItemId) {
-        askAgain(item.playOptions);
-        queuePresses = queuePresses.filter(function (p) { return p.entry !== item.PlaylistItemId && Date.now() - p.at < NEXT_HOLD; });
-        queuePresses.push({ entry: item.PlaylistItemId, at: Date.now(), n: keepPlayNumber() });
+    var entry = item && item.PlaylistItemId;
+    if (entry) {
+        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry && Date.now() - p.at < NEXT_HOLD; });
+        queuePresses.push({ entry: entry, at: Date.now(), n: keepPlayNumber() });
     }
 }
 
@@ -662,9 +662,7 @@ function heldPlay(g, play, player, streamInfo) {
 function playAfterStop(held, play, player, streamInfo) {
     var n = playNumber(streamInfo), s = stoppedBefore(n);
     if (held) {
-        if (!s && !(n > heldGap.plays)) { // else asked for since that Stop (an album that begins with it): it goes on
-            s = heldGap;
-        }
+        s = s || (n > heldGap.plays ? null : heldGap); // null: asked for since that Stop (an album that begins with it)
         heldGap = null; // its one play, whichever Stop keeps it from starting
     }
     var entry = streamInfo.item && streamInfo.item.PlaylistItemId;
@@ -944,7 +942,6 @@ function hookNextStops(pm) {
         });
     });
     onPlaybackEvent(pm, 'playbackstop', function (e, info) {
-        playersLookedAhead(info && info.nextItem);
         onNextStop(pm, info, stop);
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) {
