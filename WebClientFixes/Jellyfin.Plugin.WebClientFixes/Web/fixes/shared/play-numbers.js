@@ -9,9 +9,13 @@
 // 1. At playbackManager.play (numberPlay, under every other step of the script's): the number is what the play's
 //    options answer for aspectRatio once that call has returned. playbackManager reads it later (it waits for the
 //    items first, 2139-2145, and copies it at 2353); another script's wrapper of play reads what was there, during the
-//    call. Not for a play with something there (theme media's 'cover', another plugin's mark), nor one for another
-//    device's player, which is handed the options themselves (2124). A fix that holds a play before this step
-//    (filtered-play, while it asks what to queue) keeps the play's number from its press (keepPlayNumber).
+//    call. Not for theme media ('cover'), nor a play for another device's player, which is handed the options
+//    themselves (2124). A play with another plugin's mark there (DogEar's plays of its books) has a number too, kept
+//    here by its mark (markedPlays): its options, its stream and that plugin's player never see it, and it is that
+//    plugin's to end. It only counts, in step 2, as something picked after the older plays. With no such player there
+//    (DogEar's didn't load), nothing reads the mark once the call has returned: the play is numbered as any other. A fix that holds a play
+//    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
+//    (keepPlayNumber).
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
@@ -39,8 +43,10 @@ var newestHanded = false; // whether a player has been handed that one
 var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
 var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
+var playChosenFns = []; // and (onPlayChosen)
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
 var numbersUnderWay = {}; // the numbers of the plays whose playbackManager.play hasn't settled
+var markedPlays = Object.create(null); // the numbers of those with another plugin's mark, by their mark
 
 function numberIn(value) {
     var m = typeof value === 'string' && PLAY_NUMBER.exec(value);
@@ -51,9 +57,14 @@ function playMark(n) {
     return 'wcf-play-' + n;
 }
 
-// Whether play n is older than the newest one; if not, it is the newest.
+// Whether play n (0: a play with no number) is older than the newest one.
+function isOlder(n) {
+    return n > 0 && n < newestPlay;
+}
+
+// The same; and if it isn't, it is the newest.
 function olderPlay(n) {
-    if (n < newestPlay) {
+    if (isOlder(n)) {
         return true;
     }
     if (n > newestPlay) {
@@ -115,9 +126,16 @@ function withPlayNumber(n, make) {
 // Step 1.
 function numberPlay(pm, play, self, args) {
     var options = args[0], n = playKept || playsNumbered + 1, mark = playMark(n), real, inside = true;
+    var run = function () { return play.apply(self, args); };
     playKept = 0;
-    if (!options || typeof options !== 'object' || !playsHere(pm) || (options.aspectRatio && !numberIn(options.aspectRatio))) {
-        return play.apply(self, args);
+    if (!options || typeof options !== 'object' || !playsHere(pm) || options.aspectRatio === 'cover') {
+        return run();
+    }
+    if (options.aspectRatio && !numberIn(options.aspectRatio)) {
+        if (pm.getPlayers().some(otherLocalPlayer)) {
+            return countPlay(n, run, options.aspectRatio);
+        }
+        real = options.aspectRatio;
     }
     try {
         Object.defineProperty(options, 'aspectRatio', {
@@ -127,20 +145,29 @@ function numberPlay(pm, play, self, args) {
             set: function (value) { real = value; }
         });
     } catch (e) {
-        return play.apply(self, args); // options that can't be changed: a play with no number
+        return run(); // options that can't be changed: a play with no number
     }
-    playsNumbered = Math.max(playsNumbered, n);
-    numbersUnderWay[n] = true;
     try {
-        return afterSettling(function () {
-            return play.apply(self, args);
-        }, function () {
-            delete numbersUnderWay[n];
-            playSettled(n);
-        });
+        return countPlay(n, run);
     } finally {
         inside = false;
     }
+}
+
+// run, a call of playbackManager.play, as play n (mark: another plugin's, which it carries).
+function countPlay(n, run, mark) {
+    playsNumbered = Math.max(playsNumbered, n);
+    numbersUnderWay[n] = true;
+    if (mark) {
+        markedPlays[mark] = n;
+    }
+    return afterSettling(run, function () {
+        delete numbersUnderWay[n];
+        if (mark && markedPlays[mark] === n) {
+            delete markedPlays[mark];
+        }
+        playSettled(n);
+    });
 }
 
 // The options of the first of items that have a play's number, or null.
@@ -159,7 +186,7 @@ function numberedOptions(items) {
 function numberAsked(options) {
     var n = numberIn(options.aspectRatio);
     if (options.aspectRatio && !n) {
-        return 0; // theme media, another plugin's mark
+        return 0; // theme media, another plugin's mark (markedPlays)
     }
     var picked = n ? null : numberedOptions(options.items);
     if (picked) {
@@ -184,11 +211,17 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2: asked(n, item) for each numbered play playbackManager is about to choose a player for. It answers true for a
-// play that isn't to go on. The last added is asked first: next-stop's, after skipped-load's, so that a play a Stop
-// ended is refused before skipped-load takes it for the newest.
+// Step 2: asked(n, item) for each numbered play playbackManager is about to choose a player for, but for one with
+// another plugin's mark: that plugin ends its own. It answers true for a play that isn't to go on. The last added is
+// asked first: next-stop's, after skipped-load's, so that a play a Stop ended is refused before skipped-load takes it
+// for the newest.
 function onPlayAsked(asked) {
     playAskedFns.unshift(asked);
+}
+
+// Then chosen(n, item), for each play that goes on, a marked one too.
+function onPlayChosen(chosen) {
+    playChosenFns.push(chosen);
 }
 
 // Step 2, for one of Jellyfin's players of songs or videos: each numbered play is asked about once, whichever of the
@@ -201,11 +234,17 @@ function numberAskedPlays(player) {
     player.__wcfPlayAsked = true;
     var make = function (before) {
         return function (item, options) {
-            var n = firstAsked(options) ? numberAsked(options) : 0;
+            var first = firstAsked(options), n = first ? numberAsked(options) : 0;
             if (n && playAskedFns.some(function (asked) {
                 return attempt('a player asked for an item', asked, [n, item]) === true;
             })) {
                 throw new Error('Web Client Fixes: a play that isn\'t to go on');
+            }
+            n = n || (first && markedPlays[options.aspectRatio]);
+            if (n) {
+                playChosenFns.forEach(function (chosen) {
+                    attempt('a player asked for an item', chosen, [n, item]);
+                });
             }
             return before ? before.apply(this, arguments) : true;
         };

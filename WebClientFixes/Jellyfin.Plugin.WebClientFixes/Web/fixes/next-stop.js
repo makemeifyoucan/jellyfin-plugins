@@ -116,11 +116,6 @@ function nextOf(info) {
     return (next && (next.Id || (next.item && next.item.Id))) || null;
 }
 
-// Another plugin's local player.
-function otherLocalPlayer(player) {
-    return !!player && player.isLocalPlayer === true && !jellyfinPlayer(player);
-}
-
 // One whose queue playbackManager runs (DogEar's for books, say).
 function otherQueuedPlayer(player) {
     return otherLocalPlayer(player) && typeof player.getPlaylist !== 'function';
@@ -524,13 +519,6 @@ function letGo(g, player, streamInfo) {
     if (!g.picked) {
         hideSpinner();
     }
-}
-
-// jellyfin-web's loading spinner (loading.ts sets window.Loading).
-function hideSpinner() {
-    try {
-        window.Loading.hide();
-    } catch (e) { /* none shown */ }
 }
 
 // A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches
