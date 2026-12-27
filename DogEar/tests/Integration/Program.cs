@@ -2674,22 +2674,29 @@ pruneState.MarkChaptersChecked(keepFile, "s");
 pruneState.MarkChaptersChecked(goneFile, "s");
 pruneState.MarkSearchFailed("/books/keep");
 pruneState.MarkSearchFailed("/books/gone");
-pruneState.NoteUnmatched("/books/keep", "s");
-pruneState.NoteUnmatched("/books/gone", "s");
+pruneState.MarkUnmatched("/books/keep, unmatched", "s");
+pruneState.MarkUnmatched("/books/gone, unmatched", "s");
 await Task.Delay(5);
 var listedAt = DateTime.UtcNow;
 pruneState.MarkSearchFailed("/books/added since");
-pruneState.NoteUnmatched("/books/added since", "s");
-var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
+pruneState.MarkUnmatched("/books/added since, unmatched", "s");
+var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/keep, unmatched", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
 Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
     && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s")
-    && pruneState.SearchFailed("/books/keep") && !pruneState.SearchFailed("/books/gone") && pruneState.SearchFailed("/books/added since")
-    && (pruneState.UnmatchedWith("/books/keep"), pruneState.UnmatchedWith("/books/gone"), pruneState.UnmatchedWith("/books/added since")) == ("s", null, "s"), pruned.ToString());
+    && string.Concat(new[] { "keep", "gone", "added since", "keep, unmatched", "gone, unmatched", "added since, unmatched" }.Select(k => pruneState.SearchAgain("/books/" + k, "others") ? 1 : 0)) == "101101", pruned.ToString());
 Check("scan state: a book with '|' in its folder name is kept", pruneState.TriedRecently("/books/Title | Part One|Title | Part One|A"));
 var retryWas = ScanState.RetryAfter;
 ScanState.RetryAfter = TimeSpan.Zero;
-var prunedOld = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
+var prunedOld = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/keep, unmatched", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
 ScanState.RetryAfter = retryWas;
+Check("scan state: a book no source had is searched for again with other settings alone", !pruneState.SearchAgain("/books/keep, unmatched", "s") && pruneState.SearchAgain("/books/keep", "s"));
+var failedAt = PathsAt(Directory.CreateTempSubdirectory().FullName);
+WriteOnce(failedAt, "scan-state.json", """{"Tried":{},"SearchFailed":{"/books/old":"2026-12-20T10:00:00Z"}}""");
+using (var fromEarlier = new ScanState(failedAt, NullLogger<ScanState>.Instance))
+{
+    Check("scan state: a search that failed under 0.11.0.0 is still to be repeated", fromEarlier.SearchAgain("/books/old", "s"));
+}
+
 Check("scan state: forgets tries past their time", prunedOld == 2 && !pruneState.TriedRecently("/books/keep|T|A"), prunedOld.ToString());
 pruneState.Dispose();
 

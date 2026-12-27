@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -76,9 +77,8 @@ public sealed class BookProcessor
     /// <summary>
     /// Multi-file books are plain folders, which Jellyfin's AudioBook providers never see. Single-file books are left
     /// to the normal pipeline (enable the "DogEar" fetcher on the library), but for one whose search there failed because a
-    /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>), or found nothing with other settings
-    /// (<see cref="ScanState.UnmatchedWith"/>): it is looked up again here until the sources answer,
-    /// and only what it lacks is filled in (and its title, with "Use online titles" on, as for any book): nothing tells what its tags gave from what was edited, or another provider's.
+    /// source couldn't be asked, or found nothing with other settings (<see cref="ScanState.SearchAgain"/>): it is looked up
+    /// again here until the sources answer, and only what it lacks is filled in (and its title, with "Use online titles" on, as for any book): nothing tells what its tags gave from what was edited, or another provider's.
     /// Known limit: so a tag's genre and author stay until a refresh in Jellyfin that replaces all metadata.
     /// </summary>
     public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
@@ -87,7 +87,7 @@ public sealed class BookProcessor
         var settings = BookMetadataService.SearchSettings;
         // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it, and one whose library has had
         // DogEar switched off.
-        if (item.IsLocked || (item is not Folder && (!AskAgain(book, settings) || !_metadata.FetchesFor(item))))
+        if (item.IsLocked || (item is not Folder && (!_state.SearchAgain(book.Key, settings) || !_metadata.FetchesFor(item))))
         {
             return false;
         }
@@ -100,7 +100,7 @@ public sealed class BookProcessor
         static bool Complete(BaseItem i) => i.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(i.Overview) && i.HasImage(ImageType.Primary, 0);
         if (!overwrite && Complete(item))
         {
-            _state.ClearSearchFailed(book.Key);
+            _state.ClearSearch(book.Key);
             return false;
         }
 
@@ -150,28 +150,22 @@ public sealed class BookProcessor
         if (answered || complete)
         {
             _state.MarkTried(attempt, complete);
-            _state.ClearSearchFailed(book.Key);
-            if (item is not Folder)
+            if (c is null && item is not Folder)
             {
-                _state.NoteUnmatched(book.Key, c is null ? settings : null);
+                _state.MarkUnmatched(book.Key, settings);
+            }
+            else
+            {
+                _state.ClearSearch(book.Key);
             }
         }
         else
         {
             _unasked.Set(attempt, true);
-            if (item is not Folder)
-            {
-                // One looked up for new settings alone: what was found has given it a match, so only this has it asked again.
-                _state.MarkSearchFailed(book.Key);
-            }
         }
 
         return c is not null;
     }
-
-    // Whether a one-file book is to be looked up again: its last search failed, or found nothing with other settings.
-    private bool AskAgain(Book book, string settings) => _state.SearchFailed(book.Key)
-        || (!book.Representative.HasProviderId(ProviderKeys.Match) && _state.UnmatchedWith(book.Key) is { } before && before != settings);
 
     // The book's best match (null: none), and whether every source answered; null when the match it has couldn't be asked.
     private async Task<(BookCandidate? Best, bool Answered)?> FindMatchAsync(Book book, string attempt, CancellationToken ct)
@@ -194,6 +188,7 @@ public sealed class BookProcessor
         // in-memory "already looked" check comes before the database query for embedded chapters.
         var folderTimes = new Dictionary<string, long>(StringComparer.Ordinal);
         book.Representative.TryGetProviderId(ProviderKeys.Audible, out var bookAsin);
+        var region = AskedRegion(book, bookAsin);
         var edits = EditedMarks(book);
         if (edits is not { Count: > 0 } && !Plugin.Config.ReadSidecarChapters && !Plugin.Config.UseAudibleChapters)
         {
@@ -227,7 +222,7 @@ public sealed class BookProcessor
             // Already looked, and neither the file, its folder (a side-car added), its side-cars, the ASIN nor the region it is
             // asked in changed since.
             var folderTime = FolderTime(folderTimes, file.Path);
-            var stamp = ChapterStamp(file, folderTime, bookAsin + AskedRegion(bookAsin)) + SidecarTimes(file.Path, book.Files.Count == 1);
+            var stamp = ChapterStamp(file, folderTime, bookAsin, region) + SidecarTimes(file.Path, book.Files.Count == 1);
             var look = file.Id + "|" + stamp;
             if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
@@ -313,7 +308,7 @@ public sealed class BookProcessor
             return;
         }
 
-        if (!fromSidecar && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
+        if (!fromSidecar && AsksAudible(book, bookAsin))
         {
             infos = ToInfos(await FromAudibleAsync(bookAsin, file.RunTimeTicks ?? 0, ct).ConfigureAwait(false), file);
         }
@@ -354,14 +349,17 @@ public sealed class BookProcessor
     private bool Replaceable(BaseItem file, IReadOnlyList<ChapterInfo> stored, bool bySidecar) =>
         stored.Count < 2 || _state.ChaptersImported(file.Id, stored) || (bySidecar && _state.ChaptersLikeSidecar(file.Id, stored));
 
-    private static string ChapterStamp(BaseItem file, long folderTicks, string? asin) =>
-        string.Join(':', folderTicks, file.DateModified.Ticks, file.RunTimeTicks ?? 0, asin ?? string.Empty, Plugin.Config.ReadSidecarChapters, Plugin.Config.UseAudibleChapters);
+    private static string ChapterStamp(BaseItem file, long folderTicks, string? asin, string region = "") =>
+        string.Join(':', folderTicks, file.DateModified.Ticks, file.RunTimeTicks ?? 0, asin + region, Plugin.Config.ReadSidecarChapters, Plugin.Config.UseAudibleChapters);
 
-    // The region Audible's chapters are asked in, for the stamp, after the ASIN. Left out where it changes nothing (no ASIN,
-    // Audible's chapters off) and for the default, so those files' stamps from before it counted stand, and they aren't
-    // looked at (nor Audible asked) again.
-    private static string AskedRegion(string? asin) =>
-        Plugin.Config.UseAudibleChapters && !string.IsNullOrWhiteSpace(asin) && Regions.Code != Regions.Default ? "@" + Regions.Code : string.Empty;
+    // Whether Audible is asked for the chapters of the book's file, when nothing nearer has them.
+    private static bool AsksAudible(Book book, [NotNullWhen(true)] string? asin) =>
+        Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(asin);
+
+    // The region Audible is asked in, for the stamp. Left out where it isn't asked, and for the default, so those files'
+    // stamps from before it counted stand, and they aren't looked at (nor Audible asked) again.
+    private static string AskedRegion(Book book, string? asin) =>
+        AsksAudible(book, asin) && Regions.Code != Regions.Default ? "@" + Regions.Code : string.Empty;
 
     private static long FolderTime(Dictionary<string, long> seen, string filePath)
     {

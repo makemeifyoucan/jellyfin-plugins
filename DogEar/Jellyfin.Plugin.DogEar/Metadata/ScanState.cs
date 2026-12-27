@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
@@ -64,68 +65,39 @@ public sealed class ScanState : IDisposable
     }
 
     /// <summary>
-    /// Whether the last search for this one-file book (by its key) found no description because a source couldn't be asked.
-    /// Jellyfin marks such a book refreshed (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so
-    /// <see cref="BookProcessor"/> does.
+    /// Whether a one-file book (by its key) is to be searched for again: its last search failed, or found nothing with
+    /// other settings (<see cref="BookMetadataService.SearchSettings"/>) than these. Jellyfin marks such a book refreshed
+    /// (MetadataService.cs v12.4 line 223) and doesn't ask for it again by itself, so <see cref="BookProcessor"/> does.
+    /// A renamed book is searched for anew by Jellyfin, under its new key, so its note isn't moved.
     /// </summary>
-    public bool SearchFailed(string bookKey)
+    public bool SearchAgain(string bookKey, string settings)
     {
         lock (_lock)
         {
-            return _data.SearchFailed.ContainsKey(bookKey);
+            return _data.Searches.TryGetValue(bookKey, out var last) && last.Settings != settings;
         }
     }
 
-    public void MarkSearchFailed(string bookKey)
+    /// <summary>The book's last search found no description because a source couldn't be asked.</summary>
+    public void MarkSearchFailed(string bookKey) => NoteSearch(bookKey, null);
+
+    /// <summary>The book's last search, with these settings, found nothing: every source answered.</summary>
+    public void MarkUnmatched(string bookKey, string settings) => NoteSearch(bookKey, settings);
+
+    private void NoteSearch(string bookKey, string? settings)
     {
         lock (_lock)
         {
-            _data.SearchFailed[bookKey] = DateTime.UtcNow;
+            _data.Searches[bookKey] = new Search(settings, DateTime.UtcNow);
             MarkDirty();
         }
     }
 
-    /// <summary>
-    /// The settings (<see cref="BookMetadataService.SearchSettings"/>) with which no source had this one-file book, by its
-    /// key; null when it was found, or nothing is known of it. A renamed book is searched for anew by Jellyfin, under its new
-    /// key, so its note isn't moved.
-    /// </summary>
-    public string? UnmatchedWith(string bookKey)
+    public void ClearSearch(string bookKey)
     {
         lock (_lock)
         {
-            return _data.Unmatched.GetValueOrDefault(bookKey)?.Settings;
-        }
-    }
-
-    /// <summary>Notes that no source had the book with these settings; null: one had it.</summary>
-    public void NoteUnmatched(string bookKey, string? settings)
-    {
-        lock (_lock)
-        {
-            if (_data.Unmatched.GetValueOrDefault(bookKey)?.Settings == settings)
-            {
-                return;
-            }
-
-            if (settings is null)
-            {
-                _data.Unmatched.Remove(bookKey);
-            }
-            else
-            {
-                _data.Unmatched[bookKey] = new UnmatchedNote(settings, DateTime.UtcNow);
-            }
-
-            MarkDirty();
-        }
-    }
-
-    public void ClearSearchFailed(string bookKey)
-    {
-        lock (_lock)
-        {
-            if (_data.SearchFailed.Remove(bookKey))
+            if (_data.Searches.Remove(bookKey))
             {
                 MarkDirty();
             }
@@ -221,8 +193,7 @@ public sealed class ScanState : IDisposable
         lock (_lock)
         {
             var removed = RemoveWhere(_data.Tried, t => DateTime.UtcNow - t.Value >= RetryAfter || !OfBook(t.Key, bookKeys))
-                + RemoveWhere(_data.SearchFailed, f => f.Value < listedAt && !bookKeys.Contains(f.Key))
-                + RemoveWhere(_data.Unmatched, u => u.Value.At < listedAt && !bookKeys.Contains(u.Key))
+                + RemoveWhere(_data.Searches, s => s.Value.At < listedAt && !bookKeys.Contains(s.Key))
                 + new[] { _data.Chapters, _data.Imported, _data.LikeSidecar }.Sum(byFile => RemoveWhere(byFile, f => !fileIds.Contains(f.Key)));
             if (removed > 0)
             {
@@ -265,8 +236,13 @@ public sealed class ScanState : IDisposable
         data.Chapters ??= new();
         data.Imported ??= new();
         data.LikeSidecar ??= new();
-        data.SearchFailed ??= new();
-        data.Unmatched ??= new();
+        data.Searches ??= new();
+        foreach (var (book, at) in data.SearchFailed ?? new())
+        {
+            data.Searches.TryAdd(book, new Search(null, at));
+        }
+
+        data.SearchFailed = null;
 
         // 0.11.0.0 and earlier read every side-car as UTF-8, and imported a letter of an older encoding as U+FFFD: those files
         // are looked at again (SidecarText reads them now). Here, once for each start: one that stays so isn't read at
@@ -291,12 +267,14 @@ public sealed class ScanState : IDisposable
         // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
         public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
 
-        // The keys of the books a search failed for, and when (SearchFailed).
-        public Dictionary<string, DateTime> SearchFailed { get; set; } = new();
+        // The last search for a one-file book that is to be repeated, now or with other settings, by its key (SearchAgain).
+        public Dictionary<string, Search> Searches { get; set; } = new();
 
-        // The one-file books no source had, by key (UnmatchedWith).
-        public Dictionary<string, UnmatchedNote> Unmatched { get; set; } = new();
+        // Those that failed, and when, as 0.11.0.0 and earlier kept them: read into Searches.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, DateTime>? SearchFailed { get; set; }
     }
 
-    private sealed record UnmatchedNote(string Settings, DateTime At);
+    // Settings: those it found nothing with; null: it failed.
+    private sealed record Search(string? Settings, DateTime At);
 }

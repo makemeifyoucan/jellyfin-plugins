@@ -159,8 +159,7 @@ public sealed partial class AudibleSource : SourceBase
     }
 
     // A time of 0 or more (a number, or a string holding one) that fits a book: under 1e12 ms, 31 years.
-    private static double? Offset(JsonElement e, string name) =>
-        double.TryParse(e.Str(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d is >= 0 and < 1e12 ? d : null;
+    private static double? Offset(JsonElement e, string name) => e.NumOrNull(name) is >= 0 and < 1e12 and var ms ? ms : null;
 
     private async Task<BookCandidate?> GetFromCatalogAsync(string asin, CancellationToken ct)
     {

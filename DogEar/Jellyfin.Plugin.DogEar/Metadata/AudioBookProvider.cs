@@ -108,14 +108,14 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             _state.MarkSearchFailed(key);
         }
 
-        // Nor does Jellyfin ask again for a book no source has, so BookProcessor does once the settings are others.
-        if (key is not null && (answered || c is not null))
-        {
-            _state.NoteUnmatched(key, c is null ? settings : null);
-        }
-
         if (c is null)
         {
+            // Nor does Jellyfin ask again for a book no source has, so BookProcessor does once the settings are others.
+            if (key is not null && answered)
+            {
+                _state.MarkUnmatched(key, settings);
+            }
+
             return result;
         }
 
