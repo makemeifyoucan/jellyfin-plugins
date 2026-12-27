@@ -89,7 +89,7 @@ function beforeStreamChange(pm, player, name) {
         return;
     }
     onPlay(player, '__wcfPosition', positionPlay);
-    // The position as the change takes it: getPlayerState's may be loading-place's.
+    // The position as the change takes it: the player's own.
     var item = streamItem(player.streamInfo), ticks = pm.getCurrentTicks(player) || 0;
     var p = pendingFor(player, item);
     if (!p) {
