@@ -5856,6 +5856,51 @@ folders.Remove(owedFolder);
 index.Invalidate();
 await renames.MigrateAsync();
 
+// While an edit is owed to an item (Jellyfin hasn't read it, or a convert has just ended), the book's page and dialog
+// show it from its record: read from the item, the dialog showed none of it, and a save there wiped it for good.
+AudioBook OwedOne(string name) { var one = Ab($"{Root}/Owed Author/{name}/one.m4b", 10, mixed: false, name: name); one.Size = 45_000_001; return one; }
+var owedOne = OwedOne("Owed One");
+allItems.Add(owedOne);
+index.Invalidate();
+var owedOneEdit = new EditRequest { Title = "Owed One", Author = "Owed Author", Overview = "Kept.", Genres = new[] { "Kept genre" }, Narrators = new[] { "Kept Narrator" }, Publisher = "Kept Publisher", Asin = "B00KEPT001" };
+await svc.EditAsync(index.GetBook(owedOne.Id)!, owedOneEdit, default); // ! : just added
+string OwedOneShown()
+{
+    var book = index.GetBook(owedOne.Id)!; // ! : in the library throughout
+    var (page, dialog) = (svc.ToDetail(book, user), svc.GetEditInfo(book));
+    return $"page {page.Overview} {string.Join(",", page.Genres)} {string.Join(",", page.People.Where(p => p.Role == "Narrator").Select(p => p.Name))} "
+        + $"dialog {dialog.Overview} {string.Join(",", dialog.Genres)} {string.Join(",", dialog.Narrators)} {dialog.Publisher} {dialog.Asin}";
+}
+
+const string OwedOneKept = "page Kept. Kept genre Kept Narrator dialog Kept. Kept genre Kept Narrator Kept Publisher B00KEPT001";
+var owedOneOnItem = OwedOneKept.Replace("Kept Narrator", "", StringComparison.Ordinal); // the fake keeps no people for an item
+var owedOneBefore = OwedOneShown();
+allItems.Remove(owedOne);
+owedOne = OwedOne("Owed One (1)");
+owedOne.DateLastRefreshed = default;
+allItems.Add(owedOne);
+index.Invalidate();
+await renames.MigrateAsync();
+var owedOneItem = owedOne.Overview;
+var owedOneWaits = OwedOneShown();
+var owedOneDialog = svc.GetEditInfo(index.GetBook(owedOne.Id)!); // ! : as above
+await svc.EditAsync(index.GetBook(owedOne.Id)!, new EditRequest { Title = owedOneDialog.Title, Author = owedOneDialog.Author, Overview = owedOneDialog.Overview, Genres = owedOneDialog.Genres, Narrators = owedOneDialog.Narrators, Publisher = owedOneDialog.Publisher, Asin = owedOneDialog.Asin }, default);
+// Jellyfin's scan saves the item as it made it, over the edit just saved.
+allItems.Remove(owedOne);
+var owedOneId = owedOne.Id;
+owedOne = OwedOne("Owed One (1)");
+owedOne.Id = owedOneId;
+allItems.Add(owedOne);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("a book whose edit is still owed to its item: its page and dialog show the edit, and a save of the dialog keeps it, through Jellyfin's own save of the item",
+    owedOneBefore == owedOneOnItem && owedOneItem is null && owedOneWaits == OwedOneKept && OwedOneShown() == owedOneOnItem && owedOne.Overview == "Kept."
+    && overrides.Get(index.GetBook(owedOne.Id)!.Key) is { EditOwed: false, Narrators: ["Kept Narrator"] },
+    $"{owedOneBefore} | {owedOneItem} {owedOneWaits} | {OwedOneShown()} {owedOne.Overview}");
+allItems.Remove(owedOne);
+index.Invalidate();
+await renames.MigrateAsync();
+
 // Jellyfin can't save one file's played mark: the rest get theirs, and the finish is in the history.
 listening.Add(user.Id, upNow.Id, DateTime.UtcNow.AddMinutes(-25), DateTime.UtcNow.AddMinutes(-5)); // heard again since its last finish
 var finishesBefore = listening.TimesFinished(user.Id, upNow.Id);

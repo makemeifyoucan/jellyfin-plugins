@@ -76,6 +76,13 @@ public sealed class BookOverride
     public bool EditPutBack { get; set; }
 
     /// <summary>
+    /// Gets a value indicating whether the edit is still owed to the item: until it is there, the book's page and dialog
+    /// show it from here (BookService.OwedEdit).
+    /// </summary>
+    [JsonIgnore]
+    public bool EditOwed => HasItemEdits && PutBackSince is not null && !EditPutBack;
+
+    /// <summary>
     /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
     /// details, a cover of its own) is owed to the new one from now on. Nothing, when it carried none.
     /// </summary>

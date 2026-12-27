@@ -46,6 +46,7 @@ public sealed partial class BookService
     {
         var rep = book.Representative;
         var o = _overrides.Get(book.Key);
+        var owed = o is { EditOwed: true } ? o : null; // the item has none of it yet (OverviewOf)
         return new EditInfoDto
         {
             ItemId = rep.Id,
@@ -57,11 +58,11 @@ public sealed partial class BookService
             Year = book.Year,
             Overview = OverviewOf(book),
             Genres = GenresOf(book),
-            Publisher = rep.Studios?.FirstOrDefault(),
-            Narrators = rep.SupportsPeople
+            Publisher = owed is null ? rep.Studios?.FirstOrDefault() : owed.Publisher,
+            Narrators = rep.SupportsPeople && owed is null
                 ? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray()
                 : o?.Narrators ?? Array.Empty<string>(),
-            Asin = rep.GetProviderId(Metadata.ProviderKeys.Audible),
+            Asin = owed is null ? rep.GetProviderId(Metadata.ProviderKeys.Audible) : owed.Asin,
             HasOverrides = o is not null
         };
     }

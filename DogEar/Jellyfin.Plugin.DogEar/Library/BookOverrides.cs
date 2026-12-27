@@ -117,6 +117,15 @@ public sealed class BookOverrides : IDisposable
         }
     }
 
+    /// <summary>A copy of the book's edit while it is owed to its item (<see cref="BookOverride.EditOwed"/>), or null: nearly always.</summary>
+    public BookOverride? OwedEdit(string key)
+    {
+        lock (_lock)
+        {
+            return _items.TryGetValue(key, out var o) && o.EditOwed ? o.Copy() : null;
+        }
+    }
+
     public void Set(string key, BookOverride value)
     {
         lock (_lock)
