@@ -143,12 +143,8 @@ run(async () => {
             (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
         check('design: one style block scoped under the page id', (html.match(/<style>/g) || []).length === 1 &&
             html.split('<style>')[1].split('</style>')[0].split('\n').filter(l => /\{/.test(l) && !/@media/.test(l)).every(l => /#ServerControlInterfacePage/.test(l)));
-        // README Settings pages: each section a verticalSection verticalSection-extrabottompadding, the last before Save a
-        // plain verticalSection.
-        const sections = [...doc.querySelectorAll('#ServerControlInterfaceForm .verticalSection')];
-        check('design: every section before Save but the last with verticalSection-extrabottompadding, the last plain', sections.length > 1 &&
-            sections.slice(0, -1).every(s => s.classList.contains('verticalSection-extrabottompadding')) &&
-            !sections[sections.length - 1].classList.contains('verticalSection-extrabottompadding'), sections.map(s => s.className).join(' / '));
+        const fields = [...doc.querySelectorAll('.checkboxContainer, .inputContainer, .selectContainer')];
+        check('design: every switch and field in one of Jellyfin\'s panels', fields.length > 8 && fields.every(f => f.closest('.paperList.sciPanel')), fields.filter(f => !f.closest('.paperList')).map(f => f.outerHTML.slice(0, 80)).join(' / '));
         const intro = doc.querySelector('.sciIntro').textContent;
         check('intro: the health alerts as what they are, a corner card (no sound)', /see in a corner card when a health check turns bad/.test(intro) && !/\bhear\b/.test(intro), intro);
     }
