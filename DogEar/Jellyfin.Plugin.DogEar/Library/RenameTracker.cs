@@ -56,15 +56,31 @@ public sealed class RenameTracker : IHostedService
     // again. Under _gate.
     private bool _unread;
 
+    // Whether an edit or a cover owed to a book's item couldn't be put on it in this pass (PutBackOwedAsync): the pass is
+    // made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
+    private bool _owedLeft;
+
+    // Whether an edit or a cover owed waits, in this pass, for Jellyfin to have read the item it made
+    // (BookService.ReapplyAsync, which says for how long): the pass is made again for as long as one does. Under _gate.
+    private bool _owedWaits;
+
+    // The items Jellyfin has made (OnItemAdded) that no pass has yet found to be a book's own, kept for a day. One made
+    // where a book was before (its library removed and added again: every item is made again, with the id it had) has
+    // none of the book's edit and no cover, and they are owed to it (OweToItemsMadeAgain). Only in memory: a server
+    // stopped before the pass that follows forgets them.
+    private readonly Storage.ExpiringCache<Guid, bool> _made = new(TimeSpan.FromDays(1), int.MaxValue);
+
     // When the last whole pass was made. Under _gate.
     private DateTime _lastPass = DateTime.MinValue;
 
-    // How long after such a pass the next one comes, and the latest rebuild's run (OnRebuilt), the only one that makes it.
-    private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
+    // The latest rebuild's run (OnRebuilt), the only one that makes a pass again.
     private int _run;
 
     // Jellyfin stops: nothing more is looked at.
     private volatile bool _stopped;
+
+    /// <summary>Gets or sets how long after a pass that left something undone (<see cref="_unread"/>, <see cref="_owedLeft"/>, <see cref="_owedWaits"/>) the next one comes.</summary>
+    public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Gets or sets how long after the start the library is looked at, though DogEar isn't opened: what a pass can tell goes
@@ -112,6 +128,7 @@ public sealed class RenameTracker : IHostedService
         }
 
         _index.Rebuilt += OnRebuilt;
+        _library.ItemAdded += OnItemAdded;
         _ = Task.Run(FirstPassAsync);
         return Task.CompletedTask;
     }
@@ -136,9 +153,20 @@ public sealed class RenameTracker : IHostedService
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _index.Rebuilt -= OnRebuilt;
+        _library.ItemAdded -= OnItemAdded;
         _stopped = true;
         Interlocked.Increment(ref _run); // no pass is made again from here on
         return Task.CompletedTask;
+    }
+
+    // Jellyfin tells of each item it makes (Emby.Server.Implementations/Library/LibraryManager.cs v12.4 line 2516), on
+    // the thread that makes it: only noted here. A book's own item is its folder or a file of it (BookIndex.PickRepresentative).
+    private void OnItemAdded(object? sender, ItemChangeEventArgs e)
+    {
+        if (e.Item is AudioBook || e.Item.GetType() == typeof(Folder))
+        {
+            _made.Set(e.Item.Id, true);
+        }
     }
 
     /// <summary>
@@ -172,6 +200,8 @@ public sealed class RenameTracker : IHostedService
         try
         {
             _unread = false;
+            _owedLeft = false;
+            _owedWaits = false;
             var books = _index.GetBooks();
             var files = new Dictionary<Guid, (Book Book, int Index)>();
             var byId = new Dictionary<Guid, Book>();
@@ -216,7 +246,9 @@ public sealed class RenameTracker : IHostedService
             moved += _store.RepointBookmarks(Now);
 
             moved += MoveByFirstFile(byId, files, keyed);
-            moved += await MoveOverridesAsync(byPath, keyed, files).ConfigureAwait(false);
+            moved += MoveOverrides(byPath, keyed, files);
+            OweToItemsMadeAgain(books);
+            _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
             {
@@ -559,7 +591,7 @@ public sealed class RenameTracker : IHostedService
         }
     }
 
-    private async Task<int> MoveOverridesAsync(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
+    private int MoveOverrides(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
         foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
@@ -581,21 +613,54 @@ public sealed class RenameTracker : IHostedService
                 continue;
             }
 
-            _overrides.Rekey(path, target.Key);
+            _overrides.Rekey(path, target.Key); // where its edit and cover are owed to Jellyfin's new item
             moved++;
+        }
+
+        return moved;
+    }
+
+    // A book's own item that Jellyfin has made since the last pass, the book where it was (a renamed book's record is
+    // owed by its move, MoveOverrides): the edit and the cover kept for the book are owed to it. An item that is no
+    // book's own yet (a folder made before its files, a library not ticked yet) is looked for again while it is kept.
+    private void OweToItemsMadeAgain(IReadOnlyList<Book> books)
+    {
+        if (_made.Count > 0)
+        {
+            _overrides.ItemsMadeAgain(books.Where(b => _made.TryTake(b.Id)).Select(b => b.Key));
+        }
+    }
+
+    // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
+    // convert (M4bCombiner.MoveEdits), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
+    // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
+    // is away. True when one couldn't be (_owedLeft); one that waits for Jellyfin to read its item is noted (_owedWaits).
+    private async Task<bool> PutBackOwedAsync(Dictionary<string, Book> books)
+    {
+        var left = false;
+        foreach (var (path, o) in _overrides.Owed())
+        {
+            if (!books.TryGetValue(path, out var book))
+            {
+                continue;
+            }
+
             try
             {
-                await _books.ReapplyAsync(target, o).ConfigureAwait(false);
+                _owedWaits |= !await _books.ReapplyAsync(book, o).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 // It takes no token, so nothing it throws is this pass being cancelled: a cover address that hits
                 // HttpClient's timeout (a TaskCanceledException) is a failure like any other, and the pass goes on.
-                _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved", target.Title);
+                // Whatever failed (Jellyfin's database busy, a cover's address that didn't answer), the pass is made
+                // again in a minute: an address that has timed out twice by then isn't asked for a while (DownHosts).
+                left = true;
+                _logger.LogWarning(ex, "DogEar: could not put the edits and the cover of '{Title}' back on its item in Jellyfin: it tries again", book.Title);
             }
         }
 
-        return moved;
+        return left;
     }
 
     // Whether a book is still at its old path, though not in the index (its library left out in the settings): its file is,
@@ -629,7 +694,9 @@ public sealed class RenameTracker : IHostedService
             try
             {
                 await MigrateAsync().ConfigureAwait(false);
-                for (var again = 0; _unread && again < 5; again++)
+                // Five more tries of what failed; a pass that something waits in isn't one of them.
+                var tries = 5;
+                while (_owedWaits || ((_unread || _owedLeft) && tries-- > 0))
                 {
                     await Task.Delay(RetryAfter).ConfigureAwait(false);
                     if (run != Volatile.Read(ref _run))

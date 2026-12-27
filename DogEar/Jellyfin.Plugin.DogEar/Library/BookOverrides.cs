@@ -71,6 +71,20 @@ public sealed class BookOverrides : IDisposable
     /// <summary>Gets the folder for copies of uploaded covers.</summary>
     public string CoverDirectory { get; }
 
+    /// <summary>
+    /// Where the copy kept of an uploaded cover is now: in <see cref="CoverDirectory"/>, by the file name of what the
+    /// book's edit keeps of it (<see cref="BookOverride.CoverFile"/>). Records of 0.11.0.0 and earlier keep the whole
+    /// path it had when it was uploaded, a Windows one too, which leads nowhere once Jellyfin's data folder has moved
+    /// (another container layout, a restore on another machine): only its last part is read. Jellyfin keeps its own
+    /// paths under its data folder free of where that is, too (Emby.Server.Implementations/ApplicationHost.cs v12.4
+    /// lines 286-304). Null for no cover kept, or one without a file name.
+    /// </summary>
+    public string? CoverCopy(string? kept)
+    {
+        var name = kept?[(kept.LastIndexOfAny(['/', '\\']) + 1)..];
+        return name is null or "" or "." or ".." ? null : Path.Combine(CoverDirectory, name);
+    }
+
     public BookOverride? Get(string key)
     {
         lock (_lock)
@@ -88,6 +102,21 @@ public sealed class BookOverrides : IDisposable
         lock (_lock)
         {
             return _items.TryGetValue(key, out var o) ? o.Narrators?.ToArray() : null;
+        }
+    }
+
+    /// <summary>
+    /// What the book's edit says of its item's description and genres: both, while the edit is owed to the item
+    /// (<see cref="BookOverride.EditOwed"/>: nearly never), and whether it emptied the ones the book's files give
+    /// (<see cref="BookOverride.OverviewEmptied"/>). Only these are read, as <see cref="GetNarrators"/> reads only the
+    /// narrators.
+    /// </summary>
+    public (bool Owed, string? Overview, string[]? Genres, bool OverviewEmptied, bool GenresEmptied) ItemEdit(string key)
+    {
+        lock (_lock)
+        {
+            return !_items.TryGetValue(key, out var o) ? default
+                : (o.EditOwed, o.EditOwed ? o.Overview : null, o.EditOwed ? o.Genres?.ToArray() : null, o.OverviewEmptied, o.GenresEmptied);
         }
     }
 
@@ -185,8 +214,10 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// Moves an override to a new book path (after the folder was renamed or moved). A path that has its own edits keeps
-    /// them, and the moved ones stay where they were.
+    /// Moves an override to a new book path (after the folder was renamed or moved), where its edit and cover are owed
+    /// to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the move,
+    /// so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
+    /// keeps them, and the moved ones stay where they were.
     /// </summary>
     public void Rekey(string from, string to)
     {
@@ -194,9 +225,45 @@ public sealed class BookOverrides : IDisposable
         {
             if (!_items.ContainsKey(to) && _items.Remove(from, out var o))
             {
+                o.ItemMadeAgain();
                 _items[to] = o;
                 Save();
             }
+        }
+    }
+
+    /// <summary>
+    /// Notes, in one save, that Jellyfin has made the items of the books at these paths again, where they were
+    /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
+    /// owed to may have had the edit, and only the cover still to come.
+    /// </summary>
+    public void ItemsMadeAgain(IEnumerable<string> keys)
+    {
+        lock (_lock)
+        {
+            var owed = false;
+            foreach (var key in keys)
+            {
+                if (_items.TryGetValue(key, out var o))
+                {
+                    o.ItemMadeAgain();
+                    owed |= o.PutBackSince is not null;
+                }
+            }
+
+            if (owed)
+            {
+                Save();
+            }
+        }
+    }
+
+    /// <summary>Copies of the edits owed to their books' items (<see cref="BookOverride.PutBackSince"/>), by book path.</summary>
+    public List<KeyValuePair<string, BookOverride>> Owed()
+    {
+        lock (_lock)
+        {
+            return _items.Where(kv => kv.Value.PutBackSince is not null).Select(kv => KeyValuePair.Create(kv.Key, kv.Value.Copy())).ToList();
         }
     }
 

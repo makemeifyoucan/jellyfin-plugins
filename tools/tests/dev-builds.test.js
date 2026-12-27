@@ -124,6 +124,47 @@ check('the same build in its own folder: goes on', r.downloads.length === 1, r);
 r = liveServer('12.4', used('12.3'));
 check('a newer stable version in a stable folder: goes on', r.downloads.length === 1, r);
 
+// ---- check-stream-change.js: the order DogEar's player rests on ----
+
+// 12.4's own lines as its bundle has them (minified), then what a new version might make of them.
+const MINIFIED = 'function(e,t,n,r){var i=U(t);i.isChangingStream=!0,i.streamInfo&&n?e.stopActiveEncodings(n).then((function(){I(0,t,r)})):I(0,t,r)}'
+    + 'function I(e,t,n){var r=U(t);r.isChangingStream=!1}function be(e){if(!U(n).isChangingStream){me(n)}}';
+const SOURCE = `playerData.isChangingStream = true;
+
+            if (playerData.streamInfo && playSessionId) {
+                apiClient.stopActiveEncodings(playSessionId).then(function () {});
+            }
+            playerData.isChangingStream = false;`;
+function streamChange(text) {
+    const dir = path.join(scratch, 'web-' + runs++);
+    write(path.join(dir, 'chunks', 'main.bundle.js'), text);
+    write(path.join(dir, 'other.js'), 'x;');
+    const r = spawnSync('node', [path.join(TOOLS, 'check-stream-change.js'), dir], { encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr };
+}
+for (const [what, text, status] of [
+    ['12.4\'s bundle', MINIFIED, 0],
+    ['12.4\'s source', SOURCE, 0],
+    ['a second write of true', MINIFIED + 'q.isChangingStream=!0;', 1],
+    ['a write of something else', MINIFIED + 'q.isChangingStream=z;', 1],
+    ['a second write, by its name in brackets', MINIFIED + 'q["isChangingStream"]=!0;', 1],
+    ['a second write, in an object', MINIFIED + 'Object.assign(q,{isChangingStream:!0});', 1],
+    ['a second write, only where it isn\'t set', MINIFIED + 'q.isChangingStream||=!0;', 1],
+    ['another use of streamInfo before the request', MINIFIED.replace('i.streamInfo&&n?', 'i.streamInfo&&g(i),n?'), 1],
+    ['a second look at streamInfo before the request', MINIFIED.replace('i.streamInfo&&n?', 'i.streamInfo&&n||i.streamInfo?'), 1],
+    ['a call between the write and the look', MINIFIED.replace('=!0,', '=!0,f(i),'), 1],
+    ['the look before the write', 'var s=i.streamInfo&&n;i.isChangingStream=!0,s?e.stopActiveEncodings(n):I()', 1],
+    ['another player\'s streamInfo', MINIFIED.replace('i.streamInfo', 'o.streamInfo'), 1],
+    ['another player\'s streamInfo, its name the end of the first one\'s', MINIFIED.replace('i.isChangingStream=!0', 'ai.isChangingStream=!0'), 1],
+    ['no look at streamInfo', MINIFIED.replace('i.streamInfo&&n', 'n'), 1],
+    ['no isChangingStream at all', 'x;', 1]
+]) {
+    r = streamChange(text);
+    check(`check-stream-change: ${what}: exit ${status}`, r.status === status && (status === 0 || r.out.includes("DogEar's player rests on that order")), r);
+}
+r = spawnSync('node', [path.join(TOOLS, 'check-stream-change.js'), path.join(scratch, 'nowhere')], { encoding: 'utf8' });
+check('check-stream-change: no such folder: exit 2', r.status === 2 && r.stdout.includes('no folder'), r.stdout);
+
 // ---- dev-check.sh ----
 
 // A copy of the repository's tools with stand-ins for live-server.sh (it logs what it was given, and prints its last
@@ -141,6 +182,7 @@ echo "Jellyfin $JELLYFIN_VERSION at http://127.0.0.1:8096/web/ (admin / live-tes
 `, 0o755);
 write(path.join(root, 'tools', 'live-media.py'), '#!/bin/bash\nexit 0\n', 0o755);
 write(path.join(root, 'tools', 'live-pages.js'), '');
+write(path.join(root, 'tools', 'check-stream-change.js'), `console.log('reads ' + process.argv[2]); process.exit(/rc3/.test(process.argv[2]) ? 1 : 0);`);
 function devCheck(args, env) {
     fs.rmSync(given, { force: true });
     const r = spawnSync('bash', [path.join(root, 'tools', 'dev-check.sh'), ...args], { encoding: 'utf8', cwd: root,
@@ -156,6 +198,11 @@ check('dev-check: the build runs in its own folder, whatever JELLYFIN_LIVE_DIR s
 check('dev-check: a worktree it can\'t make fails as that', /FAIL a worktree of HEAD/.test(r.out) &&
     !/compiles against/.test(r.out), r.out);
 check('dev-check: ends naming the build and its folder', r.out.includes(`Jellyfin 13.0-rc2 (in ${scratch}/dev-13.0-rc2)`), r.out);
+// The build's own jellyfin-web is read, and a changed order is a failed check.
+check('dev-check: the build\'s jellyfin-web read for the order of a change of stream', r.out.includes(`reads ${scratch}/dev-13.0-rc2/server/jellyfin/jellyfin-web`)
+    && /ok {3}jellyfin-web changes a stream in the order/.test(r.out), r.out);
+r = devCheck(['13.0-rc3']);
+check('dev-check: that order changed: a failed check, exit 1', r.status === 1 && /FAIL jellyfin-web changes a stream in the order/.test(r.out), r.out);
 // The names live-server.sh takes as a development build, and no other.
 r = devCheck(['12.4']);
 check('dev-check: a stable version is refused, exit 2', r.status === 2 && r.given === '', r);
