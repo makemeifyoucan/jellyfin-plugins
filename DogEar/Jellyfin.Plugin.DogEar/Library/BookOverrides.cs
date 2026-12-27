@@ -231,7 +231,8 @@ public sealed class BookOverrides : IDisposable
 
     /// <summary>
     /// Notes, in one save, that Jellyfin has made the items of the books at these paths again, where they were
-    /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already stays owed since it was.
+    /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
+    /// owed to may have had the edit, and only the cover still to come.
     /// </summary>
     public void ItemsMadeAgain(IEnumerable<string> keys)
     {
@@ -240,7 +241,7 @@ public sealed class BookOverrides : IDisposable
             var owed = false;
             foreach (var key in keys)
             {
-                if (_items.TryGetValue(key, out var o) && o.PutBackSince is null)
+                if (_items.TryGetValue(key, out var o))
                 {
                     o.ItemMadeAgain();
                     owed |= o.PutBackSince is not null;

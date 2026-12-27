@@ -116,6 +116,7 @@ public sealed partial class BookService
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
+        o.EditPutBack = false; // another edit: owed with the cover, if that still is, should Jellyfin not save this one
         o.Overview = Trimmed(req.Overview);
         o.Genres = Names(req.Genres);
         // Emptied, what the book's files give stays empty; left empty on a book whose files give none, what they are

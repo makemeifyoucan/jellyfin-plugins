@@ -694,7 +694,8 @@ public sealed class RenameTracker : IHostedService
             try
             {
                 await MigrateAsync().ConfigureAwait(false);
-                for (var again = 0; _owedWaits || ((_unread || _owedLeft) && again < 5); again++)
+                // Five more tries of what failed; a pass that something waits in isn't one of them.
+                for (var tries = 5; _owedWaits || ((_unread || _owedLeft) && tries-- > 0);)
                 {
                     await Task.Delay(RetryAfter).ConfigureAwait(false);
                     if (run != Volatile.Read(ref _run))

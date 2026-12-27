@@ -5705,27 +5705,36 @@ owedSaves = SavesOf(owedFolder.Id);
 await madeTracker.MigrateAsync();
 var madeUntouched = SavesOf(owedFolder.Id) == owedSaves;
 // Made again, as Jellyfin makes it: not read yet. The folder first, its files after a pass has run.
-void OwedMadeAgain()
+void OwedMadeAgain(bool told = true)
 {
     var id = owedFolder.Id;
     allItems.RemoveAll(i => owedParts.Contains(i));
     folders.Remove(owedFolder);
     owedFolder = FolderAt(owedDir);
     (owedFolder.Id, owedFolder.DateLastRefreshed) = (id, default);
-    Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
+    if (told)
+    {
+        Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
+    }
 }
 
-void OwedFilesMade()
+void OwedFilesMade(bool told = true)
 {
     owedParts = OwedParts(owedDir);
     folders.Add(owedFolder);
     allItems.AddRange(owedParts);
-    foreach (var part in owedParts)
+    foreach (var part in told ? owedParts : Array.Empty<AudioBook>())
     {
         Raise("ItemAdded", new ItemChangeEventArgs { Item = part });
     }
 
     index.Invalidate();
+}
+
+async Task<bool> Comes(Func<bool> it)
+{
+    for (var i = 0; i < 250 && !it(); i++) { await Task.Delay(20); }
+    return it();
 }
 
 OwedMadeAgain();
@@ -5763,7 +5772,77 @@ scanRunning = false;
 await madeTracker.MigrateAsync();
 Check("an item Jellyfin hasn't read an hour after it made it: its edit and cover wait while a scan runs, and are put back once none does",
     madeMarked && madeInScan == OwedLeft && OwedState() == OwedBack, $"{madeMarked} | {madeInScan} | {OwedState()}");
+// An item waited for as long as it is, then taken as it is, whose save fails just then: a failure's own tries aren't
+// used up by the passes that only waited.
+var madeReadWithin = RenameTracker.ReadWithin;
+var madeRebuildAfter = BookIndex.MinRebuildInterval;
+BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+RenameTracker.ReadWithin = TimeSpan.FromSeconds(1.2); // ten passes or so
+OwedRename($"{Root}/Owed Author/Owed (7)");
+owedFolder.DateLastRefreshed = default;
+(failItemSaveOf, failedItemSaves) = (owedFolder.Id, 0);
+index.GetBooks();
+await Task.Delay(600);
+var madeWaited = $"{OwedState()} saves {Volatile.Read(ref failedItemSaves)}";
+var madeFailed = await Comes(() => Volatile.Read(ref failedItemSaves) > 0);
+failItemSaveOf = null;
+Check("an edit and a cover that waited long for Jellyfin to read their item, then failed: tried again by themselves",
+    madeWaited == OwedLeft + " saves 0" && madeFailed && await Comes(() => OwedState() == OwedBack), $"{madeWaited} | {madeFailed} | {OwedState()}");
+RenameTracker.ReadWithin = madeReadWithin;
+// A conversion's new files, their item not read yet, or its save failing: nothing in the library changes afterwards, so
+// the conversion has the pass made that comes back for them.
+foreach (var fails in new[] { false, true })
+{
+    OwedMadeAgain(told: false);
+    OwedFilesMade(told: false);
+    await madeTracker.MigrateAsync();
+    var madeUnmarked = overrides.Get(owedDir)?.PutBackSince is null;
+    (failItemSaveOf, failedItemSaves) = (fails ? owedFolder.Id : null, 0);
+    owedFolder.DateLastRefreshed = fails ? DateTime.UtcNow : default;
+    var madeConvert = new M4bCombiner.PendingMigration
+    {
+        NewPath = owedParts[0].Path, NewPaths = owedParts.Select(f => f.Path).ToList(), OldBookId = owedFolder.Id,
+        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
+    };
+    using var madeCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { madeConvert }))));
+    await madeCombiner.StartAsync(default);
+    var madeApplied = await madeCombiner.ApplyPendingAsync(index.GetBooks());
+    await Task.Delay(50);
+    var madeConverted = OwedState();
+    (failItemSaveOf, owedFolder.DateLastRefreshed) = (null, DateTime.UtcNow);
+    Raise("ItemUpdated", new ItemChangeEventArgs { Item = owedFolder }); // as Jellyfin tells of its refresh; nobody asks for a book
+    Check($"a converted book whose new item {(fails ? "Jellyfin doesn't save just then" : "Jellyfin hasn't read yet")}: its edit and cover are put on it by themselves afterwards",
+        madeUnmarked && madeApplied == 1 && madeConverted == OwedLeft && await Comes(() => OwedState() == OwedBack), $"{madeUnmarked} {madeApplied} | {madeConverted} | {OwedState()}");
+    await madeCombiner.StopAsync(default);
+}
+
 RenameTracker.RetryAfter = owedRetry;
+BookIndex.MinRebuildInterval = madeRebuildAfter;
+// Only the cover is owed still, the edit being on the item, and Jellyfin makes the item again where it is: both are owed.
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+imageHosts.Hanging = OwedHost;
+OwedRename($"{Root}/Owed Author/Owed (8)");
+await madeTracker.MigrateAsync();
+const string OwedCover = "[Kept.] [Kept genre] cover False owed True";
+var madeCoverOwed = $"{OwedState()} {overrides.Get(owedDir)?.EditPutBack}";
+OwedMadeAgain();
+OwedFilesMade();
+owedFolder.DateLastRefreshed = DateTime.UtcNow;
+await madeTracker.MigrateAsync();
+Check("a book whose cover alone is still owed, its item made again: the edit is put back on it too", madeCoverOwed == OwedCover + " True" && OwedState() == OwedCover, $"{madeCoverOwed} | {OwedState()}");
+// An edit saved while only the cover is owed, which Jellyfin didn't save on the item: owed with it.
+failItemSaveOf = owedFolder.Id;
+var madeRefused = "saved";
+try { await svc.EditAsync(OwedBook(), new EditRequest { Title = "Owed", Author = "Owed Author", Overview = "Newer.", Genres = new[] { "Kept genre" } }, default); }
+catch (InvalidOperationException) { madeRefused = "refused"; }
+
+failItemSaveOf = null;
+await madeTracker.MigrateAsync();
+Check("a book whose cover alone is still owed, edited while Jellyfin can't save its item: the new edit is put on it afterwards",
+    madeRefused == "refused" && owedFolder.Overview == "Newer.", $"{madeRefused} {OwedState()}");
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 // A book with nothing kept for its item: its item made again is left as Jellyfin made it.
 svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
 owedSaves = SavesOf(owedFolder.Id);

@@ -518,15 +518,23 @@ public sealed partial class M4bCombiner
                 SavePending();
             }
 
+            var done = false;
             try
             {
-                // Not yet, when Jellyfin has still to read the new file's item: then, and when it fails, the edit stays
-                // owed (BookOverride.PutBackSince), and RenameTracker's passes put it back.
-                await _books.ReapplyAsync(book, o).ConfigureAwait(false);
+                done = await _books.ReapplyAsync(book, o).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files: it tries again", book.Title);
+            }
+
+            if (!done)
+            {
+                // It failed, or Jellyfin has still to read the new file's item: the edit stays owed
+                // (BookOverride.PutBackSince) for RenameTracker, whose pass over this change in the library may have
+                // come before the edit was. The index read again makes one.
+                _index.Invalidate();
+                _index.GetBooks();
             }
         }
     }
