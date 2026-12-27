@@ -4323,6 +4323,21 @@ Check("start over: the new play's report before its start: the play before's lat
     !lateAfterEarlyReport && store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(30).Ticks,
     $"{lateAfterEarlyReport} {store.Get(user.Id, againFiles[0].Id)?.P}");
 
+// Another tab of that browser has a book open, played directly or transcoded, and reports it under its own id: the play
+// before in this tab is still known, whether the new play's first report or its start comes first.
+foreach (var (early, otherId) in new[] { (false, "dogear-othertab-1"), (true, "dogear-othertab-1"), (false, "another-transcode") })
+{
+    svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+    Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: $"old-beside-{early}-{otherId}"));
+    svc.AwaitStartOver(relisten, user, "dev1");
+    if (early) { Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: $"new-beside-{early}-{otherId}")); }
+    Raise("PlaybackProgress", Prog(phm, 1, paused: true, playSessionId: otherId));
+    Started(againFiles[0], playId: $"new-beside-{early}-{otherId}");
+    Raise("PlaybackStopped", StopOf(againFiles[1], (10 * 60) + 4, $"old-beside-{early}-{otherId}")); // heard on for 4 s since its last report
+    Check($"start over: beside another tab's book ({otherId}), {(early ? "the new play's report first" : "its start first")}: the play before's late Stop isn't the place",
+        !svc.GetResume(relisten, user).IsStarted, $"{svc.GetResume(relisten, user).FileIndex}");
+}
+
 // The play before never seen (DogEar restarted during it), or its reports carried no play session id: its late Stop
 // still isn't the place.
 foreach (var (label, report) in new[] { ("never seen", (string?)null), ("reported with no id", "") })
@@ -5983,6 +5998,29 @@ for (var i = 0; i < 1500 && OwedState() != OwedBack; i++) { await Task.Delay(20)
 await owedByItself.StopAsync(default);
 RenameTracker.RetryAfter = owedRetry;
 Check("a renamed book whose cover's address doesn't answer: asked again by itself, and the cover put back once it answers", OwedState() == OwedBack && OwedAsked() >= owedAskedBefore + 2, $"{OwedState()} asked {OwedAsked() - owedAskedBefore}");
+// An edit saved while the cover alone is being put back, which Jellyfin's database is too busy to take: the put-back under
+// way doesn't settle it with the cover, and the next pass writes it.
+OwedRename($"{Root}/Owed Author/Owed (5) edited");
+imageHosts.Hanging = OwedHost;
+await renames.MigrateAsync();
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+var owedCoverAlone = overrides.Get(owedDir)?.Owed;
+var owedGate = imageHosts.Hold();
+var owedPass = Task.Run(() => renames.MigrateAsync());
+await Task.WhenAny(imageHosts.Waiting.Task, owedPass);
+failItemSaveOf = owedFolder.Id;
+var owedRefused = false;
+try { await svc.EditAsync(OwedBook(), MidEdit("Edited meanwhile."), default); }
+catch (Exception) { owedRefused = true; }
+failItemSaveOf = null;
+imageHosts.Gate = null;
+owedGate.SetResult();
+await owedPass;
+await renames.MigrateAsync();
+Check("an edit saved as the book's cover is put back, and that Jellyfin couldn't take: put on the item too",
+    owedCoverAlone == RecordParts.Cover && owedRefused && OwedState() == "[Edited meanwhile.] [Kept genre] cover True owed False", $"{owedCoverAlone} {owedRefused} {OwedState()}");
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
 // A match picked meanwhile forgets the edit and brings its own cover: nothing of the record's is owed any more.
 OwedRename($"{Root}/Owed Author/Owed (6)");
 failItemSaveOf = owedFolder.Id;
@@ -6801,6 +6839,22 @@ allItems.RemoveAll(catchParts.Contains);
     await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
     Check("renumbered files, one played since in Jellyfin's own app: its state there isn't moved away", PlacesNow() == "- all all - -", BothNow());
 
+    // ... or as the last pass ran, after it had read which file is where.
+    await Afresh();
+    store.Remove(user.Id, new[] { rnFiles[2].Id });
+    var rnAsked = Guid.NewGuid();
+    store.Set(user.Id, rnAsked, Min(1), false, FileKey.From(2_500_004, "/away/other.mp3"));
+    onItemRead = id =>
+    {
+        if (id == rnAsked) { Thread.Sleep(20); Own(2).LastPlayedDate = DateTime.UtcNow; }
+    };
+    await renames.MigrateAsync();
+    onItemRead = null;
+    await Task.Delay(20);
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("... one played there as the last pass ran: the same", PlacesNow().StartsWith("- all all -", StringComparison.Ordinal), BothNow());
+    store.Remove(user.Id, new[] { rnAsked });
+
     // Jellyfin reads the files one by one, and DogEar can look in between: nothing moves until Jellyfin has them all as they
     // are on disk, or a place would go onto one still to move.
     var rnRoot = Directory.CreateTempSubdirectory("abp-renumbered").FullName;
@@ -6821,6 +6875,21 @@ allItems.RemoveAll(catchParts.Contains);
     await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
     Check("renumbered files read one by one, DogEar looking in between: each place is with its sound at the end", PlacesNow() == "- all all 3 -" && OwnNow() == "- all all 3 -", $"{rnHalf} then {BothNow()}");
     Check("... and each bookmark", store.GetBookmarks(user.Id, rnFolder.Id) is [{ FileIndex: 1 }], string.Join(",", store.GetBookmarks(user.Id, rnFolder.Id).Select(b => b.FileIndex)));
+
+    // One played in Jellyfin's own app meanwhile, before DogEar looks again: the passes in between, which waited for this
+    // book, don't make it something heard of the file that was there.
+    File.Delete(Path.Combine(rnDisk, "05.mp3"));
+    PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Afresh();
+    store.Remove(user.Id, new[] { rnFiles[2].Id });
+    PutOnDisk(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    await Sizes(1_500_000, 2_500_002, 2_500_003, 2_500_004, 2_500_004);
+    await Task.Delay(20);
+    Own(2).LastPlayedDate = DateTime.UtcNow;
+    await Task.Delay(20);
+    await Sizes(1_500_000, 2_500_001, 2_500_003, 2_500_004, 2_500_004);
+    await Sizes(1_500_000, 2_500_001, 2_500_002, 2_500_003, 2_500_004);
+    Check("... one played meanwhile in Jellyfin's own app: its state there isn't moved away", PlacesNow() == "- all all - -", BothNow());
 
     // Jellyfin lists the new last file first, and reads the others after it.
     PutOnDisk(2_500_001, 2_500_002, 2_500_003, 2_500_004);

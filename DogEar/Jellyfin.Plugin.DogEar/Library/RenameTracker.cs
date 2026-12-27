@@ -57,7 +57,7 @@ public sealed class RenameTracker : IHostedService
     private bool _unread;
 
     // Whether an edit or a cover owed to a book's item couldn't be put on it in this pass (PutBackOwedAsync): the pass is
-    // made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
+    // made again, though it counts as made whole (_lastKeys): what it told of the files stands. Under _gate.
     private bool _owedLeft;
 
     // Whether an edit or a cover owed waits, in this pass, for Jellyfin to have read the item it made
@@ -69,9 +69,6 @@ public sealed class RenameTracker : IHostedService
     // none of the book's edit and no cover, and they are owed to it (OweToItemsMadeAgain). Only in memory: a server
     // stopped before the pass that follows forgets them.
     private readonly Storage.ExpiringCache<Guid, bool> _made = new(TimeSpan.FromDays(1), int.MaxValue);
-
-    // When the last whole pass was made. Under _gate.
-    private DateTime _lastPass = DateTime.MinValue;
 
     // The latest rebuild's run (OnRebuilt), the only one that makes a pass again.
     private int _run;
@@ -202,6 +199,7 @@ public sealed class RenameTracker : IHostedService
             _unread = false;
             _owedLeft = false;
             _owedWaits = false;
+            var readAt = DateTime.UtcNow; // before the books are read: what is heard as the pass runs is of the files there by then
             var books = _index.GetBooks();
             var files = new Dictionary<Guid, (Book Book, int Index)>();
             var byId = new Dictionary<Guid, Book>();
@@ -216,7 +214,7 @@ public sealed class RenameTracker : IHostedService
                 }
             }
 
-            var keyed = new FilesByKey(files, _lastKeys, _reading);
+            var keyed = new FilesByKey(files, _lastKeys, readAt, _reading);
             foreach (var b in books)
             {
                 keyed.Add(b);
@@ -252,7 +250,6 @@ public sealed class RenameTracker : IHostedService
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
             {
-                _lastPass = DateTime.UtcNow;
                 keyed.Remember(_lastKeys); // last: a pass that fails is made again, and tells the same changes
             }
 
@@ -343,7 +340,8 @@ public sealed class RenameTracker : IHostedService
 
     // What only Jellyfin knows of a file that has another number now (heard before DogEar was there) becomes DogEar's own, to
     // go with the file as its places do (MovePositions): Jellyfin keeps it with the item, which has another file's sound.
-    // Not what Jellyfin dates since the last pass: that was played since, so it is of the file there now. Nor the state of
+    // Not what Jellyfin dates since a pass last found the old file there: that was played since, so it is of the file there
+    // now. (A pass that waits for this book finds nothing out: FilesByKey.Remember.) Nor the state of
     // an item it has still to be given (_unsaved): that is the old one, of a place that moved already.
     private void TakeOverJellyfins(IReadOnlyList<Book> books, FilesByKey keyed)
     {
@@ -359,12 +357,12 @@ public sealed class RenameTracker : IHostedService
             {
                 foreach (var user in _users.GetUsers())
                 {
-                    foreach (var (index, was) in left)
+                    foreach (var (index, was, seenAt) in left)
                     {
                         var file = book.Files[index];
                         if (!_unsaved.Contains((user.Id, file.Id)) && _store.Get(user.Id, file.Id) is null
                             && _userData.GetUserData(user, _books.LiveItem(file)) is { } had && (had.Played || had.PlaybackPositionTicks > 0)
-                            && !(had.LastPlayedDate > _lastPass))
+                            && !(had.LastPlayedDate > seenAt))
                         {
                             var heard = had.LastPlayedDate ?? (had.Played ? ResumeCalculator.PlayedWithoutDate : ResumeCalculator.StartedWithoutDate);
                             _store.SetIfNone(user.Id, file.Id, had.Played ? 0 : had.PlaybackPositionTicks, had.Played, was, heard);
