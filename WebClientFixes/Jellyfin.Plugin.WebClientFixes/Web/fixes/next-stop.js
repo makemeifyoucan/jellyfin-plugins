@@ -256,7 +256,6 @@ function queuedEntries(item) {
 // Gap g's next item held: its play refused, or withheld as it answers.
 function holdNext(g) {
     heldGap = g;
-    g.queued = queuedEntries(g.item);
     setTimeout(function () {
         if (heldGap === g) {
             heldGap = null;
@@ -270,6 +269,7 @@ function stopInGap(g, p, run) {
     gap = null;
     holdNext(g);
     g.stopped = true;
+    g.queued = queuedEntries(g.item);
     g.player = p;
     g.empty = !holdsSource(p); // where a buggy Jellyfin hears nothing (the audio player after an item's end)
     g.heard = stopsWithoutNext;
@@ -287,19 +287,16 @@ function stopInGap(g, p, run) {
 // a first start (stopFirst), and holds the move's play too, Next's having no number. A Stop already waiting in it is
 // carried out by the same.
 function carryOutDropped(info) {
-    var d = dropped, player = d.player, waiting = move && move.deferred, repair = repairing('next-stop') && !foundPm.syncPlayEnabled;
+    var d = dropped, player = d.player, waiting = move && move.deferred;
+    var repair = repairing('next-stop') && !foundPm.syncPlayEnabled;
     dropped = gap = null;
-    if (waiting) {
+    if (move) {
         move.deferred = null;
+        move.first = repair;
     }
-    if (repair) {
-        if (move) {
-            move.first = true;
-        }
-        if (d.byQueue) {
-            d.item = nextOf(info);
-            holdNext(d);
-        }
+    if (repair && d.byQueue) {
+        d.item = nextOf(info);
+        holdNext(d);
     }
     Promise.resolve().then(function () {
         if (repair && !player.streamInfo && listening(player, 'stopped')) {
@@ -320,7 +317,7 @@ function beginMove(pm, byQueue) {
     }
     if (queuedPlayer(player) && holdsSource(player)) {
         move = newGap(null, player);
-        move.byQueue = byQueue === true;
+        move.byQueue = byQueue;
         wrapNextPlays(pm);
     }
 }
@@ -629,16 +626,17 @@ function heldPlay(g, play, player, streamInfo) {
 // watches), or null: the play goes on. The move is over, but not for one held by its number or as the held gap's: Next's
 // may still come, or the move is of a pick made since.
 function playAfterStop(held, play, player, streamInfo) {
-    var n = playNumber(streamInfo), s = stoppedBefore(n), h = held ? heldGap : null, m = move;
-    if (h) {
+    var n = playNumber(streamInfo), s = stoppedBefore(n);
+    if (held) {
+        if (!s && !(n > heldGap.plays)) { // else asked for since that Stop: it goes on
+            s = heldGap;
+        }
         heldGap = null; // its one play, whichever Stop keeps it from starting
-        h = n > h.plays ? null : h; // or asked for since that Stop: it goes on
     }
-    if (!s && !h) {
+    if (!s) {
+        s = move && move.stopped ? move : null;
         move = null; // the move's play: a gap of no item, or the move over
-        h = m && m.stopped ? m : null;
     }
-    s = s || h;
     return s && [heldPlay(s, play, player, streamInfo)];
 }
 
@@ -880,8 +878,8 @@ function hookNextStops(pm) {
             if (move && move.deferred && usersStop(player, current, move)) {
                 return move.answer; // pressed again while the first Stop waits: passed on, it would cut the fade-out short
             }
-            var first = !!h && h.first === true; // a move carryOutDropped left: with none current, a Stop naming its player is the user's too
-            if ((!player || (first && player === h.from)) && !current && !pm.syncPlayEnabled && (h ? first : !themes)) {
+            var first = !!h && h.first; // a move carryOutDropped left
+            if (!current && !pm.syncPlayEnabled && (h ? first && usersStop(player, current, h) : !player && !themes)) {
                 attempt('playbackManager\'s stop', stopFirst, [pm]); // failing, the Stop as Jellyfin has it
             }
             if (!h || first || !usersStop(player, current, h)) {

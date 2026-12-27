@@ -1588,9 +1588,9 @@ test('next-stop', async check => {
         await t.arriveAll();
         const sounding = t.elements().filter(el => el.getAttribute('src') && !el.paused).length;
         const lists = t.exo ? t.exo.played.length : 0, inApp = app && film(later);
-        const starts = faded || inApp ? 'song1' : 'song1,' + later;
-        const right = playing && t.startedItems() === starts && !t.w.__webClientFixes.failed.length && lists === (inApp && !faded ? 1 : 0) &&
-            sounding === (faded || inApp ? 0 : 1) && pm.playlist.map(i => i.Id).join() === (faded || inApp ? '' : later) && appliedCount(t.w, 'next-stop') === (faded ? 2 : 1);
+        const silent = faded || inApp; // no song or film of the page's sounding at the end
+        const right = playing && t.startedItems() === (silent ? 'song1' : 'song1,' + later) && quiet(t) && lists === (inApp && !faded ? 1 : 0) &&
+            sounding === (silent ? 0 : 1) && pm.playlist.map(i => i.Id).join() === (silent ? '' : later) && appliedCount(t.w, 'next-stop') === (faded ? 2 : 1);
         return right ? '' : `${fixes}${app ? ' app' : ''}, ${later}, ${order}${faded ? ', a second Stop' : ''}: playing ${playing} lists ${lists} queue ${pm.playlist.map(i => i.Id)} ${t.detail()}`;
     };
     const runs = ['f=next-stop', 'f=next-stop,skipped-load,stale-player'].flatMap(fixes => [false, true].flatMap(app =>
