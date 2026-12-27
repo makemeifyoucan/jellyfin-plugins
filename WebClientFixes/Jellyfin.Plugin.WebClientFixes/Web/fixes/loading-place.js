@@ -14,11 +14,18 @@
 // hand. jellyfin-web never sets Failed, its reports are copies of that state's PlayState (79-104), and only a stop
 // report has a Failed for the server to read (PlaybackStopInfo.cs 60). So the page needs no place of its own for the
 // item: the one fetched with it is out of date once the item has played, and may be another version's.
-// The position stays as Jellyfin read it. A start report's is never saved (844). A progress report sent before the
-// item plays (a player that answers its play before it plays, as Jellyfin Desktop's; a play the browser refused)
-// still takes the place to 0:00, as without the fix: one with no position would be left out (979), but the server
-// keeps it as the session's last position, and its own stop of a session it hasn't heard from in five minutes
-// (655-661), which isn't marked Failed, takes an item with no position for played (1195-1197).
+// Such a stop also says no position, where nothing but a stop report can be made of the state. The server tells its
+// plugins of a stop with its position, but not that it failed (1159-1173): one with none is a failed start to them
+// (DogEar's reads it so), one at 0:00 the item stopped at its beginning. Nothing but a stop is made of a state read
+// before the play is answered (no progress report until streamInfo.started, 3398 and 3780), unless the read names
+// its item: the start report's (3388), left alone.
+// A start or progress report keeps the position Jellyfin read: the server keeps it as the session's last, and its own
+// stop of a session it hasn't heard from in five minutes (655-661), which isn't marked Failed, takes an item with no
+// position for played (1195-1197). Seen live on 12.4: 10 minutes after a progress report with none, the film was
+// marked played; after a start report at 0:00, its place went to 0:00.
+// So, as without the fix, where a play is answered before the item plays (Jellyfin Desktop's players, a play the
+// browser refused): a progress report sent meanwhile takes the place to 0:00 (a start report's is never saved, 844),
+// and the stop, marked failed, is at 0:00 for the server's plugins.
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
@@ -32,8 +39,9 @@
 // Judged at a stop alone, and only for an item opened at a place (its playOptions' start: a change made before
 // anything loaded has its stream start at 0 wherever the item was opened), where a Jellyfin that handled this would
 // read that place: read at 0 is the bug, read at a place with the player itself still at 0 a clean pass (with the
-// player there too, it may be the browser's doing, as today). Counted at each stop it stepped into. Watching, the bug
-// is only told, and the fix is on from then on.
+// player there too, it may be the browser's doing, as today). Counted at each stop it reported with no position:
+// after one whose play was answered, a progress report may have taken the place already. Watching, the bug is only
+// told, and the fix is on from then on.
 var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 
 function loadingPlayer(player) {
@@ -63,14 +71,18 @@ function loadingState(state, player) {
     var atPlace = !!item.playOptions && item.playOptions.startPositionTicks > 0; // opened at a place: judged
     if (play.PositionTicks > 0) {
         if (atPlace && !player.currentTime() && !player.streamInfo.transcodingOffsetTicks) {
-            state.__wcfLoading = 'clean';
+            state.__wcfLoading = { clean: true };
         }
         return;
     }
     // 0, or NaN from a player already torn down
-    state.__wcfLoading = atPlace ? 'bug' : 'left';
+    var read = state.__wcfLoading = { bug: atPlace };
     if (repairing('loading-place')) {
         play.Failed = true;
+        if (!player.streamInfo.started) { // only a stop report is made of it (above)
+            play.PositionTicks = null;
+            read.kept = true;
+        }
     }
 }
 
@@ -80,21 +92,23 @@ function loadingStop(e, info) {
         return;
     }
     delete state.__wcfLoading; // Jellyfin can announce one stop twice (3602)
-    if (read === 'clean') {
+    if (read.clean) {
         evidence('loading-place', 'clean', 'Jellyfin kept the place of an item stopped while it loaded');
         return;
     }
-    if (read === 'bug') {
+    if (read.bug) {
         bug('loading-place', 'an item opened at a place and stopped while it loaded: Jellyfin read 0:00');
     }
-    if (state.PlayState.Failed) {
-        applied('loading-place', 'left an item stopped while it loaded at the place the server has');
+    if (read.kept) {
+        applied('loading-place', 'reported an item stopped while it loaded as failed, with no position: its place stays as the server has it');
     }
 }
 
 function hookLoadingPlace(pm) {
     afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-        loadingState(state, args[0] || currentPlayer(pm));
+        if (!args[1]) { // else the start report's read, which names its item (above)
+            loadingState(state, args[0] || currentPlayer(pm));
+        }
     }, 'playbackManager.getPlayerState');
     onPlaybackEvent(pm, 'playbackstop', loadingStop);
 }
