@@ -452,16 +452,16 @@
             }
         }
 
-        // Whether jellyfin-web's two retries are used up: its answer to one more error is to stop the book.
-        function usedUp() {
-            return /AllowAudioStreamCopy=false/i.test(opts.url);
-        }
-
-        // A break told to jellyfin-web, which answers with a new stream from there. Not one it would answer by stopping
-        // the book, of a file that has played: DogEar, told of it (broke), asks instead, some seconds on and a few
-        // times at most, and its ask starts the retries over (awaitOrRetryStream).
-        function failBreak() {
-            if (!heard || !usedUp()) {
+        // A break told to jellyfin-web, which answers with a new stream from there, or, its two retries used up (their
+        // second mark is in the stream's URL), by stopping the book. So that one, of a file that has played, isn't told:
+        // DogEar, told of it (broke), asks instead, some seconds on and a few times at most (asked: a Play's ask too),
+        // and an ask starts the retries over.
+        function failBreak(asked) {
+            var usedUp = /AllowAudioStreamCopy=false/i.test(opts.url);
+            if (usedUp && asked) {
+                uncounted();
+            }
+            if (asked || !heard || !usedUp) {
                 fail('NETWORK_ERROR');
             }
         }
@@ -1036,10 +1036,7 @@
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 cut.again = true; // see ended
-                if (usedUp()) {
-                    uncounted();
-                }
-                fail('NETWORK_ERROR');
+                failBreak(true);
                 if (!byDogEar) {
                     tellDogEar('streamLost', cut.left); // should this ask fail too
                 }
