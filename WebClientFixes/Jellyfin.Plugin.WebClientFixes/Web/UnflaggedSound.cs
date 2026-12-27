@@ -79,8 +79,7 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
             return;
         }
 
-        var marks = context.HttpContext.RequestServices.GetRequiredService<UnflaggedMarks>();
-        marks.Wanted = true;
+        context.HttpContext.RequestServices.GetRequiredService<UnflaggedRequest>().Wanted = true;
         var done = await next().ConfigureAwait(false);
 
         // The first is the one that plays, unless the user picks another version.
@@ -90,22 +89,22 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
             LiveStreamResponse opened => opened.MediaSource,
             _ => null,
         };
-        if (plays is not null && marks.Has(plays) && plays.TranscodeReasons != 0 && (plays.TranscodeReasons & ~Sound) == 0)
+        if (plays is not null && UnflaggedSources.Marked(plays) && plays.TranscodeReasons != 0 && (plays.TranscodeReasons & ~Sound) == 0)
         {
             var user = context.HttpContext.User;
             _log.Record(FixId, user.FindFirstValue(Claims.Device), user.FindFirstValue(Claims.Client), "had the sound of a video with no default audio track checked, and converted");
         }
     }
 
-    // Whether the request's sources are to be marked: no track named that Jellyfin will hear, a user whose tracks Jellyfin
-    // picks by the default flag, and a video that may be converted.
+    // Whether the request's sources are to be marked: no track named that Jellyfin will hear, and a video that may be
+    // converted.
     private bool Wanted(ActionExecutingContext context)
     {
         try
         {
             var arguments = context.ActionArguments;
             var heard = Asked(arguments, "audioStreamIndex") is >= 0 && !string.IsNullOrWhiteSpace(Asked(arguments, "mediaSourceId") as string);
-            return !heard && Asker(context.HttpContext, arguments) is { PlayDefaultAudioTrack: true } user && MayConvert(user, context.HttpContext, arguments);
+            return !heard && Asker(context.HttpContext, arguments) is { } user && MayConvert(user, context.HttpContext, arguments);
         }
         catch (Exception ex)
         {
@@ -117,8 +116,10 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
     // What the request asks for under that name: the query's, or else the body's (Jellyfin.Api's PlaybackInfoDto or
     // OpenLiveStreamDto, which a plugin can't reference).
     private static object? Asked(IDictionary<string, object?> arguments, string name)
-        => Argument(arguments, name)
-            ?? ((Argument(arguments, "playbackInfoDto") ?? Argument(arguments, "openLiveStreamDto")) is { } body ? body.GetType().GetProperty(char.ToUpperInvariant(name[0]) + name[1..])?.GetValue(body) : null);
+    {
+        var body = Argument(arguments, "playbackInfoDto") ?? Argument(arguments, "openLiveStreamDto");
+        return Argument(arguments, name) ?? body?.GetType().GetProperty(char.ToUpperInvariant(name[0]) + name[1..])?.GetValue(body);
+    }
 
     private static object? Argument(IDictionary<string, object?> arguments, string name) => arguments.TryGetValue(name, out var value) ? value : null;
 
