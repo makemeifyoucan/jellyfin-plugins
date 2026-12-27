@@ -2892,7 +2892,8 @@
     // place until the start's comes (dogear-bug-start-over-paused-book-plays-old). Not in a SyncPlay group,
     // whose devices start together, nor while another start of DogEar's is on its way, nor just after a question: a
     // browser that plays only within a tap refused the Play that waited, and plays this one (asked again with no answer
-    // from the server, it would never play).
+    // from the server, it would never play). A pause of under half a minute asks nothing, unless the server said the book
+    // went on elsewhere while its stream was away (wentOn).
     function playAsked(leftAt) {
         if (startOverPaused()) {
             state.planned.pause = null;
@@ -2906,7 +2907,7 @@
         waitingPlay = null;
         var awayMs = Date.now() - leftAt, pm = localPlayer(), file = playingId();
         var justAnswered = answered.leftAt === leftAt && elapsed(answered.at) < LONG_PAUSE_MS;
-        if (awayMs < LONG_PAUSE_MS || justAnswered || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
+        if ((awayMs < LONG_PAUSE_MS && leftAt !== wentOn) || justAnswered || fileIndexOf(file) < 0 || !navigator.onLine || !pm || pm.syncPlayEnabled
             || planPending() || endHandled(state.detail) || remoteDogEar()) {
             return false;
         }
@@ -2989,6 +2990,7 @@
     // dogear-bug-broken-stream-silent.
     var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
     var lost = null; // the break: {book, file, at, sent, starts, tries, timer, asking, told}; read through reconnecting
+    var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play asks at once
 
     // The break that still counts, or null. One rule, as waiting() is for a Play: anything asked for since ends it (a
     // Stop, another item, a start of DogEar's, the book's end), and so do five minutes, by the clock: a page the phone
@@ -3073,6 +3075,7 @@
             } else if (moved) {
                 diag('went on elsewhere meanwhile');
                 endLost('moved');
+                wentOn = hub.leftAt();
             } else {
                 r.tries++;
                 hub.askAgain();

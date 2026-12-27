@@ -1860,6 +1860,18 @@ run(async () => {
         done(t, 'a pause overtaken by a play');
     }
     {
+        // A Pause on a stream that broke off (the listener's, or DogEar's as it gives up asking): the book was left as the
+        // stream broke, so that a Play soon after still asks where the book is (hub.playAsked).
+        const { t } = await cutShortWithRetryHeld();
+        const broke = t.w.Date.now();
+        t.clock(40000);
+        t.player.pause();
+        await turns();
+        check('a Pause on a stream that broke off: the book was left as it broke, not at the Pause', t.hub.leftAt() > 0 && t.hub.leftAt() <= broke
+            && t.w.Date.now() - broke >= 40000, { leftAt: t.hub.leftAt(), broke, now: t.w.Date.now() });
+        done(t, 'a Pause on a stream that broke off');
+    }
+    {
         // DogEar's own ask (hub.askAgain) is made as it comes, with no wait of 15 s: its server has answered. None after a
         // Pause, nor once a stream plays.
         const { t, g } = await cutShortWithRetryHeld();

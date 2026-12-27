@@ -3792,21 +3792,22 @@ run(async () => {
                 { asked: t.asked.length - asked, toasts: t.toasts() });
             t.w.close();
         }
-        {
+        for (const soon of [false, true]) {
             // The book went on on another device meanwhile: it doesn't start here from its old place. It stands paused, and
-            // Play then goes there, as after any long pause.
+            // Play then goes there, as after any long pause: also a Play pressed soon after, as the book was left when its
+            // stream broke off, not when the asking ended.
             const t = await brokenOff(YES);
             const was = t.at();
             await wait(16000);
             check('a stream broke off, the book went on elsewhere meanwhile: jellyfin-web isn\'t asked for the stream, and the book stands paused', t.asked.length === 1
                 && t.pm.errors.length === 1 && t.player.paused() === true && t.hub.brokeOff() === false && t.at() === was && t.toasts() === LOST,
             { asked: t.asked.length, errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
-            await wait(40000);
+            await wait(soon ? 3000 : 40000);
             check('a stream broke off, the book went on elsewhere meanwhile: nothing more is asked', t.asked.length === 1, t.asked.length);
             t.back();
             t.pm.unpause();
             await wait(2500);
-            check('a stream broke off, the book went on elsewhere meanwhile: Play asks where it is, and goes there', t.asked.length === 2 && t.plays() === 1
+            check(`a stream broke off, the book went on elsewhere meanwhile: Play ${soon ? 'soon after ' : ''}asks where it is, and goes there`, t.asked.length === 2 && t.plays() === 1
                 && !t.player.paused() && t.at() >= 200 && t.at() < 205, { asked: t.asked.length, plays: t.plays(), at: t.at() });
             t.w.close();
         }

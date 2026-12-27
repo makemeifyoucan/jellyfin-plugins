@@ -172,7 +172,7 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {at, stream, play, again}: the last stream cut short or failed, when, a Play since, asked for again (awaitOrRetryStream)
+        var brokenOff = null;     // {at, left, stream, play, again}: the last stream cut short or failed, when (at: by hub.clock, moved on by each ask), a Play since, asked for again (awaitOrRetryStream)
         var asksOn = false;       // DogEar asks for the stream that broke off (hub.lost): the player says it plays
         var failing = false;      // while jellyfin-web is told of an error (fail)
         var rate = 1;
@@ -316,8 +316,10 @@
 
         // The listener's Pause: a new stream of the file (a seek's, a retry's: changeStream) comes paused too. No smart
         // rewind before the start has played: nothing was heard, and the server has stepped its place back already.
+        // A stream that broke off was left as it did, not at the Pause that follows (the listener's, or DogEar's as it
+        // gives up asking for it): a Play soon after still asks where the book is.
         function notePaused() {
-            leftAt = Date.now();
+            leftAt = brokenOff && brokenOff.stream === opts && hub.brokeOff() ? brokenOff.left : Date.now();
             rewinds = heard;
             startPaused = true;
         }
@@ -413,7 +415,7 @@
         // a minute first counts from none again (uncounted).
         function broke() {
             var at = placeMs();
-            brokenOff = { at: hub.clock(), stream: opts };
+            brokenOff = { at: hub.clock(), stream: opts, left: Date.now() };
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 uncounted();
             }
