@@ -182,6 +182,37 @@ test('next-up-list', async check => {
     check('next-up-list: every show gone: an empty list, asked for no more than twice', list.shown === '' && list.paging === '0-0 of 0' && s.asked.slice(-2).map(u => +/StartIndex=(\d+)/.exec(u)[1]).join() === '2,0', s.asked.slice(-2).join());
 });
 test('next-up-list', async check => {
+    // The last page's show watched, its list fetched again: answers held one by one (hold), let go by number (go).
+    const shrunk = async () => {
+        const s = await nextUp(['next-up-list']), list = await s.open(), held = [], real = s.w.fetch;
+        await list.press('btnNextPage');
+        await list.press('btnNextPage');
+        s.server.shows = 4;
+        s.w.fetch = url => new Promise((resolve, reject) => { held.push(ok => (ok ? real(url).then(resolve) : reject(new TypeError('Failed to fetch')))); });
+        return { s, list, held, go: async (n, ok = true) => { held[n](ok); await wait(20); }, free: () => { s.w.fetch = real; } };
+    };
+    const lost = await shrunk();
+    lost.list.refresh();
+    await lost.go(0);
+    await lost.go(1, false);
+    lost.free();
+    await lost.list.press('btnPreviousPage');
+    check('next-up-list: the last page gone, the page before it lost with the connection: Previous still goes one page back', lost.list.shown === '3,4', lost.list.shown);
+    const twice = await shrunk();
+    twice.list.refresh();
+    twice.list.refresh();
+    await twice.go(0);
+    await twice.go(2);
+    await twice.list.press('btnPreviousPage');
+    await twice.go(3);
+    await twice.go(1);
+    await twice.go(4);
+    twice.free();
+    const shown = twice.list.shown;
+    await twice.list.press('btnNextPage');
+    check('next-up-list: ...a second fetch answered after a press since: the page pressed for stays', shown === '1,2' && twice.list.shown === '3,4', shown + ' ' + twice.list.shown);
+});
+test('next-up-list', async check => {
     for (const hash of ['#/tv?topParentId=1', '#/list?type=Series&serverId=s', '#/home']) {
         const s = await nextUp(['next-up-list'], { hash });
         await s.ask(0, 2);

@@ -73,8 +73,14 @@ function nextUpCall(method) {
             if (!asked.StartIndex || answer.Items.length) {
                 return answer;
             }
-            page.__wcfNextUp = Math.max(0, Math.ceil(answer.TotalRecordCount / asked.Limit) - 1) * asked.Limit;
-            return method.call(client, copyOf(asked, { StartIndex: page.__wcfNextUp }));
+            // From the page the list is on by now, if a button was pressed since; kept there once it has come.
+            var was = page.__wcfNextUp, to = Math.min(was, Math.max(0, Math.ceil(answer.TotalRecordCount / asked.Limit) - 1) * asked.Limit);
+            return method.call(client, copyOf(asked, { StartIndex: to })).then(function (again) {
+                if (page.__wcfNextUp === was) {
+                    page.__wcfNextUp = to;
+                }
+                return again;
+            });
         });
     };
 }
