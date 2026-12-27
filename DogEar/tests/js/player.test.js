@@ -1921,7 +1921,7 @@ run(async () => {
         }
         check(`${how}, a break DogEar doesn't ask for: jellyfin-web is told, and stops the book with its error`, stops === 1 && t.pm.errors.length === 3
             && t.rec.lost.length > 0, { stops, errors: t.pm.errors.length, lost: t.rec.lost.length });
-        t.w.close();
+        done(t, how + ', a break DogEar doesn\'t ask for');
     }
     {
         // jellyfin-web's two retries, over many runs of breaks in a random order (a stream that breaks as it plays, after

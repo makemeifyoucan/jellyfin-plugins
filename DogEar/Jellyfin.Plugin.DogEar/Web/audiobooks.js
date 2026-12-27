@@ -2999,11 +2999,12 @@
     // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
     // dogear-bug-broken-stream-silent.
     var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
-    var LOST_SAME_MS = 60 * 1000; // a stream that plays this long is back: a break after it is a new one
+    var LOST_SAME_MS = 60 * 1000; // a break this soon after a new stream's start is the same break still (streamLost)
     // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
-    // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a row}.
-    // It stands for what is shown and asked, until the new stream starts; what the stream itself does is the player's
-    // to say (hub.brokeOff).
+    // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a
+    // row}; at, tries and told are the break's before, when it is that one still (streamLost). It stands for what is
+    // shown and asked, until the new stream starts or stands paused; what the stream itself does is the player's to
+    // say (hub.brokeOff).
     var lost = null;
     var lostBefore = null; // the last one a new stream's start ended, with when (back): see streamLost
     var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play goes there
@@ -3015,8 +3016,7 @@
     // as it loaded: a call, the headphones unplugged): the book is paused. The five minutes are a wait checked over
     // and over (waited): a clock set back meanwhile doesn't end them.
     function reconnecting() {
-        var a = lost && hub.element();
-        if (lost && (askedSince(lost) || (!hub.brokeOff() && a && a.paused))) {
+        if (lost && (askedSince(lost) || hub.player.paused())) { // the player says it plays for as long as it is broken off
             endLost();
         } else if (lost && hub.brokeOff() && waited(lost, 'at') > LOST_MS) {
             endLost(true);
@@ -3025,14 +3025,14 @@
     }
 
     // Over: the player says what its element does again. Given up on (gaveUp; 'moved': the book went on elsewhere):
-    // paused, as by the listener, so that a Play long after asks where the book is first. back: its new stream plays.
-    function endLost(gaveUp, back) {
+    // paused, as by the listener, so that a Play long after asks where the book is first. plays: its new stream does.
+    function endLost(gaveUp, plays) {
         var r = lost;
         if (!r) {
             return;
         }
         lost = null;
-        lostBefore = back ? r : null;
+        lostBefore = plays ? r : null;
         r.back = Date.now();
         clearTimeout(r.timer);
         diag('reconnect over', { gaveUp: !!gaveUp });
@@ -3048,26 +3048,22 @@
 
     // The player's stream broke off (hub.streamLost), of a file that has played here, the sound stopped at left. Not one
     // the listener had paused (the player says so: hub.brokeOff), nor in a SyncPlay group, whose devices go on together.
-    // Answers whether DogEar asks for it: the player then keeps from jellyfin-web what it would stop the book for.
-    // A break of the stream that ended the last one, under a minute into it, is that break still, as far as its five
-    // minutes, its tries and its message go: streams that start and break off again seconds in would be asked for
-    // without end (jellyfin-web alone stops the book at the third).
+    // Answers whether DogEar asks for it (a record stands): the player then keeps from jellyfin-web what it would stop
+    // the book for. A break of the stream that ended the last one, under a minute after its start, is that break
+    // still, as far as its five minutes, its tries and its message go: streams that start and break off again seconds
+    // in would be asked for without end (jellyfin-web alone stops the book at the third).
     function streamLost(left) {
         var pm = localPlayer(), file = playingId();
-        if (reconnecting()) {
-            return true;
+        if (!reconnecting() && hub.brokeOff() && fileIndexOf(file) >= 0 && pm && !pm.syncPlayEnabled && !remoteDogEar()) {
+            var b = lostBefore, from = b && b.file === file && elapsed(b.back) < LOST_SAME_MS ? b : { at: Date.now(), tries: 0 };
+            var r = lost = { book: state.detail.Book.Id, file: file, at: from.at, left: left, tries: from.tries, told: from.told, asked: 0 };
+            countPicks(r);
+            diag('stream lost');
+            hub.lost(true);
+            lostSoon(r);
+            tickSoon();
         }
-        if (!hub.brokeOff() || fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar()) {
-            return false;
-        }
-        var b = lostBefore, same = b && b.file === file && elapsed(b.back) < LOST_SAME_MS;
-        var r = lost = { book: state.detail.Book.Id, file: file, at: same ? b.at : Date.now(), left: left, tries: same ? b.tries : 0, told: same && b.told, asked: 0 };
-        countPicks(r);
-        diag('stream lost');
-        hub.lost(true);
-        lostSoon(r);
-        tickSoon();
-        return true;
+        return !!lost;
     }
 
     // On a hidden page too: a book plays on with the phone locked.

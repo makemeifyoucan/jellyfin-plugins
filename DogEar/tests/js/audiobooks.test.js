@@ -3731,7 +3731,13 @@ run(async () => {
                 }, a ? t.answerIn || 200 : xhr.timeout);
             };
         };
-        return Object.assign(t, { answer, asked, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
+        // toastLog(): every message shown from now on, in order (one stays a few seconds: a look now and then misses it).
+        const toastLog = () => {
+            const seen = [];
+            new w.MutationObserver(() => { const now = t.toasts(); if (now && now !== seen[seen.length - 1]) { seen.push(now); } }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
+            return seen;
+        };
+        return Object.assign(t, { answer, asked, toastLog, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
     };
     const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
 
@@ -3893,8 +3899,7 @@ run(async () => {
                 check('a stream broke off, the five minutes over while its new stream loads: the book isn\'t paused, and plays as it comes', loading && shown
                     && t.a.paused === false && t.player.paused() === false, { loading, shown, paused: t.a.paused });
             } else {
-                const toasts = [];
-                new t.w.MutationObserver(() => { const now = t.toasts(); if (now && now !== toasts[toasts.length - 1]) { toasts.push(now); } }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
+                const toasts = t.toastLog();
                 t.media.fail(t.a, 4);
                 await wait(1000);
                 const atOnce = t.player.paused() === true;
@@ -3909,11 +3914,18 @@ run(async () => {
             // over, and the book is shown as paused, a tap away.
             const t = await brokenOff(NO, { screen: true, set: t => { t.media.playRejects = 'NotAllowedError'; } });
             const button = () => t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className;
+            const told = [];
+            for (const name of ['pause', 'unpause']) {
+                t.hub.deps.events.on(t.player, name, () => told.push(name));
+            }
             await wait(16000);
             t.back();
             await wait(2000);
             check('a stream broke off, its new stream refused until a tap: the break is over, and the book is shown as paused', /play_circle_filled/.test(button())
                 && t.player.paused() === true && t.hub.brokeOff() === false, { button: button(), paused: t.player.paused(), brokeOff: t.hub.brokeOff() });
+            // jellyfin-web, told that the book plays while it was asked for, is told of the pause: its bar, the lock
+            // screen and the notification go by what it was told.
+            check('a stream broke off, its new stream refused until a tap: jellyfin-web is told of the pause', told[told.length - 1] === 'pause', told);
             const asked = t.asked.length;
             await wait(40000);
             check('a stream broke off, its new stream refused until a tap: nothing more is asked', t.asked.length === asked && t.pm.errors.length === 2, t.asked.length - asked);
@@ -4169,26 +4181,11 @@ run(async () => {
             t.w.close();
         }
         {
-            // The new stream is refused until a tap: jellyfin-web, told that the book plays while it was asked for, is
-            // told of the pause (its bar, the lock screen and the notification go by what it was told).
-            const t = await brokenOff(NO, { set: t => { t.media.playRejects = 'NotAllowedError'; } });
-            const told = [];
-            for (const name of ['pause', 'unpause']) {
-                t.hub.deps.events.on(t.player, name, () => told.push(name));
-            }
-            await wait(16000);
-            t.back();
-            await wait(2000);
-            check('a stream broke off, its new stream refused until a tap: jellyfin-web is told of the pause', t.player.paused() === true && told[told.length - 1] === 'pause', told);
-            t.w.close();
-        }
-        {
             // Streams that start and break off again seconds in (a proxy that cuts them, a conversion that fails at one
             // spot), the server answering all along: one break as far as the tries, the five minutes and the message go.
             // The book is given up on, where jellyfin-web alone would have stopped it at the third break.
             const t = await brokenOff(NO);
-            const toasts = [];
-            new t.w.MutationObserver(() => { const now = t.toasts(); if (now && now !== toasts[toasts.length - 1]) { toasts.push(now); } }).observe(t.doc.body, { childList: true, subtree: true, characterData: true });
+            const toasts = t.toastLog();
             t.back();
             for (let i = 0; i < 60 && !t.player.paused(); i++) {
                 await wait(5000);
