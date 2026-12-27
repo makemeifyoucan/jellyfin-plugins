@@ -211,8 +211,8 @@ function firstAsked(options) {
     return true;
 }
 
-// Step 2: asked(n, item) for each numbered play playbackManager is about to choose a player for, but for one with
-// another plugin's mark: that plugin ends its own. It answers true for a play that isn't to go on. The last added is
+// Step 2: asked(n, item) for each play playbackManager is about to choose a player for (n: 0 for one with no number).
+// One with another plugin's mark has none here: that plugin ends its own. It answers true for a play that isn't to go on. The last added is
 // asked first: next-stop's, after skipped-load's, so that a play a Stop ended is refused before skipped-load takes it
 // for the newest.
 function onPlayAsked(asked) {
@@ -235,7 +235,7 @@ function numberAskedPlays(player) {
     var make = function (before) {
         return function (item, options) {
             var first = firstAsked(options), n = first ? numberAsked(options) : 0;
-            if (n && playAskedFns.some(function (asked) {
+            if (first && playAskedFns.some(function (asked) {
                 return attempt('a player asked for an item', asked, [n, item]) === true;
             })) {
                 throw new Error('Web Client Fixes: a play that isn\'t to go on');

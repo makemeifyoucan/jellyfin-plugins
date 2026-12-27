@@ -29,7 +29,8 @@
 var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
 var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused, or (underWay) withheld
 var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
-var dropped = null; // a move whose Stop still waited as something else was picked, until the playbackstop it waited for (carryOutDropped)
+var dropped = null; // a move whose Stop still waited as something else was picked, until the playbackstop it waited for (ended: that has come) has it carried out (carryOutDropped)
+var queuePresses = []; // Next, Previous and queue entries asked for whose play hasn't come: { entry, at, stop: the Stop pressed since }
 var stopBefore = null; // the last Stop: a gap's, a move's, or one with nothing playing (first). plays: the plays numbered by then; left: those of them left to Jellyfin (stopPlays)
 var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
 var NEXT_CLEAN_AFTER = 10000;
@@ -145,7 +146,8 @@ function otherQueuedPlayer(player) {
 //
 // Of several items picked over the one playing, a Stop in a gap or a move is for all: every play asked for before it
 // goes no further, by the plays' numbers, as after a Stop before a first start (rule 1 there), but for one a player
-// already has. (With skipped-load on, the gap may be of an item that a later pick has kept from playing already: held
+// already has. Next, Previous and a queue entry have no number: their plays are told by the queue's entry (stoppedPress).
+// (With skipped-load on, the gap may be of an item that a later pick has kept from playing already: held
 // alone, the later pick played.)
 //
 // Left to Jellyfin, the Stop lost as without the fix:
@@ -157,8 +159,7 @@ function otherQueuedPlayer(player) {
 // - A Live TV channel (liveStream).
 // - An item picked once the pick before it has stopped the one playing (that pick's gap ends there, and no move begins,
 //   the player holding nothing): a Stop until the later one reaches its player.
-// - Next pressed in the gap of an item picked: a Stop then holds the item picked, not Next's, which has no number,
-//   while Next's hasn't stopped anything itself.
+// And Next pressed after a Stop, in the fade-out it waits for, plays its item with no queue behind: the Stop emptied it.
 
 // jellyfin-web stops its theme media by itself, naming no player, as the theme's page is left (themeMediaPlayer.js
 // v12.4 lines 54-60). It owes that stop from a theme play's answer until something that isn't a theme's starts
@@ -208,7 +209,9 @@ function onNextStop(pm, info, stop) {
         return;
     }
     if (dropped && dropped.player === info.player) {
-        carryOutDropped(info);
+        dropped.ended = true;
+        gap = null;
+        afterDropped();
         return;
     }
     var m = move, next = nextOf(info);
@@ -253,71 +256,92 @@ function queuedEntries(item) {
     }
 }
 
-// Gap g's next item held: its play refused, or withheld as it answers.
-function holdNext(g) {
-    heldGap = g;
-    setTimeout(function () {
-        if (heldGap === g) {
-            heldGap = null;
-        }
-    }, NEXT_HOLD);
-}
-
 // A Stop in gap g, for player p: its next item held (its play refused, or withheld), and once Jellyfin's stop (run)
 // has settled, carried out if Jellyfin set it aside. run's answer.
 function stopInGap(g, p, run) {
     gap = null;
-    holdNext(g);
+    heldGap = g; // its next item's play refused, or withheld as it answers
     g.stopped = true;
     g.queued = queuedEntries(g.item);
     g.player = p;
     g.empty = !holdsSource(p); // where a buggy Jellyfin hears nothing (the audio player after an item's end)
     g.heard = stopsWithoutNext;
     stopPlays(g);
+    setTimeout(function () {
+        if (heldGap === g) {
+            heldGap = null;
+        }
+    }, NEXT_HOLD);
     return afterSettling(run, function () {
         attempt('playbackManager\'s stop', stoppedInGap, [g]); // failing, stopped as Jellyfin left it
     });
 }
 
-// The stop a dropped Stop waited for has ended (info: its playbackstop's). Jellyfin keeps that player current with no
-// stream until the next item starts, and would throw there at something picked since (playbackmanager.js v12.4 3617),
-// which is lost. So the Stop is carried out now, whichever item the player was stopped for, once this playbackstop has
-// reached every listener. What was asked for before the Stop goes no further: a pick by its number, Next's item, which
-// has none, as a held one. What was picked since goes on with nothing playing (first): a Stop in its move is one before
-// a first start (stopFirst), and holds the move's play too, Next's having no number. A Stop already waiting in it is
-// carried out by the same.
-function carryOutDropped(info) {
-    var d = dropped, player = d.player, waiting = move && move.deferred;
-    var repair = repairing('next-stop') && !foundPm.syncPlayEnabled;
-    dropped = gap = null;
-    if (move) {
-        move.deferred = null;
-        move.first = repair;
+// The stop a dropped Stop waited for has ended. Jellyfin keeps that player current with no stream until the next item
+// starts, and would throw there at something picked since (playbackmanager.js v12.4 3617), which is lost. So the Stop is
+// carried out now, whichever item the player was stopped for. What was asked for before the Stop goes no further
+// (stoppedBefore, stoppedPress). What was picked since goes on with nothing playing (first): a Stop in its move is one
+// before a first start (stopFirst). With the player holding a stream again (skipped-load keeps a theme's place with
+// one), or the fix only watching, all is left as Jellyfin has it; and once the bug is seen then, heldPlay asks again.
+// Whether the Stop was carried out.
+function carryOutDropped() {
+    var d = dropped, player = d && d.player;
+    if (!d || !d.ended || !repairing('next-stop') || foundPm.syncPlayEnabled || player.streamInfo || !listening(player, 'stopped')) {
+        return false;
     }
-    if (repair && d.byQueue) {
-        d.item = nextOf(info);
-        holdNext(d);
+    dropped = null;
+    if (move) {
+        move.first = true;
+    }
+    handStopped(player);
+    stepped(d, stopWords(d).kept);
+    return true;
+}
+
+// That, once the playbackstop has reached every listener. A Stop already waiting in the move of what was picked since is
+// carried out by the same, or as Jellyfin has it.
+function afterDropped() {
+    var waiting = move && move.deferred;
+    if (waiting) {
+        move.deferred = null;
     }
     Promise.resolve().then(function () {
-        if (repair && !player.streamInfo && listening(player, 'stopped')) {
-            handStopped(player);
-            stepped(d, stopWords(d).kept);
-        }
+        var done = attempt('playbackManager\'s stop', carryOutDropped, []);
         if (waiting) {
-            waiting.resolve(repair ? undefined : attempt('playbackManager\'s stop', waiting.run, []));
+            waiting.resolve(done ? undefined : attempt('playbackManager\'s stop', waiting.run, []));
         }
     });
 }
 
-// Next, Previous, a queue entry (byQueue) or a pick while one of those players holds an item: a move, until its playbackstop.
-function beginMove(pm, byQueue) {
+// Next, Previous or a queue entry (method, playbackManager's, and its first argument) asked for: noted by the entry it
+// goes on to, which its play's stream names, as it has no number.
+function notePress(pm, method, id) {
+    var queue = pm._playQueueManager, next = method === 'nextTrack' && queue.getNextItemInfo(), item = next && next.item;
+    if (method === 'previousTrack') {
+        item = queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
+    }
+    var entry = method === 'setCurrentPlaylistItem' ? id : item && item.PlaylistItemId;
+    queuePresses = queuePresses.filter(function (p) { return Date.now() - p.at < NEXT_HOLD; });
+    if (entry) {
+        queuePresses.push({ entry: entry, at: Date.now(), stop: null });
+    }
+}
+
+// The Stop that a play with no number was asked for before, as a queue's (entry: its stream's), or null. With one entry
+// asked for before the Stop and after it, its play goes on: which of the two it is can't be told, and it is wanted.
+function stoppedPress(entry) {
+    var asked = queuePresses.filter(function (p) { return !!entry && p.entry === entry; });
+    return asked.length && asked.every(function (p) { return p.stop; }) ? asked[0].stop : null;
+}
+
+// Next, Previous, a queue entry or a pick while one of those players holds an item: a move, until its playbackstop.
+function beginMove(pm) {
     var player = currentPlayer(pm);
     if (move) {
         endMove(move, true); // a pick after a Stop is the user's: that Stop no longer waits
     }
     if (queuedPlayer(player) && holdsSource(player)) {
         move = newGap(null, player);
-        move.byQueue = byQueue;
         wrapNextPlays(pm);
     }
 }
@@ -440,6 +464,9 @@ function stopPlays(s) {
     }
     stopBefore = s;
     s.plays = playsNumbered;
+    queuePresses.forEach(function (p) {
+        p.stop = p.stop || s;
+    });
     s.left = foundPm.getPlayers().filter(function (player) {
         var stream = player.streamInfo;
         return stream && !stream.started && !(s.first && firstStopRule(player, stream));
@@ -487,11 +514,15 @@ function stopWords(s) {
         { bug: 'Stop pressed just after Next or a pick: the new item played after it', kept: 'kept an item from playing after a Stop pressed just after Next or a pick' };
 }
 
-// Rule 1, where the players are asked (onPlayAsked): whether play n goes no further.
-function askedAfterStop(n) {
-    var s = stoppedBefore(n);
+// Rule 1, where the players are asked (onPlayAsked): whether play n (0: one with no number, a queue's by item's entry)
+// goes no further.
+function askedAfterStop(n, item) {
+    var s = n ? stoppedBefore(n) : stoppedPress(item.PlaylistItemId);
     if (!s || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
         return false;
+    }
+    if (!n && heldGap && heldGap.item === item.Id) {
+        heldGap = null; // its one play
     }
     stepped(s, stopWords(s).kept);
     return true;
@@ -612,6 +643,7 @@ function heldPlay(g, play, player, streamInfo) {
     try {
         letGo(g, player, streamInfo);
         finishStop(g, player);
+        carryOutDropped(); // left until the bug was seen
         stepped(g, stopWords(g).kept);
     } catch (e) {
         hookFailed('a player\'s play', e); // not started all the same
@@ -621,19 +653,21 @@ function heldPlay(g, play, player, streamInfo) {
 
 // ------------------------------------------------------------------ next-stop: the next item's plays
 
-// A play that comes after a Stop: one asked for before it (by its number), the held gap's item (held: whether this play
-// is its item's; its one play), or the move's (a Stop in it). Its answer, in an array (not started, unless the fix only
-// watches), or null: the play goes on. The move is over, but not for one held by its number or as the held gap's: Next's
-// may still come, or the move is of a pick made since.
+// A play that comes after a Stop: one asked for before it (by its number, or by the entry Next went on to), the held
+// gap's item (held: whether this play is its item's; its one play), or the move's (a Stop in it). Its answer, in an
+// array (not started, unless the fix only watches), or null: the play goes on. The move is over, but not for one asked
+// for before the Stop: the move may be of a pick made since.
 function playAfterStop(held, play, player, streamInfo) {
     var n = playNumber(streamInfo), s = stoppedBefore(n);
     if (held) {
-        if (!s && !(n > heldGap.plays)) { // else asked for since that Stop: it goes on
-            s = heldGap;
-        }
+        s = s || heldGap;
         heldGap = null; // its one play, whichever Stop keeps it from starting
     }
+    var entry = streamInfo.item && streamInfo.item.PlaylistItemId;
+    s = s || (n ? null : stoppedPress(entry)); // still noted after: Next pressed twice has two plays
     if (!s) {
+        // Come: with a number too, the one an older press left on the item ("a number for each play").
+        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry; });
         s = move && move.stopped ? move : null;
         move = null; // the move's play: a gap of no item, or the move over
     }
@@ -898,9 +932,10 @@ function hookNextStops(pm) {
     // Jellyfin's own nextTrack at an item's end (and setCurrentPlaylistItem, wrapping round the queue) comes in the
     // gap that end opened: part of it.
     ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
-        beforeMethod(pm, name, function () {
+        beforeMethod(pm, name, function (self, args) {
+            attempt(name, notePress, [pm, name, args[0]]);
             if (!gap) {
-                beginMove(pm, true);
+                beginMove(pm);
             }
         });
     });
@@ -914,6 +949,9 @@ function hookNextStops(pm) {
         }
         if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
             themeOwed = themeTaken = false; // something that isn't a theme's has started, late or not (themeMediaPlayer.js v12.4 135-141)
+        }
+        if (!late) {
+            dropped = null;
         }
         if (move && !late) {
             endMove(move);
