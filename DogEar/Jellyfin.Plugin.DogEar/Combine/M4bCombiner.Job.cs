@@ -433,8 +433,7 @@ public sealed partial class M4bCombiner
 
     // The book's tags; title is the book's, or a file's own when the book keeps its files. MP3's ID3 tags have no
     // place for the m4b ones that mark an audiobook and its series. The description and genres are the ones the book's page
-    // shows: a book of several files that was never edited or matched has them in its files alone, and each file converted on
-    // its own keeps its own then (sources: the files the new one is made from).
+    // shows (BookService.OverviewOf); where files give them, only sources do, the files the new one is made from.
     private Dictionary<string, string?> Tags(Book book, AudioFormat format, string? fileTitle, IReadOnlyList<BaseItem> sources)
     {
         var overview = _books.OverviewOf(book, sources);
@@ -459,7 +458,7 @@ public sealed partial class M4bCombiner
         {
             // ffmpeg writes an MP3's comment as a frame of its own naming (TXXX), which Jellyfin doesn't read
             // (AudioFileProber.cs v12.4 line 412 takes ATL's Description, else its Comment: TIT3 and COMM). It writes TIT3
-            // as given, and no COMM.
+            // as given, and no COMM. The comment stays for what reads files with ffprobe.
             tags["TIT3"] = overview;
         }
 
