@@ -24,6 +24,9 @@ const loseFocus = doc => {
     other.remove();
 };
 
+// A verdict's icon and its look (Server health, Updates).
+const mark = doc => doc.querySelector('#sciMark').className.replace('material-icons sciIcon ', '');
+
 function pageChecks() {
     // A passing check is progress for the clock (tools/checks.js says why).
     const { check, run, watch } = checks({ pageErrors: true, onPass: () => virtualClock.progress() });
@@ -41,4 +44,4 @@ function pageChecks() {
     return { check, run, pageWindow, start };
 }
 
-module.exports = { pageChecks, wait, until, nowUtc, loseFocus };
+module.exports = { pageChecks, wait, until, nowUtc, loseFocus, mark };

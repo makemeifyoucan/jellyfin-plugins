@@ -137,13 +137,14 @@ What it doesn't cover:
 | Minutes of warning the dialog offers | 5 |
 | Message on viewers' screens | "Jellyfin is restarting for maintenance and will be back in a minute or two." |
 
-Below the settings, **Scheduled restart** shows the waiting restart and the plugins waiting for one, with **Restart…**
-(the dialog) and **Cancel restart**. **Recent restarts** lists the last 10: when, how long, how they were asked for, by
-whom, and whether every plugin loaded. Starts without a clean stop (a crash or a power cut) are marked. When
-Jellyfin started again over 15 minutes after it stopped, the row says when it started instead of how long it took: the
-server may have been off or asleep in between, or run without the plugin (turned off, or it failed to load), and the
-plugin can't tell which. Under 15 minutes it is told as the restart's own time, whichever it was. The history is kept
-in `plugins/configurations/ServerControlInterface/history.json` (the last 30).
+Beside the settings (below them on a narrower screen), **Scheduled restart** shows the waiting restart and the plugins
+waiting for one, with **Restart…** (the dialog) and **Cancel restart**. **Recent restarts**, at the end, lists the last
+10: when, how long, how they were asked for, by whom, and whether every plugin loaded. Starts without a clean stop (a
+crash or a power cut) are marked. When Jellyfin started again over 15 minutes after it stopped, the row says when it
+started instead of how long it took: the server may have been off or asleep in between, or run without the plugin
+(turned off, or it failed to load), and the plugin can't tell which. Under 15 minutes it is told as the restart's own
+time, whichever it was. The history is kept in `plugins/configurations/ServerControlInterface/history.json` (the last
+30).
 
 ## Sessions
 
@@ -229,7 +230,7 @@ again** and once an update asked for there is installed, never by itself.
   opens the Restart dialog. An update turns a plugin that was turned off on again, as Jellyfin's installer does.
 - A repository that can't be read, or lists nothing, is named, and the page doesn't say everything is up to date.
 
-Jellyfin's own *Update Plugins* task installs updates by itself for the plugins that allow it, and those say so. The
+Jellyfin's own *Update Plugins* task installs updates by itself for the plugins that allow it, and those say *Automatic*. The
 plugins of this repository don't: they are updated only when you do it.
 
 ## Settings backups
@@ -444,8 +445,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 
 Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script injection, the load and session words,
 the disk levels, the log grouping, the health findings, what counts as an update, playback through a restart, and the
-settings backup) and `tests/js` (the page script in jsdom against a fake server that restarts, the settings page, and
-the Sessions, Server health, Server log, Updates and Settings backups pages).
+settings backup) and `tests/js` (the page script in jsdom against a fake server that restarts, the settings page, the
+Sessions, Server health, Server log, Updates and Settings backups pages, and the look they share: one block of styles,
+written in each page, kept the same).
 
 In a real Jellyfin, with this plugin alone:
 
