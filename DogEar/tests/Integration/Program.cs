@@ -2143,13 +2143,17 @@ Check("a cover upload: the edit keeps its copy's file name, not where the data f
 void KeptElsewhere(string folder) { var o = overrides.Get(NewDir)!; o.CoverFile = folder + keptName; overrides.Set(NewDir, o); }
 var elsewhere = new[] { "/var/lib/jellyfin/plugins/configurations/Audiobooks/covers/", @"C:\ProgramData\Jellyfin\Server\plugins\configurations\Audiobooks\covers\" };
 // A book's record, all of it owed to its item, as a rename leaves it.
-BookOverride AllOwed(BookOverride o) { o.ItemMadeAgain(); return o; }
+BookOverride AllOwed(string key)
+{
+    overrides.Update(key, o => { o!.ItemMadeAgain(); return o; }); // ! : each book asked for here has a record
+    return overrides.Get(key)!;
+}
 var putBack = new List<string>();
 foreach (var folder in elsewhere)
 {
     KeptElsewhere(folder);
     var streams = savedImages.Count(x => x.Contains("Stream"));
-    await svc.ReapplyAsync(renamed, AllOwed(overrides.Get(NewDir)!));
+    await svc.ReapplyAsync(renamed, AllOwed(NewDir));
     putBack.Add($"{savedImages.Count(x => x.Contains("Stream")) - streams} {lastImageType} {overrides.Get(NewDir)!.CoverFile == folder + keptName}");
 }
 
@@ -6210,11 +6214,7 @@ await midTracker.MigrateAsync();
 Check("a renamed book's cover given by address during a scan, the copy kept of it gone: put back from its address",
     owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked + 1 && MidOwed() == "nothing", $"{OwedState()} asked {OwedAsked() - midAsked}");
 // The cover set again from the same address while the pass downloads it: the admin's save is the last.
-overrides.Update(owedDir, o =>
-{
-    o!.CoverFile = "gone.jpg"; // ! : the book has a record
-    return o;
-});
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
 OwedRename($"{Root}/Owed Author/Owed (14)");
 var midImages = savedImages.Count;
 var midGate = imageHosts.Hold();
@@ -7871,8 +7871,8 @@ Check("an edit sent while Identify writes its match: written after it, and kept 
 // An edit put back after a rename (the record as the rename read it) while Identify writes a match: asked again in its
 // write, the edit Identify forgot isn't put back over the match.
 await svc.EditAsync(index.GetBook(relisten.Id)!, new EditRequest { Title = "Ancillary Justice", Author = "Ann Leckie", Overview = "Edited before the rename." }, default);
-var renameRead = overrides.Get(relisten.Key)!;
-var reapplyTurn = await DuringIdentify(() => svc.ReapplyAsync(index.GetBook(relisten.Id)!, AllOwed(renameRead)));
+var renameRead = AllOwed(relisten.Key);
+var reapplyTurn = await DuringIdentify(() => svc.ReapplyAsync(index.GetBook(relisten.Id)!, renameRead));
 Check("an edit put back after a rename while Identify writes a match: the edit Identify forgot isn't put back over it",
     reapplyTurn && renameRead.HasItemEdits && againFolder.Overview is null && !againFolder.LockedFields.Contains(MetadataField.Overview) && overrides.Get(relisten.Key) is { HasItemEdits: false },
     $"{reapplyTurn} {againFolder.Overview} {string.Join(",", againFolder.LockedFields)} {overrides.Get(relisten.Key)?.HasItemEdits}");
@@ -7883,7 +7883,7 @@ const string KeptAddress = "https://example.org/kept.jpg";
 overrides.Set(relisten.Key, new BookOverride { CoverUrl = KeptAddress });
 var (keptImages, keptRequests) = (savedImages.Count, imageHosts.Requested.Count);
 var keptGate = imageHosts.Hold();
-var keptReapply = svc.ReapplyAsync(index.GetBook(relisten.Id)!, AllOwed(overrides.Get(relisten.Key)!));
+var keptReapply = svc.ReapplyAsync(index.GetBook(relisten.Id)!, AllOwed(relisten.Key));
 await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
 imageHosts.Gate = null; // Identify's own cover isn't held
 ResponseCache.Clear();
@@ -9885,7 +9885,7 @@ Check("edit cut off at the people: the item saved whole, its fields locked, and 
     cutEdit && cutFile.LockedFields.Contains(MetadataField.Cast) && index.GetBook(cutBook.Id)?.Series == "Xenogenesis", $"{cutEdit} {string.Join(",", cutFile.LockedFields)} {index.GetBook(cutBook.Id)?.Series}");
 // ReapplyAsync takes no token, so no cut-off can reach it: CutOff only tells that Jellyfin saved the people (they cut
 // the request off) and then the item
-var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, AllOwed(overrides.Get(cutBook.Key)!)));
+var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, AllOwed(cutBook.Key)));
 Check("an edit put back after a rename: Jellyfin saves its people, then the item", cutReapply);
 var cutCover = await CutOff(ct => svc.SaveCoverAsync(cutBook, Png(1, 2, 3), ct));
 Check("cover upload cut off once Jellyfin has the image: the item saved, the cover kept with the book", cutCover && File.Exists(CoverAt(overrides.Get(cutBook.Key)?.CoverFile)), $"{cutCover} {overrides.Get(cutBook.Key)?.CoverFile}");
@@ -10153,7 +10153,7 @@ using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().
         var putBack = "put back";
         try
         {
-            await svc.ReapplyAsync(cutBook, AllOwed(new BookOverride { CoverUrl = "https://example.org/reapply-down.jpg" }));
+            await svc.ReapplyAsync(cutBook, new BookOverride { CoverUrl = "https://example.org/reapply-down.jpg", PutBackSince = DateTime.UtcNow, Owed = RecordParts.Cover });
         }
         catch (TaskCanceledException)
         {

@@ -335,8 +335,8 @@ public sealed partial class BookService
                 reason = ItemUpdateType.MetadataEdit;
             }
 
-            // Not over a cover set, or taken away by an Identify, since the caller read the record.
-            var sameCover = now?.CoverFile == o.CoverFile && now?.CoverUrl == o.CoverUrl;
+            // Not over a cover set (RememberCover), or taken away by an Identify, since the caller read the record.
+            var sameCover = now is not null && now.Owed.HasFlag(RecordParts.Cover) && now.CoverFile == o.CoverFile && now.CoverUrl == o.CoverUrl;
             if (copy is not null && sameCover)
             {
                 await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
@@ -784,6 +784,7 @@ public sealed partial class BookService
             replaced = o.CoverFile != file ? o.CoverFile : null;
             o.CoverFile = file;
             o.CoverUrl = url;
+            o.Owed &= ~RecordParts.Cover; // the item has it: a put-back under way has an older one, from the same address even
             o.TieTo(book.KeyAt(0));
             return o;
         });
