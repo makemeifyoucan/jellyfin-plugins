@@ -1,0 +1,129 @@
+// ================================================================ next-up-list (jellyfin-web #8844)
+'use strict';
+const { appliedCount, checksOf, modeOf, setup, test, viewEvent, wait } = require('../shared');
+
+const HASH = '#/list?type=nextup&serverId=s';
+// Jellyfin's page of the full Next Up list (list.js 12.4: getItems 255-267, ItemsView 448-517 and play 747-768) over a
+// server with `shows` shows in Next Up (TVSeriesManager.GetResult). limit: the page size; fixed: as 12.5 asks.
+// open(): the page shown anew, as a list of its own; back(list): one kept, shown again. A list: shown (the items),
+// paging (its text), press(button), refresh() (as after a video), played (what Play all played). asked: every address.
+async function nextUp(fixes, { shows = 5, limit = 2, fixed, hash = HASH } = {}) {
+    const asked = [], server = { hold: null };
+    const s = await setup(fixes, {
+        hash,
+        before: w => {
+            w.fetch = async url => {
+                asked.push(String(url));
+                const q = new URL(url).searchParams, all = Array.from({ length: shows }, (_, i) => i + 1), from = +q.get('StartIndex') || 0;
+                await server.hold;
+                if (server.down) { throw new TypeError('Failed to fetch'); }
+                return { status: 200, json: async () => ({ Items: all.slice(from, q.get('Limit') ? from + +q.get('Limit') : undefined), StartIndex: from, TotalRecordCount: q.get('EnableTotalRecordCount') === 'false' ? 0 : shows }) };
+            };
+        }
+    });
+    const { w, doc } = s;
+    const ask = (start, count) => {
+        const own = fixed ? { StartIndex: start } : { EnableTotalRecordCount: false };
+        const query = Object.entries(Object.assign({ Limit: count || undefined, Fields: 'DateCreated', UserId: 'u' }, own, { SortBy: 'SortName' })).filter(([, v]) => v !== undefined);
+        return w.fetch('http://srv/Shows/NextUp?' + query.map(p => p.join('=')).join('&')).then(r => r.json());
+    };
+    const open = async () => {
+        const page = doc.createElement('div'), list = { page, played: null };
+        let start = 0, loading = false;
+        page.className = 'page';
+        page.innerHTML = '<div class="paging"></div><button class="btnPlay"><span></span></button>';
+        doc.body.appendChild(page);
+        const move = to => () => {
+            if (!loading && limit > 0) {
+                start = to();
+                list.refresh();
+            }
+        };
+        list.refresh = () => {
+            loading = true;
+            return ask(start, limit).then(r => {
+                const total = r.TotalRecordCount, end = limit ? Math.min(r.StartIndex + limit, total) : total;
+                list.shown = r.Items.join();
+                list.paging = `${total ? r.StartIndex + 1 : 0}-${end} of ${total}`;
+                page.querySelector('.paging').innerHTML = limit && limit < total ? `<button class="btnPreviousPage" ${r.StartIndex ? '' : 'disabled'}><span></span></button><button class="btnNextPage" ${end >= total ? 'disabled' : ''}><span></span></button>` : '';
+                page.querySelectorAll('.btnNextPage').forEach(b => b.addEventListener('click', move(() => start + limit)));
+                page.querySelectorAll('.btnPreviousPage').forEach(b => b.addEventListener('click', move(() => Math.max(0, start - limit))));
+            }).catch(() => {}).finally(() => { loading = false; });
+        };
+        page.querySelector('.btnPlay').addEventListener('click', () => ask(0, 300).then(r => { list.played = r.Items.join(); }));
+        list.press = async name => {
+            const button = page.querySelector('.' + name);
+            if (button && !button.disabled) { button.firstChild.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); }
+            await wait(20);
+            return !!button && !button.disabled;
+        };
+        viewEvent(page, 'viewshow');
+        await list.refresh();
+        return list;
+    };
+    const back = list => { viewEvent(list.page, 'viewshow'); return list; };
+    return Object.assign(s, { asked, server, ask, open, back, count: () => appliedCount(w, 'next-up-list') });
+}
+test('next-up-list', async check => {
+    const off = await (await nextUp([])).open();
+    check('next-up-list: off: the first page alone, "0-0 of 0", no next button (the bug)', off.shown === '1,2' && off.paging === '0-0 of 0' && !await off.press('btnNextPage'), off.paging);
+    const s = await nextUp(['next-up-list']), list = await s.open();
+    check('next-up-list: the first page says how many there are', list.shown === '1,2' && list.paging === '1-2 of 5' && s.count() === 1, list.paging);
+    await list.press('btnNextPage');
+    check('next-up-list: Next: the second page', list.shown === '3,4' && list.paging === '3-4 of 5', list.shown + ' ' + list.paging);
+    await list.press('btnNextPage');
+    check('next-up-list: ...and the last, with no page after it', list.shown === '5' && list.paging === '5-5 of 5' && !await list.press('btnNextPage'), list.shown + ' ' + list.paging);
+    await list.press('btnPreviousPage');
+    check('next-up-list: Previous: back a page', list.shown === '3,4', list.shown);
+    await list.refresh();
+    check('next-up-list: fetched again on its own (a video ended): the same page', list.shown === '3,4' && list.paging === '3-4 of 5', list.shown);
+    await list.press('btnPlay');
+    await list.refresh();
+    check('next-up-list: Play all plays from the first, and leaves the page where it was', list.played === '1,2,3,4,5' && list.shown === '3,4', list.played + ' ' + list.shown);
+});
+test('next-up-list', async check => {
+    const s = await nextUp(['next-up-list']), first = await s.open();
+    await first.press('btnNextPage');
+    const second = await s.open();
+    check('next-up-list: opened anew: from the first page', second.shown === '1,2', second.shown);
+    s.back(first);
+    await first.refresh();
+    check('next-up-list: Back to the list kept: its own page', first.shown === '3,4', first.shown);
+    let release;
+    s.server.hold = new Promise(r => { release = r; });
+    await first.press('btnNextPage');
+    await first.press('btnNextPage');
+    release();
+    s.server.hold = null;
+    await wait(20);
+    check('next-up-list: Next pressed again while the page loads: one page on, as Jellyfin takes it', first.shown === '5' && first.paging === '5-5 of 5', first.shown);
+    const one = await (await nextUp(['next-up-list'], { shows: 2 })).open();
+    check('next-up-list: all on one page: counted right, no buttons', one.paging === '1-2 of 2' && !one.page.querySelector('.btnNextPage'), one.paging);
+    const whole = await (await nextUp(['next-up-list'], { limit: 0 })).open();
+    check('next-up-list: no page size: the whole list, counted right', whole.shown === '1,2,3,4,5' && whole.paging === '1-5 of 5', whole.paging);
+});
+test('next-up-list', async check => {
+    for (const hash of ['#/tv?topParentId=1', '#/list?type=Series&serverId=s', '#/home']) {
+        const s = await nextUp(['next-up-list'], { hash });
+        await s.ask(0, 2);
+        check('next-up-list: a Next Up asked for elsewhere is left alone: ' + hash, /EnableTotalRecordCount=false/.test(s.asked[0]) && !/StartIndex/.test(s.asked[0]) && s.count() === 0, s.asked[0]);
+    }
+    const other = await nextUp(['next-up-list']), urls = ['http://srv/Shows/NextUp?userId=u&limit=24&enableTotalRecordCount=false', 'http://srv/Shows/Upcoming?Limit=2&EnableTotalRecordCount=false'];
+    for (const url of urls) { await other.w.fetch(url); }
+    check('next-up-list: other requests while the list is up are left alone', other.asked.join() === urls.join() && other.count() === 0, other.asked.join());
+});
+test('next-up-list', async check => {
+    const bug = await nextUp('f=&c=next-up-list'), list = await bug.open();
+    check('next-up-list check: no start and no total: told "bug", and repaired', checksOf(bug) === 'next-up-list:bug' && list.paging === '1-2 of 5', checksOf(bug));
+    const fixed = await nextUp('f=&c=next-up-list', { fixed: true }), there = await fixed.open();
+    await there.press('btnNextPage');
+    check('next-up-list check: Jellyfin sends both: told "fixed", the fix stands down', checksOf(fixed) === 'next-up-list:fixed' && modeOf(fixed.w, 'next-up-list') === 'off' && there.shown === '3,4' && fixed.count() === 0, checksOf(fixed));
+    const on = await nextUp(['next-up-list'], { fixed: true }), theirs = await on.open();
+    await theirs.press('btnNextPage');
+    check('next-up-list: a Jellyfin that sends both is left alone', theirs.shown === '3,4' && on.count() === 0 && on.asked.every(u => u.match(/StartIndex/g).length === 1), theirs.shown);
+    const watch = await nextUp('f=&w=next-up-list'), back = await watch.open();
+    check('next-up-list watch: the bug brings the fix back at once', checksOf(watch) === 'next-up-list:bug' && modeOf(watch.w, 'next-up-list') === 'fix' && back.paging === '1-2 of 5', checksOf(watch));
+    const quiet = await nextUp('f=&w=next-up-list', { fixed: true });
+    await quiet.open();
+    check('next-up-list watch: a fixed Jellyfin: nothing told, nothing done', checksOf(quiet) === '' && modeOf(quiet.w, 'next-up-list') === 'watch' && quiet.count() === 0, checksOf(quiet));
+});
