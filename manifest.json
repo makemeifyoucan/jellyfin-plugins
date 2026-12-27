@@ -238,6 +238,14 @@
     "guid": "32e8a48d-49a8-4202-bf80-2a6b94545b6a",
     "versions": [
       {
+        "version": "1.0.7.0",
+        "changelog": "the settings page has the look of Jellyfin 12's own dashboard. On a wide screen the settings and how to compare stand side by side, with the results in panels under both; on phones the results come before how to compare, and each measurement takes fewer lines, its values three to a line. What is measured and what the columns mean open with a press. The script each device loads while measuring is slightly smaller. Measuring is unchanged.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/homeloadprobe-1.0.7.0/homeloadprobe_1.0.7.0.zip",
+        "checksum": "51bc347a39daeccd72700c6f109eb18f",
+        "timestamp": "2026-12-27T19:25:42Z"
+      },
+      {
         "version": "1.0.6.0",
         "changelog": "made-up reports can no longer do harm. While the probe was on, anyone signed in could send one, unlike any the probe sends, that stopped Jellyfin seconds later, lost every measurement at its next start, or left the settings page without results; many large ones could fill the server's memory (the measurements now take 64 MB at most). Save, pressed before the settings page had loaded its settings, no longer switches the probe off: it saves nothing and says so. The script each device loads while measuring is smaller: about 8 KB instead of 11 KB, before compression. Measuring is unchanged.",
         "targetAbi": "12.0.0.0",
