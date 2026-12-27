@@ -121,8 +121,9 @@ async function setup(o = {}) {
         return isStatic(url) ? (items[id] ? items[id].RunTimeTicks / TICKS : 1800) : Infinity;
     };
     answerCanPlayType(w, WITH_AAC);
-    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [] };
+    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [] };
     const hub = w.__dogearPlayer = {
+        streamLost: () => rec.lost.push(now),
         rateChosen: r => rec.rateChosen.push(r),
         ended: info => rec.ended.push(info),
         seeked: info => rec.seeked.push(info),
@@ -1706,7 +1707,7 @@ run(async () => {
     {
         // Cut in a short file's second half, and the retry's stream breaks off before it plays: no empty stream, so not the
         // file's end. Nor is jellyfin-web answered: it would retry at once, twice, and then stop the book (seen live). It
-        // is a break, and Play 15 s on asks for the stream again.
+        // is a break, DogEar's to ask for again (hub.streamLost), and Play 15 s on asks too.
         const A = book('a1', 5), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [A, B] });
@@ -1721,6 +1722,7 @@ run(async () => {
         check('cut short, the retry\'s stream broken off before it plays: no end of the file, and jellyfin-web isn\'t told, which would retry at once', broke === 1
             && t.rec.ended.length === 0 && t.pm.errors.length === 1 && t.hub.item() === A && t.hub.position() === 190 * S && t.hub.brokeOff() === true
             && t.player.isChangingStream === false, { broke, ended: t.rec.ended, errors: t.pm.errors.length, pos: t.hub.position(), brokeOff: t.hub.brokeOff() });
+        check('cut short, the retry\'s stream broken off before it plays: DogEar is told of both breaks', t.rec.lost.length === 2, t.rec.lost.length);
         t.clock(16000);
         t.pm.unpause();
         await turns();
@@ -1762,7 +1764,7 @@ run(async () => {
     }
     {
         // A new stream that fails to decode as it starts is the file's matter, not the connection's: jellyfin-web is told,
-        // as ever. So is a first stream's failure, of a file that never played here.
+        // as ever. So is a first stream's failure, of a file that never played here, which DogEar isn't told of.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [A] });
@@ -1779,7 +1781,8 @@ run(async () => {
         u.media.playRejects = 'NotSupportedError';
         await u.pm.play({ items: [A] }).catch(() => {});
         await turns();
-        check('a first stream that fails as it starts, of a file never heard here: jellyfin-web is told', u.pm.errors.length >= 1, { errors: u.pm.errors });
+        check('a first stream that fails as it starts, of a file never heard here: jellyfin-web is told, DogEar isn\'t', u.pm.errors.length >= 1 && u.rec.lost.length === 0,
+            { errors: u.pm.errors, lost: u.rec.lost.length });
         done(u, 'a first stream fails');
     }
     {
@@ -1804,6 +1807,65 @@ run(async () => {
         check('cut short, asked for again, that stream ends at once, and so does its retry: the file\'s end', t.rec.ended.length === 1 && t.rec.ended[0].full === false,
             t.rec.ended);
         done(t, 'cut short, a stream asked for again ends at once');
+    }
+    for (const how of ['a Pause', 'the new stream']) {
+        // DogEar asks for a stream that broke off (hub.lost): the player says it plays, so that a press on any control is a
+        // Pause. jellyfin-web is told as that changes: a Play as the asking starts, and nothing more as the stream comes.
+        const { t, el, g } = await cutShortWithRetryHeld();
+        const paused = t.player.paused(), events = [];
+        ['pause', 'unpause'].forEach(type => t.deps.events.on(t.player, type, () => events.push(type)));
+        t.hub.lost(true);
+        check(`a stream that broke off, DogEar asking (${how}): the player says it plays, and tells jellyfin-web so`, paused === true && t.player.paused() === false
+            && el.paused === true && events.join() === 'unpause', { paused, now: t.player.paused(), events });
+        if (how === 'a Pause') {
+            t.hub.pauseAsked = () => t.hub.lost(false); // as audiobooks.js does: a Pause ends its asking
+            t.pm.playPause();
+            await turns();
+            check('a stream that broke off, DogEar asking: a press is a Pause, which the player keeps', t.player.paused() === true && t.hub.brokeOff() === false
+                && events.join() === 'unpause,pause', { paused: t.player.paused(), events });
+            g.release();
+            await turns();
+            check('a stream that broke off, DogEar asking, a Pause: the stream comes paused', t.player.paused() === true && t.hub.position() === 20 * MIN, t.player.paused());
+        } else {
+            g.release();
+            await turns();
+            t.hub.lost(false);
+            check('a stream that broke off, DogEar asking: the stream comes and plays, and no Pause is told as the asking ends', t.player.paused() === false
+                && !events.includes('pause'), { paused: t.player.paused(), events });
+        }
+        done(t, 'a stream that broke off, shown as playing, ' + how);
+    }
+    {
+        // The asking given up on, the stream still broken off: the player says paused again, and tells jellyfin-web.
+        const { t } = await cutShortWithRetryHeld();
+        const events = [];
+        ['pause', 'unpause'].forEach(type => t.deps.events.on(t.player, type, () => events.push(type)));
+        t.hub.lost(true);
+        t.hub.lost(false);
+        check('a stream that broke off, DogEar\'s asking over: the player says paused again, and tells jellyfin-web', t.player.paused() === true
+            && events.join() === 'unpause,pause', events);
+        done(t, 'a stream that broke off, the asking over');
+    }
+    {
+        // DogEar's own ask (hub.askAgain) is made as it comes, with no wait of 15 s: its server has answered. None after a
+        // Pause, nor once a stream plays.
+        const { t, g } = await cutShortWithRetryHeld();
+        t.clock(1000);
+        const asked = t.hub.askAgain();
+        await turns();
+        check('a stream that broke off: DogEar\'s ask is made at once', asked === true && t.pm.errors.length === 2 && last(t.pm.errors).retried === true, t.pm.errors);
+        t.pm.pause();
+        t.hub.askAgain();
+        await turns();
+        check('a stream that broke off: no ask after a Pause', t.pm.errors.length === 2, t.pm.errors.length);
+        t.pm.unpause();
+        g.release();
+        await turns();
+        const errors = t.pm.errors.length;
+        t.hub.askAgain();
+        await turns();
+        check('a stream that broke off: no ask once a stream plays', t.player.paused() === false && t.pm.errors.length === errors, { paused: t.player.paused(), errors: t.pm.errors.length - errors });
+        done(t, 'a stream that broke off, DogEar asks');
     }
     {
         // Stopped after a cut and started again there: a new start, no retry of the old stream, so another cut is retried

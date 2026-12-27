@@ -99,7 +99,7 @@
     hub.fileLength = function () { return 0; };
     hub.rate = function () { return 1; };
     hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = hub.giveUp = noop;
-    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
+    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = hub.askAgain = hub.lost = function () { return false; };
     hub.contextState = function () { return 'none'; };
     hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
     hub.picksSince = function () { return []; };
@@ -173,6 +173,7 @@
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
         var brokenOff = null;     // {at, stream, play, again}: the last stream cut short or failed, when, a Play since, asked for again (awaitOrRetryStream)
+        var asksOn = false;       // DogEar asks for the stream that broke off (hub.lost): the player says it plays
         var failing = false;      // while jellyfin-web is told of an error (fail)
         var rate = 1;
         var userVolume = 1;       // the listener's volume (0-1, on the element's scale)
@@ -284,7 +285,9 @@
                 if (opts && !stopping && !el.ended && !el.error) {
                     notePaused(); // the listener's Pause, not the stream's end, nor its failure (Chromium pauses then too)
                 }
-                fire('pause');
+                if (self.paused()) { // not while DogEar asks for a stream that broke off (hub.lost)
+                    fire('pause');
+                }
             });
             el.addEventListener('play', function () {
                 startPaused = false;
@@ -404,14 +407,18 @@
         }
 
         // The stream playing broke off (cut short, or failed), told to jellyfin-web next: noted, for a retry that never
-        // comes (awaitOrRetryStream). jellyfin-web counts its two retries in the stream's URL (onPlaybackError,
-        // playbackmanager.js 12.4 lines 3507-3512), so a long file's third break would end the book, hours after the
-        // first: one that played a minute first counts from none again (uncounted).
+        // comes (awaitOrRetryStream), and told to DogEar, which asks for it again by itself (hub.streamLost), once the
+        // file has played. jellyfin-web counts its two retries in the stream's URL (onPlaybackError, playbackmanager.js
+        // 12.4 lines 3507-3512), so a long file's third break would end the book, hours after the first: one that played
+        // a minute first counts from none again (uncounted).
         function broke() {
             var at = placeMs();
             brokenOff = { at: hub.clock(), stream: opts };
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 uncounted();
+            }
+            if (heard) {
+                tellDogEar('streamLost');
             }
         }
 
@@ -420,7 +427,7 @@
         // - any other new stream of a file that has played here (heard): the connection's doing, whatever the element
         //   calls it. Chromium reports a stream cut off or refused as it starts as not supported (seen live). Answered,
         //   jellyfin-web would retry at once, twice, and then stop the book (`playbackmanager.js` 12.4 lines 1817 and
-        //   3512-3529). So it is a break (the element's error has noted it, or will: onError), for a Play to ask again.
+        //   3512-3529). So it is a break (the element's error has noted it, or will: onError), and DogEar asks again.
         function endedOrBroke(streamInfo, name) {
             var end = emptyRetry(name);
             if (!end && (!heard || !streamChange(streamInfo) || name === 'mediadecodeerror')) {
@@ -988,20 +995,24 @@
         // At a stream's end or failure, whether a new one is due: for a seek, a change of stream (endAfterChange) or one
         // that broke off. Only the last can be left with nothing to end the wait: 15 s after it, or after the place picked
         // since, Play reports the error again, which asks for the stream there again. One pressed sooner does then,
-        // unless a Pause, a Stop or a new stream came meanwhile. It doesn't count as one of jellyfin-web's two retries
-        // (broke): those are for a file the device can't play, and a Play is the listener's.
-        function awaitOrRetryStream() {
+        // unless a Pause, a Stop or a new stream came meanwhile. DogEar's own ask (byDogEar: hub.askAgain) is made as
+        // it comes, once its server has answered. Neither counts as one of jellyfin-web's two retries (broke): those are
+        // for a file the device can't play, and these end by themselves.
+        function awaitOrRetryStream(byDogEar) {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {
                 return self.isChangingStream || (!!seek && (!!seekOnItsWay() || seek.held === opts));
             }
             var asked = seek && seek.at >= cut.at ? seek : cut, wait = asked.at + SEEK_LANDS_MS - hub.clock();
-            if (wait <= 0) {
+            if (byDogEar || wait <= 0) {
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 cut.again = true; // see ended
                 uncounted();
                 fail('NETWORK_ERROR');
+                if (!byDogEar) {
+                    tellDogEar('streamLost'); // should this ask fail too
+                }
             } else if (!cut.play) {
                 cut.play = setTimeout(function () {
                     cut.play = 0;
@@ -1039,8 +1050,10 @@
 
         self.resume = self.unpause; // a retry after an error
 
+        // While DogEar asks for a stream that broke off, the book is shown as playing: a press on any control is then
+        // a Pause, which ends the asking and keeps the book quiet (dogear-bug-broken-stream-silent).
         self.paused = function () {
-            return el && opts ? el.paused : pausedBetween();
+            return el && opts ? el.paused && !(asksOn && hub.brokeOff()) : pausedBetween();
         };
 
         // Jellyfin's own speed controls (its menu, the speed keys, a remote's command): kept for the book by DogEar.
@@ -2456,6 +2469,18 @@
 
         // Whether the stream playing ran out or failed, not paused by the listener: the element says paused all the same.
         hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
+        // DogEar's asking for a stream that broke off (audiobooks.js, "a stream that broke off"): whether it is on (lost,
+        // told to jellyfin-web as a Play or a Pause when that changes what paused() answers), and each ask (askAgain).
+        hub.lost = function (on) {
+            var was = self.paused();
+            asksOn = on;
+            if (opts && self.paused() !== was) {
+                fire(was ? 'unpause' : 'pause');
+            }
+        };
+        hub.askAgain = function () {
+            return hub.brokeOff() && awaitOrRetryStream(true);
+        };
         hub.leftAt = function () { return opts && el.paused ? leftAt : 0; };
         hub.playOn = playOn;
         hub.seek = seekFile;

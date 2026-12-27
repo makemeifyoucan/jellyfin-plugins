@@ -12,7 +12,7 @@
  *              where the player is in the book · the book's end [Jellyfin's queue after the book] ·
  *              reaching the player reliably [how long the player takes to respond] ·
  *              starting a book [what is queued with the book · watching the start until it plays] ·
- *              commands [seeks and skips · play and pause · Play after a long pause · chapters and stop] ·
+ *              commands [seeks and skips · play and pause · Play after a long pause · a stream that broke off · chapters and stop] ·
  *              smart rewind · voice boost · speed · sleep timer ·
  *              next, previous and seeks by chapter [a Next or Previous while the last one's file comes · the hooks] ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
@@ -49,7 +49,7 @@
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
         hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = hub.giveUp = function () {};
-        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
+        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = hub.brokeOff = hub.askAgain = hub.lost = function () { return false; };
         hub.contextState = function () { return 'none'; };
         hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
         hub.picksSince = function () { return []; };
@@ -565,6 +565,7 @@
         };
         hub.playAsked = playAsked;
         hub.pauseAsked = pauseAsked;
+        hub.streamLost = streamLost;
         hub.rateChosen = onRateChosen;
         hub.ended = onFileEnded;
         hub.started = onStarted;
@@ -774,7 +775,7 @@
             seekLandedInPlan = false;
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
         }
-        setPaused(a.paused);
+        setPaused(a.paused && !reconnecting()); // see "a stream that broke off"
         restSeen(a.paused);
         checkSleep();
         checkCreditsAndUpNext();
@@ -2589,6 +2590,9 @@
     // replaces (jellyfin-web stops it as it changes items, which interrupts it if it was still starting), nor a stream
     // change of the file still playing while this start waits for the server.
     function onStarted(info) {
+        if (info && info.outcome === 'started') {
+            endLost(); // the stream that broke off is back
+        }
         var w = state.planned.watch, id = info && normId(info.itemId);
         if (coming && id && id === coming.file && info.outcome === 'started') {
             coming.plays = true; // see passKeptMove
@@ -2912,6 +2916,7 @@
     // A Pause takes that Play back, or holds for such a start.
     function pauseAsked() {
         waitingPlay = null;
+        endLost();
         if (startOverPaused()) {
             keepPause(true);
         }
@@ -2923,22 +2928,23 @@
         return !!state.planned.overPaused && planPending();
     }
 
-    // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included.
+    // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included
+    // (waitMs, or a second and a half); its second argument tells whether DogEar's server answered at all.
     // Elsewhere is another device, or another tab of this one: hub.page names this tab, as its player's plays do.
     // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
     // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
-    function askElsewhere(bookId, awayMs, done) {
+    function askElsewhere(bookId, awayMs, done, waitMs) {
         var xhr = new XMLHttpRequest(), headers = {};
         client().setRequestHeaders(headers);
         xhr.open('GET', api.url('Books/' + bookId + '/Elsewhere', { pausedMs: awayMs, page: hub.page }));
         Object.keys(headers).forEach(function (name) { xhr.setRequestHeader(name, headers[name]); });
-        xhr.timeout = ELSEWHERE_WAIT_MS;
+        xhr.timeout = waitMs || ELSEWHERE_WAIT_MS;
         xhr.onloadend = function () {
-            var moved = false;
+            var moved = null;
             try {
-                moved = xhr.status === 200 && JSON.parse(xhr.responseText).Moved === true;
+                moved = xhr.status === 200 ? JSON.parse(xhr.responseText).Moved : null;
             } catch (e) { /* not JSON: a proxy's page */ }
-            done(moved);
+            done(moved === true, typeof moved === 'boolean');
         };
         xhr.send();
     }
@@ -2958,6 +2964,121 @@
         toast('This book went on elsewhere, so it continues from there. Here it was at ' + fmt(bookPos()) + '.');
         playBook(play.book);
     }
+
+    // ---- a stream that broke off
+
+    // A book whose stream breaks off (the connection lost, the server starting again) goes on by itself once the server
+    // answers, for five minutes. jellyfin-web asks for a new stream once, and does nothing when that request fails
+    // (changeStream, playbackmanager.js 12.4 line 1757, has no handler for it); and when the server answers but the
+    // stream fails as it starts, it would stop the book (line 1817), which the player keeps from it (player.js
+    // startFailed). So every 15 s, and as the browser comes back online, DogEar's server is asked whether the book went
+    // on elsewhere meanwhile:
+    // - no answer: the server is still away;
+    // - moved: the book stands paused, and Play goes on from there (see "Play after a long pause");
+    // - not moved: the player reports the break again (hub.askAgain), and jellyfin-web asks for the stream. Three times
+    //   in a row at most while the server answers: an answer that carries an error opens a dialog each time (line 1758).
+    // Meanwhile the player says it plays (hub.lost), and so does the button here: a press on any control is a Pause,
+    // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
+    // dogear-bug-broken-stream-silent.
+    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
+    var lost = null; // the break: {book, file, at, sent, starts, tries, timer, asking, told}; read through reconnecting
+
+    // The break that still counts, or null. One rule, as waiting() is for a Play: anything asked for since ends it (a
+    // Stop, another item, a start of DogEar's, the book's end), and so do five minutes, by the clock: a page the phone
+    // froze asks nothing hours later.
+    function reconnecting() {
+        var r = lost;
+        if (r && (picksOver(r).since || planPending() || playingId() !== r.file || endHandled(state.detail))) {
+            endLost();
+        } else if (r && elapsed(r.at) > LOST_MS) {
+            endLost(true);
+        }
+        return lost;
+    }
+
+    // Over: the player says what its element does again. Given up on (gaveUp; 'moved': the book went on elsewhere):
+    // paused, as by the listener, so that a Play long after asks where the book is first.
+    function endLost(gaveUp) {
+        var r = lost;
+        if (!r) {
+            return;
+        }
+        lost = null;
+        clearTimeout(r.timer);
+        diag('reconnect over', { gaveUp: !!gaveUp });
+        hub.lost(false);
+        if (gaveUp) {
+            hub.player.pause();
+            if (r.told && gaveUp !== 'moved') {
+                toast('Still no connection. Press Play to try again.');
+            }
+        }
+        tickSoon();
+    }
+
+    // The player's stream broke off (hub.streamLost), of a file that has played here. Not in a SyncPlay group, whose
+    // devices go on together.
+    function streamLost() {
+        var pm = localPlayer(), file = playingId();
+        if (reconnecting() || !state.detail || fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar()) {
+            return;
+        }
+        var r = lost = { book: state.detail.Book.Id, file: file, at: Date.now(), tries: 0 };
+        countPicks(r);
+        diag('stream lost');
+        hub.lost(true);
+        lostSoon(r);
+        tickSoon();
+    }
+
+    // On a hidden page too: a book plays on with the phone locked.
+    function lostSoon(r) {
+        clearTimeout(r.timer);
+        r.timer = setTimeout(function () { lostAsk(r); }, LOST_EVERY_MS);
+    }
+
+    function lostAsk(r) {
+        if (reconnecting() !== r) {
+            return;
+        }
+        lostSoon(r);
+        if (!hub.brokeOff() || r.asking) {
+            return; // a stream is on its way, or an answer is
+        }
+        if (!r.told) {
+            r.told = true; // not at the break: jellyfin-web's own ask often brings the stream back in a moment
+            toast('Connection lost. The book goes on by itself when it is back.');
+        }
+        if (r.tries >= LOST_TRIES) {
+            endLost(true);
+            return;
+        }
+        if (!navigator.onLine) {
+            return;
+        }
+        r.asking = true;
+        askElsewhere(r.book, elapsed(r.at), function (moved, answered) {
+            r.asking = false;
+            if (reconnecting() !== r || !hub.brokeOff()) {
+                return;
+            }
+            if (!answered) {
+                r.tries = 0;
+            } else if (moved) {
+                diag('went on elsewhere meanwhile');
+                endLost('moved');
+            } else {
+                r.tries++;
+                hub.askAgain();
+            }
+        }, LOST_WAIT_MS);
+    }
+
+    window.addEventListener('online', function () {
+        if (reconnecting()) {
+            lostAsk(lost);
+        }
+    });
 
     // ---- chapters and stop
 
