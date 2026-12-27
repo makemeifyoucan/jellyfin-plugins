@@ -5805,6 +5805,12 @@ void OwedRename(string dir)
     allItems.AddRange(owedParts);
     index.Invalidate();
 }
+void OwedForAWeek()
+{
+    var o = overrides.Get(owedDir)!; // ! : moved there by the pass
+    o.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
+    overrides.Set(owedDir, o);
+}
 int OwedCovers() => savedImages.Count(x => x.Contains("Stream"));
 string OwedState() => $"[{owedFolder.Overview}] [{string.Join(",", owedFolder.Genres)}] cover {owedFolder.HasImage(ImageType.Primary, 0)} owed {overrides.Get(owedDir)?.PutBackSince is not null}";
 const string OwedBack = "[Kept.] [Kept genre] cover True owed False", OwedLeft = "[] [] cover False owed True";
@@ -5853,9 +5859,7 @@ Check("a renamed book's edit and cover that Jellyfin didn't save: the pass is ma
 OwedRename($"{Root}/Owed Author/Owed (3)");
 failItemSaveOf = owedFolder.Id;
 await renames.MigrateAsync();
-var owedOld = overrides.Get(owedDir)!; // ! : moved there by the pass
-owedOld.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
-overrides.Set(owedDir, owedOld);
+OwedForAWeek();
 failedItemSaves = 0;
 await renames.MigrateAsync();
 await renames.MigrateAsync();
@@ -5892,9 +5896,7 @@ Check("a renamed book whose cover's address doesn't answer: the edit is put back
 OwedRename($"{Root}/Owed Author/Owed (4) gone");
 imageHosts.Hanging = OwedHost;
 await renames.MigrateAsync();
-var owedGone = overrides.Get(owedDir)!; // ! : moved there by the pass
-owedGone.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
-overrides.Set(owedDir, owedGone);
+OwedForAWeek();
 Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 await renames.MigrateAsync();
 imageHosts.Hanging = null;
@@ -6184,22 +6186,22 @@ folders.Remove(midAuthor);
 owedFolder.ParentId = scanRoot.Id;
 
 // A scan that starts while the edit is being saved, and one that starts while it is put on the item again.
-var midPeople = HoldPeople(owedFolder.Id);
+async Task ScanStartsDuring(Func<Task> write)
+{
+    var people = HoldPeople(owedFolder.Id);
+    var writing = write();
+    await Task.WhenAny(people.Reached.Task, writing); // a pass that puts nothing back ends without it
+    scanRunning = true;
+    people.Gate.SetResult();
+    await writing;
+}
+
 MidLoad();
-var midSaving = svc.EditAsync(OwedBook(), MidEdit("Late."), default);
-await midPeople.Reached.Task;
-scanRunning = true;
-midPeople.Gate.SetResult();
-await midSaving;
+await ScanStartsDuring(() => svc.EditAsync(OwedBook(), MidEdit("Late."), default));
 midSaved = MidOwed();
 MidOverwrite();
 scanRunning = false;
-midPeople = HoldPeople(owedFolder.Id);
-var midPutBack = midTracker.MigrateAsync();
-await Task.WhenAny(midPeople.Reached.Task, midPutBack); // a pass that puts nothing back ends without it
-scanRunning = true;
-midPeople.Gate.SetResult();
-await midPutBack;
+await ScanStartsDuring(() => midTracker.MigrateAsync());
 var midAgain = MidOwed();
 MidOverwrite();
 scanRunning = false;
@@ -6225,12 +6227,7 @@ Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 await svc.EditAsync(OwedBook(), MidEdit("Asked."), default);
 OwedRename($"{Root}/Owed Author/Owed (11)");
 MidLoad();
-midPeople = HoldPeople(owedFolder.Id); // the edit alone is written once the address has failed
-midPutBack = midTracker.MigrateAsync();
-await midPeople.Reached.Task;
-scanRunning = true;
-midPeople.Gate.SetResult();
-await midPutBack;
+await ScanStartsDuring(() => midTracker.MigrateAsync()); // the edit alone is written once the address has failed
 midSaved = $"{owedFolder.Overview} {MidOwed()}";
 MidOverwrite();
 scanRunning = false;
@@ -6244,15 +6241,8 @@ OwedRename($"{Root}/Owed Author/Owed (12)");
 MidLoad();
 failItemSaveOf = owedFolder.Id;
 await midTracker.MigrateAsync();
-var midAged = overrides.Get(owedDir)!; // ! : moved there by the pass
-midAged.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
-overrides.Set(owedDir, midAged);
-midPeople = HoldPeople(owedFolder.Id);
-midPutBack = midTracker.MigrateAsync();
-await midPeople.Reached.Task;
-scanRunning = true;
-midPeople.Gate.SetResult();
-await midPutBack;
+OwedForAWeek();
+await ScanStartsDuring(() => midTracker.MigrateAsync());
 midSaved = MidOwed();
 scanRunning = false;
 failItemSaveOf = null;

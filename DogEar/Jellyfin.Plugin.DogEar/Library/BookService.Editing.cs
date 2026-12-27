@@ -155,8 +155,7 @@ public sealed partial class BookService
     /// </summary>
     public async Task<bool> ReapplyAsync(Book book, BookOverride o)
     {
-        bool Waits() => o.PutBackSince is { } owedSince && OverwriteMayCome(book.Representative, owedSince);
-        if (Waits())
+        if (Waits(book, o))
         {
             return false;
         }
@@ -164,20 +163,23 @@ public sealed partial class BookService
         try
         {
             await PutBackAsync(book, o).ConfigureAwait(false);
-            if (Waits())
-            {
-                return false;
-            }
+            return Settle(book, o, now => now.NothingOwed());
         }
-        catch (Exception ex) when (o.PutBackSince is { } since && DateTime.UtcNow - since >= PutBackFor && !Waits())
+        catch (Exception ex) when (o.PutBackSince is { } since && DateTime.UtcNow - since >= PutBackFor)
         {
-            _logger.LogWarning(ex, "DogEar: the edits of '{Title}' couldn't be put back on its item in Jellyfin since {Since:u}: it stops trying", book.Title, since);
-        }
+            if (!Settle(book, o, now => now.NothingOwed()))
+            {
+                throw;
+            }
 
-        // Not a mark made since (the book moved again meanwhile): that one is for another item.
-        UpdateOwed(book, o, now => now.NothingOwed());
-        return true;
+            _logger.LogWarning(ex, "DogEar: the edits of '{Title}' couldn't be put back on its item in Jellyfin since {Since:u}: it stops trying", book.Title, since);
+            return true;
+        }
     }
+
+    // Whether what is owed to the book's item can't be put on it for good yet.
+    private bool Waits(Book book, BookOverride o) =>
+        o.PutBackSince is { } since && OverwriteMayCome(book.Representative, since);
 
     // Whether Jellyfin may still save an older copy of the item over what is written to it now. Its scan refreshes each
     // item from the object it made or loaded it as, and saves that whole object, at the refresh's start and at its end
@@ -235,17 +237,20 @@ public sealed partial class BookService
             }
         }, ct);
 
-    // Changes the book's record while it still has the mark the caller read (<paramref name="o"/>'s), if any.
-    private void UpdateOwed(Book book, BookOverride o, Action<BookOverride> change)
+    // Takes from the book's record what is no longer owed to its item. The only place that does, so that nothing stops
+    // being owed while Jellyfin may still save an older copy of the item (a scan can have started since the write): false
+    // then, with nothing taken. A mark made since the caller read <paramref name="o"/> (the book moved again meanwhile)
+    // stays too: that one is for another item.
+    private bool Settle(Book book, BookOverride o, Action<BookOverride> change)
     {
-        if (o.PutBackSince is null)
+        if (Waits(book, o))
         {
-            return;
+            return false;
         }
 
         _overrides.Update(book.Key, now =>
         {
-            if (now?.PutBackSince != o.PutBackSince)
+            if (now?.PutBackSince is null || now.PutBackSince != o.PutBackSince)
             {
                 return null;
             }
@@ -253,6 +258,7 @@ public sealed partial class BookService
             change(now);
             return now;
         });
+        return true;
     }
 
     // The edit and the cover go on the item in one write with one save at its end, so a put-back that fails part way
@@ -301,11 +307,7 @@ public sealed partial class BookService
             {
                 // No answer: the edit alone, noted as on the item, and the failure goes to the caller.
                 await WriteBackAsync(book, o, true, null, null).ConfigureAwait(false);
-                if (!OverwriteMayCome(book.Representative, o.PutBackSince ?? DateTime.UtcNow)) // a scan can have started
-                {
-                    UpdateOwed(book, o, now => now.Owed &= ~RecordParts.Edit);
-                }
-
+                Settle(book, o, now => now.Owed &= ~RecordParts.Edit);
                 throw;
             }
         }
