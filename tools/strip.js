@@ -21,8 +21,8 @@ const trim = s => trimEnd(trimStart(s));
 
 // The script without its comments, step for step: split at \n; the opening /* */ block's lines go
 // when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
-// line; each line is trimmed; the empty ones go, and so do those after the opening block that hold only comments and
-// start with //; the rest are joined with \n.
+// line; each line is trimmed, and after the opening block loses its // comment, whether it holds only that or
+// code before it (uncommented() has the ones that stay); the empty ones go; the rest are joined with \n.
 function strip(src) {
     return kept(src).map(k => k.text).join('\n');
 }
@@ -34,7 +34,8 @@ function kept(src) {
     const lines = src.split('\n');
     const block = opening(lines);
     return lines.slice(block.dropped).map((l, i) => ({ text: trim(l), line: block.dropped + i + 1 }))
-        .filter(k => k.text.length > 0 && !(k.line > block.lines && k.text.startsWith('//') && onlyComments(k.text)));
+        .map(k => (k.line > block.lines ? { text: uncommented(k.text), line: k.line } : k))
+        .filter(k => k.text.length > 0);
 }
 
 // The opening /* */ block: how many lines it takes (none when the first line doesn't start with /* or the block never
@@ -74,6 +75,26 @@ function onlyComments(rest) {
         }
         rest = rest.slice(close + 2);
     }
+}
+
+// The start of a line of code up to a quote, ` or / that only a parser could place: past its strings, its template
+// literals with no ${ } part and its /* */ comments.
+const CODE = /^(?:[^'"`/]+|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\$]|\\.|\$(?!\{))*`|\/\*.*?\*\/)*/;
+
+// A trimmed line of code without the // comment it holds or ends with, and the white space before that. A build has no
+// parser (this file needs no npm package), so the line stays whole wherever only one could tell that the // opens a
+// comment, or where it ends:
+// - after a / that divides or opens a regular expression, a template literal with a ${ } part, or a string or /* */
+//   comment that doesn't end on the line;
+// - before a \r, U+2028 or U+2029 with code after it;
+// - after code, on a line with a } and, past it, a ` or a ${: the line may start inside the ${ } part of a template
+//   literal begun above, and go on in that literal's text after the }, up to one of those two (that text can't span
+//   lines: check-served.js). What CODE reads there is no code.
+function uncommented(line) {
+    const at = CODE.exec(line)[0].length;
+    const rest = line.slice(at);
+    const comment = rest.startsWith('//') && onlyComments(rest) && (at === 0 || !/\}.*(?:`|\$\{)/s.test(line));
+    return comment ? trimEnd(line.slice(0, at)) : line;
 }
 
 // A script's text as the strip takes it: a UTF-8 byte order mark it starts with left out, as a .NET StreamReader also
