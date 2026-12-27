@@ -70,10 +70,20 @@ public sealed class BookOverride
     public DateTime? PutBackSince { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the edit is on the item already, and only the cover is still owed
+    /// (<see cref="PutBackSince"/>): its address didn't answer, and the edit didn't wait for it.
+    /// </summary>
+    public bool EditPutBack { get; set; }
+
+    /// <summary>
     /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
     /// details, a cover of its own) is owed to the new one from now on. Nothing, when it carried none.
     /// </summary>
-    public void ItemMadeAgain() => PutBackSince = HasItemEdits || HasOwnCover ? DateTime.UtcNow : null;
+    public void ItemMadeAgain()
+    {
+        PutBackSince = HasItemEdits || HasOwnCover ? DateTime.UtcNow : null;
+        EditPutBack = false;
+    }
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
     public long? FirstFileSize { get; set; }

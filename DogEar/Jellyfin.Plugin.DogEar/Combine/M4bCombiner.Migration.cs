@@ -520,11 +520,12 @@ public sealed partial class M4bCombiner
 
             try
             {
+                // Not yet, when Jellyfin has still to read the new file's item: then, and when it fails, the edit stays
+                // owed (BookOverride.PutBackSince), and RenameTracker's passes put it back.
                 await _books.ReapplyAsync(book, o).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                // Still owed (BookOverride.PutBackSince): RenameTracker's next pass tries again.
                 _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files: it tries again", book.Title);
             }
         }

@@ -60,6 +60,10 @@ public sealed class RenameTracker : IHostedService
     // made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
     private bool _owedLeft;
 
+    // Whether an edit or a cover owed waits, in this pass, for Jellyfin to have read the item it made
+    // (BookService.ReapplyAsync, which says for how long): the pass is made again for as long as one does. Under _gate.
+    private bool _owedWaits;
+
     // The items Jellyfin has made (OnItemAdded) that no pass has yet found to be a book's own, kept for a day. One made
     // where a book was before (its library removed and added again: every item is made again, with the id it had) has
     // none of the book's edit and no cover, and they are owed to it (OweToItemsMadeAgain). Only in memory: a server
@@ -75,7 +79,7 @@ public sealed class RenameTracker : IHostedService
     // Jellyfin stops: nothing more is looked at.
     private volatile bool _stopped;
 
-    /// <summary>Gets or sets how long after a pass that left something undone (<see cref="_unread"/>, <see cref="_owedLeft"/>) the next one comes.</summary>
+    /// <summary>Gets or sets how long after a pass that left something undone (<see cref="_unread"/>, <see cref="_owedLeft"/>, <see cref="_owedWaits"/>) the next one comes.</summary>
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -197,6 +201,7 @@ public sealed class RenameTracker : IHostedService
         {
             _unread = false;
             _owedLeft = false;
+            _owedWaits = false;
             var books = _index.GetBooks();
             var files = new Dictionary<Guid, (Book Book, int Index)>();
             var byId = new Dictionary<Guid, Book>();
@@ -243,7 +248,7 @@ public sealed class RenameTracker : IHostedService
             moved += MoveByFirstFile(byId, files, keyed);
             moved += MoveOverrides(byPath, keyed, files);
             OweToItemsMadeAgain(books);
-            _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
+            (_owedLeft, _owedWaits) = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
             {
@@ -629,10 +634,10 @@ public sealed class RenameTracker : IHostedService
     // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
     // convert (M4bCombiner.MoveEditsAsync), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
     // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
-    // is away. True when one couldn't be (_owedLeft).
-    private async Task<bool> PutBackOwedAsync(Dictionary<string, Book> books)
+    // is away. Tells whether one couldn't be (_owedLeft), and whether one waits for Jellyfin to read its item (_owedWaits).
+    private async Task<(bool Left, bool Waits)> PutBackOwedAsync(Dictionary<string, Book> books)
     {
-        var left = false;
+        var (left, waits) = (false, false);
         foreach (var (path, o) in _overrides.Owed())
         {
             if (!books.TryGetValue(path, out var book))
@@ -642,7 +647,7 @@ public sealed class RenameTracker : IHostedService
 
             try
             {
-                await _books.ReapplyAsync(book, o).ConfigureAwait(false);
+                waits |= !await _books.ReapplyAsync(book, o).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -655,7 +660,7 @@ public sealed class RenameTracker : IHostedService
             }
         }
 
-        return left;
+        return (left, waits);
     }
 
     // Whether a book is still at its old path, though not in the index (its library left out in the settings): its file is,
@@ -689,7 +694,7 @@ public sealed class RenameTracker : IHostedService
             try
             {
                 await MigrateAsync().ConfigureAwait(false);
-                for (var again = 0; (_unread || _owedLeft) && again < 5; again++)
+                for (var again = 0; _owedWaits || ((_unread || _owedLeft) && again < 5); again++)
                 {
                     await Task.Delay(RetryAfter).ConfigureAwait(false);
                     if (run != Volatile.Read(ref _run))

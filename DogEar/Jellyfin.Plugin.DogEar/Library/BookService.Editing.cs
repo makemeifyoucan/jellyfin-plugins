@@ -144,9 +144,15 @@ public sealed partial class BookService
     /// <see cref="PutBackFor"/>, which isn't thrown. It used to be one try, logged: a database busy with the scan that
     /// found the rename, or an address down just then, left Jellyfin's item without them for good
     /// (dogear-bug-edits-not-put-back, case 2).
+    /// False, with nothing done, while what is owed waits for Jellyfin to have read the item (<see cref="ScanHasYetToRead"/>).
     /// </summary>
-    public async Task ReapplyAsync(Book book, BookOverride o)
+    public async Task<bool> ReapplyAsync(Book book, BookOverride o)
     {
+        if (o.PutBackSince is { } owedSince && ScanHasYetToRead(book.Representative, owedSince))
+        {
+            return false;
+        }
+
         try
         {
             await PutBackAsync(book, o).ConfigureAwait(false);
@@ -156,9 +162,33 @@ public sealed partial class BookService
             _logger.LogWarning(ex, "DogEar: the edits of '{Title}' couldn't be put back on its item in Jellyfin since {Since:u}: it stops trying", book.Title, since);
         }
 
+        // Not a mark made since (the book moved again meanwhile): that one is for another item.
+        UpdateOwed(book, o, now =>
+        {
+            now.PutBackSince = null;
+            now.EditPutBack = false;
+        });
+        _index.Invalidate();
+        return true;
+    }
+
+    // Jellyfin's scan refreshes each item it has made from the object it made or loaded it as, and saves that whole
+    // object, at the refresh's start and at its end (MediaBrowser.Providers/Manager/MetadataService.cs v12.4 lines
+    // 154-156 and 223), over what was written to the item since: a folder's items are all loaded, then refreshed one
+    // after another, each after everything under the ones before it (MediaBrowser.Controller/Entities/Folder.cs lines
+    // 809 and 868). Seen live on 12.4: a library of 64 books added again, the edit put back 5 s into the scan and the
+    // book's folder refreshed 11 s later: the description and genres were gone, with nothing owed any more. So what is
+    // owed waits until the item has been refreshed once: for as long as a library scan runs, and otherwise for as long
+    // as a book's files are waited for (RenameTracker.ReadWithin), as a refresh that failed leaves the date unset
+    // (line 221) until the next scan.
+    private bool ScanHasYetToRead(BaseItem item, DateTime owedSince) =>
+        item.DateLastRefreshed == DateTime.MinValue && (_library.IsScanRunning || DateTime.UtcNow - owedSince < RenameTracker.ReadWithin);
+
+    // Changes the book's record while it still has the mark the caller read (<paramref name="o"/>'s), if any.
+    private void UpdateOwed(Book book, BookOverride o, Action<BookOverride> change)
+    {
         if (o.PutBackSince is not null)
         {
-            // Not a mark made since (the book moved again meanwhile): that one is for another item.
             _overrides.Update(book.Key, now =>
             {
                 if (now?.PutBackSince != o.PutBackSince)
@@ -166,12 +196,10 @@ public sealed partial class BookService
                     return null;
                 }
 
-                now.PutBackSince = null;
+                change(now);
                 return now;
             });
         }
-
-        _index.Invalidate();
     }
 
     // The edit and the cover go on the item in one write with one save at its end, so a put-back that fails part way
@@ -180,10 +208,14 @@ public sealed partial class BookService
     // the write needs from outside Jellyfin (a cover's download) comes before it, as for every write (ItemWrites). Each
     // is put back as the book's stored edit has it in the write, not as <paramref name="o"/> had it when the caller read
     // it: an edit an Identify has forgotten since, or a cover it has replaced, isn't put back over the match.
+    // The edit doesn't wait for a cover whose address gives no answer (it did, and with the address gone for good it
+    // would never have come): it goes on the item, the record notes that it has (BookOverride.EditPutBack), so the
+    // tries that follow for the cover write nothing until they have it, and the address's failure is thrown.
     private async Task PutBackAsync(Book book, BookOverride o)
     {
         var copy = _overrides.CoverCopy(o.CoverFile);
         (byte[] Image, string MimeType)? downloaded = null;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? unanswered = null;
         if (o.CoverFile is not null)
         {
             if (copy is null || !System.IO.File.Exists(copy))
@@ -211,18 +243,32 @@ public sealed partial class BookService
                 // CoverDownloader throws as not found): asked again, it would say the same.
                 _logger.LogWarning(ex, "DogEar: the cover of '{Title}' can't be put back, as its address no longer gives an image: set it again in the book's edit dialog", book.Title);
             }
+            catch (Exception ex)
+            {
+                unanswered = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
         }
 
-        if (!o.HasItemEdits && copy is null && downloaded is null)
+        var editOwed = o.HasItemEdits && !o.EditPutBack;
+        if (editOwed || copy is not null || downloaded is not null)
         {
-            return;
+            await WriteBackAsync(book, o, editOwed, copy, downloaded).ConfigureAwait(false);
         }
 
-        await ItemWrites.RunAsync(_library, book.Representative, async item =>
+        if (unanswered is not null)
+        {
+            UpdateOwed(book, o, now => now.EditPutBack = true);
+            unanswered.Throw();
+        }
+    }
+
+    // The one write of a put-back (PutBackAsync), with one save at its end.
+    private Task WriteBackAsync(Book book, BookOverride o, bool editOwed, string? copy, (byte[] Image, string MimeType)? downloaded) =>
+        ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             var now = _overrides.Get(book.Key);
             ItemUpdateType? reason = null;
-            if (o.HasItemEdits && now is { HasItemEdits: true })
+            if (editOwed && now is { HasItemEdits: true })
             {
                 await ApplyItemEditsAsync(item, book, book.Title, now).ConfigureAwait(false);
                 reason = ItemUpdateType.MetadataEdit;
@@ -243,8 +289,7 @@ public sealed partial class BookService
             {
                 await item.UpdateToRepositoryAsync(changed, CancellationToken.None).ConfigureAwait(false);
             }
-        }).ConfigureAwait(false);
-    }
+        });
 
     // Runs once the edit is saved with the plugin (EditAsync, ReapplyAsync), on the item as Jellyfin has it then
     // (ItemWrites), so the item gets all of it, as Jellyfin's own item edit saves it

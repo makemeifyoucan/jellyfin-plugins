@@ -55,10 +55,13 @@ MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47,
 // the page named (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). DogEar kept it as the cover
 // (dogear-bug-cover-upload-broken).
 var fileAsText = "name=cover.png&lastModified=1765630000000&size=70&type=image%2Fpng"u8.ToArray();
+// An item Jellyfin has read: its scan has refreshed it, as it does each item it makes (an edit put back waits for that).
+DateTime readByJellyfin = DateTime.UtcNow.AddHours(-1);
+var scanRunning = false; // Jellyfin's library scan is under way (ILibraryManager.IsScanRunning)
 AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
 {
     Id = Guid.NewGuid(), Path = path, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, IsInMixedFolder = mixed,
-    Name = name ?? Path.GetFileNameWithoutExtension(path)
+    Name = name ?? Path.GetFileNameWithoutExtension(path), DateLastRefreshed = readByJellyfin
 };
 // single-file book: the folder IS the AudioBook item (core resolver behaviour)
 var phm = Ab($"{Root}/Andy Weir/Project Hail Mary/Project Hail Mary.m4b", 960, mixed: false, name: "Project Hail Mary");
@@ -222,6 +225,7 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && inMemory.TryGetValue(g, out var kept) => kept,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
+    "get_IsScanRunning" => scanRunning,
     "GetUserRootFolder" => userRoot,
     "GetPeople" when a!.Length == 1 && a[0] is BaseItem { Id: var peopled } && peopled == failPeopleOf => throw new InvalidOperationException("database is locked"),
     "GetPeople" when a!.Length == 1 && a[0] is BaseItem withPeople && keepPeople.Contains(withPeople.Id) => peopleOf[withPeople.Id].ToList(),
@@ -2051,7 +2055,7 @@ var oldIds = cur.Files.Select(f => f.Id).ToList();
 var oldBookId = cur.Id;
 
 const string NewDir = Root + "/Brandon Sanderson/Mistborn/Book 1 - The Final Empire (2006)";
-var newFolder = new Folder { Id = Guid.NewGuid(), Path = NewDir, Name = "Book 1 - The Final Empire (2006)" };
+var newFolder = new Folder { Id = Guid.NewGuid(), Path = NewDir, Name = "Book 1 - The Final Empire (2006)", DateLastRefreshed = readByJellyfin };
 var moved = ch.Select(c => Ab(c.Path.Replace(mistFolder.Path, NewDir), c.RunTimeTicks!.Value / TimeSpan.TicksPerMinute)).ToList();
 for (var i = 0; i < 3; i++) { moved[i].Size = ch[i].Size; }
 allItems.RemoveAll(i => ch.Contains(i));
@@ -5349,7 +5353,7 @@ void FilesOnDisk(string dir, params long[] sizes)
 {
     for (var i = 0; i < sizes.Length; i++) { using var f = File.Create(Path.Combine(dir, $"0{i + 1}.mp3")); f.SetLength(sizes[i]); }
 }
-Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path) };
+Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path), DateLastRefreshed = readByJellyfin };
 AudioBook UpPart(string dir, string name, long size)
 {
     var part = Ab($"{dir}/{name}", 10, name: Path.GetFileNameWithoutExtension(name));
@@ -5612,7 +5616,7 @@ await renames.MigrateAsync();
 Check("an edit and a cover owed for over a week: the try that fails then is the last, and the edit stays with DogEar",
     OwedState() == "[] [] cover False owed False" && failedItemSaves == 1 && overrides.Get(owedDir) is { Overview: "Kept.", CoverFile: not null }, $"{OwedState()} saves {failedItemSaves}");
 
-// A cover given by address, which doesn't answer at the rename: asked again at the next pass, not before.
+// A cover given by address, which doesn't answer at the rename.
 Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 const string OwedHost = "covers.owed.example", OwedUrl = "https://" + OwedHost + "/owed.jpg";
 int OwedAsked() { lock (imageHosts.Requested) { return imageHosts.Requested.Count(u => u == OwedUrl); } }
@@ -5621,13 +5625,34 @@ OwedRename($"{Root}/Owed Author/Owed (4)");
 imageHosts.Hanging = OwedHost;
 var owedAskedBefore = OwedAsked();
 owedSaves = SavesOf(owedFolder.Id);
+var owedPeople = PeopleSavesOf(owedFolder.Id);
+string OwedTries() => $"{OwedState()} asked {OwedAsked() - owedAskedBefore} saves {SavesOf(owedFolder.Id) - owedSaves} edit written {PeopleSavesOf(owedFolder.Id) - owedPeople} noted {overrides.Get(owedDir)?.EditPutBack}";
 await renames.MigrateAsync();
-var owedDown = $"{OwedState()} asked {OwedAsked() - owedAskedBefore} saves {SavesOf(owedFolder.Id) - owedSaves}";
+var owedDown = OwedTries();
+await renames.MigrateAsync();
+var owedDownAgain = OwedTries();
 imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 await renames.MigrateAsync();
-Check("a renamed book whose cover's address doesn't answer: nothing written, the edit and cover owed; put back at the next pass, the address up again",
-    owedDown == OwedLeft + " asked 1 saves 0" && OwedState() == OwedBack && OwedAsked() == owedAskedBefore + 2 && SavesOf(owedFolder.Id) == owedSaves + 1,
-    $"{owedDown} | {OwedState()} asked {OwedAsked() - owedAskedBefore} saves {SavesOf(owedFolder.Id) - owedSaves}");
+// The edit waited for the cover (review, round 1): with its address down it wasn't on Jellyfin's item, nor on DogEar's
+// page, which reads it there, and with the address gone for good it never came.
+Check("a renamed book whose cover's address doesn't answer: the edit is put back at once, and once; the cover stays owed, and is put back when the address answers",
+    owedDown == "[Kept.] [Kept genre] cover False owed True asked 1 saves 1 edit written 1 noted True"
+    && owedDownAgain == "[Kept.] [Kept genre] cover False owed True asked 2 saves 1 edit written 1 noted True"
+    && OwedTries() == OwedBack + " asked 3 saves 2 edit written 1 noted False", $"{owedDown} | {owedDownAgain} | {OwedTries()}");
+// The address gone for good: after a week the cover is given up, the edit long on the item.
+OwedRename($"{Root}/Owed Author/Owed (4) gone");
+imageHosts.Hanging = OwedHost;
+await renames.MigrateAsync();
+var owedGone = overrides.Get(owedDir)!; // ! : moved there by the pass
+owedGone.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
+overrides.Set(owedDir, owedGone);
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+await renames.MigrateAsync();
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+Check("a renamed book whose cover's address is gone for good: the edit is on its item, and after a week the cover is given up",
+    OwedState() == "[Kept.] [Kept genre] cover False owed False" && overrides.Get(owedDir) is { EditPutBack: false, CoverUrl: OwedUrl }, OwedState());
 // An address that answers that it has no image isn't asked again: the edit goes on the item without it.
 OwedRename($"{Root}/Owed Author/Owed (5)");
 imageHosts.Missing = OwedHost;
@@ -5669,6 +5694,9 @@ Check("an edit and a cover owed, then a match picked with a cover of its own: no
 // never put back. Jellyfin tells of each item it makes, and what is kept for a book whose own item is one of them is owed.
 await svc.EditAsync(OwedBook(), new EditRequest { Title = "Owed", Author = "Owed Author", Overview = "Kept.", Genres = new[] { "Kept genre" } }, default);
 await svc.SaveCoverAsync(OwedBook(), Png(22), default);
+// What is put back waits until Jellyfin has read the item it made (review, round 1; seen live on 12.4): its scan saves
+// the item as it made or loaded it, at its first refresh, over an edit put on it before.
+RenameTracker.RetryAfter = TimeSpan.FromMilliseconds(100);
 var madeTracker = Tracker();
 await madeTracker.StartAsync(default);
 await madeTracker.MigrateAsync();
@@ -5676,32 +5704,66 @@ var madeBefore = OwedState();
 owedSaves = SavesOf(owedFolder.Id);
 await madeTracker.MigrateAsync();
 var madeUntouched = SavesOf(owedFolder.Id) == owedSaves;
-// Made again: the folder first, its files after a pass has run.
-var madeId = owedFolder.Id;
-allItems.RemoveAll(i => owedParts.Contains(i));
-folders.Remove(owedFolder);
-owedFolder = FolderAt(owedDir);
-owedFolder.Id = madeId;
-Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
-index.Invalidate();
-await madeTracker.MigrateAsync();
-owedParts = OwedParts(owedDir);
-folders.Add(owedFolder);
-allItems.AddRange(owedParts);
-foreach (var part in owedParts)
+// Made again, as Jellyfin makes it: not read yet. The folder first, its files after a pass has run.
+void OwedMadeAgain()
 {
-    Raise("ItemAdded", new ItemChangeEventArgs { Item = part });
+    var id = owedFolder.Id;
+    allItems.RemoveAll(i => owedParts.Contains(i));
+    folders.Remove(owedFolder);
+    owedFolder = FolderAt(owedDir);
+    (owedFolder.Id, owedFolder.DateLastRefreshed) = (id, default);
+    Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
 }
 
+void OwedFilesMade()
+{
+    owedParts = OwedParts(owedDir);
+    folders.Add(owedFolder);
+    allItems.AddRange(owedParts);
+    foreach (var part in owedParts)
+    {
+        Raise("ItemAdded", new ItemChangeEventArgs { Item = part });
+    }
+
+    index.Invalidate();
+}
+
+OwedMadeAgain();
 index.Invalidate();
-var madeAsMade = OwedState();
 await madeTracker.MigrateAsync();
-var madeBack = OwedState();
+OwedFilesMade();
+var madeAsMade = OwedState();
 owedSaves = SavesOf(owedFolder.Id);
 await madeTracker.MigrateAsync();
-Check("a book's library removed and added again: the edit and the cover are put back on the item Jellyfin makes where the book was, once",
-    madeBefore == OwedBack && madeUntouched && madeAsMade == "[] [] cover False owed False" && madeBack == OwedBack && SavesOf(owedFolder.Id) == owedSaves,
-    $"{madeBefore} {madeUntouched} | {madeAsMade} | {madeBack} saves {SavesOf(owedFolder.Id) - owedSaves}");
+await Task.Delay(1200); // more than the five passes a failure gets, a minute apart (here 100 ms)
+var madeUnread = $"{OwedState()} saves {SavesOf(owedFolder.Id) - owedSaves}";
+owedFolder.DateLastRefreshed = DateTime.UtcNow; // Jellyfin's scan has refreshed it, which it tells of
+Raise("ItemUpdated", new ItemChangeEventArgs { Item = owedFolder });
+for (var i = 0; i < 250 && OwedState() != OwedBack; i++) { await Task.Delay(20); }
+var madeBack = OwedState();
+await madeTracker.MigrateAsync();
+owedSaves = SavesOf(owedFolder.Id);
+await madeTracker.MigrateAsync();
+Check("a book's library removed and added again: the edit and the cover wait until Jellyfin has read the item it made where the book was, then are put back by themselves, once",
+    madeBefore == OwedBack && madeUntouched && madeAsMade == "[] [] cover False owed False" && madeUnread == OwedLeft + " saves 0" && madeBack == OwedBack && SavesOf(owedFolder.Id) == owedSaves,
+    $"{madeBefore} {madeUntouched} | {madeAsMade} | {madeUnread} | {madeBack} saves {SavesOf(owedFolder.Id) - owedSaves}");
+// An item Jellyfin never gets read (a refresh that fails leaves it so) waits while a scan runs, however long, and
+// otherwise for as long as a book's files are waited for; then it is taken as it is.
+scanRunning = true;
+OwedMadeAgain();
+OwedFilesMade();
+await madeTracker.MigrateAsync();
+var madeAged = overrides.Get(owedDir)!; // ! : the book's record
+var madeMarked = madeAged.PutBackSince is not null;
+madeAged.PutBackSince = DateTime.UtcNow - RenameTracker.ReadWithin - TimeSpan.FromMinutes(1);
+overrides.Set(owedDir, madeAged);
+await madeTracker.MigrateAsync();
+var madeInScan = OwedState();
+scanRunning = false;
+await madeTracker.MigrateAsync();
+Check("an item Jellyfin hasn't read an hour after it made it: its edit and cover wait while a scan runs, and are put back once none does",
+    madeMarked && madeInScan == OwedLeft && OwedState() == OwedBack, $"{madeMarked} | {madeInScan} | {OwedState()}");
+RenameTracker.RetryAfter = owedRetry;
 // A book with nothing kept for its item: its item made again is left as Jellyfin made it.
 svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
 owedSaves = SavesOf(owedFolder.Id);
@@ -10860,7 +10922,7 @@ Check("migration: an older record (no ids, no file starts) moves its recorded bo
 var halfwayDir = Directory.CreateTempSubdirectory("abp-partway").FullName;
 var halfwayFile = Path.Combine(halfwayDir, "Part Way.m4b");
 File.WriteAllBytes(halfwayFile, new byte[10]);
-var halfwayItem = new AudioBook { Id = Guid.NewGuid(), Path = halfwayFile, Name = "Part Way", RunTimeTicks = TimeSpan.FromMinutes(10).Ticks };
+var halfwayItem = new AudioBook { Id = Guid.NewGuid(), Path = halfwayFile, Name = "Part Way", RunTimeTicks = TimeSpan.FromMinutes(10).Ticks, DateLastRefreshed = readByJellyfin };
 var halfwayBook = OneFileBook(halfwayItem, halfwayDir, "Part Way");
 var halfwayListener = Guid.NewGuid();
 var halfwayOld = Guid.NewGuid();
