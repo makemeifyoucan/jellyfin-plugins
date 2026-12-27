@@ -2,7 +2,7 @@
 // node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
 // tools/check-organization.js.
 //
-// A plugin's device scripts reach devices without the /* */ block each opens with, whole-line // comments, blank
+// A plugin's device scripts reach devices without the /* */ block each opens with, // comments, blank
 // lines, and the white space around each line, by the rule of strip() in tools/strip.js: the build strips each
 // (tools/strip-scripts.targets; tools/check-embedded.js checks the DLL). Every other line break stays, so automatic
 // semicolons fall as written. That is safe only while nothing else in the script spans lines: a string continued with a

@@ -722,7 +722,7 @@ Check("0.14 api: gzipped when the device takes gzip, and the same script inside"
 Check("0.14 api: Accept-Encoding read properly", FixesController.AcceptsGzip("gzip, deflate, br") && FixesController.AcceptsGzip("*") && !FixesController.AcceptsGzip("br") && !FixesController.AcceptsGzip("gzip;q=0") && !FixesController.AcceptsGzip("") && FixesController.AcceptsGzip("GZIP;q=0.5"));
 Check("api: Accept-Encoding: a coding named wins over \"*\" wherever it is, and q is read as a number", FixesController.AcceptsGzip("*;q=0, gzip") && !FixesController.AcceptsGzip("gzip;q=0, *") && !FixesController.AcceptsGzip("gzip;Q=0") && !FixesController.AcceptsGzip("gzip; q=0.") && FixesController.AcceptsGzip("gzip;q=0.001") && !FixesController.AcceptsBrotli("*, br;q=0") && FixesController.AcceptsBrotli("*;q=0, br"));
 // 0.15: Brotli where the device takes it (every current browser and WebView says br), and the script without its
-// whole-line comments, which were 40% of what was sent.
+// comments, which were 40% of what was sent.
 var br = Controller(log2);
 br.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
 br.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate, br, zstd";
@@ -771,19 +771,21 @@ var pageRows = string.Join(",", System.Text.RegularExpressions.Regex.Matches(con
 Check("0.18 catalogue: the settings page has a row for every fix, in catalogue order, its id beside its own switch", pageRows == string.Join(",", FixCatalog.All.Select(f => f.Id + "=" + switchOf.GetValueOrDefault(f.Id, "?"))), pageRows);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
-// 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is blank, a
-// line of the opening /* */ block (fixes.js's closes on a line of its own: checked below) or starts with //: a check
-// of its own on tools/strip.js's rule (build.sh holds the embedded script to its bytes, and the script sent to the
-// embedded one below). No line sent is blank or starts
+// 0.17.1: every line sent is a line of the source less its indentation and a // comment after its code, in order, and
+// every line left out is blank, a line of the opening /* */ block (fixes.js's closes on a line of its own: checked
+// below) or starts with //: a check of its own on tools/strip.js's rule (build.sh holds the embedded script to its
+// bytes, and the script sent to the embedded one below; tools/check-served.js checks that it is the same code). No line sent is blank or starts
 // with // (strip.js keeps one where code follows a \r, U+2028 or U+2029 in it; fixes.js has none, and
 // tools/tests/check-served.test.js holds that case).
 var opening = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) ? Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1 : 0;
+bool SentAs(string written, string? sent) => sent is not null && written.StartsWith(sent, StringComparison.Ordinal)
+    && (written.Length == sent.Length || written[sent.Length..].TrimStart().StartsWith("//", StringComparison.Ordinal));
 var at = 0;
 var inOrder = true;
 var onlyComments = true;
 foreach (var line in sentLines.Append<string?>(null))
 {
-    while (at < sourceLines.Length && sourceLines[at] != line)
+    while (at < sourceLines.Length && !SentAs(sourceLines[at], line))
     {
         onlyComments &= at < opening || sourceLines[at].Length == 0 || sourceLines[at].StartsWith("//", StringComparison.Ordinal);
         at++;
@@ -794,7 +796,7 @@ foreach (var line in sentLines.Append<string?>(null))
 }
 
 Check("api: fixes.js's opening block closes on a line of its own (where the 0.15 check counts it)", opening > 1 && sourceLines[opening - 1] == "*/", opening > 0 ? sourceLines[opening - 1] : "no */");
-Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation, leaving out only comments and blank lines, at under half its size", inOrder && onlyComments && sentLines.All(l => l == l.Trim() && l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
+Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation and the // comment after their code, leaving out only comments and blank lines, at under half its size", inOrder && onlyComments && sentLines.All(l => l == l.Trim() && l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 // Devices get the script as the build embedded it, byte for byte (the server's copy before compression; the checks
 // above hold the compressed copies to it). That the embedded copy is tools/strip.js's output is build.sh's check on the
 // built DLL (tools/check-embedded.js).
