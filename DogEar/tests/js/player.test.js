@@ -123,7 +123,7 @@ async function setup(o = {}) {
     answerCanPlayType(w, WITH_AAC);
     const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [] };
     const hub = w.__dogearPlayer = {
-        streamLost: () => rec.lost.push(now),
+        streamLost: left => rec.lost.push(left),
         rateChosen: r => rec.rateChosen.push(r),
         ended: info => rec.ended.push(info),
         seeked: info => rec.seeked.push(info),
@@ -1870,6 +1870,22 @@ run(async () => {
         check('a Pause on a stream that broke off: the book was left as it broke, not at the Pause', t.hub.leftAt() > 0 && t.hub.leftAt() <= broke
             && t.w.Date.now() - broke >= 40000, { leftAt: t.hub.leftAt(), broke, now: t.w.Date.now() });
         done(t, 'a Pause on a stream that broke off');
+    }
+    {
+        // When the sound stopped (told to DogEar with each break): a new stream that fails before it starts leaves that
+        // as it was, but not a break long healed. An hour after one, a seek's new stream fails as it starts.
+        const { t, g } = await cutShortWithRetryHeld();
+        const first = t.rec.lost[0];
+        g.release();
+        await turns();
+        t.clock(3600000);
+        t.media.playRejects = 'NotSupportedError';
+        t.pm.seek(10 * MIN);
+        await turns();
+        const last = t.rec.lost[t.rec.lost.length - 1];
+        check('a break long healed, then a seek whose stream fails as it starts: the sound stopped now, not at the old break', t.rec.lost.length === 2
+            && first > 0 && last >= first + 3600000, { first, last, told: t.rec.lost.length });
+        done(t, 'a seek fails after a healed break');
     }
     {
         // DogEar's own ask (hub.askAgain) is made as it comes, with no wait of 15 s: its server has answered. None after a

@@ -319,7 +319,7 @@
         // A stream that broke off was left as it did, not at the Pause that follows (the listener's, or DogEar's as it
         // gives up asking for it): a Play soon after still asks where the book is.
         function notePaused() {
-            leftAt = brokenOff && brokenOff.stream === opts && hub.brokeOff() ? brokenOff.left : Date.now();
+            leftAt = (brokenOff && brokenOff.stream === opts && hub.brokeOff() && brokenOff.left) || Date.now();
             rewinds = heard;
             startPaused = true;
         }
@@ -415,8 +415,9 @@
         // a minute first counts from none again (uncounted).
         function broke() {
             var at = placeMs();
-            // left: when the sound stopped. A new stream that fails before it starts leaves that as it was.
-            brokenOff = { at: hub.clock(), stream: opts, left: errorsLive || !brokenOff ? Date.now() : brokenOff.left };
+            // left: when the sound stopped. A new stream that fails before it starts leaves that as it was; one that
+            // starts ends it (started).
+            brokenOff = { at: hub.clock(), stream: opts, left: (brokenOff && brokenOff.left) || Date.now() };
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 uncounted();
             }
@@ -845,6 +846,9 @@
                 if (opts === streamInfo) {
                     errorsLive = true;
                     failStart = null;
+                    if (brokenOff) {
+                        brokenOff.left = 0; // the sound is back: a later break is a new one (broke)
+                    }
                     hub.giveUp(startNumber); // see "a start given up on"
                 }
             };
