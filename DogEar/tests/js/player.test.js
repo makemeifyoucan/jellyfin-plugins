@@ -1896,6 +1896,51 @@ run(async () => {
         done(t, 'three breaks under a minute each');
     }
     {
+        // jellyfin-web's two retries, over many runs of breaks in a random order (a stream that breaks as it plays, after
+        // under or over a minute; one cut short; new streams that play, fail as they start, or play only as a full
+        // conversion; DogEar's asks). Whatever the order: jellyfin-web never stops the book, and once the server sends
+        // what the device plays only as a full conversion, the book plays within two asks.
+        const bad = [];
+        for (let seed = 1; seed <= 120; seed++) {
+            let n = seed * 7919;
+            const r = () => { n = (n * 1103515245 + 12345) & 0x7fffffff; return n / 0x7fffffff; };
+            const A = book('a1', 600), trace = [];
+            const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+            let stops = 0, plays = 'all';
+            t.deps.events.on(t.pm, 'playbackerror', () => { stops++; });
+            t.media.playRejects = url => (plays === 'all' || (plays === 'full' && /allowaudiostreamcopy=false/i.test(url)) ? null : 'NotSupportedError');
+            await t.pm.play({ items: [A] });
+            await turns();
+            const ask = async () => { trace.push('ask'); t.hub.askAgain(); await turns(); };
+            for (let i = 0; i < 12 && !stops; i++) {
+                plays = ['all', 'none', 'full'][Math.floor(r() * 3)];
+                if (t.hub.brokeOff()) {
+                    await ask();
+                } else if (t.hub.item() && !t.el().paused) {
+                    const s = r() < 0.6 ? 20 : 90, how = r() < 0.7 ? 'fail' : 'finish';
+                    trace.push(`${plays}:${how}@${s}`);
+                    t.media.advance(t.el(), 0.5); // the stream's clock is known from its first moment
+                    t.media.advance(t.el(), s - 0.5);
+                    if (how === 'fail') {
+                        t.media.fail(t.el(), 2);
+                    } else {
+                        t.media.finish(t.el());
+                    }
+                    await turns();
+                }
+            }
+            plays = 'full';
+            for (let i = 0; i < 2 && t.hub.brokeOff(); i++) {
+                await ask();
+            }
+            if (stops || t.hub.item() !== A || t.hub.brokeOff() || t.player.paused()) {
+                bad.push({ seed, stops, brokeOff: t.hub.brokeOff(), paused: t.player.paused(), ended: t.rec.ended.length, trace: trace.join(' ') });
+            }
+            t.w.close();
+        }
+        check('jellyfin-web\'s two retries, 120 random runs of breaks and asks: the book is never stopped, and plays within two asks', bad.length === 0, bad.slice(0, 3));
+    }
+    {
         // When the sound stopped (told to DogEar with each break): a new stream that fails before it starts leaves that
         // as it was, but not a break long healed. An hour after one, a seek's new stream fails as it starts.
         const { t, g } = await cutShortWithRetryHeld();

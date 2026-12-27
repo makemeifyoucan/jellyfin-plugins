@@ -3956,6 +3956,96 @@ run(async () => {
             t.w.close();
         }
         {
+            // Many runs of what can happen while a book reconnects, in a random order: the server answering or not, saying
+            // the book didn't move, jellyfin-web's requests held or let through, new streams that play, fail as they
+            // start or wait for a tap, "online", a press on Play/Pause, another break, a minute's jump of the clock.
+            // Whatever the order:
+            // - DogEar's button shows the book as playing exactly when the player says it plays;
+            // - the book is never stopped;
+            // - jellyfin-web is asked for the stream once per look (15 s) at most, and once per press;
+            // - once the server answers and its streams play, the book plays again, at a press of Play when it stands
+            //   paused, and nothing more is asked.
+            for (let seed = 1, bad = []; seed <= 40; seed++) {
+                let n = seed * 104729;
+                const r = () => { n = (n * 1103515245 + 12345) & 0x7fffffff; return n / 0x7fffffff; };
+                const t = await brokenOff(NONE, { screen: true }), trace = [], wrong = [];
+                const button = () => /pause_circle_filled/.test(t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className);
+                const look = where => {
+                    if (button() !== !t.player.paused()) {
+                        wrong.push(`shown as ${button() ? 'playing' : 'paused'} after ${where}`);
+                    }
+                    if (playingItem(t) !== MULTI_IDS[1]) {
+                        wrong.push('stopped after ' + where);
+                    }
+                };
+                let rejects = null, presses = 0, ms = 0;
+                const errors = t.pm.errors.length;
+                const back = () => {
+                    t.pm.unhold('changeInfo');
+                    while (t.pm.held('changeInfo')) {
+                        t.pm.release('changeInfo');
+                    }
+                };
+                t.media.playRejects = () => rejects;
+                for (let i = 0; i < 10 && !wrong.length; i++) {
+                    const what = ['none', 'no', 'back', 'hold', 'online', 'rejects', 'break', 'press', 'later'][Math.floor(r() * 9)];
+                    if (what === 'none' || what === 'no') {
+                        t.answer = what === 'no' ? NO : NONE;
+                    } else if (what === 'back') {
+                        back();
+                    } else if (what === 'hold') {
+                        t.pm.hold('changeInfo');
+                    } else if (what === 'online') {
+                        t.w.dispatchEvent(new t.w.Event('online'));
+                    } else if (what === 'rejects') {
+                        rejects = [null, 'NotSupportedError', 'NotAllowedError'][Math.floor(r() * 3)];
+                    } else if (what === 'break' && !t.a.paused && !t.hub.brokeOff()) {
+                        t.media.fail(t.a, 2);
+                        t.a.pause();
+                    } else if (what === 'press') {
+                        presses++;
+                        t.pm.playPause();
+                    } else if (what === 'later') {
+                        t.later(60000);
+                    }
+                    const pause = 1000 + Math.floor(r() * 20000);
+                    trace.push(what + (what === 'rejects' ? ':' + rejects : '') + ' ' + pause);
+                    await wait(pause);
+                    ms += pause;
+                    look(trace.join(', '));
+                }
+                const asks = t.pm.errors.length - errors;
+                if (asks > Math.ceil(ms / 15000) + presses + 1) {
+                    wrong.push(`${asks} asks in ${ms} ms and ${presses} presses`);
+                }
+                t.answer = NO;
+                rejects = null;
+                back();
+                await wait(46000);
+                if (t.player.paused()) {
+                    t.pm.unpause();
+                    await wait(20000);
+                }
+                if (t.a.paused || t.hub.brokeOff() || t.player.paused()) {
+                    wrong.push('not playing once the server answers');
+                }
+                const asked = t.asked.length, told = t.pm.errors.length;
+                await wait(60000);
+                if (t.asked.length !== asked || t.pm.errors.length !== told) {
+                    wrong.push('asks go on once it plays');
+                }
+                look('the end');
+                if (wrong.length) {
+                    bad.push({ seed, wrong: wrong.slice(0, 2), trace: trace.join(', ') });
+                }
+                t.w.close();
+                if (seed % 5 === 0) {
+                    check(`a stream broke off, random runs ${seed - 4} to ${seed} of answers, streams and presses: shown as the player says, never stopped, asked once a look, and playing in the end`, bad.length === 0, bad);
+                    bad = [];
+                }
+            }
+        }
+        {
             // A break just before a chapter's start: the page doesn't wake again and again for a moment the stream that
             // stands still never reaches.
             const t = await brokenOff(NONE, { at: 299.9 });
