@@ -5838,6 +5838,7 @@ var owedAsFailed = OwedState();
 failItemSaveOf = null;
 for (var i = 0; i < 150 && OwedState() != OwedBack; i++) { await Task.Delay(20); }
 await owedStarted.StopAsync(default);
+await owedStarted.MigrateAsync(); // after a pass of its own still under way, which would try beside the next check's
 RenameTracker.RetryAfter = owedRetry;
 Check("a renamed book's edit and cover that Jellyfin didn't save: the pass is made again by itself, and puts them back", owedAsFailed == OwedLeft && OwedState() == OwedBack, $"{owedAsFailed} | {OwedState()}");
 
