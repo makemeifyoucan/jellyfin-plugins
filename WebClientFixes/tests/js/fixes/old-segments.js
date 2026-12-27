@@ -1,6 +1,6 @@
 // ================================================================ old-segments (jellyfin-web PR 8588)
 'use strict';
-const { appliedCount, fakePm, jellyfinEvents, setup, test, wait } = require('../shared');
+const { appliedCount, fakePm, handAnsweredXhr, jellyfinEvents, setup, test, wait } = require('../shared');
 
 // Two episodes in a row in jellyfin-web 12.4, as far as segments go: its segment manager (mediaSegmentManager.ts 26-36,
 // 87-145) asks for an item's segments at each start, keeps the list it has until one is answered, and skips a segment
@@ -9,15 +9,7 @@ const { appliedCount, fakePm, jellyfinEvents, setup, test, wait } = require('../
 async function episodes(fixes) {
     const events = jellyfinEvents(), asked = [], seeks = [];
     const pm = fakePm();
-    class XMLHttpRequest {
-        constructor() { this.on = {}; this.status = 0; this.readyState = 1; }
-        open(method, url) { this.url = url; }
-        addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); }
-        get responseText() { return this.text; }
-        abort() { this.aborted = true; this.fail(); }
-        done(status, text) { if (this.aborted) { return; } this.readyState = 4; this.status = status; this.text = text; ['load', 'loadend'].forEach(t => (this.on[t] || []).forEach(fn => fn.call(this))); }
-    }
-    const { w } = await setup(fixes, { events, before: win => { win.XMLHttpRequest = XMLHttpRequest; } });
+    const { w } = await setup(fixes, { events, before: win => { win.XMLHttpRequest = handAnsweredXhr(); } });
     const request = (url, then) => {
         const x = new w.XMLHttpRequest();
         x.open('GET', url);
