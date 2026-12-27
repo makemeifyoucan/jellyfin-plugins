@@ -44,8 +44,9 @@ public sealed partial class PlaybackMonitor : IHostedService
 
     // How long after a play was last heard playing its reports have stopped coming (Outdated): three didn't come, of
     // those jellyfin-web and Jellyfin's Android app send every 10 s (playbackmanager.js v12.4 lines 3343-3351, 3400;
-    // jellyfin-android v2.7.3 Constants.kt line 109, PlayerViewModel.kt lines 327-334).
-    private static readonly TimeSpan UnheardAfter = TimeSpan.FromSeconds(30);
+    // jellyfin-android v2.7.3 Constants.kt line 109, PlayerViewModel.kt lines 327-334). The third, when it does come,
+    // is handled just over 30 s after the last one heard, so the line is drawn halfway to the fourth.
+    private static readonly TimeSpan UnheardAfter = TimeSpan.FromSeconds(35);
 
     // How many pages' last places are kept for a file played on a device (_lastPlaces): each load of a page is a new one.
     private const int PagesKept = 8;

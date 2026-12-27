@@ -5106,6 +5106,11 @@ OnPhone(1, 6, 6.2);
 stoppedNow += TimeSpan.FromSeconds(10);
 Raise("PlaybackStopped", Stop(againFiles[1], 6.3, playSessionId: "tab"));
 Check("two devices play at once: ...and so is a Stop that does", PlaceNow() == "1 6.3", PlaceNow());
+await HeardPlaying(1, 6, cutOff: false);
+OnPhone(1, 6, 6.2);
+stoppedNow += TimeSpan.FromSeconds(9);
+BackAt(1, 6.5, paused: false);
+Check("two devices play at once: two of its reports lost, the third a second late (31 s): still the place", PlaceNow() == "1 6.5", PlaceNow());
 
 // Another device played on while this one was cut off. What its listener does there once it is back is the place: a
 // place picked, or the book played on.
@@ -5165,7 +5170,7 @@ BackAt(1, 6.3, paused: false);
 Check("back from no network: ...and played on there, its reports are the place", PlaceNow() == "1 6.3", PlaceNow());
 Check("back from no network, then Play: another device listened on, asked after its first report: moved too", await PlayOnceBack(() => { OnPhone(1, 6, 9); BackAt(1, 6.1); }) == true);
 
-// A client whose reports come more than 30 s apart (Jellyfin sets no interval), last heard before another device played
+// A client whose reports come more than 35 s apart (Jellyfin sets no interval), last heard before another device played
 // on: its first report since isn't the place, and its play counts from the next one on (review round 1).
 await HeardPlaying(1, 6);
 OnPhone(1, 6, 9);
@@ -5213,7 +5218,7 @@ Check("cut off twice: nothing changed elsewhere the second time, so where it sta
 // the book's place is checked against the rule as it is said, kept here by the order of the events alone: a report or
 // a Stop isn't the place when the other device's play changed the book
 // - since this play's last recorded place, where it only repeats its place;
-// - since this play was last heard, where it is at another place and said it plays then, over 30 s ago.
+// - since this play was last heard, where it is at another place and said it plays then, over 35 s ago.
 // Returns what went wrong first, or null.
 async Task<string?> RandomPlays(int seed)
 {
@@ -5244,7 +5249,7 @@ async Task<string?> RandomPlays(int seed)
         var at = repeats ? place[d]!.Value : next += 0.1;
         var paused = random.Next(3) == 0;
         stoppedNow += TimeSpan.FromSeconds(gap);
-        var unheard = playing[d] && stoppedNow - heardAt[d] > TimeSpan.FromSeconds(30);
+        var unheard = playing[d] && stoppedNow - heardAt[d] > TimeSpan.FromSeconds(35);
         if (!((repeats || unheard) && changed[1 - d] > (repeats ? recorded[d] : heard[d])))
         {
             if (book != at)
