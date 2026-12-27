@@ -6253,6 +6253,24 @@ var midWritten = savedImages.Count - midImages;
 await midTracker.MigrateAsync();
 Check("a cover set again from the same address during a scan, while a renamed book's is downloaded from it: the older download isn't written over it, and the cover is put on again after the scan",
     midWritten == 1 && savedImages.Count == midImages + 2 && MidOwed() == "nothing", $"{midWritten} {savedImages.Count - midImages} {OwedState()}");
+// An edit saved in a scan that starts and ends while the cover is downloaded: the cover is put on all the same, and what is
+// owed since is left for a pass that has to come.
+AllOwed(owedDir);
+owedFolder.ImageInfos = Array.Empty<ItemImageInfo>();
+midImages = savedImages.Count;
+midGate = imageHosts.Hold();
+var midReapply = svc.ReapplyAsync(OwedBook(), overrides.Get(owedDir)!); // ! : just marked
+await Task.WhenAny(imageHosts.Waiting.Task, midReapply);
+imageHosts.Gate = null;
+scanRunning = true;
+await svc.EditAsync(OwedBook(), MidEdit("During."), default);
+scanRunning = false;
+midGate.SetResult();
+var midDone = await midReapply;
+Check("an edit saved during a scan, while a renamed book's cover is downloaded: the cover is put on, and the edit, still owed, waits for another pass",
+    !midDone && savedImages.Count == midImages + 1 && owedFolder.HasImage(ImageType.Primary, 0) && MidOwed().Contains("Edit"), $"{midDone} {savedImages.Count - midImages} {MidOwed()} {OwedState()}");
+await midTracker.MigrateAsync();
+await svc.EditAsync(OwedBook(), MidEdit("Both."), default); // as the tests below expect it
 imageHosts.Image = ImageHosts.Jpeg;
 
 // A folder above the book refreshed outside a scan (Jellyfin's real-time monitoring, or "Refresh metadata" there).

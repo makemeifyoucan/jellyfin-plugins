@@ -243,8 +243,8 @@ public sealed partial class BookService
 
     // Takes from the book's record what is no longer owed to its item. The only place that does, so that nothing stops
     // being owed while Jellyfin may still save an older copy of the item (a scan can have started since the write): false
-    // then, with nothing taken. A mark made since the caller read <paramref name="o"/> (the book moved again meanwhile)
-    // stays too: that one is for another item.
+    // then, with nothing taken. A mark made since the caller read <paramref name="o"/> stays too (the book moved again
+    // meanwhile, or more was saved during a scan), and false says that the pass has to come again for it.
     private bool Settle(Book book, BookOverride o, Action<BookOverride> change)
     {
         if (Waits(book, o))
@@ -252,17 +252,19 @@ public sealed partial class BookService
             return false;
         }
 
+        var settled = true;
         _overrides.Update(book.Key, now =>
         {
             if (now?.PutBackSince is null || now.PutBackSince != o.PutBackSince)
             {
+                settled = now?.PutBackSince is null;
                 return null;
             }
 
             change(now);
             return now;
         });
-        return true;
+        return settled;
     }
 
     // The edit and the cover go on the item in one write with one save at its end, so a put-back that fails part way
@@ -335,15 +337,14 @@ public sealed partial class BookService
                 reason = ItemUpdateType.MetadataEdit;
             }
 
-            // Not once a cover set since the caller read the record (RememberCover), or an Identify's, has taken its place;
-            // nor when more is owed since (a new mark: Owe), the next pass putting all of it on.
-            var coverOwed = now?.PutBackSince == o.PutBackSince && now?.Owed.HasFlag(RecordParts.Cover) == true;
-            if (copy is not null && coverOwed)
+            // Not over a cover set since the caller read the record, or an Identify's.
+            var sameCover = now is not null && now.CoverId == o.CoverId;
+            if (copy is not null && sameCover)
             {
                 await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
                 reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
             }
-            else if (downloaded is { } image && coverOwed)
+            else if (downloaded is { } image && sameCover)
             {
                 await _covers.SaveAsync(item, image).ConfigureAwait(false);
                 reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
@@ -438,7 +439,7 @@ public sealed partial class BookService
                 copy = o.CoverFile; // the match's cover replaced it: the copy would only take up space
                 o.CoverFile = null;
                 o.CoverUrl = null;
-                o.Owed &= ~RecordParts.Cover;
+                o.CoverId = Guid.NewGuid();
             }
 
             return o;
@@ -786,7 +787,8 @@ public sealed partial class BookService
             replaced = o.CoverFile != file ? o.CoverFile : null;
             o.CoverFile = file;
             o.CoverUrl = url;
-            o.Owed &= ~RecordParts.Cover; // the item has it: a put-back under way has an older one, from the same address even
+            o.CoverId = Guid.NewGuid();
+            o.Owed &= ~RecordParts.Cover; // the item has it
             o.TieTo(book.KeyAt(0));
             return o;
         });

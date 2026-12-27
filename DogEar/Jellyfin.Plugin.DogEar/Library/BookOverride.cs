@@ -59,6 +59,12 @@ public sealed class BookOverride
 
     public string? CoverUrl { get; set; }
 
+    /// <summary>
+    /// Gets or sets an id of the cover, another each time one is set or taken away: the same address set again looks the
+    /// same in <see cref="CoverUrl"/>, and can give another image. Null for a cover set in 0.11.0.0 or earlier.
+    /// </summary>
+    public Guid? CoverId { get; set; }
+
     /// <summary>Gets whether the book has a cover of its own (uploaded, or picked from a URL).</summary>
     [JsonIgnore]
     public bool HasOwnCover => CoverFile is not null || CoverUrl is not null;
