@@ -11048,8 +11048,9 @@ Check("migration: one that fails part way isn't thrown away: kept on file, finis
 overrides.Update(halfwayBook.Key, _ => new BookOverride());
 
 // ---------- the same in a book that kept its id (each file converted), whose old file started a minute into it: a
-// bookmark is moved once, whatever a later run does. And while the last step puts the book's edit back (a cover's
-// download can take long), what has moved is off the record on file: a server stopped then doesn't move it again.
+// bookmark is moved once, whatever a later run does. And when the index is read again, for RenameTracker to put the
+// book's edit back (a cover's download can take long), what has moved is off the record on file: a server stopped then
+// doesn't move it again.
 var keptIdMigration = new M4bCombiner.PendingMigration { NewPath = halfwayFile, NewPaths = new() { halfwayFile }, OldBookId = halfwayBook.Id, OldFileIds = new() { Guid.NewGuid() }, OldKeys = halfwayOldKeys, OldStarts = new() { TimeSpan.FromMinutes(1).Ticks } };
 store.AddBookmark(halfwayListener, halfwayBook.Id, 0, TimeSpan.FromMinutes(3).Ticks, "kept id");
 overrides.Update(halfwayBook.Key, _ => HalfwayEdit(7));
@@ -11062,14 +11063,13 @@ var keptIdLater = Guid.NewGuid(); // a first bookmark of theirs, in the new file
 store.AddBookmark(keptIdLater, halfwayBook.Id, 0, TimeSpan.FromMinutes(5).Ticks, "added since");
 Inside<List<M4bCombiner.PendingMigration>>(halfwayCombiner, "_pending")[0].Positions.Add(new M4bCombiner.PendingPosition { UserId = halfwayListener, BookPositionTicks = TimeSpan.FromMinutes(7).Ticks, LastActivityUtc = DateTime.UtcNow });
 overrides.Update(halfwayBook.Key, _ => { var edit = HalfwayEdit(0); edit.HasItemEdits = true; return edit; });
-otherRows.Add(halfwayItem); // a row of Jellyfin's: the edit is written to it
-var keptIdHeld = HoldPeople(halfwayItem.Id);
-var keptIdSecond = ApplyHalfway();
-var keptIdReached = await Task.WhenAny(keptIdHeld.Reached.Task, Task.Delay(TimeSpan.FromSeconds(10))) == keptIdHeld.Reached.Task;
-var keptIdOnFile = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(keptIdData), "combine-pending.json");
-var keptIdPlace = HalfwayPlaceOnDisk();
-keptIdHeld.Gate.SetResult();
-var keptIdDone = await keptIdSecond;
+var keptIdRead = new TaskCompletionSource<(int OnFile, long? Place, bool Owed)>(TaskCreationOptions.RunContinuationsAsynchronously);
+EventHandler keptIdRebuilt = (_, _) => keptIdRead.TrySetResult((ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(keptIdData), "combine-pending.json")?.Count ?? 0, // no file: none left
+    HalfwayPlaceOnDisk(), overrides.Get(halfwayBook.Key)?.PutBackSince is not null));
+index.Rebuilt += keptIdRebuilt;
+var keptIdDone = await ApplyHalfway();
+var keptIdSeen = await Task.WhenAny(keptIdRead.Task, Task.Delay(TimeSpan.FromSeconds(10))) == keptIdRead.Task ? await keptIdRead.Task : default;
+index.Rebuilt -= keptIdRebuilt;
 await halfwayCombiner.StopAsync(default);
 Release(halfwayCombiner);
 var keptIdTwice = store.GetBookmarks(halfwayListener, halfwayBook.Id);
@@ -11078,8 +11078,8 @@ Check("migration: one that fails part way in a book that kept its id moves each 
     && keptIdTwice is [{ } keptIdSame] && keptIdSame.PositionTicks == TimeSpan.FromMinutes(4).Ticks
     && store.GetBookmarks(keptIdLater, halfwayBook.Id) is [{ } keptIdNew] && keptIdNew.PositionTicks == TimeSpan.FromMinutes(5).Ticks,
     $"{keptIdFirst} {keptIdDone} {store.GetBookmarks(keptIdLater, halfwayBook.Id).FirstOrDefault()?.PositionTicks} {string.Join(",", keptIdOnce.Select(b => b.PositionTicks))} {string.Join(",", keptIdTwice.Select(b => b.PositionTicks))}");
-Check("migration: as the book's edit is put back, the places moved are on disk and off the record on file",
-    keptIdReached && keptIdOnFile is [{ Positions.Count: 0 }] && keptIdPlace == TimeSpan.FromMinutes(7).Ticks, $"{keptIdReached} {keptIdOnFile?.Count} {keptIdOnFile?.FirstOrDefault()?.Positions.Count} {keptIdPlace}");
+Check("migration: as the index is read for the book's edit to be put back, the edit is owed and the places moved are on disk and off the record on file",
+    keptIdSeen is (0, { } keptIdPlace, true) && keptIdPlace == TimeSpan.FromMinutes(7).Ticks, $"{keptIdSeen}");
 overrides.Update(halfwayBook.Key, _ => new BookOverride());
 
 // ---------- a pending combine from an older record (ids, no old file starts): a bookmark added since can't be placed in

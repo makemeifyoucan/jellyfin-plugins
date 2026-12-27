@@ -296,16 +296,16 @@ public sealed partial class M4bCombiner
     {
         lock (_pendingLock)
         {
-            return _pending.Contains(m) ? m.Applying ??= Task.Run(() => MoveAsync(m, book)) : Task.FromResult(false);
+            return _pending.Contains(m) ? m.Applying ??= Task.Run(() => Move(m, book)) : Task.FromResult(false);
         }
     }
 
-    private async Task<bool> MoveAsync(PendingMigration m, Book book)
+    private bool Move(PendingMigration m, Book book)
     {
         var moved = false;
         try
         {
-            await MoveToNewFilesAsync(m, book).ConfigureAwait(false);
+            MoveToNewFiles(m, book);
             moved = true;
             _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
         }
@@ -325,6 +325,7 @@ public sealed partial class M4bCombiner
             SavePending();
         }
 
+        _index.GetBooks(); // built again when edits moved (MoveEdits), now that what moved is off the record on file
         return moved;
     }
 
@@ -348,7 +349,7 @@ public sealed partial class M4bCombiner
         }
     }
 
-    private async Task MoveToNewFilesAsync(PendingMigration m, Book book)
+    private void MoveToNewFiles(PendingMigration m, Book book)
     {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
@@ -410,14 +411,14 @@ public sealed partial class M4bCombiner
         // server that stops before a save works.
         _books.Listening.Flush();
 
-        await MoveEditsAsync(m, book).ConfigureAwait(false);
+        MoveEdits(m, book);
     }
 
     // The book page lists the old files until the index holds the new ones (a second or so, or minutes: MoveNowAsync):
     // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
     // listener in those files. Once for a migration: moving the places takes them off the old files, by hand as the store
     // sees it. A record from before the old files' starts were kept can't place them. A place set in a file the change left
-    // as it was alone doesn't count (the place recorded comes back: MoveToNewFilesAsync). Known limit: the store doesn't
+    // as it was alone doesn't count (the place recorded comes back: MoveToNewFiles). Known limit: the store doesn't
     // know such a change after a restart in between, and the place recorded stands.
     private void TakeChangesSince(PendingMigration m, Book book, IReadOnlyList<Guid> gone)
     {
@@ -495,47 +496,27 @@ public sealed partial class M4bCombiner
         return changes.Count > 0 && book.Files.Any(f => Unmeasured(f) || !File.Exists(f.Path));
     }
 
-    // An admin's edits of the book, moved to its new files and put on them.
-    private async Task MoveEditsAsync(PendingMigration m, Book book)
+    // An admin's edits of the book, moved to its new files. They are owed to the new files' item then
+    // (BookOverride.PutBackSince), noted in the same save, and RenameTracker's pass puts them on it, as after a rename:
+    // the only one that does, as it knows when to wait for Jellyfin and when to try again. The index read again (Move)
+    // makes that pass: the one over the new files' own coming may have been before the edits were owed.
+    private void MoveEdits(PendingMigration m, Book book)
     {
         // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).
-        if (_overrides.Update(book.Key, o =>
+        var moved = _overrides.Update(book.Key, o =>
+        {
+            if (o is not null)
             {
-                if (o is not null)
-                {
-                    FollowFiles(o, m, book);
-                    o.ItemMadeAgain(); // owed to the new files' item, in the same save as the move
-                }
+                FollowFiles(o, m, book);
+                o.ItemMadeAgain();
+            }
 
-                return o;
-            }) is { } o)
+            return o;
+        });
+        if (moved is not null)
         {
             BookService.ChaptersChanged();
-
-            // What has moved is off the record on file now: a cover's download can take long, and everyone listens on.
-            lock (_pendingLock)
-            {
-                SavePending();
-            }
-
-            var done = false;
-            try
-            {
-                done = await _books.ReapplyAsync(book, o).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files: it tries again", book.Title);
-            }
-
-            if (!done)
-            {
-                // It failed, or Jellyfin has still to read the new file's item: the edit stays owed
-                // (BookOverride.PutBackSince) for RenameTracker, whose pass over this change in the library may have
-                // come before the edit was. The index read again makes one.
-                _index.Invalidate();
-                _index.GetBooks();
-            }
+            _index.Invalidate();
         }
     }
 

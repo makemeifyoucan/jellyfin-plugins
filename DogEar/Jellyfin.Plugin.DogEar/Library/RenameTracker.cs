@@ -632,7 +632,7 @@ public sealed class RenameTracker : IHostedService
     }
 
     // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
-    // convert (M4bCombiner.MoveEditsAsync), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
+    // convert (M4bCombiner.MoveEdits), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
     // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
     // is away. True when one couldn't be (_owedLeft); one that waits for Jellyfin to read its item is noted (_owedWaits).
     private async Task<bool> PutBackOwedAsync(Dictionary<string, Book> books)
