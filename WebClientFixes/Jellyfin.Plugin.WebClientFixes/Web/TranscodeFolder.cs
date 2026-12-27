@@ -26,11 +26,11 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// DeleteEncodedMediaCache, MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs 94 and 718-737, Jellyfin 12.4),
 /// and Clean Transcode Directory, at each start and daily, what is over a day old (DeleteTranscodeFileTask.cs 78-124).
 /// Both seen live on 12.4 with no plugin.
-/// Here, before each of the two, and as the setting is saved, the folder is looked at as they list it: where it holds a file
-/// that isn't named as Jellyfin names its transcodes, or a folder, the setting becomes a folder of Jellyfin's own in it
-/// (<see cref="Own"/>), on the disk that was picked. Both then empty only that one. Where it can't be made, or the
-/// folder can't be read, that one is used all the same until the server restarts: Jellyfin makes it when it can, and fails
-/// before it deletes anything while it can't.
+/// Here, before each of the two, and as the setting is saved, the folder is looked at as they list it: where it holds a
+/// folder, or a file that isn't named as Jellyfin names its transcodes, or can't be read, the setting becomes a folder of
+/// Jellyfin's own in it (<see cref="Own"/>), on the disk that was picked. Both then empty only that one. Where it can't be
+/// made, it is used all the same until the server restarts: Jellyfin makes it when it can, and fails before it deletes
+/// anything while it can't.
 /// The first is done where the server makes its one ITranscodeManager (<see cref="Register"/>), the second at
 /// ITaskManager.TaskExecuting, which TaskManager raises on the task's thread before it runs it (ScheduledTaskWorker.cs 314).
 /// Known limit: a folder that holds only videos or songs named like transcodes (32 hexadecimal digits) is taken for one.
@@ -125,9 +125,9 @@ public sealed partial class TranscodeFolder : IHostedService
         {
             lock (_lock)
             {
-                if (Instead(options.TranscodingTempPath) is { Made: true, Path: var own })
+                if (NeedsOwn(options.TranscodingTempPath) && MakeOwn(options.TranscodingTempPath))
                 {
-                    Set(options, own);
+                    Set(options);
                 }
             }
         }
@@ -152,69 +152,79 @@ public sealed partial class TranscodeFolder : IHostedService
         lock (_lock)
         {
             EncodingOptions options;
-            (string Path, bool Made)? instead;
+            bool needsOwn;
             do
             {
                 options = _config.GetEncodingOptions();
-                instead = Instead(options.TranscodingTempPath);
+                needsOwn = NeedsOwn(options.TranscodingTempPath);
             }
             while (!ReferenceEquals(options, _config.GetEncodingOptions())); // saved meanwhile: that one, or the save is undone
 
-            // In memory first: that is what Jellyfin reads next, even where the file can't be written.
-            switch (instead)
+            if (!needsOwn)
             {
-                case { Made: true, Path: var own }:
-                    Set(options, own);
-                    try
-                    {
-                        _config.SaveConfiguration(Settings, options);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "Web Client Fixes: could not save the transcode path {Path}, used until the server restarts", own);
-                    }
+                return;
+            }
 
-                    break;
-                case { Path: var own }:
-                    // Both deletes begin by making the folder (GetTranscodePath): they fail, or have this one. Not saved: a
-                    // server whose folder can't be made doesn't start (Program.cs 199).
-                    options.TranscodingTempPath = own;
-                    break;
+            if (!MakeOwn(options.TranscodingTempPath))
+            {
+                // Both deletes begin by making the folder (GetTranscodePath): they fail, or have this one. Not saved here: a
+                // server whose folder can't be made doesn't start (Program.cs 199).
+                options.TranscodingTempPath = Own(options.TranscodingTempPath);
+                return;
+            }
+
+            Set(options); // first: this is what Jellyfin reads next, even where the file can't be written
+            try
+            {
+                _config.SaveConfiguration(Settings, options);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Web Client Fixes: could not save the transcode path {Path}, used until the server restarts", options.TranscodingTempPath);
             }
         }
     }
 
-    private void Set(EncodingOptions options, string own)
+    private void Set(EncodingOptions options)
     {
+        var own = Own(options.TranscodingTempPath);
         _log.Record(FixId, "the server", "Jellyfin", $"{options.TranscodingTempPath} holds other files: {own} is used");
         options.TranscodingTempPath = own;
     }
 
-    // Jellyfin's own folder in one that holds others' files or folders, or can't be read, and whether it could be made; null
-    // to leave the one set. A folder not there (a disk not mounted) holds nothing to lose.
-    private (string Path, bool Made)? Instead(string? folder)
+    // Whether the folder holds others' files or folders, or can't be read. One not there (a disk not mounted) holds nothing
+    // to lose.
+    private bool NeedsOwn(string? folder)
     {
         if (string.IsNullOrWhiteSpace(folder) || IsOwn(folder) || !Directory.Exists(folder))
         {
-            return null;
+            return false;
         }
 
-        var own = Own(folder);
         try
         {
-            if (!HoldsOthers(folder))
-            {
-                return null;
-            }
-
-            Directory.CreateDirectory(own);
-            File.Create(Path.Combine(Path.GetDirectoryName(own)!, ".ignore")).Dispose(); // Own is always two folders down
-            return (own, true);
+            return HoldsOthers(folder);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Web Client Fixes: could not look at the transcode path {Path}, or make a folder in it: nothing there is deleted", folder);
-            return (own, false);
+            _logger.LogError(ex, "Web Client Fixes: could not read the transcode path {Path}: taken as holding other files", folder);
+            return true;
+        }
+    }
+
+    private bool MakeOwn(string folder)
+    {
+        var own = Own(folder);
+        try
+        {
+            Directory.CreateDirectory(own);
+            File.Create(Path.Combine(Path.GetDirectoryName(own)!, ".ignore")).Dispose(); // Own is always two folders down
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not make {Path}: nothing in the folder above it is deleted", own);
+            return false;
         }
     }
 

@@ -1759,21 +1759,23 @@ Check("transcode-folder: a setting that can't be written still keeps the media",
 tfSaveFails = false;
 tfSaved = 0;
 var tfCounted = TfStepped();
-foreach (var (name, files, fails) in new (string, string[], bool)[] { ("no folder", [".jellyfin"], false), ("not listed", [TfHash + ".mkv", "odd.txt"], true) }) // a file where the folder would go; a disk's error
+tfPicked = TfFolder("no folder", ".jellyfin"); // a file where the folder would go
+tfOptions = new() { TranscodingTempPath = tfPicked };
+TfTry(TfConvert);
+using (var tfServer = TfServer())
 {
-    tfPicked = TfFolder(name, files);
-    tfOptions = new() { TranscodingTempPath = tfPicked };
-    tfListing = fails ? () => throw new IOException("Input/output error") : null;
-    TfTry(TfConvert);
-    using (var tfServer = TfServer())
-    {
-        await tfServer.GetRequiredService<TranscodeFolder>().StartAsync(default);
-        TfTry(() => TfTask("DeleteTranscodeFiles"));
-        await tfServer.GetRequiredService<TranscodeFolder>().StopAsync(default);
-    }
-
-    Check($"transcode-folder: a folder that can't be read, or its own not made: neither delete touches it, and nothing is saved ({name})", TfLeft(tfPicked) == string.Join(",", files) && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+    await tfServer.GetRequiredService<TranscodeFolder>().StartAsync(default);
+    TfTry(() => TfTask("DeleteTranscodeFiles"));
+    await tfServer.GetRequiredService<TranscodeFolder>().StopAsync(default);
 }
+
+Check("transcode-folder: its own folder can't be made: neither delete touches the one picked, and nothing is saved", TfLeft(tfPicked) == ".jellyfin" && tfSaved == 0 && TfStepped() == tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+tfPicked = TfFolder("not listed", TfHash + ".mkv");
+tfOptions = new() { TranscodingTempPath = tfPicked };
+tfListing = () => throw new IOException("Input/output error"); // a disk's error
+TfConvert();
+tfListing = null;
+Check("transcode-folder: a folder that can't be read is taken as holding other files", TfLeft(tfPicked) == $".jellyfin/.ignore,{TfHash}.mkv" && tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && tfSaved == 1, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
 
 int tfAtOnce = 0, tfMost = 0;
 tfPicked = TfFolder("at once", tfMedia);
