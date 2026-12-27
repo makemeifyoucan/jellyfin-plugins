@@ -45,6 +45,9 @@ public sealed class LibraryIntegration : IHostedService
     // several) are that pass's.
     private int _changePass;
 
+    // The picked libraries the books were last listed by (ListByPicks); null before the first pass.
+    private volatile Guid[]? _listedBy;
+
     public LibraryIntegration(IUserManager users, BookIndex index, ILogger<LibraryIntegration> logger)
     {
         _users = users;
@@ -129,10 +132,10 @@ public sealed class LibraryIntegration : IHostedService
             return null;
         }
 
-        var followed = false;
+        _listedBy ??= plugin.Configuration.LibraryIds; // the first pass: no picks have changed yet
         try
         {
-            if (plugin.FollowLibraries(now, others, out followed))
+            if (plugin.FollowLibraries(now, others))
             {
                 _logger.LogInformation("DogEar: its settings follow Jellyfin's libraries, which changed ({Libraries})", string.Join(", ", now.Select(n => n.Name)));
             }
@@ -144,13 +147,22 @@ public sealed class LibraryIntegration : IHostedService
         }
         finally
         {
-            if (followed)
-            {
-                _index.Invalidate(); // the books are listed under the libraries picked now, saved or not: the plugin holds them
-            }
+            ListByPicks(plugin.Configuration.LibraryIds);
         }
 
         return plugin.Configuration;
+    }
+
+    // Has the books listed again when the picks the plugin holds aren't those they were last listed by, however they
+    // changed: followed to a new id, or by a save, also one that failed (the plugin holds its settings all the same).
+    private void ListByPicks(Guid[]? picks)
+    {
+        picks ??= Array.Empty<Guid>();
+        if (!picks.SequenceEqual(_listedBy ?? Array.Empty<Guid>()))
+        {
+            _listedBy = picks;
+            _index.Invalidate();
+        }
     }
 
     /// <summary>
@@ -312,7 +324,8 @@ public sealed class LibraryIntegration : IHostedService
 
     private void OnConfigurationChanged(object? sender, BasePluginConfiguration e)
     {
-        _index.Invalidate();
+        _listedBy = (e as PluginConfiguration)?.LibraryIds;
+        _index.Invalidate(); // whatever changed: other settings shape the books too
         _ = ApplyLoggedAsync();
     }
 

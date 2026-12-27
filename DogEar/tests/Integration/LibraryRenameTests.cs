@@ -202,6 +202,30 @@ static class LibraryRenameTests
             check("renamed library, the settings unsaved as they follow it: its books are DogEar's, and the next pass saves the settings",
                 threw && Only(InDogEar(), beta3) && File.ReadAllText(plugin.ConfigurationFilePath).Contains(beta3.Id.ToString(), StringComparison.OrdinalIgnoreCase),
                 $"{threw} | {Names(InDogEar())} | {Names(Picks())}");
+
+            // ---- ... and the settings page picks another library before they are saved, in a save that fails too
+            var beta4 = New("Beta four", beta.Folder);
+            listed[listed.IndexOf(beta3)] = beta4;
+            Directory.CreateDirectory(copy);
+            var failed = 0;
+            foreach (var save in new Func<Task>[] { () => pass.ApplyAsync(), () => Set(() => plugin.UpdateConfiguration(Page(plugin, c => c.LibraryIds = new[] { twin.Id }))) })
+            {
+                try
+                {
+                    await save();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failed++;
+                }
+
+                _ = index.GetLibraries(); // read by the picks of that moment
+            }
+
+            Directory.Delete(copy);
+            await pass.ApplyAsync();
+            check("renamed library, a page's save failed before the settings are saved: the books are listed by the picks the plugin holds",
+                failed == 2 && Only(Picks(), twin) && Only(InDogEar(), twin), $"{failed} | {Names(Picks())} | {Names(InDogEar())}");
         }
         finally
         {
