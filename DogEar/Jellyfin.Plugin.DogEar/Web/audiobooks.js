@@ -1360,9 +1360,10 @@
         return chapterAt(place());
     }
 
-    // The chapter a place in a file ({file, pos}) is in.
-    function chapterAt(at) {
-        var list = chapters(), found = null;
+    // The chapter a place in a file ({file, pos}) is in: the loaded book's, or of the list given.
+    function chapterAt(at, list) {
+        list = list || chapters();
+        var found = null;
         for (var i = 0; i < list.length; i++) {
             var c = list[i];
             if (c.FileIndex < at.file || (c.FileIndex === at.file && c.StartTicks <= at.pos + 5000)) {
@@ -1488,7 +1489,7 @@
             endFade();
             endAgain(d);
             if (g.plan && g.plan.file) {
-                startMove({ bookPositionTicks: bookPos() });
+                startMove(placeStart(d, place()));
             } else {
                 dropPlan();
             }
@@ -2075,9 +2076,9 @@
         if (opts.chapterIndex != null) {
             q.chapterIndex = opts.chapterIndex;
         }
-        if (opts.file) { // counts before the number: see chapterStart
+        if (opts.file) { // counts before the others: see chapterStart and placeStart
             q.fileId = opts.file;
-            q.positionTicks = opts.pos;
+            q.positionTicks = Math.floor(opts.pos);
         }
         if (opts.bookPositionTicks != null) {
             q.bookPositionTicks = Math.max(0, Math.floor(opts.bookPositionTicks));
@@ -2139,7 +2140,7 @@
         dropPick(true);
         var pick = state.pickedBook;
         if (pick && pick.id === normId(bookId) && here && opts.chapterIndex == null && opts.bookPositionTicks == null && !opts.fromStart) {
-            opts = { bookPositionTicks: fileStart(state.fileIndex) + state.pos };
+            opts = placeStart(state.detail, { file: state.fileIndex, pos: state.pos });
         }
         if (remoteDogEar()) {
             state.pickedBook = null; // the device controlled from here has it
@@ -2169,10 +2170,7 @@
         // overPaused: asked while the player holds a file, paused (see startOverPaused)
         var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto, overPaused: hub.leftAt() > 0 }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
-        var there = here && opts.chapterIndex != null ? pickedAt(opts)
-            : here && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
-                : here && opts.fromStart ? { file: 0, pos: 0 } : null;
-        showPicked(planned, there, before);
+        showPicked(planned, here ? pickedAt(opts) : null, before);
         var pm = localPlayer();
         var q = playQuery(opts, !!pm);
         // The player's sound path, wherever Android put it to sleep: woken while the tap still counts (the book plays
@@ -2658,7 +2656,7 @@
             // book's: its start there stays paused (startMove), and the book ends at Play, as in the file playing.
             creditsEnd(state.detail);
         } else {
-            startMove({ bookPositionTicks: targetBookTicks });
+            startMove(placeStart(state.detail, placeAt(targetBookTicks)));
         }
     }
 
@@ -2969,13 +2967,25 @@
         return { chapterIndex: c.Index, file: c.ItemId, pos: c.StartTicks };
     }
 
+    // Any other place in book d as a start names it ({file, pos}). bookPositionTicks, the place in
+    // the book, is for a DogEar loaded before this one, and for a file the book no longer has (combined since). It can't
+    // stand alone: a file Jellyfin hasn't measured counts for nothing in it, so its places are the next file's there
+    // (dogear-bug-bookmark-unmeasured-file).
+    function placeStart(d, at) {
+        var f = d.Files[at.file];
+        return { file: f && f.ItemId, pos: at.pos, bookPositionTicks: (f ? f.BookStartTicks : 0) + at.pos };
+    }
+
     // Where such a start is in the book loaded, as {file, pos}; null: nowhere in its files, as this page has them (a file
-    // since replaced, or shorter: a seek past its end would end the book). One that names no place, from such an older
-    // DogEar, goes by its number.
+    // since replaced, or shorter: a seek past its end would end the book), nor by its place in the book. A chapter that names
+    // no place, from such an older DogEar, goes by its number.
     function pickedAt(start) {
         var s = start.file ? start : chapterStart(chapters()[start.chapterIndex] || {});
         var file = fileIndexOf(normId(s.file)), f = file >= 0 && state.detail.Files[file];
-        return !f || (measured(f) && s.pos >= f.RuntimeTicks) ? null : { file: file, pos: s.pos };
+        if (f && !(measured(f) && s.pos >= f.RuntimeTicks)) {
+            return { file: file, pos: s.pos };
+        }
+        return start.bookPositionTicks != null ? placeAt(start.bookPositionTicks) : start.fromStart ? { file: 0, pos: 0 } : null;
     }
 
     // The chapter picked at that place: the one that starts there, or, moved a moment later since, within the second
@@ -6133,10 +6143,10 @@
     function bookmarkRowsHtml(d) {
         var del = esc(L('Delete', 'Delete'));
         return d.Bookmarks.map(function (bm) {
-            var c = d.Chapters[indexAt(d.Chapters, bm.BookPositionTicks)];
+            var c = chapterAt({ file: bm.FileIndex, pos: bm.PositionTicks }, d.Chapters);
             return listRowHtml({
                 cls: 'abp-bm focusable',
-                attrs: ' tabindex="0" data-bm="' + esc(bm.Id) + '" data-pos="' + bm.BookPositionTicks + '"',
+                attrs: ' tabindex="0" data-bm="' + esc(bm.Id) + '"',
                 lead: icon('bookmark'),
                 action: true,
                 title: '<bdi>' + esc(bm.Note || 'Bookmark') + '</bdi>',
@@ -6965,7 +6975,8 @@
         }
         var bm = t.closest('[data-bm]');
         if (bm) {
-            playBook(b.Id, { bookPositionTicks: parseInt(bm.getAttribute('data-pos'), 10) });
+            var mark = d.Bookmarks.filter(function (x) { return x.Id === bm.getAttribute('data-bm'); })[0];
+            playBook(b.Id, placeStart(d, { file: mark.FileIndex, pos: mark.PositionTicks }));
             return;
         }
         var ch = t.closest('[data-chapter]');

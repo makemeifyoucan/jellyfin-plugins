@@ -180,11 +180,11 @@ const multi = {
     Bookmarks: [], HasEmbeddedChapters: false, ProviderIds: {}
 };
 
-// `multi`, its first file one Jellyfin hasn't measured: of no length, the others placed as if it had none.
-const unmeasured = () => {
+// `multi`, its first file (or the one given) one Jellyfin hasn't measured: of no length, those after it placed as if it had none.
+const unmeasured = (file = 0) => {
     const b = JSON.parse(JSON.stringify(multi));
-    b.Files[0].RuntimeTicks = b.Chapters[0].DurationTicks = 0;
-    [1, 2].forEach(i => { b.Files[i].BookStartTicks = b.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
+    b.Files[file].RuntimeTicks = b.Chapters[file].DurationTicks = 0;
+    [1, 2].filter(i => i > file).forEach(i => { b.Files[i].BookStartTicks = b.Chapters[i].BookStartTicks = (i - 1) * 5 * MIN; });
     b.Book.DurationTicks = 10 * MIN;
     return b;
 };
@@ -16525,6 +16525,58 @@ run(async () => {
         await wait(500);
         const posts = posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body.BookPositionTicks / MIN);
         check(name, posts.join() === saved && /Already listened/.test(toastsOf(t)) === !saved, { posts, toasts: toastsOf(t) });
+        t.w.close();
+    }
+    // The server's plan for a place in `book` (dogear-bug-bookmark-unmeasured-file): the place in the file named, or else the
+    // place in the book, where a file Jellyfin hasn't measured has none (Book.Locate).
+    const located = book => (plan, q) => {
+        if (q.fileId || q.bookPositionTicks == null) {
+            return q.fileId ? byPlace(book)(plan, q) : plan;
+        }
+        const pos = Number(q.bookPositionTicks), i = book.Files.findIndex((f, n) => n === 2 || pos < f.BookStartTicks + f.RuntimeTicks), f = book.Files[i];
+        return Object.assign(plan, { StartIndex: i, StartPositionTicks: Math.min(pos - f.BookStartTicks, f.RuntimeTicks) });
+    };
+    for (const [where, file, item] of [['first', 0, B1], ['last', 2, B3]]) {
+        for (const plays of [false, true]) {
+            // A bookmark in a file Jellyfin hasn't measured, the book stopped or playing
+            const book = unmeasured(file);
+            book.Bookmarks = [{ Id: 'bm1', FileIndex: file, PositionTicks: 3 * MIN, BookPositionTicks: book.Files[file].BookStartTicks + 3 * MIN, Note: 'here' }];
+            const t = await setup('#/home', { ...BOOK2_LOCATE, 'Audiobooks/Books/book2': book, __play: located(book), __durations: () => 30 * 60 });
+            if (plays) {
+                await addAudio(t.w, B2, 60);
+            }
+            await wait(1300);
+            t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+            await wait(800);
+            const row = t.doc.querySelector('.abp-book [data-bm="bm1"]'), says = row.textContent;
+            row.click();
+            await wait(1500);
+            const at = t.hub.element() && t.hub.element().currentTime;
+            check(`a bookmark in the ${where} file, not measured, of a ${plays ? 'playing' : 'stopped'} book: it plays there`, playingItem(t) === item && at >= 180 && at < 185,
+                { at, item: playingItem(t), sent: posted(t.calls, 'Audiobooks/Books/book2/Play').map(c => c.query) });
+            check('...and its row names the chapter it is in', says.includes('Part ' + (file + 1)), says);
+            t.w.close();
+        }
+    }
+    for (const how of ['a seek', 'a place picked on the stopped player']) {
+        // Into a last file Jellyfin hasn't measured from the one before it: there, not its start
+        const book = unmeasured(2);
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': book, __play: located(book), __durations: () => 30 * 60 });
+        await addAudio(t.w, B2, 4 * 60 + 50);
+        await wait(1300);
+        await openQueue(t.w);
+        if (how === 'a seek') {
+            t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        } else {
+            t.pm.stop();
+            await wait(1500);
+            t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+            await wait(300);
+            t.doc.querySelector('.abp-player [data-act="play"]').click();
+        }
+        await wait(1500);
+        const at = t.hub.element() && t.hub.element().currentTime;
+        check(`${how} into a last file of no known length: it plays there, not from its start`, playingItem(t) === B3 && at >= 10 && at < 25, { at, item: playingItem(t), sent: posted(t.calls, 'Audiobooks/Books/book2/Play').map(c => c.query) });
         t.w.close();
     }
     for (const how of ['a pick in the queue', 'the tick of a chapter in the next file']) {
