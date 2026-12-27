@@ -1872,14 +1872,14 @@
         }
 
         // A start's file is ready, or failed: the answer its play() gives jellyfin-web if it loses to a pick made as it
-        // loaded, still under way and going to another player, or null. With no player current that pick stopped nothing, so it would play beside this file. With this
-        // player current its stop ends the file; and a play that comes here (a start of DogEar's, a book) replaces the
-        // file as it comes, which plays until then. Limits: until jellyfin-web has the items of a pick
-        // named by an id, nothing tells what it is, so a book's, an e-book's or a photo's counts too; and a pick that comes
-        // to nothing leaves nothing playing (as in loses).
+        // loaded, still under way and going to another player, or null. With no player current that pick stopped nothing,
+        // so it would play beside this file. With this player current its stop ends the file; and a play that comes here
+        // (a start of DogEar's, a book) replaces the file as it comes, which plays until then. A pick named by an id is
+        // seen to be a book's as it asks for this player's profile (asked). Limits: until then, or until jellyfin-web has
+        // an e-book or photos (shown), it counts too; and a pick that comes to nothing leaves nothing playing (as in loses).
         function losesLate(streamInfo, start) {
             var late = opts === streamInfo && !streamChange(streamInfo) && watchedPm._currentPlayer !== self && starts.some(function (s) {
-                return underWay(s) && s.n > playHere.n && !s.start && !shown(s.options) && !self.canPlayItem(s.first);
+                return underWay(s) && s.n > playHere.n && !s.start && !s.asked && !shown(s.options) && !self.canPlayItem(s.first);
             });
             if (!late) {
                 return null;

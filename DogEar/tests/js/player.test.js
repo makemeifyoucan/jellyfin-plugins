@@ -6332,6 +6332,29 @@ run(async () => {
         done(t, 'the newest start wins: a song picked as another book loads');
     }
     {
+        // Another book picked by its id (a card on Jellyfin's pages): it is no pick for another player once its start asks
+        // for this player's profile, so the first one plays until the second one's file replaces it.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, own: true, durationOf: heldFile('a1'), pm: { library: { b2: B } } });
+        await watched(t);
+        t.pm.play({ items: [A] });
+        await turns();
+        t.pm.hold('playbackInfo');
+        const second = t.pm.play({ ids: ['b2'], serverId: 'srv1' });
+        await turns(20);
+        t.media.metadata(t.el(), 1800);
+        await turns(20);
+        const plays = t.hub.item() === A && !t.el().paused;
+        t.pm.unhold('playbackInfo');
+        t.pm.release('playbackInfo');
+        await second;
+        await turns(20);
+        check('a book loads from idle, another picked by its id is slower: the first plays until the second\'s file comes',
+            plays && t.hub.item() && t.hub.item().Id === 'b2' && !t.el().paused && who(t) === 'dogear',
+            { plays, item: t.hub.item() && t.hub.item().Id, cur: who(t), failed: t.pm.failedPlays, logs: t.rec.logs.map(l => l.event).filter(e => /not played|let go/.test(e)) });
+        done(t, 'the newest start wins: a book picked by its id as another loads');
+    }
+    {
         // Two books picked one after the other while a third plays, the second before jellyfin-web stops the one
         // playing for the first: left current with nothing loaded, this player would have the second play throw
         // (onPlaybackChanging, 12.4 line 3617) and the first, the older, play. It is let go at that stop, so the
