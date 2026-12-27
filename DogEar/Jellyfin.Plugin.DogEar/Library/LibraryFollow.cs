@@ -11,16 +11,23 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// (Emby.Server.Implementations/Library/LibraryManager.cs v12.4 lines 792-820: a hash of the path root/default/name),
 /// so one renamed, or removed and added again under another name, has a new id
 /// (Jellyfin.Api/Controllers/LibraryStructureController.cs v12.4 lines 184-188), and settings that hold ids alone
-/// lose it. The settings record every Books library's folders (<see cref="PluginConfiguration.KnownLibraries"/>): a
-/// library that is gone and one not seen before with the same folders are one library.
+/// lose it. The settings record every Books library's folders (<see cref="PluginConfiguration.KnownLibraries"/>).
+/// At each look, a library on record is one of four things, the first that holds:
+/// <list type="number">
+/// <item>there: Jellyfin has a Books library under its id. Recorded as it is now.</item>
+/// <item>moved: exactly one Books library not on record has its folders, and no other library on record that isn't
+/// there could be that one. The picks and Recently Added's record follow it to that id.</item>
+/// <item>gone: kept on record, marked, while the settings still mean it and Jellyfin has no library of another kind
+/// under its id.</item>
+/// <item>forgotten.</item>
+/// </list>
 /// </summary>
 public static class LibraryFollow
 {
     /// <summary>
-    /// Brings the settings in line with the Books libraries Jellyfin has now:
-    /// the picked libraries (<see cref="PluginConfiguration.LibraryIds"/>) and Recently Added's record
-    /// (<see cref="PluginConfiguration.ExcludedForUsers"/>) follow a library to its new id, and the libraries seen are
-    /// recorded for the next time. Only the settings are changed.
+    /// Brings the settings in line with the libraries Jellyfin has now: the picked libraries
+    /// (<see cref="PluginConfiguration.LibraryIds"/>), Recently Added's record
+    /// (<see cref="PluginConfiguration.ExcludedForUsers"/>) and the libraries on record. Only the settings are changed.
     /// </summary>
     /// <param name="config">The settings.</param>
     /// <param name="now">Every Books library Jellyfin has.</param>
@@ -40,43 +47,26 @@ public static class LibraryFollow
         var moved = Moved(known, now, there);
 
         var changed = false;
-        if (picked.Any(moved.ContainsKey))
+        if (moved.Count > 0)
         {
             picked = picked.Select(id => moved.GetValueOrDefault(id, id)).Distinct().ToArray();
-            config.LibraryIds = picked;
-            changed = true;
-        }
 
-        // The new id beside the old one. At a rename Jellyfin moves each user's own list to the new id
-        // (LibraryStructureController.cs v12.4 lines 206-211, its PR 18236); for a library added again it doesn't. With
-        // both on record, Recently Added's pass drops the old one, taking it out of a list that still has it, and
-        // keeps the new one as the plugin's own.
-        if (record.Any(r => r.LibraryIds.Any(moved.ContainsKey)))
-        {
+            // The new id beside the old one. At a rename Jellyfin moves each user's own list to the new id
+            // (LibraryStructureController.cs v12.4 lines 206-211, its PR 18236); for a library added again it doesn't.
+            // With both on record, Recently Added's pass drops the old one, taking it out of a list that still has
+            // it, and keeps the new one as the plugin's own.
             foreach (var r in record)
             {
                 r.LibraryIds = r.LibraryIds.Concat(r.LibraryIds.Where(moved.ContainsKey).Select(id => moved[id])).Distinct().ToArray();
             }
 
+            // Set also when no pick and no entry named a moved library: they then say what they said.
+            config.LibraryIds = picked;
             config.ExcludedForUsers = record;
             changed = true;
         }
 
-        // The record for the next time: every library there is, then the gone ones still meant. A library whose name or
-        // folder the settings file can't hold is recorded by its id alone: seen, so never taken for another one, and
-        // with no folders to follow it by. A gone library stays
-        // while it is picked, or, with every Books library picked (none named), while the plugin's exclusion of it is
-        // on record: a library removed and added again has a time between the two, and one forgotten then couldn't
-        // be followed. An unpicked one is dropped, and with it what Recently Added's pass keeps for it. So is one whose
-        // id Jellyfin has under a library of another kind (made under its name: the id comes from the name): that
-        // library isn't the plugin's to leave out of Recently Added.
-        var next = now
-            .Select(n => new KnownLibrary { Id = n.Id, Name = n.Name ?? string.Empty, Folders = n.Folders ?? Array.Empty<string>() })
-            .Select(n => Storable(n.Name) && n.Folders.All(Storable) ? n : new KnownLibrary { Id = n.Id })
-            .Concat(known
-                .Where(k => !there.Contains(k.Id) && !moved.ContainsKey(k.Id) && !others.Contains(k.Id)
-                    && (picked.Contains(k.Id) || (picked.Length == 0 && record.Any(r => r.LibraryIds.Contains(k.Id)))))
-                .Select(k => new KnownLibrary { Id = k.Id, Name = k.Name, Folders = k.Folders, Gone = true }))
+        var next = now.Select(Recorded).Concat(known.Where(StillGone).Select(k => new KnownLibrary { Id = k.Id, Name = k.Name, Folders = k.Folders, Gone = true }))
             .OrderBy(k => k.Id)
             .ToArray();
         if (!Same(next, known) || known.Count != (config.KnownLibraries?.Length ?? -1))
@@ -86,11 +76,31 @@ public static class LibraryFollow
         }
 
         return changed;
+
+        // A library that isn't there and didn't move stays on record while it is picked, or, with every Books library
+        // picked (none named), while the plugin's exclusion of it is on record: a library removed and added again has
+        // a time between the two, and one forgotten then couldn't be followed. An unpicked one is forgotten, and with
+        // it what Recently Added's pass keeps for it. So is one whose id Jellyfin has under a library of another kind
+        // (made under its name: the id comes from the name): that library isn't the plugin's to leave out of Recently
+        // Added.
+        bool StillGone(KnownLibrary k) =>
+            !there.Contains(k.Id) && !moved.ContainsKey(k.Id) && !others.Contains(k.Id)
+            && (picked.Contains(k.Id) || (picked.Length == 0 && record.Any(r => r.LibraryIds.Contains(k.Id))));
     }
 
-    // The libraries on record that are gone, each with the id Jellyfin has it under now: the one library not seen before
-    // that has the same folders. Several such libraries, or one that several gone ones could be: nothing is known, and
-    // nothing moves (as Jellyfin's PR 18814 leaves an ambiguous match). A library with no folders is never matched.
+    // A library there is, as it goes on record. One whose name or folder the settings file can't hold goes by its id
+    // alone: on record, so never taken for another one, and with no folders to follow it by.
+    private static KnownLibrary Recorded(KnownLibrary n)
+    {
+        var name = n.Name ?? string.Empty;
+        var folders = n.Folders ?? Array.Empty<string>();
+        return Storable(name) && folders.All(Storable) ? new KnownLibrary { Id = n.Id, Name = name, Folders = folders } : new KnownLibrary { Id = n.Id };
+    }
+
+    // The libraries on record that moved, each with the id Jellyfin has it under now: the one library not on record
+    // that has the same folders. Several such libraries, or one that several libraries on record could be: nothing is
+    // known, and nothing moves (as Jellyfin's PR 18814 leaves an ambiguous match). A library with no folders is never
+    // matched.
     private static Dictionary<Guid, Guid> Moved(List<KnownLibrary> known, IReadOnlyList<KnownLibrary> now, HashSet<Guid> there)
     {
         var seen = known.Select(k => k.Id).ToHashSet();
