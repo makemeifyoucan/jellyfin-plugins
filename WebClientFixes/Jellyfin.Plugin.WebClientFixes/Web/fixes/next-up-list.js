@@ -13,8 +13,8 @@
 // own (after a video, or a lost connection) for the page shown.
 // Checking: one look settles it. A request without a start or a total is the bug (and repaired), one with both is
 // Jellyfin's fix (fixed). Watching (off): the list is left as it is until the bug is seen.
-var nextUpPage = null; // the page last shown: the list's, while the address is
-var nextUpPress = null; // the button being pressed, until the press is over
+var nextUpPage = null; // the list's page, while it is the one shown
+var nextUpPress = null; // the button being pressed, until the press is over: 'next', 'previous' or 'play'
 
 function nextUpList() {
     var hash = window.location.hash;
@@ -24,23 +24,19 @@ function nextUpList() {
 function nextUpPressed(e) {
     var button = nextUpList() && e.target && e.target.closest ? e.target.closest('.btnNextPage, .btnPreviousPage, .btnPlay') : null;
     if (button) {
-        nextUpPress = button.classList;
+        nextUpPress = button.classList.contains('btnPlay') ? 'play' : button.classList.contains('btnNextPage') ? 'next' : 'previous';
         setTimeout(function () { nextUpPress = null; }, 0);
     }
 }
 
 // Where the list's request starts: the place kept on its page, moved by the press the request is sent in.
 function nextUpStart(limit) {
-    var start = nextUpPage && nextUpPage.__wcfNextUp || 0;
+    if (!nextUpPage || nextUpPress === 'play') {
+        return 0;
+    }
+    var start = nextUpPage.__wcfNextUp || 0;
     if (nextUpPress) {
-        if (nextUpPress.contains('btnPlay')) {
-            return 0;
-        }
-        start = Math.max(0, start + (nextUpPress.contains('btnNextPage') ? limit : -limit));
-        nextUpPress = null; // one press, one move
-        if (nextUpPage) {
-            nextUpPage.__wcfNextUp = start;
-        }
+        start = nextUpPage.__wcfNextUp = Math.max(0, nextUpPress === 'next' ? start + limit : start - limit);
     }
     return start;
 }
@@ -49,19 +45,19 @@ function nextUpAddress(method, url) {
     if (url.indexOf('/Shows/NextUp?') < 0 || !nextUpList()) {
         return;
     }
-    var noTotal = /([?&]EnableTotalRecordCount=)false/, start = /[?&]StartIndex=/.test(url);
-    if (start && !noTotal.test(url)) {
+    var hasStart = /[?&]StartIndex=/.test(url), hasTotal = !/[?&]EnableTotalRecordCount=false/.test(url);
+    if (hasStart && hasTotal) {
         fixed('next-up-list', 'Jellyfin asks for the page and the total of the full Next Up list');
-    } else if (!start && noTotal.test(url) && bug('next-up-list', 'the full Next Up list asked for without a start or a total')) {
+    } else if (!hasStart && !hasTotal && bug('next-up-list', 'the full Next Up list asked for without a start or a total')) {
         var from = nextUpStart(+(/[?&]Limit=(\d+)/.exec(url) || [])[1] || 0);
         applied('next-up-list', 'asked for the full Next Up list from item ' + (from + 1) + ', with its total');
-        return url.replace(noTotal, '$1true&StartIndex=' + from);
+        return url.replace('EnableTotalRecordCount=false', 'EnableTotalRecordCount=true&StartIndex=' + from);
     }
 }
 
 FIXES['next-up-list'] = function () {
     document.addEventListener('viewshow', function (e) {
-        nextUpPage = e.target;
+        nextUpPage = nextUpList() ? e.target : null;
     }, true);
     document.addEventListener('click', nextUpPressed, true);
     onRequestUrl(nextUpAddress);

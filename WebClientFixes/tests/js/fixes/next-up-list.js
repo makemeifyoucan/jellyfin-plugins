@@ -8,7 +8,7 @@ const HASH = '#/list?type=nextup&serverId=s';
 // open(): the page shown anew, as a list of its own; back(list): one kept, shown again. A list: shown (the items),
 // paging (its text), press(button), refresh() (as after a video), played (what Play all played). asked: every address.
 async function nextUp(fixes, { shows = 5, limit = 2, fixed, hash = HASH } = {}) {
-    const asked = [], server = { hold: null };
+    const asked = [], server = { hold: null, down: false };
     const s = await setup(fixes, {
         hash,
         before: w => {
@@ -97,6 +97,12 @@ test('next-up-list', async check => {
     s.server.hold = null;
     await wait(20);
     check('next-up-list: Next pressed again while the page loads: one page on, as Jellyfin takes it', first.shown === '5' && first.paging === '5-5 of 5', first.shown);
+    await first.press('btnPreviousPage');
+    s.server.down = true;
+    await first.press('btnPreviousPage');
+    s.server.down = false;
+    await first.refresh();
+    check('next-up-list: a page that never came (a lost connection): asked again, the page Jellyfin went to', first.shown === '1,2' && first.paging === '1-2 of 5', first.shown);
     const one = await (await nextUp(['next-up-list'], { shows: 2 })).open();
     check('next-up-list: all on one page: counted right, no buttons', one.paging === '1-2 of 2' && !one.page.querySelector('.btnNextPage'), one.paging);
     const whole = await (await nextUp(['next-up-list'], { limit: 0 })).open();
