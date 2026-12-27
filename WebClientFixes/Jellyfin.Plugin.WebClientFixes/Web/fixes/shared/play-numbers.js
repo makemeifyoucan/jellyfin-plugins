@@ -16,16 +16,23 @@
 //    (DogEar's didn't load), nothing reads the mark once the call has returned: the play is numbered as any other. A fix that holds a play
 //    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
 //    (keepPlayNumber); next-stop keeps one for each press of Next, Previous or a queue's entry, beside that play.
+//    A video played from its start, which 12.4 may ask the server's intros for (getIntros, 265-270), goes on as a copy
+//    of the item handed over (ownItem): an intro played first reads the play's number from that item (step 2), where
+//    each play's options take the last one's place (2353), and a film's page hands over its one item at every press
+//    of Play (itemDetails v12.4 1973-1976). With a copy for each press (as videojs-playlist copies the items it is
+//    given, and Media3's MediaSourceHolder gives each add of one item a uid of its own), each press's intro reads its
+//    own. Seen live on 12.4 with one item for both, and with no plugin: Play pressed twice, both intros fetched
+//    before either reaches the video player, which makes two elements; both play, and a Stop ends one. Not a play
+//    from a place: no intro is asked for it, and loading-place tells its openings by the options the item has.
 // 2. Where playbackManager asks its players whether they can play the item (onPlayAsked: canPlayItem, 3060), which for
 //    a play is just before it stops the current player for it (2638-2646). Refused there, the play ends with nothing
 //    stopped or changed: the throw is caught where a play's failure is (2412), which only hides the spinner. An intro
-//    played first has no options of the play's (2357): the number is read from the item picked (2353, 2366), and
-//    given to the intro's. One item pressed twice has the newer press's options by then, so both presses' intros
-//    read the newer number: with an intro, two presses can't be told apart, and what holds for one holds for both.
+//    played first has no options of the play's (2357): the number is read from the item picked (2353, 2366), its
+//    play's own copy (step 1), and given to the intro's.
 // 3. As a player is handed the stream (playNumber), where the number is taken out of it and of its item's options: an
 //    item played again from the queue has none.
 // A play that made no stream (refused in step 2, or failed after it) keeps its number on the copy of its options the
-// item picked has (2353): another press of that item object may still have it to read (an intro's ask, the app's
+// item picked has (2353): another press of that item object, from a place, may still have it to read (the app's
 // player's list), so it isn't taken out. Such an item, played again from a queue with no new press (a queue an older
 // press of it left, a later play holding the same item object where it isn't first), has that number on its stream
 // (3222, 2761) and is taken for that play there, once: step 3 takes the number out.
@@ -116,6 +123,17 @@ function withPlayNumber(n, make) {
     }
 }
 
+// Step 1: the copy of its item, the first handed over, for a play 12.4 may ask the intros of. What else 12.4 goes by
+// (the user's setting, a channel, a recording in progress: 250-264, 266) only leaves a copy nothing needed.
+function ownItem(options) {
+    var items = options.items, first = Array.isArray(items) && items[0];
+    if (first && first.MediaType === 'Video' && !options.startPositionTicks && !options.startIndex &&
+        options.fullscreen !== false) {
+        options.items = items.slice();
+        options.items[0] = copyOf(first);
+    }
+}
+
 // Step 1.
 function numberPlay(pm, play, self, args) {
     var options = args[0], n = playKept || playsNumbered + 1, mark = playMark(n), real, inside = true;
@@ -131,6 +149,7 @@ function numberPlay(pm, play, self, args) {
         real = options.aspectRatio;
     }
     try {
+        ownItem(options);
         Object.defineProperty(options, 'aspectRatio', {
             configurable: true,
             enumerable: true,
@@ -257,9 +276,10 @@ function numberAskedPlays(player) {
 // Step 3: the number of the play a stream handed to a player is of, or 0: taken out of it and of its item's options
 // by the first fix to ask, and kept on it for the others. A player with a queue of its own is handed a list, with
 // none of the play's options (2493-2505): the number is its items'. An item picked again before this stream reached
-// its player (a film's Play pressed twice: the page hands over its one item each time, itemDetails v12.4 1973-1976)
-// has the newer play's options by now (2353), whose number stays there for that play's stream (2761): a change's
-// stream of the item (isReload), which has none of its own (1763), leaves it there too.
+// its player (a film's Resume pressed twice: the page hands over its one item each time, itemDetails v12.4 1973-1976,
+// and a play from a place has no copy of it, step 1) has the newer play's options by now (2353), whose number stays
+// there for that play's stream (2761): a change's stream of the item (isReload), which has none of its own (1763),
+// leaves it there too.
 function playNumber(stream) {
     if (!Object.prototype.hasOwnProperty.call(stream, '__wcfPlay')) {
         var asked = stream.item ? stream.item.playOptions : numberedOptions(stream.items);
