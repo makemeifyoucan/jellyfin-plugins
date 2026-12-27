@@ -474,14 +474,14 @@ static class TwoCopies
     // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked, serving the web
     // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
     // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
-    // IndexPage and MaintenanceGate use it too.
+    // `ready`: whether its start is complete (always, by default). IndexPage, MaintenanceGate and Playback use it too.
     internal static async Task<(WebApplication App, string Url)> Host(string web, IServerApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
-        Action<IServiceCollection>? inside = null)
+        Action<IServiceCollection>? inside = null, Func<bool>? ready = null)
     {
         var server = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
         {
             "get_ApplicationVersion" => new Version(12, 4, 0),
-            "get_CoreStartupHasCompleted" => true,
+            "get_CoreStartupHasCompleted" => ready is null || ready(),
             "get_SystemId" => ServerId,
             _ => null
         });

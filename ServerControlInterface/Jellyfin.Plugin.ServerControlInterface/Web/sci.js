@@ -2006,7 +2006,7 @@
             return;
         }
         d.part['desc-now'].textContent = watching
-            ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
+            ? 'Interrupts ' + plural(watching, 'stream', 'streams') + '. ' + (watching === 1 ? 'It' : 'Some') + ' may not go on by ' + (watching === 1 ? 'itself.' : 'themselves.')
             : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
         var minutes = dialogMinutes(d);
         var when = nextTime(d.part.time.value);
@@ -2024,7 +2024,7 @@
         go.disabled = !d.mode || d.busy;
         d.part.cancel.disabled = !!d.busy;
         go.textContent = !d.mode ? 'Pick when'
-            : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
+            : d.mode === 'now' ? (watching ? 'Restart now, interrupting ' + plural(watching, 'stream', 'streams') : 'Restart now')
                 : d.mode === 'idle' ? 'Restart when nobody is watching'
                     : d.mode === 'countdown' ? 'Restart in ' + plural(minutes, 'minute', 'minutes')
                         : 'Restart at ' + timeOfDay(when);
