@@ -166,9 +166,14 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     // no longer plays, so it is taken away again here, unless it is the one that plays now.
     private void Unfollow(SessionInfo session, BaseItem? playing)
     {
-        if (_plays.Remove(session, out var play) && play.Item.Id != playing?.Id)
+        if (_plays.Remove(session, out var play))
         {
-            play.TakeAway(session);
+            if (play.Item.Id != playing?.Id)
+            {
+                play.TakeAway(session);
+            }
+
+            play.LetGo(); // TakeAwayUnlessReportedAsync can hold the play for a while yet
         }
     }
 
@@ -223,10 +228,16 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         public void Forget(SessionInfo session)
         {
             TakeAway(session);
+            LetGo();
+        }
+
+        /// <summary>Keeps nothing of what the session showed: its entry's name is the client's own text, at any length.</summary>
+        public void LetGo()
+        {
             _putBack = false;
             _shown = null;
             _state = null;
-            _playlistItemId = null; // the client's own text, at any length, that the session may have let go of
+            _playlistItemId = null;
         }
 
         /// <summary>Never puts it back from here on: it stopped before its Start was handled, or may not be what plays.</summary>

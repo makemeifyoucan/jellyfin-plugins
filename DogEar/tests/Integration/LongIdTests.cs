@@ -7,6 +7,7 @@ using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -36,6 +37,19 @@ static class LongIdTests
         kept = LongestKept(repair);
         check("long names of a queue's entries: the late Stop fix lets go of one as it gives its play up", held > 10_000 && kept is > 0 and < 100, $"{held} {kept}");
 
+        // Put back, a play is held for ReportLimit by the wait for its app's report, followed or not.
+        foreach (var (after, what) in new[] { (first, "another item started"), (longNamed, "the same item started again") })
+        {
+            var again = new LateStopTests.Session(server, typeof(LateStopRepair));
+            again.Start(first, "a");
+            again.Start(longNamed, "b");
+            again.Stop(first, "a");
+            var putBack = PlayOf(repair, again.Info);
+            held = Longest(putBack, 0);
+            again.Start(after, "e");
+            check($"long names of a queue's entries: the late Stop fix lets go of one it put back, once {what}", held > 10_000 && Longest(putBack, 0) < 100, $"{held} {Longest(putBack, 0)}");
+        }
+
         var turns = new DeviceTurns();
         QueuedPlay Body(string end) => QueuedPlay.OfBody(JsonSerializer.SerializeToUtf8Bytes(new { ItemId = first.Id, PlaylistItemId = start + end, NowPlayingQueue = new[] { new { first.Id, PlaylistItemId = start + end } } }))!;
         turns.RecordStop("device", 1, first.Id, Body("a").Entry);
@@ -51,6 +65,13 @@ static class LongIdTests
         .Select(field => field.GetValue(service))
         .Where(value => value is not null && (value is IEnumerable || value.GetType().Name.StartsWith("ExpiringCache", StringComparison.Ordinal)))
         .Select(value => Longest(value, 0)).DefaultIfEmpty().Max();
+
+    // The play LateStopRepair follows for a session.
+    private static object PlayOf(LateStopRepair repair, SessionInfo session)
+    {
+        var plays = (IEnumerable)typeof(LateStopRepair).GetField("_plays", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(repair)!;
+        return plays.Cast<object>().Where(pair => ReferenceEquals(pair.GetType().GetProperty("Key")!.GetValue(pair), session)).Select(pair => pair.GetType().GetProperty("Value")!.GetValue(pair)!).Single();
+    }
 
     private static int Longest(object? value, int depth)
     {
