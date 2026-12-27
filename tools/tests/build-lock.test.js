@@ -8,16 +8,13 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
+const { lockHolder } = require('../hold-lock');
 const { onlyScratchGit } = require('../scratch-git');
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'build-lock-test-')));
-const holders = [];
-process.on('exit', () => {
-    for (const h of holders) end(h);
-    fs.rmSync(scratch, { recursive: true, force: true });
-});
+process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -27,7 +24,6 @@ const write = (file, text, mode) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { mode: mode || 0o644 });
 };
-const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // The environment: git finds only the made-up repository, and no lock is named from outside.
 onlyScratchGit(scratch);
@@ -50,60 +46,15 @@ git('init', '-q');
 git('add', '.');
 git('commit', '-qm', 'scripts');
 const LOCK = path.join(repo, '.git', 'build.lock');
+const { run, underLock, runBehind, waited, holdLock, hold, release, lockFree, until } =
+    lockHolder({ lock: LOCK, cwd: repo, env });
 
 const helper = path.join(repo, 'tools', 'build-lock.sh');
 // The helper's functions, under the shell options of the scripts that source it.
 const sourced = (script) => ['-c', `set -euo pipefail; . "${helper}"; ${script}`];
-function bash(script, opts = {}) {
-    const r = spawnSync('bash', sourced(script), { cwd: opts.cwd || repo, encoding: 'utf8',
-        env: { ...env, ...opts.env }, timeout: 20000 });
-    return { status: r.status, out: (r.stdout || '').trim(), err: r.stderr || '' };
-}
-function run(args, opts = {}) {
-    const r = spawnSync(args[0], args.slice(1), { cwd: opts.cwd || repo, encoding: 'utf8', env: { ...env, ...opts.env },
-        timeout: opts.timeout || 20000 });
-    return { status: r.status, out: r.stdout, err: r.stderr };
-}
-// A command run as another conversation would, through an outer flock of the lock.
-const underLock = (args, opts) => run(['flock', '-o', LOCK, ...args], opts);
-// Waits up to 10 s for something to be so.
-const until = (ok) => { for (let i = 0; i < 1000 && !ok(); i++) sleepMs(10); return ok(); };
-const lockFree = () => spawnSync('flock', ['-n', LOCK, 'true']).status === 0;
-// Another conversation holding the lock, from a process that isn't the caller's parent, in a process group of its own:
-// returned once it holds it. It holds it until release(), never for a set time: beside other suites, a script can take
-// seconds to get as far as the lock (the 60 s only end one this test left behind).
-function hold(cmd, args, opts) {
-    const h = spawn(cmd, args, { stdio: 'ignore', detached: true, ...opts });
-    holders.push(h);
-    if (!until(() => !lockFree())) throw new Error('the holder never took the lock');
-    return h;
-}
-const holdLock = () => hold('flock', ['-o', LOCK, 'sleep', '60']);
-// Ends a holder, with its whole group.
-function end(h) {
-    try { process.kill(-h.pid, 'SIGKILL'); } catch { /* gone already */ }
-}
-// Ends a holder, and returns once the lock is free, so that the next holder taken is the one a check expects.
-function release(h) {
-    end(h);
-    if (!until(lockFree)) throw new Error('the lock is still held');
-}
-// Runs a command that should wait for the holder `h`, which lets go once the command waits: once its process, by then the
-// flock(1) build_lock_take ends in, its messages said, is listed in /proc/locks as blocked by a lock ("->": this one, the
-// only one held here). Or once it has ended, or after 15 s. `waiting`: it did wait.
-function runBehind(args, opts = {}, h = holdLock()) {
-    const err = path.join(scratch, 'behind.err');
-    const r = run(['bash', '-c', `"$@" 2> "${err}" & pid=$!
-        for ((i = 0; i < 1500; i++)); do
-            ! grep -q -- "-> FLOCK .* $pid " /proc/locks || { echo WAITING; break; }
-            read -r _ 2> /dev/null < /proc/$pid/comm || break
-            sleep 0.01
-        done
-        kill -KILL -- -${h.pid}
-        wait $pid`, 'bash', ...args], { ...opts, timeout: 60000 });
-    release(h);
-    return { status: r.status, out: r.out.replace(/^WAITING\n/, ''), err: fs.readFileSync(err, 'utf8'),
-        waiting: r.out.startsWith('WAITING\n'), holder: h.pid };
+function bash(script, opts) {
+    const r = run(['bash', ...sourced(script)], opts);
+    return { ...r, out: r.out.trim() };
 }
 // Runs a command that shouldn't wait, while another holds the lock. `held`: the lock was still held when it ended.
 function runBeside(args, opts) {
@@ -115,7 +66,6 @@ function runBeside(args, opts) {
 }
 // How many holders the waiting message names.
 const namedCount = (r) => (r.err.match(/held by pid/g) || []).length;
-const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
 
 // ---- where the lock is ----
 
@@ -305,6 +255,21 @@ fs.rmSync(pgrepLog, { force: true });
 r = underLock(['bash', 'tools/live-server.sh', 'stop']);
 check('live-server.sh: stop under the lock (a check\'s trap) stops at once', r.status === 0 && !waited(r) &&
     fs.existsSync(pgrepLog), r);
+
+// ---- a script that waits for itself ----
+
+// What build_lock_held is for, taken out: the script runs itself again under the lock it now holds, and waits for good.
+// The time limit ends it and every process it started, not only the shell it runs below, as spawnSync's own would: one
+// left behind would be in line for the lock.
+const selfWaiter = path.join(scratch, 'self-waiter.sh');
+write(selfWaiter, `. "${helper}"\nbuild_lock_held() { return 1; }\nbuild_lock_enter .\n`);
+const leftBehind = () => fs.readdirSync('/proc').filter((p) => {
+    try { return /^\d+$/.test(p) && fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes(selfWaiter); } catch { return false; }
+});
+r = run(['bash', '-c', 'bash "$1"; true', 'bash', selfWaiter], { seconds: 2 });
+check('a script that waits for itself: ended at the time limit, nothing left running', r.status === null &&
+    until(() => leftBehind().length === 0), { left: leftBehind(), ...r });
+for (const pid of leftBehind()) process.kill(pid, 'SIGKILL');
 
 console.log(`build-lock: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
