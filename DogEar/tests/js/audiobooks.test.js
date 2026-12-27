@@ -4054,6 +4054,19 @@ run(async () => {
             check('a stream broke off just before a chapter: the page doesn\'t wake for the chapter over and over', reads() < 100 && t.player.paused() === false, reads());
             t.w.close();
         }
+        {
+            // The same while the new stream loads (jellyfin-web's own ask, answered late): the place stands still until it
+            // plays, and the break's record with it.
+            const t = await brokenOff(NO, { at: 299.9 });
+            await wait(14000);
+            t.slow = true;
+            t.back();
+            await wait(3000);
+            const reads = countCalls(t.hub, 'position');
+            await wait(60000);
+            check('a stream broke off just before a chapter, its new stream loading: the page doesn\'t wake for the chapter over and over', reads() < 100 && t.hub.brokeOff() === false && t.player.paused() === false, reads());
+            t.w.close();
+        }
         for (const how of ['a Pause', 'a Stop', 'something else picked, whose own request fails']) {
             // Anything the listener asks for meanwhile ends it: the book stays quiet, and never starts over a newer pick.
             const t = await brokenOff(NO);

@@ -1243,7 +1243,9 @@
             }
         }
         var d = state.detail;
-        if (d && state.playing && !state.paused && !hub.brokeOff()) { // a stream that broke off stands still
+        // A stream that broke off stands still, and so does the one that comes for it until it starts (lost, which a
+        // start ends).
+        if (d && state.playing && !state.paused && !hub.brokeOff() && !lost) {
             var pos = bookPos(), r = rate(), marks = [];
             var list = chapters();
             for (var i = 0; i < list.length; i++) {
