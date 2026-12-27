@@ -1,9 +1,9 @@
 // ================================================================ episode-poster (jellyfin-web #8784)
 'use strict';
-const { animateShown, appliedCount, appliedDetails, checks, checksOf, fixStyles, modeOf, setup, test, wait } = require('../shared');
+const { animateShown, appliedCount, appliedDetails, checks, checksOf, fixStyles, jellyfinQueries, modeOf, renderReact, setup, test, wait } = require('../shared');
 
 // Episodes as the server gives them: what of their show's has a picture. e4's show has none; e5 has its season's alone;
-// own has a picture itself. alt is an episode's other version, which a list of ids leaves out.
+// wide's has a backdrop alone; own has a picture itself. alt is an episode's other version, which a list of ids leaves out.
 const POSTER = { SeriesId: 's1', SeriesPrimaryImageTag: 'tp', ParentPrimaryImageItemId: 'n1', ParentPrimaryImageTag: 'tn' };
 const EPISODES = {
     e1: POSTER,
@@ -11,6 +11,7 @@ const EPISODES = {
     e3: Object.assign({ SeriesThumbImageTag: 'tt', ParentBackdropItemId: 's1', ParentBackdropImageTags: ['tb'] }, POSTER),
     e4: { SeriesId: 's1', ParentBackdropImageTags: [] },
     e5: { SeriesId: 's1', ParentPrimaryImageItemId: 'n1', ParentPrimaryImageTag: 'tn' },
+    wide: { SeriesId: 's1', ParentBackdropItemId: 's1', ParentBackdropImageTags: ['tb'] },
     alt: POSTER, own: Object.assign({ ImageTags: { Primary: 'x' } }, POSTER),
     e6: Object.assign({ ParentThumbItemId: 'p1', ParentThumbImageTag: 'tpt' }, POSTER)
 };
@@ -19,6 +20,8 @@ const EPISODES = {
 // where the card has no picture (o.src), in the padder where it has one. opts.hold: the server answers at release();
 // opts.fails: no image
 // loads ('image'), the first doesn't ('once'), or the request fails ('request').
+// opts.row: what Jellyfin's Next Up answer, which it drew the cards from, said of episodes (id -> the item's fields); the
+// server's answers now are EPISODES'.
 const cardsPage = async (fixes, opts = {}) => {
     const asked = [], loads = [];
     let release = () => {};
@@ -41,8 +44,16 @@ const cardsPage = async (fixes, opts = {}) => {
         }
     });
     const { w, doc } = s;
+    if (opts.row) {
+        const root = doc.body.appendChild(doc.createElement('div')), client = jellyfinQueries(w);
+        root.id = 'reactRoot';
+        renderReact(w, client);
+        await wait(20);
+        client.setQueryData(['User', 'user', 'NextUp', {}], { Items: Object.keys(opts.row).map(id => Object.assign({ Id: id }, opts.row[id])) });
+    }
+    const grid = doc.body.appendChild(doc.createElement('main'));
     const draw = async (...cards) => {
-        doc.body.innerHTML = cards.map(([id, o = {}]) => {
+        grid.innerHTML = cards.map(([id, o = {}]) => {
             const icon = '<span class="cardImageIcon material-icons tv"></span>';
             return `<div class="card ${o.shape || 'overflowBackdrop'}Card" data-id="${id}" data-type="${o.type || 'Episode'}"><div class="cardPadder">${o.src ? icon : ''}</div>` +
                 `<a class="cardImageContainer${o.src ? ' lazy" data-src="' + o.src : ''}">${o.src ? '' : icon}</a></div>`;
@@ -77,7 +88,7 @@ test('episode-poster', async check => {
 });
 test('episode-poster', async check => {
     // Code review.
-    const p = await cardsPage('f=&c=episode-poster');
+    const p = await cardsPage('f=&c=episode-poster', { row: EPISODES });
     await p.draw(['e1', { shape: 'chapterCard overflowBackdrop' }]);
     check('episode-poster: a scene\'s card on an episode\'s page (chaptercardbuilder.js) keeps its icon, and is no bug', p.shown() === 'icon' && !p.asked.length && !checks(p.posts).length, checksOf(p));
     await p.draw(['own']);
@@ -91,7 +102,7 @@ test('episode-poster', async check => {
 });
 test('episode-poster', async check => {
     // React's cards show the icon for a moment before their picture (no API client in their first render).
-    const p = await cardsPage('f=&c=episode-poster', { hold: true });
+    const p = await cardsPage('f=&c=episode-poster', { hold: true, row: EPISODES });
     await p.draw(['e1']);
     p.doc.querySelector('.cardImageContainer').innerHTML = '';
     await p.release();
@@ -117,7 +128,7 @@ test('episode-poster', async check => {
     const off = await cardsPage(['letter-bar']);
     await off.draw(['e1']);
     check('episode-poster: off: the icon stays (the bug), nothing asked', off.shown() === 'icon' && !off.asked.length && !fixStyles(off.doc).join('').includes('episode'));
-    const bug = await cardsPage('f=&c=episode-poster');
+    const bug = await cardsPage('f=&c=episode-poster', { row: EPISODES });
     await bug.draw(['e1']);
     check('episode-poster check: an icon where the show has a picture is the bug, and repaired', checksOf(bug) === 'episode-poster:bug' && bug.shown() === 's1:Primary:tp' && bug.count() === 1, checksOf(bug));
     const clean = await cardsPage('f=&c=episode-poster');
@@ -125,9 +136,24 @@ test('episode-poster', async check => {
     check('episode-poster check: its own picture, a backdrop, a show without one and a tall card tell nothing', !checks(clean.posts).length, checksOf(clean));
     await clean.draw(['e1', { src: POSTER_OF_SHOW }]);
     check('episode-poster check: the show\'s poster on a wide card is a clean pass', checksOf(clean) === 'episode-poster:clean' && clean.count() === 0, checksOf(clean));
-    const watch = await cardsPage('f=&w=episode-poster');
+    const watch = await cardsPage('f=&w=episode-poster', { row: EPISODES });
     await watch.draw(['e4'], ['e1', { src: POSTER_OF_SHOW }]);
     check('episode-poster watch: nothing to tell', !watch.posts.length);
     await watch.draw(['e1']);
     check('episode-poster watch: the bug reported, the fix back on, the card repaired', checksOf(watch) === 'episode-poster:bug' && modeOf(watch.w, 'episode-poster') === 'fix' && watch.shown() === 's1:Primary:tp', checksOf(watch));
+});
+test('episode-poster', async check => {
+    // Code review: the bug is Jellyfin having the poster and drawing the icon, not the show having a picture by now.
+    const cases = [
+        ['the show got its poster after Jellyfin\'s row was fetched', 'e1', { e1: { SeriesId: 's1' } }],
+        ['a show with a backdrop alone, which the user\'s setting leaves out', 'wide', { wide: EPISODES.wide }],
+        ['an episode in no row of Jellyfin\'s (Favorites)', 'e1', {}]
+    ];
+    for (const [name, id, row] of cases) {
+        const p = await cardsPage('f=&c=episode-poster', { row }), w = await cardsPage('f=&w=episode-poster', { row });
+        await p.draw([id]);
+        await w.draw([id]);
+        check('episode-poster check: ' + name + ': filled, no word on the bug', p.shown() !== 'icon' && p.count() === 1 && !checks(p.posts).length, p.shown() + ' ' + checksOf(p));
+        check('episode-poster watch: ' + name + ': Jellyfin\'s icon stays', w.shown() === 'icon' && w.count() === 0 && !checks(w.posts).length, w.shown() + ' ' + checksOf(w));
+    }
 });

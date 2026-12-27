@@ -489,9 +489,10 @@ What counts, for each fix:
   a check often ends after 30 days with the fix on. Watching, the first square cards are reported, and drawn as posters
   from then on.
 - `episode-poster`: an episode without a picture on a wide card, noticed through a style animation of the script's. An
-  icon there, still showing when the server says that the show has a picture, is the bug (and gets that picture, as the
-  fix always does). A wide episode card showing a poster that isn't the episode's own is a clean pass: Jellyfin fell
-  back to it. An episode whose show has no picture either tells nothing.
+  icon there is the bug where Jellyfin had the show's poster as it drew it: the answer of Next Up or Continue Watching in
+  its query cache names one. Elsewhere, or with no poster in that answer, it tells nothing (the show may have got its
+  picture since, or the user's setting leaves the show's wide pictures out), though the picture is filled in all the
+  same. A wide episode card showing a poster that isn't the episode's own is a clean pass: Jellyfin fell back to it.
 - `cast-repair`: picking the Chromecast (`tryPair`) while another player is active and its session from before is still
   set (the cast player still `ACTIVE`). Jellyfin refusing without asking for a Chromecast (`launchApp`) is the bug
   (and answered, as the fix always does); pairing it, or asking for one, is a clean pass. Picking it while it is the

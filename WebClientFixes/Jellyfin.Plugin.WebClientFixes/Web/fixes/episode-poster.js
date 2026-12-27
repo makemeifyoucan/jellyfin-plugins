@@ -11,11 +11,14 @@
 // to show together. The picture goes on the icon itself, laid over the card's picture area: it fills it with its
 // edges cut off, as every card's picture does, and goes with the icon when Jellyfin draws the card anew (React's
 // cards too, whose icon shows for a moment before their picture: those have gone by the server's answer).
-// Checking: an icon where the show has a picture is the bug; a wide episode card that shows another item's poster is
-// a clean pass (Jellyfin falling back to it). An episode whose show has no picture either tells nothing.
-// Watching (off): the icons stay until the bug is seen, which needs the same request.
+// Checking: an icon is the bug where Jellyfin had the show's poster as it drew it: the home rows' answers in its query
+// cache (Next Up, Continue Watching) name it. Anywhere else, or with no poster there, the picture is filled in and
+// nothing told: the show may have got it since, or the user's setting leaves its wide pictures out. A wide episode card
+// that shows another item's poster is a clean pass (Jellyfin falling back to it).
+// Watching (off): the icons stay until the bug is seen.
 var EPISODE_BARE = 'wcf-episode-bare', EPISODE_DRAWN = 'wcf-episode-drawn';
 var bareIcons = null; // the icons that came to show ({ icon, id: its episode }), until they are looked up together
+var episodeQueries = null; // jellyfin-web's query cache
 
 function episodeOf(card) {
     return idOf(card.getAttribute('data-id'));
@@ -86,13 +89,28 @@ function fillEpisodes(api, icons, items) {
         return pictures[bare.id] && stillBare(bare);
     });
     var what = wanted.length + (wanted.length === 1 ? ' episode' : ' episodes');
-    if (!wanted.length || !bug('episode-poster', what + ' without a picture drawn as an icon, though the show has one')) {
+    if (wanted.some(posterPassedOver)) {
+        bug('episode-poster', 'an episode without a picture drawn as an icon, though its show has a poster');
+    }
+    if (!wanted.length || !repairing('episode-poster')) {
         return;
     }
     wanted.forEach(function (bare) {
         fillEpisode(api, bare.icon, pictures[bare.id]);
     });
     applied('episode-poster', 'showed the show\'s picture on ' + what + ' without one');
+}
+
+// Whether a home row's answer, which Jellyfin drew the card from, had the poster of the episode's show.
+function posterPassedOver(bare) {
+    var rows = episodeQueries ? userQueries(episodeQueries, signedInUser(), function (key) {
+        return key[2] === 'NextUp' || key[2] === 'ResumeItems';
+    }) : [];
+    return rows.some(function (q) {
+        return ((q.state.data && q.state.data.Items) || []).some(function (item) {
+            return idOf(item.Id) === bare.id && item.SeriesPrimaryImageTag;
+        });
+    });
 }
 
 // The picture on the icon once it has loaded. One that fails is asked for once more, a second later: Jellyfin 12.4
@@ -130,6 +148,11 @@ FIXES['episode-poster'] = function () {
         '.cardImageIcon.wcf-episode-picture { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border-radius: inherit; ' +
         'background: center / cover no-repeat; color: transparent !important; }');
     onShown(EPISODE_BARE, bareEpisode);
+    if (!fixing('episode-poster')) {
+        withQueryClient(function (client) {
+            episodeQueries = client;
+        });
+    }
     if (checking('episode-poster')) {
         addStyle(wide + '.cardPadder { animation: ' + EPISODE_DRAWN + ' 1ms; }');
         onShown(EPISODE_DRAWN, drawnEpisode);
