@@ -3165,10 +3165,10 @@
         return start.bookPositionTicks != null ? placeAt(start.bookPositionTicks) : start.fromStart ? { file: 0, pos: 0 } : null;
     }
 
-    // The chapter picked at that place: the one that starts there, or, moved a moment later since, within the second
-    // creditsPick allows.
+    // The chapter picked at that place: the one that starts there (of two that do, the later one: that one plays there), or,
+    // moved a moment later since, within the second creditsPick allows.
     function chapterPicked(at) {
-        return chapters().filter(function (c) { return c.FileIndex === at.file && c.StartTicks === at.pos; })[0]
+        return chapters().filter(function (c) { return c.FileIndex === at.file && c.StartTicks === at.pos; }).pop()
             || chapterAt({ file: at.file, pos: at.pos + TICKS });
     }
 

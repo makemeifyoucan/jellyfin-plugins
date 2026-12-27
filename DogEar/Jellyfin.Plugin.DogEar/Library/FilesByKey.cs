@@ -102,14 +102,15 @@ internal sealed class FilesByKey(
         return Before(wanted, book.Id) is Guid was && SameSound(was) ? null : id;
     }
 
-    // The items of a book whose file has gone to another item since the last pass, by the key it had here.
-    public IEnumerable<(int Index, FileKey Was)> Left(Book book)
+    // The items of a book whose file has gone to another item since the last pass, by the key it had here, and when a pass
+    // last found it there.
+    public IEnumerable<(int Index, FileKey Was, DateTime SeenAt)> Left(Book book)
     {
         for (var i = 0; i < book.Files.Count; i++)
         {
-            if (Last(book.Files[i].Id)?.Key is { } was && was.Size != book.KeyAt(i)?.Size && (InBook(was, book) ?? Elsewhere(was, book)) is not null)
+            if (Last(book.Files[i].Id) is var (was, _, _, _, seenAt, _) && was.Size != book.KeyAt(i)?.Size && (InBook(was, book) ?? Elsewhere(was, book)) is not null)
             {
-                yield return (i, was);
+                yield return (i, was, seenAt);
             }
         }
     }
@@ -140,8 +141,9 @@ internal sealed class FilesByKey(
         return _firstPass ? DateTime.MinValue : DateTime.UtcNow;
     }
 
-    // The new keys, for the next pass. Not of a book being read: that pass has then the same changes to tell.
-    public void Remember(Dictionary<Guid, Seen> keys)
+    // The new keys, for the next pass, as read at this time. Not of a book being read: that pass has then the same changes
+    // to tell.
+    public void Remember(Dictionary<Guid, Seen> keys, DateTime readAt)
     {
         // One not in the index now is not listed: only the last pass's files tell what changed. A book being read keeps
         // those too.
@@ -163,9 +165,9 @@ internal sealed class FilesByKey(
             var (book, index) = files[id];
             var length = book.Files[index].RunTimeTicks;
             var same = keys.TryGetValue(id, out var last) && last.Listed && last.Key == key && last.Length == length && last.Book == book.Id;
-            if (!same && !SeenBeingRead(book))
+            if (!SeenBeingRead(book))
             {
-                keys[id] = new Seen(key, book.Id, length, Since(id, key.Size));
+                keys[id] = same ? last! with { SeenAt = readAt } : new Seen(key, book.Id, length, Since(id, key.Size), readAt); // ! : same has one
             }
         }
     }
@@ -268,9 +270,9 @@ internal sealed class FilesByKey(
         !bySize.TryGetValue(wanted.Size, out var bucket) ? null
             : RenameTracker.Match(inBook is { } book ? bucket.Where(f => files[f.Id].Book.Id == book).ToList() : bucket, wanted);
 
-    // A file as a pass found it: its key, its length, since when a file of that size is at its item, and whether the last
-    // pass had it.
-    public sealed record Seen(FileKey Key, Guid Book, long? Length, DateTime Since, bool Listed = true)
+    // A file as a pass found it: its key, its length, since when a file of that size is at its item, when a pass last found
+    // it so, and whether the last pass had it.
+    public sealed record Seen(FileKey Key, Guid Book, long? Length, DateTime Since, DateTime SeenAt, bool Listed = true)
     {
         // Whether the item's file is as long as it was: if its size changed, that was its tags, not another encode.
         public bool SameLength(BaseItem now) => Length is { } was && now.RunTimeTicks is { } length && Math.Abs(was - length) < TimeSpan.TicksPerSecond;

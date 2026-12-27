@@ -430,6 +430,10 @@ Letters("Japanese beside Latin letters", 932, "Tシャツの日", "DVDを見る"
 Letters("...or start with three", 1252, "Óþægindi", "Hús", "Köttur", "Sólarljós");
 Letters("Spanish signs in a row", 1252, "¡¡¡Gol!!!", "Ángel", "Corazón");
 Letters("...questions too", 1252, "¿¿¿Qué???", "Corazón");
+Letters("Danish with a letter drawn out", 1252, "Åååh nej");
+Letters("...Portuguese", 1252, "Café Café", "Ãããh nei");
+Letters("...Spanish", 1252, "Adiós", "Canción Adiós", "Nr 1 Òòòh!");
+Letters("a sign typed three times", 1252, "Pão João", "Nr 1 ²²²", "Pão João");
 Letters("Icelandic with a unit", 1252, "Dauði", "9 m³");
 Letters("a short Czech list", 1250, "Příští den", "Bouře", "Dům u lesa", "Setkání");
 Letters("Polish in capitals", 1250, "PÓŹNY WIECZÓR", "ŻÓŁTY LIŚĆ");

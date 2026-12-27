@@ -361,7 +361,7 @@ public sealed partial class PlaybackMonitor
             // told of, or in another file stopped as it loads, which reports no start (playbackmanager.js v12.4 lines
             // 2768-2770, 3571). Nothing tells the two apart, so Jellyfin's copy, maybe the listener's place, is left.
             // Known limit: if it was the play before's, its place is back where the plugin has no record of the file.
-            if (startOver.Before is not null)
+            if (startOver.BeforeKnown)
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: true);
             }
@@ -479,40 +479,48 @@ public sealed partial class PlaybackMonitor
             return;
         }
 
-        if (!_playIds.TryGet(key, out var ids) || !string.Equals(ids.Latest, id, StringComparison.Ordinal))
+        var ids = _playIds.TryGet(key, out var known) ? known : [];
+        var page = PageOf(id);
+        var before = ids.FirstOrDefault(p => p.Page == page);
+        if (before?.Latest != id)
         {
-            _playIds.Set(key, new PlayIds(id, ids?.Latest));
+            _playIds.Set(key, ids.Where(p => p != before).Prepend(new PlayIds(page, id, before?.Latest)).Take(PagesKept).ToList());
         }
     }
 
-    // A device's latest play session id and the one before it (_playIds). Before: the play before a start with this id,
-    // the latest unless that is the start's own (its first report came first), then the one before it.
-    private sealed record PlayIds(string Latest, string? Previous)
+    // The latest play session id of one of a device's pages (null: of the plays that name none), and the one before it
+    // (_playIds). Before: those the play before a start with this id can have, each page's latest, unless that is the
+    // start's own (its first report came first), then the one before it. All of them, as nothing says which page a
+    // transcode's start is in.
+    private sealed record PlayIds(string? Page, string Latest, string? Previous)
     {
-        public string? Before(string? start) => string.Equals(Latest, start, StringComparison.Ordinal) ? Previous : Latest;
+        public static HashSet<string> Before(IEnumerable<PlayIds> ids, string? start) =>
+            ids.Select(p => p.Latest == start ? p.Previous : p.Latest).OfType<string>().ToHashSet(StringComparer.Ordinal);
     }
 
-    // A "Play from beginning" carried out: the play session id the device's play before it last carried (Before, from
-    // PlayIds.Before, never the start's own: null when not seen), and the ids the new play has carried
+    // A "Play from beginning" carried out: the play session ids the device's play before it can have carried last
+    // (from PlayIds.Before, never the start's own: none when not seen), and the ids the new play has carried
     // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
     // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
-    // 252-255). A Stop is the play before's when it carries Before, and may be, with Before not known, when it carries an
+    // 252-255). A Stop is the play before's when it carries one of the first, and may be, with none known, when it carries an
     // id the new play never did (kept only then). Used under _lateStop.
     private sealed class StartOver
     {
         private readonly HashSet<string> _new = new(StringComparer.Ordinal);
 
-        public StartOver(string? before, string? start)
+        private readonly HashSet<string> _before;
+
+        public StartOver(HashSet<string> before, string? start)
         {
-            Before = before;
+            _before = before;
             Carried(start);
         }
 
-        public string? Before { get; }
+        public bool BeforeKnown => _before.Count > 0;
 
         public void Carried(string? id)
         {
-            if (Before is null && !string.IsNullOrEmpty(id))
+            if (!BeforeKnown && !string.IsNullOrEmpty(id))
             {
                 _new.Add(id);
             }
@@ -524,15 +532,15 @@ public sealed partial class PlaybackMonitor
         // and Jellyfin's copy of them cleared (PutBackJellyfinCopy), for 30 s.
         public bool ReportOfPlayBefore(string id)
         {
-            if (Before is not null)
+            if (BeforeKnown)
             {
-                return id == Before;
+                return _before.Contains(id);
             }
 
             Carried(id);
             return false;
         }
 
-        public bool OfPlayBefore(string? id) => Before is not null ? id == Before : !string.IsNullOrEmpty(id) && !_new.Contains(id);
+        public bool OfPlayBefore(string? id) => !string.IsNullOrEmpty(id) && (BeforeKnown ? _before.Contains(id) : !_new.Contains(id));
     }
 }

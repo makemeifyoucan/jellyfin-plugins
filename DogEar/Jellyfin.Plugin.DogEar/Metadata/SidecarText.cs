@@ -80,7 +80,7 @@ public static partial class SidecarText
     }
 
     // What speaks against Windows-1252: most bytes outside ASCII stand side by side; three letters among them do, as in hardly
-    // any Western word; one is a byte it leaves undefined. A title pasted in as UTF-8 says nothing.
+    // any Western word (one repeated counts once: "Åååh", "½½½"); one is a byte it leaves undefined. A title pasted in as UTF-8 says nothing.
     private static (bool InPairs, bool InRow, bool Undefined) Look(byte[] bytes)
     {
         var (all, paired, row, inRow, undefined) = (0, 0, 0, false, false);
@@ -97,7 +97,7 @@ public static partial class SidecarText
             undefined |= bytes[i] is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D;
             all++;
             paired += (i > 0 && bytes[i - 1] >= 0x80) || (i + 1 < bytes.Length && bytes[i + 1] >= 0x80) ? 1 : 0;
-            row += IsPunctuation(bytes[i]) ? 0 : 1;
+            row += IsPunctuation(bytes[i]) || (i > 0 && bytes[i - 1] == bytes[i]) ? 0 : 1;
             inRow |= row >= 3;
         }
 
