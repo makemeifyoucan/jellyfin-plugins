@@ -229,7 +229,7 @@ and uninstalls only the copy that runs.
 - `combine-pending.json` in the same folder: progress, bookmarks, favourites and chapter edits waiting to move to a newly combined or converted book, until Jellyfin adds all its new files. That usually takes a few seconds; entries expire after 30 days.
 - The original files of a combined or converted book: `<book folder>/.audiobooks-originals/`, keeping their subfolders. An empty `.ignore` file there makes Jellyfin skip the folder.
 - The library page's folded groups: the browser's local storage.
-- Settings: `<config>/plugins/configurations/Jellyfin.Plugin.DogEar.xml`.
+- Settings: `<config>/plugins/configurations/Jellyfin.Plugin.DogEar.xml`. Beside what the settings page shows, the file holds two records DogEar keeps itself: the libraries it took out of each user's Recently Added (`ExcludedForUsers`), to put only those back, and every Books library it last saw with its folders (`KnownLibraries`). Jellyfin gives a renamed library a new id, and DogEar tells by its folders that it is the same one, so the libraries you picked stay picked. A library renamed before DogEar first recorded it, or given other folders in the same change, isn't recognised, nor is one whose name or folder holds a character the file can't store (a control character): the settings page shows it as "Library Not Found", and you tick the library again under its new name.
 - To uninstall, delete the plugin folder and restart.
 
 ## Build from source

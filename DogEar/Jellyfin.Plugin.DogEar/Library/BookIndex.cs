@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
@@ -54,6 +55,12 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public event EventHandler? Rebuilt;
 
+    /// <summary>
+    /// Raised (on Jellyfin's thread, inside its change) when a library is added, removed or changed. Jellyfin has no
+    /// event for its libraries: their folders' items come and go instead.
+    /// </summary>
+    public event EventHandler? LibrariesChanged;
+
     /// <summary>Gets or sets the shortest time between two rebuilds (a library scan raises thousands of changes).</summary>
     public static TimeSpan MinRebuildInterval { get; set; } = TimeSpan.FromSeconds(5);
 
@@ -76,6 +83,38 @@ public sealed partial class BookIndex : IDisposable
     /// and refreshed by <see cref="Invalidate"/>, which runs when the plugin settings change.
     /// </summary>
     public IReadOnlyList<(Guid Id, string Name, string[] Locations)> GetLibraries() => CurrentLibraries().List;
+
+    /// <summary>
+    /// Jellyfin's libraries as they are now, read anew (it lists every library's folder): every Books library, picked in
+    /// the settings or not, and the ids of the libraries of every other kind. Throws when Jellyfin can't list them.
+    /// </summary>
+    public (IReadOnlyList<KnownLibrary> Books, IReadOnlySet<Guid> Others) LibrariesNow()
+    {
+        var books = new List<KnownLibrary>();
+        var others = new HashSet<Guid>();
+        foreach (var v in _libraryManager.GetVirtualFolders())
+        {
+            // Jellyfin lists a library made or renamed just now without its id: the root folder's list of its libraries
+            // (UserRootFolder.cs v12.4 lines 55-68) takes it in only after the last event for it (LibraryManager.cs lines
+            // 2499-2515). A library renamed with no refresh has none before the next scan. Its id will be the one of its
+            // folder's path, as Jellyfin's own rename works it out (LibraryStructureController.cs line 188).
+            if (!Guid.TryParse(v.ItemId, out var id))
+            {
+                id = _libraryManager.GetNewItemId(Path.Combine(_libraryManager.GetUserRootFolder().Path, v.Name ?? string.Empty), typeof(CollectionFolder));
+            }
+
+            if (v.CollectionType == CollectionTypeOptions.books)
+            {
+                books.Add(new KnownLibrary { Id = id, Name = v.Name ?? string.Empty, Folders = v.Locations ?? Array.Empty<string>() });
+            }
+            else
+            {
+                others.Add(id);
+            }
+        }
+
+        return (books, others);
+    }
 
     /// <summary>
     /// As <see cref="GetLibraries"/>, saying when the list couldn't be read with none read before (R4): an empty list
@@ -323,6 +362,7 @@ public sealed partial class BookIndex : IDisposable
         {
             ForgetLibraries();
             Interlocked.Increment(ref _changes);
+            LibrariesChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
 
@@ -360,16 +400,7 @@ public sealed partial class BookIndex : IDisposable
         var list = new List<(Guid, string, string[])>();
         try
         {
-            foreach (var vf in _libraryManager.GetVirtualFolders())
-            {
-                if (vf.CollectionType != CollectionTypeOptions.books || !Guid.TryParse(vf.ItemId, out var id)
-                    || (wanted.Length > 0 && !wanted.Contains(id)))
-                {
-                    continue;
-                }
-
-                list.Add((id, vf.Name, vf.Locations ?? Array.Empty<string>()));
-            }
+            list.AddRange(LibrariesNow().Books.Where(l => wanted.Length == 0 || wanted.Contains(l.Id)).Select(l => (l.Id, l.Name, l.Folders)));
         }
         catch (Exception ex)
         {
