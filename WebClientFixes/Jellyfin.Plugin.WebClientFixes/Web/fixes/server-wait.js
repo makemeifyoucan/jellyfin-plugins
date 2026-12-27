@@ -1,3 +1,10 @@
+/*
+ * The fix server-wait, in parts:
+ *   server-wait: what it fixes, its state, and what all the waits share
+ *   a video through hls.js: its segments, its playlists, and what the server refuses for good
+ *   a file played as it is
+ *   the next item: the queue's, while the server is away; then the hooks
+ */
 // ================================================================== fix: server-wait: not reported
 //
 // Every web player: Jellyfin restarts while something plays. What is loaded plays on, but once the player needs more:
@@ -284,7 +291,7 @@ function keepAudioTrack(wait) {
 // a move from another plugin's player, or in a SyncPlay group; Play pressed while the server is away.
 var NEXT_WAITS_FOR = 300000;
 var MOVE_ASKS_WITHIN = 30000; // a move whose request hasn't come by then was lost
-var nextMove = null; // the last of those moves: { item, player, at, asked, over, ask, end } (ask and end while it waits)
+var nextMove = null; // the last of those moves: { item, player, at, asked, over, ask, end, quiet } (ask and end while it waits)
 
 // A move (name, and its arguments): null, to go on as it is; or the arguments to go on with; or true, going no further.
 function queueMoves(pm, name, args) {
@@ -364,12 +371,13 @@ function holdNextItem(input, init, result, send) {
     });
 }
 
+// A request can hang for minutes on a connection that died (a phone's signal gone): after ten seconds it counts as
+// refused, but its answer still counts if it comes (a slow server's).
 function waitForItem(move, first, send, resolve) {
-    var last = first, since = 0, tries = 1, timer = null, limit = null;
+    var last = first, since = 0, tries = 1, timer = null, limit = null, silence = null;
     // answer: what jellyfin-web gets, or nothing, ever
     var end = function (answer) {
-        clearTimeout(timer);
-        clearTimeout(limit);
+        [timer, limit, silence].forEach(clearTimeout);
         window.removeEventListener('online', ask);
         last = null;
         if (nextMove === move) {
@@ -381,44 +389,59 @@ function waitForItem(move, first, send, resolve) {
             hideSpinner();
         }
     };
+    var giveUp = function () {
+        end(Promise.reject(new TypeError('no answer from the server')));
+    };
     var ask = function () {
-        clearTimeout(timer);
         tries++;
         listen(last = send());
     };
     var startWait = function () {
         since = Date.now();
-        limit = setTimeout(end, NEXT_WAITS_FOR, first);
+        limit = setTimeout(giveUp, NEXT_WAITS_FOR);
         window.addEventListener('online', ask);
         move.ask = ask;
         move.end = end;
     };
+    var refused = function (silent) {
+        if (since || silent) {
+            standsStill();
+            if (move.item.MediaType === 'Audio' && !move.quiet) {
+                move.quiet = true; // once: another page's own spinner stays
+                hideSpinner(); // the pages are the user's meanwhile
+            }
+        }
+        if (!since) {
+            startWait();
+        }
+        clearTimeout(timer);
+        timer = setTimeout(ask, ASK_EVERY);
+    };
+    var heard = function (asked, status) {
+        var away = serverIsAway(status);
+        if (!last || (away && asked !== last)) {
+            return; // over, or asked again since
+        }
+        clearTimeout(silence);
+        if (away && move.over) {
+            end();
+        } else if (since && Date.now() - since > NEXT_WAITS_FOR) {
+            giveUp();
+        } else if (away) {
+            refused(status === null);
+        } else {
+            if (since) {
+                applied('server-wait', 'waited for the server to answer with the next item, asked ' + tries + ' times');
+            }
+            end(asked);
+        }
+    };
     var listen = function (asked) {
+        clearTimeout(timer);
+        clearTimeout(silence);
+        silence = setTimeout(heard, NO_ANSWER_AFTER, asked, null);
         answerStatus(asked).then(function (status) {
-            if (asked !== last) {
-                return; // asked again since, or over
-            }
-            var away = serverIsAway(status);
-            if (away && move.over) {
-                end();
-            } else if (since && Date.now() - since > NEXT_WAITS_FOR) {
-                end(first);
-            } else if (!away) {
-                if (since) {
-                    applied('server-wait', 'waited for the server to answer with the next item, asked ' + tries + ' times');
-                }
-                end(asked);
-            } else {
-                if (!since) {
-                    startWait();
-                } else {
-                    standsStill();
-                    if (tries === 2 && move.item.MediaType === 'Audio') {
-                        hideSpinner();
-                    }
-                }
-                timer = setTimeout(ask, ASK_EVERY);
-            }
+            heard(asked, status);
         });
     };
     listen(first);

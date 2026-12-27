@@ -2,8 +2,8 @@
 'use strict';
 const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, shiftClock, songItem, test, THEME_PLAY, transcoded, until, viewEvent, wait } = require('../shared');
 
-// The server's answer to a fetch: a status, or 0 for none.
-const fetched = status => (status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch')));
+// The server's answer to a fetch: a status, 0 for a failure, or 'silence' for none at all.
+const fetched = status => (status === 'silence' ? new Promise(() => {}) : status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch')));
 
 // hls.js's segment loader as 1.6.16 has it (src/utils/xhr-loader.ts), its requests answered by answer(url): a status.
 // Its fragment loader hands it a policy with the retries taken out (loader/fragment-loader.ts).
@@ -364,7 +364,7 @@ test('server-wait', async check => {
 const showItem = id => Object.assign(filmItem(id), { Type: 'Episode' });
 const LIMIT = 300000;
 // jellyfin-web 12.4's playbackManager with items playing, the first one started. Each play asks the server for its item
-// first (getItem, playbackmanager.js 2681), through fetch, the answer being server.status (0: none): the fake doesn't
+// first (getItem, playbackmanager.js 2681), through fetch, the answer being server.status (fetched), or server.fetch()'s: the fake doesn't
 // ask, so a player's getDeviceProfile, which the play waits for as well, does. asked: the ids asked for since the first
 // item; starts: the items started; notes, spinner (shown or not); said(): Jellyfin's error messages.
 async function queue(items, opts = {}) {
@@ -377,6 +377,7 @@ async function queue(items, opts = {}) {
             win.Dashboard = { alert: text => notes.push(text) };
             win.fetch = url => {
                 asked.push(/Items\/([^/?]+)$/.exec(url)[1]);
+                if (server.fetch) { return server.fetch(); }
                 const { status } = server;
                 return fetched(status);
             };
@@ -553,6 +554,24 @@ test('server-wait', async check => {
     shiftClock(slept.w, () => 3 * 3600000);
     await slept.back(3000);
     check('next: after hours asleep nothing starts playing', slept.starts.length === 1 && slept.said() === 'ErrorDefault', slept.detail());
+});
+test('server-wait', async check => {
+    // A phone's signal gone: a request can hang for minutes on the dead connection.
+    const t = await waiting(songs(), { status: 'silence' }, 9000), early = t.asked.length === 1 && !t.notes.length;
+    await wait(4000);
+    check('next: a request without an answer: said after ten seconds, and asked again', early && t.asked.length === 2 && t.notes.length === 1 && !t.said(), t.detail());
+    await t.back(12500);
+    check('next: it plays once the server is back', t.starts.join() === 'song1,song2' && !t.said(), t.detail());
+    // A slow server's answer still counts, however late.
+    const slow = await queue(songs()), answers = [];
+    slow.server.fetch = () => new Promise(resolve => answers.push(() => resolve({ status: 200, ok: true })));
+    slow.next();
+    await wait(16000);
+    answers[0]();
+    await wait(100);
+    check('next: an answer that comes after the next asking still plays it', slow.asked.length === 2 && slow.starts.join() === 'song1,song2', slow.detail());
+    await wait(30000);
+    check('next: and nothing is asked for after it', slow.asked.length === 2 && slow.starts.length === 2, slow.detail());
 });
 test('server-wait', async check => {
     // What isn't the server's being away is Jellyfin's, at once.
