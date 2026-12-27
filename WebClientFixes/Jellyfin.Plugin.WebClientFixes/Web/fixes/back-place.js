@@ -300,7 +300,11 @@ function tryPlace(due, still) {
     if (!placeReady(due)) {
         return;
     }
-    var y = due.place.y, from = window.scrollY, judged = still && due.judged, again = due.anchor !== null;
+    var again = due.anchor !== null;
+    if (again) {
+        followCut(due); // cut since, and no change heard yet: sizes are told after a frame's scripts
+    }
+    var y = due.place.y, from = window.scrollY, judged = still && due.judged;
     if (nearPlace(from, y)) {
         endPlace();
         if (judged) {

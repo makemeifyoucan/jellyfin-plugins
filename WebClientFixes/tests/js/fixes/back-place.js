@@ -172,6 +172,9 @@ test('back-place', async check => {
             for (const h of [1200, 1000]) { clamp(p, el, h); scrolled(p); await sleep(30); }
             p.grow(el, 2000);
         }], r => r.soon === 694 && r.p.y === 694],
+        ['back-place: shorter, and again just before the frame that tries it: the same', [async (p, home) => {
+            const el = await home(); await sleep(50); clamp(p, el, 1200); el.__h = 1000; p.y = 200; await sleep(30); p.grow(el, 2000);
+        }], r => r.soon === 694 && r.p.y === 694],
         ['back-place: shorter, then scrolled up with no touch, wheel or key: left there, that place kept', [async (p, home) => {
             const el = await home(); await sleep(50); clamp(p, el, 1200); scrolled(p); await sleep(30); await p.scroll(100); p.grow(el, 2000);
         }], r => r.soon === 100 && r.p.y === 100],
