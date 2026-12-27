@@ -122,8 +122,13 @@ var FILTERED_BY_ID = 100; // the items asked for by their ids, which go in the a
 var FILTERS_PIPED = ['genres', 'tags', 'officialRatings']; // a pipe between these (ItemsController.cs v12.4 222-224)
 var filteredViews = null; // the query cache, once found
 
+function collection(item) {
+    return item.Type === 'BoxSet';
+}
+
 // The library view (libraryView) a list play was handed the list of. Null for any other play, for those left alone, and
-// where the page has all there is and only what is in its shows or albums to ask for.
+// where the page has all there is and only what is in its shows or albums to ask for (of films grouped into
+// collections, there are the films to ask for: ungrouped).
 function viewHandedOver(pm, options) {
     var items = options.items;
     if (!filteredViews || !options.queryOptions || pm.syncPlayEnabled ||
@@ -133,7 +138,18 @@ function viewHandedOver(pm, options) {
     var query = filteredViews.getQueryCache().findAll({ queryKey: ['User'] }).filter(function (q) {
         return q.state.data && q.state.data.Items === items && libraryView(q.queryKey);
     })[0];
-    return query && !(query.state.data.TotalRecordCount === items.length && items.every(opens)) ? libraryView(query.queryKey) : null;
+    var all = query && query.state.data.TotalRecordCount === items.length;
+    if (!query || (all && items.every(opens) && !items.some(collection))) {
+        return null;
+    }
+    return libraryView(query.queryKey);
+}
+
+// Whether Shuffle picks among the films themselves where the server groups them into collections: the filters are on
+// them, and a collection is opened whole. Not with a letter on, which is on the collection's name; but another device
+// is sent no collection.
+function ungrouped(view, here) {
+    return !view.settings.Alphabet || !here;
 }
 
 // The view's items, photos and those with no file (a missing episode) left out: the page's own request (useFetchItems.ts
@@ -161,9 +177,7 @@ function askView(options, view, limit, here) {
         query.StartIndex = 0;
         // Photos would only take places from what is played.
         query.IncludeItemTypes = view.kinds.filter(function (kind) { return !/^Photo/.test(kind); });
-        // Films by themselves where the server groups them into collections: the filters are on them, and a collection
-        // is opened whole. Not with a letter on, which is on the collection's name; but another device is sent none.
-        if (!letter || !here) {
+        if (ungrouped(view, here)) {
             query.CollapseBoxSetItems = false;
         }
     }
@@ -218,7 +232,11 @@ function wholeView(pm, options, view, shuffle, here) {
         if (!shuffle && found[0].Id !== shown[0].Id) {
             return shown;
         }
-        return shown.length > limit ? joined(found, shuffle ? shuffled(shown) : shown).slice(0, shown.length) : found;
+        if (shown.length <= limit) {
+            return found;
+        }
+        var rest = shuffle && ungrouped(view, here) ? shown.filter(function (i) { return !collection(i); }) : shown;
+        return joined(found, shuffle ? shuffled(rest) : rest).slice(0, shown.length);
     }).catch(function () { return shown; });
 }
 

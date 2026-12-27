@@ -319,6 +319,12 @@ test('filtered-play', async check => {
     const far = await libraryView(numbered(101), { answer: group, settings: { Alphabet: 'J' }, pm: { getCurrentPlayer: () => ({ isLocalPlayer: false }) } });
     await far.press('Shuffle');
     check('...and another device, which can\'t be sent a collection, gets films then too', ids(far.last()) === 'fr', ids(far.last()));
+    const lone = await libraryView([set], { answer: group, contents: { set: inside('set', 2) }, query: { audioLanguages: ['fre'] } });
+    await lone.press('Shuffle');
+    check('...where a page shows nothing but collections too', ids(lone.last()) === 'fr', ids(lone.last()));
+    const whole = await libraryView(numbered(400).concat(set), { contents: { set: inside('set', 2) }, size: 500 });
+    await whole.press('Shuffle');
+    check('...and past the 300 of a page of more', whole.last().items.length === 400 && !whole.last().items.some(i => i.of === 'set'), whole.last().items.length);
     // Episodes with Unaired on: most have no file yet.
     const unaired = numbered(120, Id => ({ Id, Type: 'Episode', MediaType: 'Video', LocationType: Id === 'f7' ? 'FileSystem' : 'Virtual' })), soon = await libraryView(unaired, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true } });
     await soon.press('Shuffle');
