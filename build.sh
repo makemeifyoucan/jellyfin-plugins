@@ -228,7 +228,8 @@ if [ "$TESTS" = 1 ]; then
     # (acorn for the tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and
     # CLAUDE.md's organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the
     # plugin's tests/organization.json doesn't allow fails, and so does a plugin without that file. Then that each script
-    # is the same code served without its comments (tools/check-served.js: nothing but its opening comment spans lines).
+    # is the same code served without its comments (nothing but its opening comment spans lines), and declares no name
+    # twice in a function (tools/check-served.js).
     tools/npm-install.sh "$REFDIR"
     TOOLS_PASSED=$(tools_passed_file)
     if [ ${#ONLY[@]} -gt 0 ] && [ -f "$TOOLS_PASSED" ]; then
