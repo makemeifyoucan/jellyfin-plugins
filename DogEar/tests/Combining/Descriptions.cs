@@ -6,7 +6,7 @@ using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
 sealed class Descriptions : Shop
 {
-    private const string First = "The first; a = b.\nLine two, \u00e9.", FirstMade = First + " | Fantasy; Epic", Second = "The second. | Horror";
+    private const string First = "The first; a = b.\nLine two, \u00e9.", FirstMade = First + " | Fantasy+Epic", Second = "The second. | Horror";
 
     public static IEnumerable<Func<Descriptions, Task>> Tests()
     {
@@ -17,6 +17,11 @@ sealed class Descriptions : Shop
         }
 
         yield return t => t.Written("its second file alone has, combined", AudioFormat.Aac, true, b => (b.Files[0].Overview, b.Files[0].Genres) = (" ", ["Epic"]), "The second. | Epic");
+        foreach (var format in AudioFormat.All)
+        {
+            yield return t => t.Narrators(format);
+        }
+
         foreach (var oneFile in new[] { true, false })
         {
             var how = oneFile ? "combined" : "each converted";
@@ -25,6 +30,19 @@ sealed class Descriptions : Shop
             yield return t => t.Written($"an edit emptied, {how}", AudioFormat.Mp3, oneFile, b => t.overrides.Set(b.Key, new BookOverride { HasItemEdits = true, OverviewEmptied = true, GenresEmptied = true }), Each(" | "));
             yield return t => t.Written($"an edit still owed to its item has, {how}", AudioFormat.Aac, oneFile, b => t.overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited.", Genres = ["Edited"], PutBackSince = DateTime.UtcNow }), Each("Edited. | Edited"));
         }
+    }
+
+    // A tag's values as Jellyfin takes them apart: at U+001F, each trimmed.
+    private static string Values(string tag) => string.Join('+', tag.Split('\u001F').Select(v => v.Trim()));
+
+    private async Task Narrators(AudioFormat format)
+    {
+        var (book, _) = await MixedBook("Described", [(".flac", ["-c:a", "flac"]), (".flac", ["-c:a", "flac"])], 1);
+        overrides.Set(book.Key, new BookOverride { HasItemEdits = true, Narrators = ["Ann Reader", "Bob Reader, Jr."] });
+        await combiner.StartAsync(book, true, format, default);
+        var status = await Done(book);
+        var said = Values(Tag(await ProbeAll(Path.Combine(book.FolderPath!, "Described" + format.Extension)), "composer")); // ! : MixedBook gives it a folder
+        Check($"two narrators are two in the new file ({format.Name})", said == "Ann Reader+Bob Reader, Jr.", $"{status.Message} [{said}]");
     }
 
     // What the new files say, "description | genres" each, of a book whose two files have a description and genres.
@@ -42,7 +60,7 @@ sealed class Descriptions : Shop
         {
             var tags = await ProbeAll(file);
             // Jellyfin reads an MP3's description from TIT3, not from what ffmpeg writes as its comment.
-            said.Add($"{Tag(tags, format.Mp4 ? "comment" : "TIT3")} | {Tag(tags, "genre")}");
+            said.Add($"{Tag(tags, format.Mp4 ? "comment" : "TIT3")} | {Values(Tag(tags, "genre"))}");
         }
 
         Check($"description and genres {what} ({format.Name}): in the new files", said.SequenceEqual(expected), $"{refused}{status.Message} [{string.Join("] [", said)}]");
