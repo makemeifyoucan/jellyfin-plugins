@@ -111,19 +111,21 @@ public sealed partial class BookService
         var detail = new BookDetailDto { Book = ToSummary(book, user, rp) };
         var rep = book.Representative;
 
-        detail.Overview = rep.Overview ?? book.Files.Select(f => f.Overview).FirstOrDefault(o => !string.IsNullOrWhiteSpace(o));
-        detail.Genres = GenresOf(book);
+        detail.Overview = OverviewOf(book);
+        detail.Genres = detail.Book.Genres;
         detail.ProviderIds = new Dictionary<string, string>(rep.ProviderIds ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
 
-        foreach (var p in PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Narrator or PersonKind.Writer).Take(20))
+        var owed = _overrides.ItemEdit(book.Key).Owed; // the item's narrators aren't the edit's yet
+        foreach (var p in PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Writer || (p.Type is PersonKind.Narrator && !owed)).Take(20))
         {
             detail.People.Add(ToPerson(p));
         }
 
-        if (!rep.SupportsPeople)
+        if (owed || !rep.SupportsPeople)
         {
-            // A book of several files: Jellyfin keeps no people for its folder, so only an edit's narrators are known.
-            detail.People.AddRange(NarratorsOf(book).Take(20).Select(n => ToPerson(new PersonInfo { Name = n, Type = PersonKind.Narrator })));
+            // The edit's, none when it emptied them. Or a book of several files: Jellyfin keeps no people for its
+            // folder, so only an edit's narrators are known.
+            detail.People.AddRange((owed ? _overrides.GetNarrators(book.Key) ?? Array.Empty<string>() : NarratorsOf(book)).Take(20).Select(n => ToPerson(new PersonInfo { Name = n, Type = PersonKind.Narrator })));
         }
 
         long offset = 0;
@@ -248,8 +250,34 @@ public sealed partial class BookService
         return dto;
     }
 
-    private static string[] GenresOf(Book book) =>
-        book.Representative.Genres?.Length > 0 ? book.Representative.Genres : book.Files[0].Genres ?? Array.Empty<string>();
+    // A book's description and genres: its own item's, else its files'. A book of several files is a folder to Jellyfin,
+    // which reads a description from an audiobook file's tags and the genres from any audio file's
+    // (MediaBrowser.Providers/MediaInfo/AudioFileProber.cs v12.4 lines 412 and 430), and nothing for the folder. Not
+    // the files' once an edit has emptied them (BookOverride.OverviewEmptied): they would come back.
+    // An edit still owed to the item (BookOverrides.ItemEdit) is shown as the item will have it: the item has none of it, and
+    // the dialog, which reads these, would save that over the edit.
+    private string? OverviewOf(Book book)
+    {
+        var edit = _overrides.ItemEdit(book.Key);
+        return (edit.Owed ? edit.Overview : book.Representative.Overview) ?? (edit.OverviewEmptied ? null : FilesOverview(book));
+    }
+
+    private string[] GenresOf(Book book)
+    {
+        var edit = _overrides.ItemEdit(book.Key);
+        var own = edit.Owed ? edit.Genres : book.Representative.Genres;
+        return own is { Length: > 0 } ? own : edit.GenresEmptied ? Array.Empty<string>() : FilesGenres(book);
+    }
+
+    // What the files give a book whose own item isn't one of them: none for a book that is its one file, whose item has
+    // them itself.
+    private static string? FilesOverview(Book book) =>
+        ItemIsAFile(book) ? null : book.Files.Select(f => f.Overview).FirstOrDefault(o => !string.IsNullOrWhiteSpace(o));
+
+    private static string[] FilesGenres(Book book) =>
+        ItemIsAFile(book) ? Array.Empty<string>() : book.Files[0].Genres ?? Array.Empty<string>();
+
+    private static bool ItemIsAFile(Book book) => book.Representative is not Folder;
 
     private static ProgressDto ToProgressDto(ResumePoint rp, int? chapterIndex) => new()
     {
