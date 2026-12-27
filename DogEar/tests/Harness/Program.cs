@@ -883,9 +883,11 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // audiobooks.js's went from 56 KB to 60 KB on 2026-12-19 (the owner's decision, for the fixes of the bug-fixing
     // plan's Wave 2 in both of its parts) and to 64 KB on 2026-12-26 (the owner's decision: it had 35 bytes left, and
     // the rule that the newest start wins needs more), player.js's from 14 KB to 15 KB on 2026-12-24 (for starts that
-    // come late: it was at 13.8 KB) and to 16 KB on 2026-12-26 (the owner's decision, for the same rule). Raise a budget only on purpose, and say why in the commit. The sizes go to stderr, which build.sh
-    // shows (of the rest it shows only the last line).
-    foreach (var (name, budgetKb) in new[] { ("player.js", 16), ("audiobooks.js", 64) })
+    // come late: it was at 13.8 KB) and to 16 KB on 2026-12-26 (the owner's decision, for the same rule), and to
+    // 17 KB on 2026-12-27 (the owner's decision: the book that comes back after a lost connection left it 37 bytes over).
+    // Raise a budget only on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the
+    // rest it shows only the last line).
+    foreach (var (name, budgetKb) in new[] { ("player.js", 17), ("audiobooks.js", 64) })
     {
         var (plain, brotli, gzip) = sent[name];
         Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB stripped, uncompressed); budget {budgetKb} KB");
