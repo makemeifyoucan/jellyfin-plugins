@@ -252,15 +252,13 @@ public sealed partial class PlaybackMonitor
         return page.All(char.IsAsciiLetterOrDigit) ? page : null;
     }
 
-    // Whether a Stop isn't the place, nor its file's end, as the book was changed since its play last told of itself
-    // (Outdated), a change by hand included (Mark played or unplayed, a place set) where the Stop only repeats the place
-    // its play last gave. Jellyfin's idle check raises such a repeat 5-10 min after an app died (SessionManager.cs v12.4
+    // Whether a Stop isn't the place, nor its file's end (Outdated), a change by hand counting too where it only repeats
+    // its play's last place. Jellyfin's idle check raises such a Stop 5-10 min after an app died (SessionManager.cs v12.4
     // lines 639-662), and an app that sat paused sends one as it closes.
     private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: true);
 
-    // Whether a report isn't the place, as another device, or another page of this one, played the book since its play
-    // last told of itself (Outdated). Unlike a Stop, a report that repeats its play's last place still undoes a change
-    // made by hand: Mark played on a book open here is undone by its next reports (the user's decision,
+    // Whether a report isn't the place (Outdated). Unlike a Stop, one that repeats its play's last place still undoes a
+    // change made by hand: Mark played on a book open here is undone by its next reports (the user's decision,
     // dogear-limit-mark-played-playing-undone).
     private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: false);
 
@@ -291,7 +289,8 @@ public sealed partial class PlaybackMonitor
         }
 
         var repeats = e.PlaybackPositionTicks == last.Ticks || e.PlaybackPositionTicks == session.LastPlaybackCheckInPositionTicks;
-        if (!repeats && !(last.Playing is { } heard && ListeningClock() - heard > UnheardAfter))
+        var unheard = ListeningClock() - last.Playing > UnheardAfter; // never for one last heard paused
+        if (!repeats && !unheard)
         {
             return false;
         }

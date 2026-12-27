@@ -4770,11 +4770,14 @@ async Task Paused(int file, double minutes, string playId = "tab")
     PausedReport(file, minutes, playId: playId);
 }
 
-void PausedReport(int file, double minutes, SessionInfo? on = null, string playId = "tab")
+void PausedReport(int file, double minutes, SessionInfo? on = null, string playId = "tab") => ReportAt(file, minutes, true, on, playId);
+
+// A play's next report, 10 s after the last.
+void ReportAt(int file, double minutes, bool paused, SessionInfo? on = null, string playId = "tab")
 {
     JellyfinSaves(againFiles[file], minutes); // as Jellyfin does before it raises the report
     stoppedNow += TimeSpan.FromSeconds(10);
-    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, on: on, playSessionId: playId));
+    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: paused, on: on, playSessionId: playId));
 }
 
 // Left paused at 6 min and marked played, with one more report, not recorded, at 6.1 just after.
@@ -4825,10 +4828,11 @@ bool? Elsewhere(PlaybackController from, Guid book, long pausedMs, string? page 
 var fromPixel = PlaybackFrom("dev1");
 
 // Paused at 6 min now, changed by `meanwhile`: what its Play is told, by a pause since just before the change.
-// playId: its play's id, and page: the page its player says it is in (two tabs, below).
-async Task<bool?> PlayAfter(Action meanwhile, PlaybackController? from = null, string playId = "tab", string? page = null)
+// playId: its play's id, and page: the page its player says it is in (two tabs, below). before: how it got there, when
+// not by a Pause.
+async Task<bool?> PlayAfter(Action meanwhile, PlaybackController? from = null, string playId = "tab", string? page = null, Func<Task>? before = null)
 {
-    await Paused(1, 6, playId);
+    await (before?.Invoke() ?? Paused(1, 6, playId));
     var since = System.Diagnostics.Stopwatch.StartNew();
     meanwhile();
     return Elsewhere(from ?? fromPixel, relisten.Id, since.ElapsedMilliseconds + 20, page);
@@ -5055,24 +5059,19 @@ store.Remove(user.Id, new[] { paged });
 
 // ---------- a device back from a lost connection (dogear-bug-offline-report-hides-elsewhere, seen live 27 Dec): it was
 // last heard playing, its reports failed as its buffer played out, and it is heard again where it stands since.
-// This device plays `file`, last heard at `minutes`, and is cut off.
-async Task HeardPlaying(int file, double minutes, string playId = "tab")
+// This device plays `file`, last heard at `minutes`, and is cut off for a minute (or not at all).
+async Task HeardPlaying(int file, double minutes, string playId = "tab", bool cutOff = true)
 {
     svc.ResetProgress(relisten, user);
     Started(againFiles[file], minutes: 0, playId: playId);
     await Task.Delay(100);
     stoppedNow += TimeSpan.FromMinutes(minutes);
     Raise("PlaybackProgress", Prog(againFiles[file], minutes, playSessionId: playId));
-    stoppedNow += TimeSpan.FromMinutes(1);
+    stoppedNow += TimeSpan.FromMinutes(cutOff ? 1 : 0);
 }
 
-// Its report once it is back, as Jellyfin saved it before raising it.
-void BackAt(int file, double minutes, bool paused = true, string playId = "tab")
-{
-    JellyfinSaves(againFiles[file], minutes);
-    stoppedNow += TimeSpan.FromSeconds(10);
-    Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused, playId));
-}
+// Its report once it is back.
+void BackAt(int file, double minutes, bool paused = true, string playId = "tab") => ReportAt(file, minutes, paused, playId: playId);
 
 await HeardPlaying(1, 6);
 BackAt(1, 6.1);
@@ -5098,19 +5097,12 @@ Check("left paused: a place picked there after another device played on is the p
 
 // Heard all along (its last report 22 s ago): two devices that play at once take the place in turns, as each one's
 // report or Stop comes.
-async Task BesidePhone()
-{
-    svc.ResetProgress(relisten, user);
-    Started(againFiles[1], minutes: 0, playId: "tab");
-    await Task.Delay(100);
-    Raise("PlaybackProgress", Prog(againFiles[1], 6, playSessionId: "tab"));
-    OnPhone(1, 6, 6.2);
-}
-
-await BesidePhone();
+await HeardPlaying(1, 6, cutOff: false);
+OnPhone(1, 6, 6.2);
 BackAt(1, 6.3, paused: false);
 Check("two devices play at once: a report that follows the other one's Stop is the place", PlaceNow() == "1 6.3", PlaceNow());
-await BesidePhone();
+await HeardPlaying(1, 6, cutOff: false);
+OnPhone(1, 6, 6.2);
 stoppedNow += TimeSpan.FromSeconds(10);
 Raise("PlaybackStopped", Stop(againFiles[1], 6.3, playSessionId: "tab"));
 Check("two devices play at once: ...and so is a Stop that does", PlaceNow() == "1 6.3", PlaceNow());
@@ -5129,21 +5121,10 @@ BackAt(1, 6.4, paused: false);
 Check("back from no network, still playing: its second report is the place (the listener hears it there now)", PlaceNow() == "1 6.4", PlaceNow());
 
 // Its Play, on a player that stands paused, asks whether the book went on elsewhere.
-async Task<bool?> PlayOnceBack(Action meanwhile, bool reportsFirst = true)
-{
-    await HeardPlaying(1, 6);
-    var since = System.Diagnostics.Stopwatch.StartNew();
-    meanwhile();
-    if (reportsFirst)
-    {
-        BackAt(1, 6.1);
-    }
+Task<bool?> PlayOnceBack(Action meanwhile) => PlayAfter(meanwhile, before: () => HeardPlaying(1, 6));
 
-    return Elsewhere(fromPixel, relisten.Id, since.ElapsedMilliseconds + 20);
-}
-
-Check("back from no network, then Play: another device listened on, asked before its first report: moved", await PlayOnceBack(() => OnPhone(1, 6, 9), reportsFirst: false) == true);
-Check("back from no network, then Play: nobody else played: not moved", await PlayOnceBack(() => { }) == false);
+Check("back from no network, then Play: another device listened on, asked before its first report: moved", await PlayOnceBack(() => OnPhone(1, 6, 9)) == true);
+Check("back from no network, then Play: nobody else played: not moved", await PlayOnceBack(() => BackAt(1, 6.1)) == false);
 
 // Another device played on meanwhile: where the one cut off stands was heard before that, as far as anyone knows.
 await HeardPlaying(1, 6);
@@ -5182,7 +5163,7 @@ BackAt(1, 6.1, paused: false);
 Check("back from no network: Play there, where it stands, is no place yet", PlaceNow() == "1 9", PlaceNow());
 BackAt(1, 6.3, paused: false);
 Check("back from no network: ...and played on there, its reports are the place", PlaceNow() == "1 6.3", PlaceNow());
-Check("back from no network, then Play: another device listened on, asked after its first report: moved too", await PlayOnceBack(() => OnPhone(1, 6, 9)) == true);
+Check("back from no network, then Play: another device listened on, asked after its first report: moved too", await PlayOnceBack(() => { OnPhone(1, 6, 9); BackAt(1, 6.1); }) == true);
 
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.

@@ -87,9 +87,8 @@ public sealed partial class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
     // The place each device's play of a file last gave, by user and session: its start's or its last report's; when one
-    // was last recorded; and when it was last heard, if playing. A report or Stop that only repeats it isn't the place
-    // once the book was changed since, nor is another place of a play whose reports had stopped coming: MovedOnSince,
-    // PlayedElsewhereSince. By file too, and for each of the device's pages that names itself (PageOf), the
+    // was last recorded; and when it was last heard, if playing. Outdated says which report or Stop isn't the place by
+    // them. By file too, and for each of the device's pages that names itself (PageOf), the
     // latest heard first: tabs of one browser are one session, and one can be left paused as another plays, the same
     // book too. Kept while the server runs, as a book can be left paused for days (known limit: a restart forgets it):
     // some 250 bytes a file played, and about 120 more for each further page of its last PagesKept. Under _lateStop.
