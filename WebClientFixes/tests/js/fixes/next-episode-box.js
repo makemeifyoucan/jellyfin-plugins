@@ -12,7 +12,7 @@ const outro = (start, end = 660, more) => Object.assign({ Type: 'Outro', StartTi
 async function episode(fixes, segments, o = {}) {
     const events = jellyfinEvents(), player = o.player || htmlVideoPlayer();
     const action = o.action || 'AskToSkip';
-    let now = 0, list = [], displayed = false;
+    let now = 0, list = [], displayed = false, segment = null;
     const shown = [];
     const pm = fakePm({
         currentTime: () => now * 1000, duration: () => LENGTH, getCurrentPlayer: () => player,
@@ -42,7 +42,8 @@ async function episode(fixes, segments, o = {}) {
     };
     const at = async (...times) => {
         for (now of times) {
-            const segment = list.find(s => s.StartTicks <= now * SECOND && s.EndTicks > now * SECOND);
+            const isIn = s => s && s.StartTicks <= now * SECOND && s.EndTicks > now * SECOND;
+            segment = isIn(segment) ? segment : list.find(isIn); // it stays on the one it is in (mediaSegments.ts 25-29)
             if (segment && action === 'AskToSkip' && segment.EndTicks - segment.StartTicks >= 3 * SECOND && segment.EndTicks >= LENGTH) { await show(); }
             if (!displayed && now >= 630 && 660 - now >= 20) { await show(); }
         }
@@ -69,6 +70,9 @@ test('next-episode-box', async check => {
         ['an outro longer than the timed box', [outro(620)], {}, '620'], ['no segments', [], {}, '630'],
         ['an outro under 3 s', [outro(657.5)], {}, '630'], ['an outro of 3 s', [outro(657)], {}, '657'],
         ['an outro that ends before the episode does', [outro(645, 655)], {}, '630'],
+        ['two outros to the end, the first begun', [outro(620), outro(645)], {}, '620'],
+        ['another outro over the start of the one to the end', [outro(620, 659), outro(645)], {}, '630'],
+        ['another outro just before the box', [outro(600, 629), outro(645)], {}, '645'],
         ['an intro alone', [outro(645, 660, { Type: 'Intro' })], {}, '630'],
         ['outros set to Skip', [outro(645)], { action: 'Skip' }, '630'], ['outros set to nothing', [outro(645)], { action: 'None' }, '630'],
         ['outros set to Ask to skip by hand', [outro(645)], { action: 'AskToSkip' }, '645'],

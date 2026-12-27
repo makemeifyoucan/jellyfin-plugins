@@ -13,47 +13,49 @@
 // Not checked: a box first asked for in the outro may be a Jellyfin that waits for it, or a seek past the timed one.
 var OUTRO_ACTION_KEY = '-segmentTypeAction__Outro'; // the end of userSettings' '<user id>-segmentTypeAction__Outro'
 var SHORTEST_PROMPT_TICKS = 3 * 10000000; // jellyfin-web prompts for no shorter segment
-var outrosKnown = null; // { id, outros }: the last answer's, for the media source with that id
+var segmentsKnown = null; // { id, segments }: the last answer's, for the media source with that id
 
-function askedForOutros(method, url) {
+function askedForSegments(method, url) {
     var asked = method === 'GET' && SEGMENTS_URL.exec(url);
     if (!asked) {
         return null;
     }
-    outrosKnown = null;
+    segmentsKnown = null;
     return idOf(asked[1]);
 }
 
 // A list of its own: old-segments empties the answer's as the item stops, and may have parsed it already.
-function noteOutros(id, status, header, method, url, text) {
+function noteSegments(id, status, header, method, url, text) {
     if (status !== 200 || !text) {
         return;
     }
     var answer = text();
     answer = typeof answer === 'string' ? JSON.parse(answer) : answer;
-    outrosKnown = {
+    segmentsKnown = {
         id: id,
-        outros: (answer.Items || []).filter(function (segment) {
-            return segment.Type === 'Outro' && segment.EndTicks - segment.StartTicks >= SHORTEST_PROMPT_TICKS;
-        })
+        segments: (answer.Items || []).slice()
     };
 }
 
-// Whether the item playing has an outro still to come that will bring the box.
+// Whether the item playing has an outro still to come that will bring the box. Only where that outro is all that is
+// left of its segments: over another one, jellyfin-web stays on the one it is in (mediaSegments.ts v12.4 25-29), which
+// may hide the outro or bring the box already.
 function outroBringsBox(pm, player) {
-    var source = outrosKnown && queuedPlayer(player) ? pm.currentMediaSource(player) : null;
-    if (!source || !source.HasSegments || idOf(source.Id) !== outrosKnown.id ||
+    var source = segmentsKnown && queuedPlayer(player) ? pm.currentMediaSource(player) : null;
+    if (!source || !source.HasSegments || idOf(source.Id) !== segmentsKnown.id ||
         (userSetting(OUTRO_ACTION_KEY) || 'AskToSkip') !== 'AskToSkip') {
         return false;
     }
     var now = pm.currentTime(player) * 10000, end = pm.duration(player);
-    return outrosKnown.outros.some(function (outro) {
-        return outro.StartTicks > now && outro.EndTicks >= end;
-    });
+    var left = segmentsKnown.segments.filter(function (segment) {
+        return segment.EndTicks > now;
+    }), outro = left[0];
+    return left.length === 1 && outro.Type === 'Outro' && outro.StartTicks > now && outro.EndTicks >= end &&
+        outro.EndTicks - outro.StartTicks >= SHORTEST_PROMPT_TICKS;
 }
 
 FIXES['next-episode-box'] = function () {
-    onResponse(askedForOutros, noteOutros);
+    onResponse(askedForSegments, noteSegments);
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'nextItem', function (method) {
             return function (player) {
