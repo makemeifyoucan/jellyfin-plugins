@@ -69,7 +69,8 @@ public static partial class SidecarText
         {
             var text = latin.Encoding.GetString(bytes);
             if (undefined || (latin == first
-                && (PolishRegex().IsMatch(Western.GetString(bytes)) || (latin.Confidence >= Sure && (inRow || AccentedWords(text) >= ManyWords)))))
+                && ((latin.Encoding.CodePage == 1250 && (PolishRegex().IsMatch(Western.GetString(bytes)) || (inRow && !bytes.Any(IsIcelandic))))
+                    || (latin.Confidence >= Sure && (inRow || AccentedWords(text) >= ManyWords)))))
             {
                 return text;
             }
@@ -79,23 +80,23 @@ public static partial class SidecarText
     }
 
     // What speaks against Windows-1252: most bytes outside ASCII stand side by side; three letters among them do, as in hardly
-    // any Western word; one is a byte it leaves undefined.
+    // any Western word; one is a byte it leaves undefined. A title pasted in as UTF-8 says nothing.
     private static (bool InPairs, bool InRow, bool Undefined) Look(byte[] bytes)
     {
         var (all, paired, row, inRow, undefined) = (0, 0, 0, false, false);
         for (var i = 0; i < bytes.Length; i++)
         {
-            if (bytes[i] < 0x80)
+            var pasted = PastedLength(bytes.AsSpan(i));
+            if (bytes[i] < 0x80 || pasted > 0)
             {
                 row = 0;
+                i += Math.Max(0, pasted - 1);
                 continue;
             }
 
-            // Not one in a title pasted in as UTF-8: the end of "Á", or of a curly quote.
-            var before = i > 0 ? bytes[i - 1] : 0;
-            undefined |= (bytes[i] is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D) && before is not (0x80 or (>= 0xC2 and <= 0xDF));
+            undefined |= bytes[i] is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D;
             all++;
-            paired += before >= 0x80 || (i + 1 < bytes.Length && bytes[i + 1] >= 0x80) ? 1 : 0;
+            paired += (i > 0 && bytes[i - 1] >= 0x80) || (i + 1 < bytes.Length && bytes[i + 1] >= 0x80) ? 1 : 0;
             row += IsPunctuation(bytes[i]) ? 0 : 1;
             inRow |= row >= 3;
         }
@@ -103,8 +104,19 @@ public static partial class SidecarText
         return (paired >= all * 0.6, inRow, undefined);
     }
 
-    // The quotes, dashes, ellipsis and the like, and "¡", "§", "°" and "·".
-    private static bool IsPunctuation(byte b) => b is 0x82 or 0x84 or 0x85 or 0x8B or (>= 0x91 and <= 0x97) or 0x99 or 0x9B or 0xA0 or 0xA1 or 0xA7 or 0xAB or 0xB0 or 0xB7 or 0xBB;
+    // The bytes of a Western letter ("é") or a curly quote, dash or ellipsis in UTF-8, at the start of these; 0: none.
+    private static int PastedLength(ReadOnlySpan<byte> bytes) => bytes switch
+    {
+        [0xC3, >= 0x80 and <= 0xBF, ..] => 2,
+        [0xE2, 0x80, >= 0x80 and <= 0xBF, ..] => 3,
+        _ => 0
+    };
+
+    // "Ð", "Þ", "ð" and "þ", which stand for no letter of Polish, Czech, Slovak or Hungarian in Windows-1250.
+    private static bool IsIcelandic(byte b) => b is 0xD0 or 0xDE or 0xF0 or 0xFE;
+
+    // The quotes, dashes, ellipsis and the like, and "¡", "¿", "§", "°" and "·".
+    private static bool IsPunctuation(byte b) => b is 0x82 or 0x84 or 0x85 or 0x8B or (>= 0x91 and <= 0x97) or 0x99 or 0x9B or 0xA0 or 0xA1 or 0xA7 or 0xAB or 0xB0 or 0xB7 or 0xBB or 0xBF;
 
     private static bool HasOtherScript(string text) => text.Any(c => c >= '\u0370' && char.IsLetter(c));
 
@@ -116,8 +128,8 @@ public static partial class SidecarText
     // How many different words have letters outside ASCII.
     private static int AccentedWords(string text) => WordRegex().Matches(text).Select(m => m.Value).Where(w => w.Any(c => c > 127)).Distinct().Count();
 
-    // The Polish "ł" and "ą" in Windows-1252: "¹" and "³" right after a small letter, or before one.
-    [GeneratedRegex(@"\p{Ll}[¹³]|[¹³]\p{Ll}", RegexOptions.CultureInvariant)]
+    // The Polish "ł" and "ą" in Windows-1252: "¹" and "³" before a small letter, or after one in two words ("250 m³" is one).
+    [GeneratedRegex(@"[¹³]\p{Ll}|\p{Ll}[¹³].*\p{Ll}[¹³]", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex PolishRegex();
 
     [GeneratedRegex(@"\p{L}[\p{L}\p{M}]*", RegexOptions.CultureInvariant)]

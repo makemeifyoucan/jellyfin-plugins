@@ -429,6 +429,10 @@ Letters("Chinese beside Latin letters", 936, "第1章Harry的生日", "第2章Ro
 Letters("Japanese beside Latin letters", 932, "Tシャツの日", "DVDを見る", "Aクラス", "CDショップ");
 Letters("...or start with three", 1252, "Óþægindi", "Hús", "Köttur", "Sólarljós");
 Letters("Spanish signs in a row", 1252, "¡¡¡Gol!!!", "Ángel", "Corazón");
+Letters("...questions too", 1252, "¿¿¿Qué???", "Corazón");
+Letters("Icelandic with a unit", 1252, "Dauði", "9 m³");
+Letters("a short Czech list", 1250, "Příští den", "Bouře", "Dům u lesa", "Setkání");
+Letters("Polish in capitals", 1250, "PÓŹNY WIECZÓR", "ŻÓŁTY LIŚĆ");
 Letters("Japanese numbered chapters in EUC-JP", 51932, Enumerable.Range(1, 20).Select(i => $"第{i}章").ToArray());
 var pasted = In(1252, "00:00:00 Hús\n00:10:00 Dauði\n00:20:00 ").Concat("“Endir”\n"u8.ToArray()).ToArray();
 Check("side-car letters: one title pasted in as UTF-8 leaves the others as they are", SidecarText.Decode(pasted).Contains("Dauði"), SidecarText.Decode(pasted));
