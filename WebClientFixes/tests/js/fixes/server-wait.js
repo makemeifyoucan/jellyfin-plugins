@@ -1,6 +1,6 @@
 // ================================================================== server-wait
 'use strict';
-const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, shiftClock, songItem, test, THEME_PLAY, transcoded, until, viewEvent, wait } = require('../shared');
+const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, SCRIPT_FIXES, shiftClock, songItem, test, THEME_PLAY, transcoded, until, viewEvent, wait } = require('../shared');
 
 // The server's answer to a fetch: a status, 0 for a failure, or 'silence' for none at all.
 const fetched = status => (status === 'silence' ? new Promise(() => {}) : status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch')));
@@ -304,12 +304,12 @@ test('server-wait', async check => {
 // A film converted on the fly (or opts.live, a channel) at 1:00, whose stream the server refuses for good, as jellyfin-web
 // has it then: hls.js ended, its element empty, and nobody told (bindEventsToHlsPlayer, 275-292). opts.between(t): what
 // happens meanwhile.
-async function refused(opts = {}) {
+async function refused(opts = {}, status = 404) {
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
         hls: true,
         before: win => { win.Dashboard = { alert() {} }; }
     });
-    const hls = hlsWith(() => 404);
+    const hls = hlsWith(() => status);
     t.w.Hls = hls.Hls;
     t.pm.play({ items: [transcoded('film1')] });
     await t.started(0);
@@ -359,6 +359,12 @@ test('server-wait', async check => {
     check('live: opened anew once a minute at most', second.liveStreamId === 'live2' && t.pm.errors.length === 2, second.liveStreamId + ' ' + t.pm.errors.length);
 });
 
+test('server-wait', async check => {
+    // A conversion that failed: the server still has the channel's stream, and its tuner.
+    const t = await refused({ live: true }, 500);
+    check('live: refused for another reason, its stream is kept for the retry', t.stream.liveStreamId === 'live1' && t.pm.errors.length === 1, t.stream.liveStreamId + ' ' + t.pm.errors.length);
+});
+
 // ---------------------------------------------------------------- the next item
 
 const showItem = id => Object.assign(filmItem(id), { Type: 'Episode' });
@@ -371,7 +377,7 @@ async function queue(items, opts = {}) {
     const server = { status: 200 }, asked = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
         players: opts.players,
-        pm: { loading: spinner },
+        pm: Object.assign({ loading: spinner }, opts.pm),
         before: win => {
             win.Loading = spinner;
             win.Dashboard = { alert: text => notes.push(text) };
@@ -499,7 +505,7 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // What plays beside a song leaves the wait alone: a photo, a theme song.
-    for (const [name, options] of [['a photo', { items: [{ Id: 'photo1', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' }] }], ['a book', { items: [{ Id: 'book1', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' }] }]]) {
+    for (const [name, options] of [['a photo', { items: [{ Id: 'photo1', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' }] }], ['a book', { items: [{ Id: 'book1', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' }] }], ['a photo\'s card', { ids: ['photo1'], serverId: 'srv1' }]]) {
         const t = await waiting(songs());
         Promise.resolve(t.pm.play(options)).catch(() => {}); // the fake has no player for it
         await wait(100);
@@ -522,8 +528,8 @@ test('server-wait', async check => {
         await t.back(20000);
         check('next: a Stop while ' + name + ' waits ends it for good, with no message', quiet && t.starts.length === 1 && t.asked.length === asked && !t.said(), t.detail());
     }
-    // A Stop while the first request is still on its way: its failure is nobody's any more.
-    const t = await queue(songs());
+    // A Stop before the request, which next-stop keeps from being sent.
+    const t = await queue(songs(), { fixes: ['server-wait', 'next-stop'] });
     t.server.status = 0;
     t.next();
     t.pm.stop(t.pm.getCurrentPlayer());
@@ -600,6 +606,184 @@ test('server-wait', async check => {
     group.next();
     await wait(100);
     check('left alone: a SyncPlay group', group.said() === 'ErrorDefault' && group.asked.length === 1, group.detail());
+});
+// ---------------------------------------------------------------- the next item: presses at rarer moments
+
+const EVERY = [['the fix alone', ['server-wait']], ['every fix', SCRIPT_FIXES]];
+const pick = (t, item) => t.pm.play({ items: [item] });
+// A queue whose next item's request hangs for ms, Next pressed. fail(): that request fails; the server is away, or
+// answers again, from then on (server.status).
+async function hanging(items, opts, ms) {
+    const t = await queue(items, opts), fails = [];
+    t.server.fetch = () => new Promise((resolve, reject) => fails.push(() => reject(new TypeError('Failed to fetch'))));
+    t.next();
+    await wait(ms);
+    return Object.assign(t, { fail: () => { t.server.fetch = null; fails.forEach(f => f()); } });
+}
+test('server-wait', async check => {
+    for (const [name, fixes] of EVERY) {
+        const t = await hanging(songs(), { fixes }, 5000);
+        t.server.status = 0;
+        pick(t, songItem('early'));
+        await wait(100);
+        t.fail();
+        await wait(5000);
+        t.server.status = 200;
+        await wait(1000);
+        pick(t, songItem('picked'));
+        await wait(3000);
+        check('hanging, ' + name + ': something picked meanwhile, and lost: what is picked next plays', t.starts[t.starts.length - 1] === 'picked' && t.starts.length <= 3 && !t.starts.includes('song2'), t.detail());
+    }
+});
+test('server-wait', async check => {
+    for (const [name, fixes] of [EVERY[0], ['every fix but next-stop', SCRIPT_FIXES.filter(id => id !== 'next-stop')], EVERY[1]]) {
+        const t = await waiting(songs(), { fixes });
+        t.pm.stop(t.pm.getCurrentPlayer());
+        await wait(1000);
+        const empty = !t.pm._currentPlayer && !t.pm._playQueueManager.getPlaylist().length;
+        t.server.status = 200;
+        pick(t, songItem('picked'));
+        await wait(3000);
+        check('stopped, ' + name + ': the player is let go, the queue empty, and something picked plays', empty && t.starts.join() === 'song1,picked', empty + ' ' + t.detail());
+    }
+});
+test('server-wait', async check => {
+    // Next pressed while the item before still loads its file: that load answers late, after the stop.
+    for (const [name, meanwhile, starts] of [
+        ['a pick', t => { t.server.status = 200; pick(t, songItem('picked')); }, /picked$/],
+        ['a Stop', t => t.pm.stop(t.pm.getCurrentPlayer()), /^show1(,show2)?$/]
+    ]) {
+        const t = await queue(shows(), { fixes: SCRIPT_FIXES });
+        t.media.defaultDuration = undefined; // the next file loads until told otherwise
+        t.next();
+        await wait(1000);
+        t.media.defaultDuration = 180;
+        t.server.fetch = () => new Promise((resolve, reject) => { setTimeout(() => reject(new TypeError('Failed to fetch')), 1000); });
+        t.next();
+        await wait(5000);
+        t.server.fetch = null;
+        t.server.status = 0;
+        meanwhile(t);
+        await wait(500);
+        t.server.status = 200;
+        const asked = t.asked.length;
+        await wait(10000);
+        check('a load\'s late start doesn\'t free the wait: ' + name + ' ends it', starts.test(t.starts.join()) && !t.starts.includes('show3') && t.asked.length === asked, t.detail());
+    }
+});
+test('server-wait', async check => {
+    // Next, when what waits isn't the queue's next.
+    for (const [name, move, expected] of [
+        ['Previous', t => t.pm.previousTrack(t.pm.getCurrentPlayer()), 'song3'],
+        ['an entry picked', t => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer()), 'song3'],
+        ['Repeat One\'s repeat', t => { t.pm.setRepeatMode('RepeatOne'); t.media.finish(t.lastElement()); }, 'song3']
+    ]) {
+        const t = await queue(songs(), { fixes: SCRIPT_FIXES });
+        t.next();
+        await wait(100);
+        t.server.status = 0;
+        move(t);
+        await wait(5000);
+        t.next();
+        await wait(5000);
+        await t.back();
+        check('Next while ' + name + ' waits: the entry after the one played', t.starts.join() === 'song1,song2,' + expected && !t.said(), t.detail());
+    }
+});
+test('server-wait', async check => {
+    // Left while the request hangs, before the wait has begun.
+    for (const [name, fixes] of EVERY) {
+        const t = await hanging(shows(), { fixes }, 5000), page = t.w.document.body.appendChild(t.w.document.createElement('div'));
+        page.id = 'videoOsdPage';
+        viewEvent(page, 'viewbeforehide');
+        await wait(6000);
+        t.server.fetch = null;
+        await t.back(20000);
+        check('hanging, ' + name + ': the video page closed meanwhile: nothing plays on another page', t.starts.length === 1 && !t.said() && !t.pm._currentPlayer, t.detail());
+    }
+});
+test('server-wait', async check => {
+    // A phone asleep before the request failed.
+    const t = await hanging(songs(), {}, 5000);
+    shiftClock(t.w, () => 3 * 3600000);
+    t.server.status = 200;
+    t.fail();
+    await wait(10000);
+    check('hanging: failing after hours asleep, it is not asked for again', t.said() === 'ErrorDefault' && t.starts.length === 1 && t.asked.length === 1, t.detail());
+});
+test('server-wait', async check => {
+    // The queue changed while its next song waits.
+    const entry = (t, i) => t.pm._playQueueManager.getPlaylist()[i].PlaylistItemId;
+    for (const [name, change, expected] of [
+        ['the song that waits removed', t => t.pm.removeFromPlaylist([entry(t, 1)]), 'song1,song3'],
+        ['another put before it (Play next)', t => t.pm.queueNext({ items: [songItem('sooner')] }), 'song1,sooner'],
+        ['one added at its end', t => t.pm.queue({ items: [songItem('later')] }), 'song1,song2'],
+        ['every song after this one removed', t => t.pm.removeFromPlaylist([entry(t, 1), entry(t, 2)]), 'song1']
+    ]) {
+        const t = await waiting(songs(), { fixes: SCRIPT_FIXES });
+        change(t);
+        await wait(2000);
+        await t.back(5000);
+        check('queue: ' + name + ': the one that is next then plays', t.starts.join() === expected && !t.said(), t.detail());
+    }
+    // While a Previous waits: the current player is what playbackManager.queue goes by (3274).
+    const t = await queue(songs(), { fixes: SCRIPT_FIXES });
+    t.next();
+    await wait(100);
+    t.server.status = 0;
+    t.next();
+    await wait(3000);
+    t.pm.previousTrack(t.pm.getCurrentPlayer());
+    await wait(3000);
+    t.pm.queue({ items: [songItem('later')] });
+    await wait(1000);
+    await t.back();
+    check('queue: one added while a Previous waits: it is added, and the wait goes on', t.starts.join() === 'song1,song2,song1' && t.pm._playQueueManager.getPlaylist().length === 4, t.detail());
+});
+test('server-wait', async check => {
+    const t = await waiting(songs(), { fixes: SCRIPT_FIXES });
+    t.pm.pause(t.pm.getCurrentPlayer());
+    const paused = await (async () => { const p = await waiting(songs(), { fixes: SCRIPT_FIXES }); p.pm.pause(p.pm.getCurrentPlayer()); await p.back(); return p.lastElement().paused; })();
+    t.next();
+    await t.back();
+    check('a Pause while a song waits: it comes paused; and playing, with Next pressed since', paused && t.starts.length === 2 && !t.lastElement().paused, paused + ' ' + t.lastElement().paused + ' ' + t.detail());
+});
+test('server-wait', async check => {
+    // Theme songs aren't waited for: the next page has its own.
+    const t = await queue(songs(), { fixes: SCRIPT_FIXES });
+    t.pm.stop();
+    await wait(1000);
+    t.pm.play(Object.assign({ items: [songItem('theme1'), songItem('theme2')].map(i => Object.assign(i, { playOptions: Object.assign({}, THEME_PLAY) })) }, THEME_PLAY));
+    await wait(1000);
+    t.server.status = 0;
+    const before = t.asked.length;
+    t.media.finish(t.lastElement());
+    await wait(5000);
+    check('a theme\'s second song isn\'t waited for', t.starts.join() === 'song1,theme1' && t.asked.length === before + 1 && !t.notes.length, t.detail());
+});
+test('server-wait', async check => {
+    // jellyfin-web gives the play up itself, as a second server's API client does after 30 s.
+    const t = await waiting(songs());
+    t.w.Events.trigger(t.pm, 'playbackcancelled');
+    const asked = t.asked.length;
+    await wait(10000);
+    check('given up by jellyfin-web meanwhile: asked for no more', t.asked.length === asked, t.detail());
+});
+test('server-wait', async check => {
+    // Full screen ends as the video player is destroyed (htmlVideoPlayer/plugin.js 1000).
+    const t = await queue(shows());
+    let destroyed = 0;
+    const destroy = t.video.destroy;
+    t.video.destroy = function () { destroyed++; return destroy.apply(this, arguments); };
+    t.next();
+    await wait(100);
+    t.server.status = 0;
+    t.next();
+    await wait(3000);
+    t.pm.previousTrack(t.pm.getCurrentPlayer());
+    await wait(3000);
+    await t.back();
+    check('Previous while an episode waits: the video player stays, and its full screen', !destroyed && t.starts.join() === 'show1,show2,show1', destroyed + ' ' + t.detail());
 });
 test('server-wait', async check => {
     const t = await playing([503, 200], { fixes: ['wake-audio'] }), s = await segmentAsked(() => 503, { fixes: ['wake-audio'] });

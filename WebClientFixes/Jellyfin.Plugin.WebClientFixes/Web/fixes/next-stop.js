@@ -607,13 +607,10 @@ function finishStop(g, player) {
 
 // The player's 'stopped', as at playbackManager's own stop: nothing next (4070; a start since the Stop has it otherwise, 3384).
 function handStopped(player) {
-    foundPm._playNextAfterEnded = false;
     if (!lateStart(player)) {
         player.streamInfo = null;
     }
-    try {
-        window.Events.trigger(player, 'stopped', [{ src: null }]);
-    } catch (e) { /* Jellyfin's stop failed part way: as far as it got (the queue reset, playbackstop sent) */ }
+    tellStopped(foundPm, player);
 }
 
 // A play of the next item, not started or withheld: playbackManager isn't to have it (the player's stream what plays

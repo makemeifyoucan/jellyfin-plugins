@@ -94,7 +94,7 @@ function waitForServer(config) {
                 if (refused < 2) {
                     return true;
                 }
-                reportRefusal(player, hls);
+                reportRefusal(player, hls, response.code);
                 return false;
             }
             refused = 0;
@@ -136,14 +136,16 @@ var REFUSAL_SETTLES = 100; // jellyfin-web has ended hls.js by then, and the ele
 // htmlMediaHelper.js v12.4 283-289): the picture stands at 0:00, with no word. So playbackManager is told, as
 // onErrorInternal tells it of a failure after the start (112-119), unless jellyfin-web has done so by then (its PR 8958).
 // It then plays on through its own retry (onPlaybackError), or gives its message.
-function reportRefusal(player, hls) {
+function reportRefusal(player, hls, code) {
     var stream = player.streamInfo, el = loadElement(player), place = el ? el.currentTime : 0;
     setTimeout(function () {
         if (player.streamInfo !== stream || player.isChangingStream || player._hlsPlayer !== hls || hls.media || stream.__wcfErrorHeard) {
             return;
         }
         if (stream.liveStreamId) {
-            openAnew(player, stream);
+            if (code === 404) { // refused otherwise, the server still has it, and its tuner
+                openAnew(player, stream);
+            }
         } else if (!player.currentTime()) {
             // The emptied player says 0, where the retry would start and a stop would be reported (getCurrentTicks, 2272).
             stream.transcodingOffsetTicks = Math.floor(place * 10000000);
@@ -272,84 +274,93 @@ function keepAudioTrack(wait) {
 
 // ------------------------------------------------------------------ server-wait: the next item
 
-// Rule 4. nextTrack (at an item's end too), previousTrack and setCurrentPlaylistItem stop what plays, then ask the server
-// for the item (getItem, playbackmanager.js v12.4 2681): the first request of theirs whose failure ends the play
-// (onPlaybackRejection). While the server is away that one is held back and asked for again, every two seconds and at once
-// when the browser is back online, until the server answers it (with a refusal, too: Jellyfin's to handle).
-// - Next during the wait asks at once. Another move, or a pick, goes on in its place, a move waiting in turn. The player
-//   holds nothing then, which Jellyfin can't leave for something else (onPlaybackChanging throws, 3617), so it is let go
-//   of first (letPlayerGo).
-// - A theme song leaves what waits alone, as it does what plays (themeMediaPlayer.js v12.4 22-26).
-// - A Stop ends the wait, and so does leaving the video page during an episode's: Jellyfin's own stop there fails, the
-//   player holding nothing (video/index.js v12.4 1591, on to playbackmanager.js 1004). The request is never answered,
-//   and next-stop carries the Stop out.
-// - After five minutes Jellyfin has the refusal, and gives its message. By the clock too: a phone that slept through them
-//   starts nothing hours later.
-// Of two moves before the first one's request is answered, the first goes on, as Jellyfin has it: the second throws at
-// the player stopped for the first.
+// nextTrack (at an item's end too), previousTrack and setCurrentPlaylistItem ask the server for the item as they
+// stop what plays (getItem, playbackmanager.js v12.4 2681): the first request of theirs whose failure ends the play
+// (onPlaybackRejection). That one is held: while the server is away jellyfin-web hears nothing of it, and it is asked for
+// again, every two seconds and at once when the browser is back online, until the server answers it (with a refusal,
+// too: Jellyfin's to handle). It is known where playbackManager chooses the item's player, in the turn it asks in
+// (onPlayChosen): a play of one of the queue's entries.
+// 1. Whatever is played while a request is held (another move, the same one again, a pick) takes its place, from there
+//    on: the held one is never answered. The player holds nothing by then, which Jellyfin can't leave for something
+//    else (onPlaybackChanging throws, 3617), so it isn't the current one for that turn (letPlayPass). What doesn't get
+//    there leaves the wait alone: a photo or a book (playOther, 2343), a pick the server didn't answer for.
+// 2. Next once it waits, for the same entry, only asks at once: next-twice would keep it for the entry after.
+// 3. A theme song leaves what is held alone, as it does what plays (themeMediaPlayer.js v12.4 22-26).
+// 4. A Stop ends the wait, and so does leaving the video page during an episode's: Jellyfin's own stop there fails, the
+//    player holding nothing (video/index.js v12.4 1591, on to playbackmanager.js 1004). Before the request has failed
+//    they are only noted: it may be answered yet, and is Jellyfin's then. The player, left with nothing, is let go as a
+//    Stop does it (stopEmpty), or nothing could be played after it.
+// 5. After five minutes, by the clock (a phone may have slept through them), Jellyfin has a refusal, and gives its
+//    message.
+// 6. An entry taken out of the queue meanwhile, or no longer the next one, gives way to the one that is.
 // Left to Jellyfin: a server that goes away between this request and the ones that follow (PlaybackInfo, the stream);
-// a move from another plugin's player, or in a SyncPlay group; Play pressed while the server is away.
+// a move from another plugin's player, or in a SyncPlay group; theme media's own; Play pressed while the server is away.
 var NEXT_WAITS_FOR = 300000;
-var MOVE_ASKS_WITHIN = 30000; // a move whose request hasn't come by then was lost
-var nextMove = null; // the last of those moves: { item, player, at, asked, over, ask, end, quiet } (ask and end while it waits)
+// The last move, until its request is answered: { item, player, at, next: whether it goes to the queue's next entry, due:
+// its request is yet to come, in this turn, over: a Stop came, since: when it began to wait, drop, ask }
+var heldMove = null;
+var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
 
-// A move (name, and its arguments): null, to go on as it is; or the arguments to go on with; or true, going no further.
-function queueMoves(pm, name, args) {
-    var named = name === 'setCurrentPlaylistItem' ? 1 : 0, was = nextMove;
-    var player = args[named] || currentPlayer(pm) || (was && was.player);
-    if (pm.syncPlayEnabled || (player && !queuedPlayer(player))) {
-        return null;
-    }
-    var item = queueItemAsked(pm, name, args[0]), waited = !!was && !!was.end;
-    if (!item) {
-        return null;
-    }
-    if (waited && name === 'nextTrack') {
-        was.ask();
-        return true;
-    }
-    if (waited) {
-        replaceMove(pm, was);
-    } else if (was && was.asked && !was.over) {
-        return null;
-    }
-    nextMove = { item: item, player: player, at: Date.now() };
-    // previousTrack reads the player it goes on from (3247)
-    return waited ? (named ? [args[0], player] : [player]) : null;
-}
-
-// The player left current with nothing loaded, as nextTrack's own stop left it: no longer current. The video player's
-// element goes too, or it would cover what plays next in another player.
-function letPlayerGo(pm, player) {
-    if (player && player === currentPlayer(pm) && !player.streamInfo) {
-        pm._currentPlayer = null;
-        if (player.canPlayMediaType('Video')) {
-            attempt('a player\'s play', tearDown, [player]);
+// Where a player is chosen for a play of item (onPlayChosen).
+function itemChosen(pm, item) {
+    var player = currentPlayer(pm), queue = pm._playQueueManager;
+    if (heldMove) {
+        dropMove();
+        if (player && player === heldMove.player && !player.streamInfo) {
+            letPlayPass(pm, player, item);
         }
     }
+    heldMove = leftEmpty = null;
+    if (pm.syncPlayEnabled || !queuedPlayer(player) || themeStream({ item: item }) || queue.getPlaylist().indexOf(item) < 0) {
+        return;
+    }
+    var next = queue.getNextItemInfo(), move = heldMove = { item: item, player: player, at: Date.now(), due: true, next: !!next && next.item === item };
+    Promise.resolve().then(function () {
+        if (move.due && heldMove === move) {
+            heldMove = null; // a channel: nothing is asked for it
+        }
+    });
 }
 
-// A Stop, or something else picked: the last move's request is not to be answered with a failure any more.
-function endMoveWait(move) {
-    move.over = true;
-    if (move.end) {
-        move.end();
+// Rule 1: not the current player for this turn, in which playbackManager reads it (2640). For an item that plays in
+// another player, this one is torn down, as Jellyfin's own stop would then (3626-3631).
+function letPlayPass(pm, player, item) {
+    pm._currentPlayer = null;
+    Promise.resolve().then(function () {
+        pm._currentPlayer = pm._currentPlayer || player;
+    });
+    if (!player.canPlayMediaType(item.MediaType)) {
+        attempt('a player\'s play', tearDown, [player]);
     }
 }
 
-// Something else goes on in the move's place.
-function replaceMove(pm, move) {
-    var waited = !!move.end;
-    endMoveWait(move);
-    if (waited) {
-        letPlayerGo(pm, move.player);
+// The held request is never answered.
+function dropMove() {
+    if (heldMove.drop) {
+        heldMove.drop();
     }
 }
 
-// Whether a play is of something that plays beside a song: a photo, a book.
-function playsBeside(options) {
-    var first = options && options.items && options.items[0];
-    return !!first && (first.MediaType === 'Photo' || first.MediaType === 'Book');
+// Nothing goes on after the held request.
+function endMoveWait(pm) {
+    var player = heldMove.player;
+    dropMove();
+    heldMove = null;
+    hideSpinner();
+    stopEmpty(pm, player);
+}
+
+// Rule 4: the player that holds nothing let go, unless something else has seen to it (next-stop). While Jellyfin's own stop
+// of it is under way (the audio player's fade-out), once that has ended.
+function stopEmpty(pm, player) {
+    if (player !== currentPlayer(pm)) {
+        return;
+    }
+    if (player.streamInfo || !listening(player, 'stopped')) {
+        leftEmpty = player;
+    } else {
+        tellStopped(pm, player);
+    }
 }
 
 // Whether url asks for item, or for one of its versions, itself.
@@ -358,14 +369,13 @@ function asksForItem(url, item) {
     return !!asked && [item].concat(item.MediaSources || []).some(function (i) { return idOf(i.Id) === idOf(asked[1]); });
 }
 
-// At each fetch (onFetchResult): the last move's request, answered once the server has answered it.
+// At each fetch (onFetchResult): the move's request, answered once the server has answered it.
 function holdNextItem(input, init, result, send) {
-    var move = nextMove;
-    if (!move || move.asked || Date.now() - move.at > MOVE_ASKS_WITHIN || typeof input !== 'string' ||
-        fetchMethod(input, init) !== 'GET' || !asksForItem(input, move.item)) {
+    var move = heldMove;
+    if (!move || !move.due || typeof input !== 'string' || fetchMethod(input, init) !== 'GET' || !asksForItem(input, move.item)) {
         return undefined;
     }
-    move.asked = true;
+    move.due = false;
     return new Promise(function (resolve) {
         waitForItem(move, result, send, resolve);
     });
@@ -374,45 +384,33 @@ function holdNextItem(input, init, result, send) {
 // A request can hang for minutes on a connection that died (a phone's signal gone): after ten seconds it counts as
 // refused, but its answer still counts if it comes (a slow server's).
 function waitForItem(move, first, send, resolve) {
-    var last = first, since = 0, tries = 1, timer = null, limit = null, silence = null;
-    // answer: what jellyfin-web gets, or nothing, ever
+    var last = first, tries = 1, quiet = false, timer = null, silence = null;
+    // The request answered, for jellyfin-web, or over.
     var end = function (answer) {
-        [timer, limit, silence].forEach(clearTimeout);
+        [timer, silence].forEach(clearTimeout);
         window.removeEventListener('online', ask);
-        last = null;
-        if (nextMove === move) {
-            nextMove = null;
-        }
+        last = move.ask = null;
         if (answer) {
+            heldMove = null;
             resolve(answer);
-        } else {
-            hideSpinner();
         }
-    };
-    var giveUp = function () {
-        end(Promise.reject(new TypeError('no answer from the server')));
     };
     var ask = function () {
         tries++;
         listen(last = send());
     };
-    var startWait = function () {
-        since = Date.now();
-        limit = setTimeout(giveUp, NEXT_WAITS_FOR);
-        window.addEventListener('online', ask);
-        move.ask = ask;
-        move.end = end;
-    };
     var refused = function (silent) {
-        if (since || silent) {
+        if (move.since || silent) {
             standsStill();
-            if (move.item.MediaType === 'Audio' && !move.quiet) {
-                move.quiet = true; // once: another page's own spinner stays
+            if (move.item.MediaType === 'Audio' && !quiet) {
+                quiet = true; // once: another page's own spinner stays
                 hideSpinner(); // the pages are the user's meanwhile
             }
         }
-        if (!since) {
-            startWait();
+        if (!move.since) {
+            move.since = Date.now();
+            move.ask = ask;
+            window.addEventListener('online', ask);
         }
         clearTimeout(timer);
         timer = setTimeout(ask, ASK_EVERY);
@@ -424,13 +422,13 @@ function waitForItem(move, first, send, resolve) {
         }
         clearTimeout(silence);
         if (away && move.over) {
-            end();
-        } else if (since && Date.now() - since > NEXT_WAITS_FOR) {
-            giveUp();
+            endMoveWait(foundPm);
+        } else if ((away || move.since) && Date.now() - move.at > NEXT_WAITS_FOR) {
+            end(Promise.reject(new TypeError('no answer from the server')));
         } else if (away) {
             refused(status === null);
-        } else {
-            if (since) {
+        } else if (!move.since || !attempt('the queue', queueMovedOn, [foundPm, move])) {
+            if (move.since) {
                 applied('server-wait', 'waited for the server to answer with the next item, asked ' + tries + ' times');
             }
             end(asked);
@@ -444,54 +442,105 @@ function waitForItem(move, first, send, resolve) {
             heard(asked, status);
         });
     };
+    move.drop = end;
     listen(first);
 }
 
-// A play as a move is under way, or waits: the play's answer where it goes no further.
-function playedMeanwhile(pm, options) {
-    var move = nextMove;
-    if (!move || pm.syncPlayEnabled || playsBeside(options)) {
-        return null;
+// Rule 6, once the server is back: whether the move's entry is no longer the one to go on to.
+function queueMovedOn(pm, move) {
+    var queue = pm._playQueueManager, next = queue.getNextItemInfo();
+    if (move.next ? !!next && next.item === move.item : queue.getPlaylist().indexOf(move.item) >= 0) {
+        return false;
     }
-    if (!themePlay(options)) {
-        replaceMove(pm, move);
-        return null;
+    if (next) {
+        dropMove();
+        pm.nextTrack(move.player);
+    } else {
+        endMoveWait(pm);
     }
-    return move.end ? Promise.reject(new Error('the queue waits for the server')) : null; // a page opened as it came back
+    return true;
+}
+
+// Rule 2: whether a Next goes no further.
+function nextWhileHeld(pm, player) {
+    var ask = heldMove && heldMove.ask;
+    var info = ask && ((on['next-repeat'] && nextOnRepeat(pm, player)) || pm._playQueueManager.getNextItemInfo());
+    if (!info || info.item !== heldMove.item) {
+        return false;
+    }
+    if (on['early-pause']) {
+        earlyPauseAsk(pm, 'nextTrack'); // a Pause before it is over, as at any Next
+    }
+    ask();
+    return true;
+}
+
+// Rule 4.
+function stopWhileHeld(pm, stop) {
+    var move = heldMove;
+    move.over = true;
+    if (!move.since) {
+        return stop();
+    }
+    dropMove();
+    return afterSettling(stop, function () {
+        if (heldMove === move) {
+            endMoveWait(pm);
+        }
+    });
 }
 
 function hookNextItem(pm) {
-    ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
-        chainMethod(pm, name, function (method) {
-            return function () {
-                var changed = attempt('playbackManager.' + name, queueMoves, [pm, name, arguments]);
-                return changed === true ? undefined : method.apply(this, changed || arguments);
-            };
-        }, null, true);
+    onPlayChosen(function (n, item) {
+        itemChosen(pm, item);
     });
-    beforeMethod(pm, 'stop', function (self, args) {
-        if (nextMove && (!args[0] || args[0] === currentPlayer(pm) || args[0] === nextMove.player)) {
-            endMoveWait(nextMove);
-        }
-    }, 'playbackManager.stop', true);
-    chainMethod(pm, 'play', function (play) {
-        return function (options) {
-            return attempt('playbackManager.play', playedMeanwhile, [pm, options]) || play.apply(this, arguments);
+    chainMethod(pm, 'nextTrack', function (nextTrack) {
+        return function (player) {
+            return attempt('playbackManager.nextTrack', nextWhileHeld, [pm, player]) ? undefined : nextTrack.apply(this, arguments);
         };
     }, null, true);
-    ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
+    chainMethod(pm, 'stop', function (stop) {
+        return function (player) {
+            var self = this, args = arguments, run = function () { return stop.apply(self, args); };
+            return heldMove && (!player || player === currentPlayer(pm) || player === heldMove.player) ? stopWhileHeld(pm, run) : run();
+        };
+    }, null, true);
+    chainMethod(pm, 'play', function (play) {
+        return function (options) {
+            // Rule 3, a page opened as the server came back. Answered as played, the page's end would stop the queue (54-60).
+            return heldMove && themePlay(options) ? Promise.reject(new Error('the queue waits for the server')) : play.apply(this, arguments);
+        };
+    }, null, true);
+    onPlaybackEvent(pm, 'playbackstart', function () { // a player registered before the fixes, and not played in yet
+        pm.getPlayers().filter(songOrVideoPlayer).forEach(numberAskedPlays);
+    });
+    ['playbackcancelled', 'playbackerror'].forEach(function (type) {
         onPlaybackEvent(pm, type, function () {
-            if (nextMove && !nextMove.end) {
-                nextMove = null;
+            if (heldMove) { // given up by jellyfin-web itself (a second server's API client has a limit of its own)
+                dropMove();
+                heldMove = null;
             }
         });
     });
+    onPlaybackEvent(pm, 'playbackstop', function (e, info) {
+        if (leftEmpty && info && info.player === leftEmpty) {
+            setTimeout(function (player) {
+                if (leftEmpty === player) { // nothing picked since
+                    leftEmpty = null;
+                    stopEmpty(pm, player);
+                }
+            }, 100, leftEmpty); // next-stop's part comes first
+        }
+    });
     onVideoPageClosing(function () {
-        var move = nextMove;
-        if (move && move.end && move.item.MediaType === 'Video') {
-            Promise.resolve().then(function () { // once the page has let go of the player: it goes back at its stop (559)
-                pm.stop(move.player);
-            });
+        var move = heldMove;
+        if (move && move.item.MediaType === 'Video') {
+            move.over = true;
+            if (move.since) {
+                Promise.resolve().then(function () { // once the page has let go of the player: it goes back at its stop (559)
+                    pm.stop(move.player);
+                });
+            }
         }
     });
 }

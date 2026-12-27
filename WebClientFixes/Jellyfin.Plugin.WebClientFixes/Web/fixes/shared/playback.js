@@ -1,3 +1,10 @@
+/*
+ * What several fixes share about playback:
+ *   shared: playback: playbackManager, its players, media elements
+ *   playback: playbackManager and its events
+ *   playback: Jellyfin's players and media elements
+ *   playback: hooks into plays and events
+ */
 // ================================================================== shared: playback: playbackManager, its players, media elements
 // ------------------------------------------------------------------ playback: playbackManager and its events
 
@@ -444,6 +451,15 @@ function answerUnless(result, withheld) {
 function listening(obj, type) {
     var list = obj && obj._callbacks && obj._callbacks[type];
     return !!list && list.length > 0;
+}
+
+// Hands Jellyfin a player's 'stopped', which its own stop didn't fire (it holds nothing), as at playbackManager's own stop:
+// nothing next (4070). onPlaybackStopped (3534-3594) empties the queue and lets the player go.
+function tellStopped(pm, player) {
+    pm._playNextAfterEnded = false;
+    try {
+        window.Events.trigger(player, 'stopped', [{ src: null }]);
+    } catch (e) { /* Jellyfin's stop failed part way: as far as it got (the queue reset, playbackstop sent) */ }
 }
 
 // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
