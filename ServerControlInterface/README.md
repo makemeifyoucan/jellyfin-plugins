@@ -115,7 +115,8 @@ What it doesn't cover:
 - A download is cut off as Jellyfin stops, even one that the 30 seconds would have been enough for. The browser may offer
   to resume it. An e-book, comic or PDF still being loaded is cut off too: open it again.
 - A Live TV channel, or a conversion sent as one file, still holds the stop up for as long as 30 seconds: neither could
-  be taken up again. Files are sent on for as long, so their players don't run dry meanwhile.
+  be taken up again. So can an upload or a deletion. The files are sent on for as long, so their players don't run dry
+  meanwhile.
 - A converted film (HLS) can still stop for good in jellyfin-web: a piece being made as Jellyfin stops is refused with an
   error. Web Client Fixes has the player ask again.
 - Behind a reverse proxy, the proxy answers for Jellyfin while it is offline, often with an error (502) that stops a
@@ -378,10 +379,11 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   `Backups/{id}` (DELETE), `Backups/{id}/File`, `Backups/Upload` (POST, a copy's zip as base64 text), `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
-- Playback through a restart (*Playback during a restart*) is a check in front of Jellyfin's own request handling too: the
-  start of each request's path. A stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download` or `File`, which
-  a download and an open e-book ask for) whose answer says `Accept-Ranges: bytes` is ended when the host says it stops.
-  These requests, and those for `PlaybackInfo`, wait for Jellyfin's start to be complete, for 30 seconds at most.
+- Playback through a restart (*Playback during a restart*) is a check in front of Jellyfin's own request handling too:
+  the start of each request's path. A stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download` or
+  `File`, which a download and an open e-book ask for) whose answer says `Accept-Ranges: bytes` is ended once the host
+  says it stops and no other request is under way. These requests, and those for `PlaybackInfo`, wait for Jellyfin's
+  start to be complete, for 30 seconds at most.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
   `X-Sci-Maintenance`, with when maintenance began) unless it is an administrator's, an API key's, from a device

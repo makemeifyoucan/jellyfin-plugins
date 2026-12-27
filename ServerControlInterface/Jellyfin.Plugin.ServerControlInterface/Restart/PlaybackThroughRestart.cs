@@ -18,8 +18,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 /// As Jellyfin stops, the host waits for every answer still being sent, for up to 30 s (.NET's HostOptions.ShutdownTimeout,
 /// which Jellyfin leaves as it is). Jellyfin closes its web sockets for that reason (12.4's SessionManager.cs:2275), but not
 /// a film sent as it is, which its player reads only as fast as it plays. So those are ended here, when the player can ask
-/// for the rest. Everything else (a conversion sent as one file, an upload, a deletion) keeps the host's wait. While one of
-/// a player's does, the files are sent on too: Jellyfin isn't back before it ends, and takes no new request meanwhile.
+/// for the rest. Everything else (a conversion sent as one file, an upload, a deletion) keeps the host's wait. While
+/// one of them does, the files are sent on too: Jellyfin isn't back before it ends, and takes no new request meanwhile.
 /// </para>
 /// <para>
 /// While Jellyfin starts, it refuses every request with 503 (12.4's ServerStartupMessageMiddleware.cs:46), about 3 s of a
@@ -35,8 +35,8 @@ public sealed class PlaybackThroughRestart : IStartupFilter
     private readonly IServerConfigurationManager _config;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<PlaybackThroughRestart> _logger;
-    private readonly CancellationTokenSource _filesEnd = new(); // Jellyfin stops, and no player's request holds it up
-    private int _holding = 1; // Jellyfin itself until it stops, and players' requests under way, but for those whose answer has begun and can be asked for again
+    private readonly CancellationTokenSource _filesEnd = new(); // Jellyfin stops, and the files are all that holds it up
+    private int _holding = 1; // Jellyfin itself until it stops, and every request under way but the files being sent
 
     public PlaybackThroughRestart(IServerApplicationHost host, IServerConfigurationManager config, IHostApplicationLifetime lifetime, ILogger<PlaybackThroughRestart> logger)
     {
@@ -55,37 +55,40 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         return app =>
         {
             var baseUrl = _config.GetNetworkConfiguration().BaseUrl; // as Jellyfin takes it, once, as it starts (MaintenanceStartupFilter)
-            // StandsAside: see the remarks on Plugin.
-            app.Use((context, rest) => !Plugin.StandsAside && PlaybackRequests.Has(context.Request, baseUrl) ? PassAsync(context, rest) : rest(context));
+            app.Use((context, rest) => Plugin.StandsAside ? rest(context) : PassAsync(context, rest, PlaybackRequests.Has(context.Request, baseUrl))); // see the remarks on Plugin
             next(app);
         };
     }
 
-    private async Task PassAsync(HttpContext context, RequestDelegate rest)
+    private async Task PassAsync(HttpContext context, RequestDelegate rest, bool players)
     {
-        if (!_host.CoreStartupHasCompleted)
-        {
-            await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
-        }
-
-        // Told apart as the answer begins, when its headers are final. Once the files are ended, Register ends it there and then.
-        // An answer without a body (a HEAD's, a 416) begins only after `rest`: there is nothing to end then.
         CancellationTokenRegistration end = default;
         var holds = true;
         Interlocked.Increment(ref _holding);
-        context.Response.OnStarting(() =>
-        {
-            if (holds && CanBeResumed(context.Response))
-            {
-                end = _filesEnd.Token.Register(() => End(context));
-                holds = false;
-                LetGo();
-            }
-
-            return Task.CompletedTask;
-        });
         try
         {
+            if (players)
+            {
+                if (!_host.CoreStartupHasCompleted)
+                {
+                    await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
+                }
+
+                // Told apart as the answer begins, when its headers are final. Once the files are ended, Register ends it there
+                // and then. An answer without a body (a HEAD's, a 416) begins only after `rest`: there is nothing to end then.
+                context.Response.OnStarting(() =>
+                {
+                    if (holds && CanBeResumed(context.Response))
+                    {
+                        end = _filesEnd.Token.Register(() => End(context));
+                        holds = false;
+                        LetGo();
+                    }
+
+                    return Task.CompletedTask;
+                });
+            }
+
             await rest(context).ConfigureAwait(false);
         }
         finally
