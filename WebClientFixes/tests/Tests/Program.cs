@@ -1892,6 +1892,7 @@ Directory.Delete(tfRoot, true);
 var cfRoot = Directory.CreateTempSubdirectory("wcf-cache-").FullName;
 var cfLog = new FixLog(new ListLogger());
 var cfSettings = new MediaBrowser.Model.Configuration.ServerConfiguration();
+var cfEncoding = new EncodingOptions();
 var cfInUse = string.Empty; // BaseApplicationPaths.CachePath
 var cfMetadata = Path.Combine(cfRoot, "data", "metadata");
 var cfLibraries = new List<string>();
@@ -1924,6 +1925,7 @@ var cfConfig = Fake<MediaBrowser.Controller.Configuration.IServerConfigurationMa
     {
         case "get_Configuration": return cfSettings;
         case "get_ApplicationPaths": return cfPaths;
+        case "GetConfiguration": return cfEncoding;
         case "SaveConfiguration": CfSave(); break;
     }
 
@@ -1935,7 +1937,7 @@ var cfFiles = Fake<MediaBrowser.Model.IO.IFileSystem>.Of((m, a) =>
 {
     if (m.Name == "ContainsSubPath")
     {
-        return ((string)a![1]!).StartsWith(((string)a[0]!).TrimEnd('/') + "/", StringComparison.Ordinal); // ManagedFileSystem.cs 487-499
+        return ((string)a![1]!).Contains(((string)a[0]!).TrimEnd('/') + "/", StringComparison.Ordinal); // as in Jellyfin 12.0
     }
 
     cfListing?.Invoke();
@@ -2036,18 +2038,18 @@ foreach (var odd in new[] { "Song.MP3", "below/of/it.pdf", TfHash + " copy.mkv" 
     Check($"cache-folder: a song, book or video among the cache's files is kept: {odd}", File.Exists(Path.Combine(cfPicked, odd)) && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
 }
 
-foreach (var (what, where) in new[] { ("a library of photos below it", "photos/2001"), ("a library that is it", string.Empty) })
+foreach (var (what, where) in new[] { ("a library of photos below it", "photos/2001"), ("a library that is it", string.Empty), ("a library it is a folder of", "..") })
 {
     cfPicked = CfUsed(what, "photos/2001/a.jpg");
-    cfLibraries = [Path.Combine(cfPicked, where)];
+    cfLibraries = [Path.GetFullPath(Path.Combine(cfPicked, where))];
     CfTask();
     Check($"cache-folder: {what} is kept", File.Exists(Path.Combine(cfPicked, "photos/2001/a.jpg")) && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
 }
 
 cfPicked = CfUsed("beside a library", "a.jpg");
-cfLibraries = [cfPicked + " of photos", cfRoot];
+cfLibraries = [cfPicked + " of photos", "/mnt" + cfPicked + "/films"];
 CfTask();
-Check("cache-folder: a library beside or above the cache changes nothing", CfLeft(cfPicked).Length == 0 && cfInUse == cfPicked, cfInUse);
+Check("cache-folder: a library beside the cache, or with its path in the middle of its own, changes nothing", CfLeft(cfPicked).Length == 0 && cfInUse == cfPicked, cfInUse);
 cfLibraries = [];
 var cfMetadataWas = cfMetadata;
 cfPicked = CfUsed("metadata", "metadata/library/a/poster.jpg");
@@ -2061,6 +2063,16 @@ cfListing = () => throw new IOException("Input/output error");
 CfTask();
 cfListing = null;
 Check("cache-folder: a folder that can't be read is taken as holding other files", CfLeft(cfPicked) == ".jellyfin/.ignore,a.jpg" && cfInUse == CacheFolder.Own(cfPicked), CfLeft(cfPicked));
+cfPicked = CfUsed("another saved meanwhile", tfMedia);
+var cfAnother = CfFolder("another, saved");
+cfListing = () =>
+{
+    cfListing = null;
+    cfSettings = new() { CachePath = cfAnother }; // the admin's
+    CfSave();
+};
+CfTask();
+Check("cache-folder: another path saved while the folder is looked at is kept", cfInUse == cfAnother && cfSettings.CachePath == cfAnother && CfLeft(cfPicked) == "Film (2001)/Film (2001).mkv,letter.txt", cfInUse);
 cfPicked = CfUsed("not saved", tfMedia);
 cfSaveFails = true;
 cfBefore = CfStepped();
@@ -2101,6 +2113,27 @@ Check("cache-folder: an empty path saved: left to Jellyfin", string.IsNullOrEmpt
 cfPicked = CfUsed("kept");
 await CfPick(CfFolder("picked, no folder", ".jellyfin"));
 Check("cache-folder: picked where its own folder can't be made: the path stays as it was", cfInUse == cfPicked && cfSettings.CachePath == cfPicked, cfInUse);
+foreach (var transcodes in new[] { "transcodes", "transcodes/below" })
+{
+    var picked = CfFolder(transcodes, ".jellyfin-transcode");
+    cfEncoding = new() { TranscodingTempPath = Path.Combine(cfRoot, "transcodes") };
+    await CfPick(picked);
+    Check($"cache-folder: the transcode path or a folder in it picked, where Jellyfin takes no cache: the path stays as it was ({transcodes})", cfInUse == cfPicked && !Directory.Exists(Path.Combine(picked, ".jellyfin")), cfInUse);
+}
+
+cfEncoding = new();
+cfBefore = CfStepped();
+cfSaveFails = true;
+try
+{
+    await CfPick(CfFolder("refused", "letter.txt"));
+}
+catch (IOException)
+{
+}
+
+cfSaveFails = false;
+Check("cache-folder: a save Jellyfin refuses isn't counted", CfStepped() == cfBefore, CfStepped().ToString());
 await cfFix.StopAsync(default);
 Check("cache-folder: a server stopping leaves the event", cfExecuting is null);
 Directory.Delete(cfRoot, true);

@@ -8,6 +8,7 @@ using Emby.Naming.Common;
 using Jellyfin.Data.Events;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Configuration;
@@ -23,16 +24,17 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 
 /// <summary>
 /// cache-folder, on the server alone (jellyfin #9785). Clean Cache Directory, daily, deletes every file over 30 days old in
-/// the cache path and all below, whoever put it there (DeleteCacheFileTask.cs 78-150, Jellyfin 12.4): with a media folder
+/// the cache path and all below, whoever put it there (DeleteCacheFileTask.cs 81-142, Jellyfin 12.4): with a media folder
 /// picked (Dashboard › General) or given to the server (JELLYFIN_CACHE_DIR, Docker's /cache), or one above it, the media
 /// goes; with Jellyfin's metadata kept in it, the artwork (jellyfin #15849). Seen live on 12.4 with no plugin.
 /// Here, before the task and as another path is saved, a folder that holds others' files gives way to a folder of Jellyfin's
 /// own in it (<see cref="Own"/>), on the disk that was picked, and the task then cleans only that one.
 /// A path being picked does where anything is in it, a former cache's files included: Jellyfin's marker there would not say
 /// whose the rest is. One in use can't be told so: plugins and graphics drivers keep files of any name in the cache too. It
-/// does where a library, or Jellyfin's data, settings or metadata, is in it, or a video, song or book that isn't a transcode.
+/// does where a library is in it or holds it, where Jellyfin's data, settings or metadata is in it, or a video, song or book
+/// that isn't a transcode.
 /// Before the task: ITaskManager.TaskExecuting, raised on the task's thread before it reads the path (ScheduledTaskWorker.cs
-/// 314). Saving the settings moves the path in use (BaseConfigurationManager.cs 159-179 and 202-231). Another path is saved
+/// 315). Saving the settings moves the path in use (BaseConfigurationManager.cs 159-179 and 202-231). Another path is saved
 /// by ConfigurationController.UpdateConfiguration alone, which this filters (ConfigurationController.cs 65).
 /// Known limit: other files (photos, papers) in a folder in use as the cache, where no library has them, are still deleted.
 /// Not checked after an upgrade: a Jellyfin that deletes only its own files looks the same before it does.
@@ -100,36 +102,48 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     /// <param name="context">The action's.</param>
     /// <param name="next">The action.</param>
     /// <returns>The action's end.</returns>
-    public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        if (context.ActionArguments.Values.OfType<ServerConfiguration>().FirstOrDefault() is { CachePath: { } picked } settings
-            && IsOn && !Same(picked, _config.ApplicationPaths.CachePath) && OwnFolder.Needed(picked, OwnName, HoldsAnything, _logger))
+        if (context.ActionArguments.Values.OfType<ServerConfiguration>().FirstOrDefault() is not { CachePath: { } picked } settings
+            || !IsOn || string.IsNullOrWhiteSpace(picked) || OwnFolder.Same(picked, _config.ApplicationPaths.CachePath)
+            || !OwnFolder.Needed(picked, OwnName, HoldsAnything, _logger))
         {
-            try
-            {
-                settings.CachePath = OwnFolder.Make(picked, OwnName);
-                Record(picked, settings.CachePath);
-            }
-            catch (Exception ex)
-            {
-                settings.CachePath = _config.Configuration.CachePath;
-                _logger.LogError(ex, "Web Client Fixes: could not make a folder in the cache path {Path}, which holds other files: the cache path stays as it was", picked);
-            }
+            await next().ConfigureAwait(false);
+            return;
         }
 
-        return next();
+        string? own = null;
+        try
+        {
+            // Jellyfin takes no cache in its transcode path or below: it stops at the cache's marker there, at each
+            // conversion and start (EncodingConfigurationExtensions.cs 38, BaseApplicationPaths.cs 124-145).
+            if (_config.GetEncodingOptions().TranscodingTempPath is { Length: > 0 } transcodes && OwnFolder.Holds(transcodes, picked))
+            {
+                throw new InvalidOperationException($"It is in the transcode path, {transcodes}.");
+            }
+
+            own = OwnFolder.Make(picked, OwnName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: no folder for the cache in {Path}, which holds other files: the cache path stays as it was", picked);
+        }
+
+        settings.CachePath = own ?? _config.Configuration.CachePath;
+        if ((await next().ConfigureAwait(false)).Exception is null && own is not null)
+        {
+            Record(picked, own);
+        }
     }
 
-    private static bool Same(string path, string other) => string.Equals(Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(other), StringComparison.Ordinal);
-
-    // Nothing may be thrown from here: TaskManager would never run the task again (ScheduledTaskWorker.cs 298-314).
+    // Nothing may be thrown from here: TaskManager would never run the task again (ScheduledTaskWorker.cs 303-315).
     private void OnTask(object? sender, GenericEventArgs<IScheduledTaskWorker> e)
     {
         try
         {
             if (e.Argument.ScheduledTask.Key == CleanTask && IsOn && !Look())
             {
-                _tasks.Cancel(e.Argument); // looked at before each file is deleted (DeleteCacheFileTask.cs 138)
+                _tasks.Cancel(e.Argument); // looked at before each file is deleted (DeleteCacheFileTask.cs 132); empty folders may still go
             }
         }
         catch (Exception ex)
@@ -141,8 +155,16 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     // The path in use, before Jellyfin cleans it. Returns whether it may.
     private bool Look()
     {
-        var picked = _config.ApplicationPaths.CachePath;
-        if (!OwnFolder.Needed(picked, OwnName, HoldsOthers, _logger))
+        string picked;
+        bool needsOwn;
+        do
+        {
+            picked = _config.ApplicationPaths.CachePath;
+            needsOwn = OwnFolder.Needed(picked, OwnName, HoldsOthers, _logger);
+        }
+        while (picked != _config.ApplicationPaths.CachePath); // another saved meanwhile (a big folder takes a while): that one
+
+        if (!needsOwn)
         {
             return true;
         }
@@ -169,7 +191,7 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
             _logger.LogError(ex, "Web Client Fixes: could not save the cache path {Own}", own);
         }
 
-        if (!Same(_config.ApplicationPaths.CachePath, own))
+        if (_config.ApplicationPaths.CachePath != own)
         {
             return false; // not saved, or the dashboard saved another meanwhile: looked at again the next time
         }
@@ -186,9 +208,8 @@ public sealed class CacheFolder : IHostedService, IAsyncActionFilter
     private bool HoldsOthers(string folder)
     {
         var paths = _config.ApplicationPaths;
-        return _library.GetVirtualFolders().SelectMany(l => l.Locations)
-            .Concat([paths.ProgramDataPath, paths.DataPath, paths.ConfigurationDirectoryPath, paths.InternalMetadataPath])
-            .Any(p => !string.IsNullOrEmpty(p) && (Same(p, folder) || _files.ContainsSubPath(folder, p)))
+        return _library.GetVirtualFolders().SelectMany(l => l.Locations).Any(l => OwnFolder.Holds(folder, l) || OwnFolder.Holds(l, folder))
+            || new[] { paths.ProgramDataPath, paths.DataPath, paths.ConfigurationDirectoryPath, paths.InternalMetadataPath }.Any(p => OwnFolder.Holds(folder, p))
             || _files.GetFilePaths(folder, true).Any(f => _media.Contains(Path.GetExtension(f)) && !TranscodeFolder.IsTranscode(Path.GetFileName(f)));
     }
 }

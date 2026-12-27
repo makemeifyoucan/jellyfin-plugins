@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
@@ -7,7 +8,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// <summary>
 /// The folder of Jellyfin's own that transcode-folder and cache-folder make in one an administrator picked, where that one
 /// holds other files: .jellyfin/&lt;name&gt;. The .jellyfin above holds an empty .ignore, which keeps library scans and the
-/// library monitor out (DotIgnoreIgnoreRule.cs 75-79, Jellyfin 12.4); beside Jellyfin's files, it would be deleted with them.
+/// library monitor out (DotIgnoreIgnoreRule.cs 82-86, Jellyfin 12.4); beside Jellyfin's files, it would be deleted with them.
 /// </summary>
 internal static class OwnFolder
 {
@@ -34,6 +35,7 @@ internal static class OwnFolder
 
         try
         {
+            _ = Directory.EnumerateFileSystemEntries(folder).Any(); // throws where it may not be listed: Jellyfin's own lists come back empty (ManagedFileSystem.cs 718-727)
             return holdsOthers(folder);
         }
         catch (Exception ex)
@@ -53,6 +55,27 @@ internal static class OwnFolder
         Directory.CreateDirectory(own);
         File.Create(Path.Combine(folder, Above, ".ignore")).Dispose();
         return own;
+    }
+
+    /// <summary>Whether two paths are the same folder.</summary>
+    /// <param name="path">One.</param>
+    /// <param name="other">The other.</param>
+    /// <returns>Whether they are.</returns>
+    public static bool Same(string path, string other) => string.Equals(Full(path), Full(other), Case);
+
+    /// <summary>Whether a folder is, or holds, another. Not by IFileSystem.ContainsSubPath, which looked anywhere in the path in Jellyfin 12.0.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="other">The other; nothing, for none.</param>
+    /// <returns>Whether it does.</returns>
+    public static bool Holds(string folder, string? other) => !string.IsNullOrWhiteSpace(other) && Full(other).StartsWith(Full(folder), Case);
+
+    private static StringComparison Case => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    // Ending in one separator, so that /media doesn't hold /media2.
+    private static string Full(string path)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        return Path.EndsInDirectorySeparator(full) ? full : full + Path.DirectorySeparatorChar; // a disk's root keeps its own
     }
 
     private static bool Is(string folder, string name)
