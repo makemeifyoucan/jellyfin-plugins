@@ -76,9 +76,10 @@ public sealed class ProgressStore : IDisposable
     /// <summary>
     /// Records where the user is in a file, heard now, or at <paramref name="heardUtc"/>: a place moved to a new file
     /// keeps when it was heard, so it doesn't become the latest activity. <paramref name="playedOn"/>: the device whose
-    /// play gave it; null for one set by hand (see <see cref="ChangedSince"/>).
+    /// play gave it; null for one set by hand (see <see cref="ChangedSince"/>). <paramref name="page"/>: that device's
+    /// page, when the play names one.
     /// </summary>
-    public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null, DateTime? heardUtc = null, string? playedOn = null)
+    public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null, DateTime? heardUtc = null, string? playedOn = null, string? page = null)
     {
         lock (_lock)
         {
@@ -97,7 +98,7 @@ public sealed class ProgressStore : IDisposable
             p.Follow(key);
             u.Items[itemId] = p;
             var change = _changes.GetValueOrDefault((userId, itemId));
-            _changes[(userId, itemId)] = playedOn is null ? change with { ByHandAt = p.T } : change with { PlayedOn = playedOn, PlayedAt = p.T };
+            _changes[(userId, itemId)] = playedOn is null ? change with { ByHandAt = p.T } : change with { PlayedOn = playedOn, PlayedAt = p.T, Page = page };
             MarkDirty();
         }
     }
@@ -116,25 +117,30 @@ public sealed class ProgressStore : IDisposable
 
     /// <summary>
     /// Whether the user's place in any of these files (a book's) was changed after <paramref name="at"/> by another
-    /// device's play than <paramref name="device"/>'s, or, with <paramref name="byHand"/>, by hand (Mark played or
-    /// unplayed, a place set).
+    /// device's play than <paramref name="device"/>'s, by a play in another page of that device than
+    /// <paramref name="page"/> (both pages known), or, with <paramref name="byHand"/>, by hand (Mark played or unplayed, a
+    /// place set).
     /// </summary>
-    public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string? device, bool byHand)
+    public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string? device, bool byHand, string? page)
     {
         lock (_lock)
         {
             return itemIds.Any(id => _changes.TryGetValue((userId, id), out var c)
-                && ((c.PlayedOn != device && c.PlayedAt > at) || (byHand && c.ByHandAt > at)));
+                && ((c.PlayedAt > at && !c.PlayedBy(device, page))
+                    || (byHand && c.ByHandAt > at)));
         }
     }
 
-    /// <summary>When a play on the device last changed the user's place in any of these files, as far as is known.</summary>
-    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device)
+    /// <summary>
+    /// When a play on the device, in its <paramref name="page"/> when both that and the play's are known, last changed
+    /// the user's place in any of these files, as far as is known.
+    /// </summary>
+    public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device, string? page)
     {
         lock (_lock)
         {
             return itemIds.Select(id => _changes.GetValueOrDefault((userId, id)))
-                .Where(c => c.PlayedOn == device).Select(c => c.PlayedAt).DefaultIfEmpty().Max();
+                .Where(c => c.PlayedBy(device, page)).Select(c => c.PlayedAt).DefaultIfEmpty().Max();
         }
     }
 
@@ -615,6 +621,11 @@ public sealed class ProgressStore : IDisposable
     }
 
     // PlayedOn (a device's id: it outlives the device's session, which ends as its connection drops), PlayedAt: the last
-    // play that changed the place. Kept when it is changed by hand after.
-    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt);
+    // play that changed the place; Page: that device's page, when the play named one (PlaybackMonitor.PageOf). Kept when
+    // it is changed by hand after.
+    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, string? Page)
+    {
+        // Whether the play was the device's, in that page of it: another page's only when both name theirs.
+        public bool PlayedBy(string? device, string? page) => PlayedOn == device && (page is null || Page is null || Page == page);
+    }
 }

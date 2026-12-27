@@ -2924,12 +2924,13 @@
     }
 
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included.
+    // Elsewhere is another device, or another tab of this one: hub.page names this tab, as its player's plays do.
     // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
     // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
     function askElsewhere(bookId, awayMs, done) {
         var xhr = new XMLHttpRequest(), headers = {};
         client().setRequestHeaders(headers);
-        xhr.open('GET', api.url('Books/' + bookId + '/Elsewhere', { pausedMs: awayMs }));
+        xhr.open('GET', api.url('Books/' + bookId + '/Elsewhere', { pausedMs: awayMs, page: hub.page }));
         Object.keys(headers).forEach(function (name) { xhr.setRequestHeader(name, headers[name]); });
         xhr.timeout = ELSEWHERE_WAIT_MS;
         xhr.onloadend = function () {
