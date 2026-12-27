@@ -103,7 +103,7 @@ A C# suite loads the plugin's DLL from `bin/Release`, and only a build of the pl
   - it has nothing loaded (playbackManager's `currentItem` is empty for it);
   - no play under way that is bound for it has reached jellyfin-web's `onPlaybackChanging`: past its stop there, a play
     is loading its item into that player (playbackmanager.js v12.4 line 3635). A play that hasn't reached it is no
-    reason to wait: it would throw there on the empty player (line 3617), and plays once that player is dropped.
+    reason to wait: it would throw there on the empty player (line 3617), so dropping the player first lets it play.
 - Both plugins drop Jellyfin's audio player when it is left that way, and either can go first: DogEar when a book's
   start never comes, Web Client Fixes in its stale-player fix for the Android app, which leaves other plugins' players
   alone.
@@ -322,8 +322,8 @@ changes):
   https://github.com/jellyfin/<repository> ../jellyfin/<dir>`.
 - Moving to a new Jellyfin changes the versions named in this section, and `V` (now `12.4`) in the environment's setup
   script, which only the user can change (the environment's settings).
-- Tests and live checks run on the current stable Jellyfin. When a new one ships, an `all-` item moves everything
-  to it.
+- Tests and live checks run on the current stable Jellyfin. When a new one ships, moving everything to it is an
+  `all-` item.
 - Refused requests to `www.gstatic.com` and metadata providers in live checks are expected.
 - To run jellyfin-web's own tests or build, follow README *jellyfin-web's own tests and build*: its `npm ci` needs
   a workaround here.
