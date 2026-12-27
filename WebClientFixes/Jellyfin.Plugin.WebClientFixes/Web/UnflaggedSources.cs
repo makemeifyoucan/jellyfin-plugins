@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
@@ -51,7 +52,7 @@ public class UnflaggedSources : DispatchProxy
         var answer = targetMethod!.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null); // an interface's call always names its method
         return answer switch
         {
-            _ when !_request.Wanted => answer,
+            _ when _request.Conversions.Count == 0 => answer,
             Task<IReadOnlyList<MediaSourceInfo>> sources => MarkedAsync(sources),
             // A track asked for as a stream is opened is always checked (MediaInfoHelper.cs v12.4 451).
             Task<LiveStreamResponse> opened when args is not [LiveStreamRequest { AudioStreamIndex: >= 0 }, ..] => MarkedAsync(opened),
@@ -93,35 +94,45 @@ public class UnflaggedSources : DispatchProxy
     }
 
     // GetPlaybackMediaSources: every version, once Jellyfin has read tracks it didn't know, those a provider adds included.
-    private static async Task<IReadOnlyList<MediaSourceInfo>> MarkedAsync(Task<IReadOnlyList<MediaSourceInfo>> asked)
+    private async Task<IReadOnlyList<MediaSourceInfo>> MarkedAsync(Task<IReadOnlyList<MediaSourceInfo>> asked)
     {
         var sources = await asked.ConfigureAwait(false);
-        foreach (var source in sources)
-        {
-            Mark(source);
-        }
-
-        return sources;
+        return [.. sources.Select(s => Unchecked(s) ? MarkedCopy(s) : s)];
     }
 
-    // OpenLiveStream: a Live TV channel, or a provider's source that must be opened, whose tracks are known only now.
-    private static async Task<LiveStreamResponse> MarkedAsync(Task<LiveStreamResponse> asked)
+    // OpenLiveStream: a Live TV channel, or a provider's source that must be opened, whose tracks are known only now. The
+    // source is this answer's own already (MediaSourceManager.cs 692).
+    private async Task<LiveStreamResponse> MarkedAsync(Task<LiveStreamResponse> asked)
     {
         var opened = await asked.ConfigureAwait(false);
-        Mark(opened.MediaSource);
+        if (Unchecked(opened.MediaSource))
+        {
+            opened.MediaSource.DefaultAudioIndexSource |= AudioIndexSource.User;
+        }
+
         return opened;
     }
 
-    // Has StreamBuilder check the track the server picked (675) where it would look at none: it looks only at those flagged
-    // default, and none is. The mark is never sent to a device (MediaInfoHelper.cs 116-122 carries it by hand). A pick with
-    // no codec known (a Live TV channel not opened yet) can't be checked: Jellyfin answers that itself.
-    private static void Mark(MediaSourceInfo source)
-    {
-        if (source.DefaultAudioIndexSource.HasFlag(AudioIndexSource.Default)
+    // Whether to have StreamBuilder check the track the server picked, where it would look at none: it looks only at those
+    // flagged default, and none is. Not:
+    // - a pick with no codec known (a Live TV channel not opened yet), which Jellyfin answers itself;
+    // - another track than the one the app named: converted, the video would hold the pick alone;
+    // - a source StreamBuilder would find no way to convert (858-869), which would have no picture either.
+    private bool Unchecked(MediaSourceInfo source)
+        => source.DefaultAudioIndexSource.HasFlag(AudioIndexSource.Default)
             && !source.MediaStreams.Any(s => s.Type == MediaStreamType.Audio && s.IsDefault)
-            && !string.IsNullOrEmpty(source.GetDefaultAudioStream(source.DefaultAudioStreamIndex)?.Codec))
-        {
-            source.DefaultAudioIndexSource |= AudioIndexSource.User;
-        }
+            && source.GetDefaultAudioStream(source.DefaultAudioStreamIndex) is { Codec: { Length: > 0 } } pick
+            && (_request.Track is null || _request.Track == pick.Index)
+            && source.SupportsTranscoding
+            && _request.Conversions.Any(c => !source.UseMostCompatibleTranscodingProfile || string.Equals(c.Container, "ts", StringComparison.OrdinalIgnoreCase));
+
+    // A copy: the source may be one its provider hands out again, to a user the mark isn't for (a channel's, kept five
+    // minutes: ChannelManager.cs 404-417). Made as MediaInfoHelper copies every source next (112-122), so nothing it would
+    // have kept is lost. The mark is never sent to a device.
+    private static MediaSourceInfo MarkedCopy(MediaSourceInfo source)
+    {
+        var copy = JsonSerializer.Deserialize<MediaSourceInfo>(JsonSerializer.SerializeToUtf8Bytes(source))!; // an object's own JSON is never null
+        copy.DefaultAudioIndexSource = source.DefaultAudioIndexSource | AudioIndexSource.User;
+        return copy;
     }
 }

@@ -36,8 +36,10 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// (MediaInfoController.GetPostedPlaybackInfo and OpenLiveStream, put there by <see cref="Register"/>), says for which of
 /// them, and counts. The track isn't named in the request instead: Jellyfin hears a named one only with its version
 /// (MediaInfoHelper.cs 218-223), and the tracks of a .strm film or a channel aren't known that early.
-/// Left as they are: a user not allowed to have both sound and picture converted, and an app that takes no converted video
-/// (silent rather than not at all).
+/// Left as they are, silent rather than not at all: a user not allowed to have both sound and picture converted, an app that
+/// takes no converted video, or not as that source needs it, and an app that names another track than the server's pick
+/// without its version. An app that takes converted video but asks for none (enableTranscoding) isn't known to when it opens
+/// a channel in a request of its own (LiveStreams/Open has no such word), and is offered it.
 /// Not checked after an upgrade: the request looks the same on a Jellyfin that fixed it. Stepped in counts the videos
 /// converted for their sound alone.
 /// </summary>
@@ -73,13 +75,12 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        if (!Plugin.Config.FixUnflaggedSound || FixRetirement.ModeNow(FixId) is null || !Wanted(context))
+        if (!Plugin.Config.FixUnflaggedSound || FixRetirement.ModeNow(FixId) is null || !Asks(context))
         {
             await next().ConfigureAwait(false);
             return;
         }
 
-        context.HttpContext.RequestServices.GetRequiredService<UnflaggedRequest>().Wanted = true;
         var done = await next().ConfigureAwait(false);
 
         // The first is the one that plays, unless the user picks another version.
@@ -96,15 +97,24 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
         }
     }
 
-    // Whether the request's sources are to be marked: no track named that Jellyfin will hear, and a video that may be
-    // converted.
-    private bool Wanted(ActionExecutingContext context)
+    // Tells the sources how the app takes a converted video, and a track it named; nothing where they are to be left alone: a
+    // track named that Jellyfin will hear, or a video that may not be converted. Whether it did.
+    private bool Asks(ActionExecutingContext context)
     {
         try
         {
             var arguments = context.ActionArguments;
-            var heard = Asked(arguments, "audioStreamIndex") is >= 0 && !string.IsNullOrWhiteSpace(Asked(arguments, "mediaSourceId") as string);
-            return !heard && Asker(context.HttpContext, arguments) is { } user && MayConvert(user, context.HttpContext, arguments);
+            var track = Asked(arguments, "audioStreamIndex") is int named and >= 0 ? named : (int?)null;
+            if ((track is not null && !string.IsNullOrWhiteSpace(Asked(arguments, "mediaSourceId") as string))
+                || Asker(context.HttpContext, arguments) is not { } user || Conversions(user, context.HttpContext, arguments) is not { Count: > 0 } conversions)
+            {
+                return false;
+            }
+
+            var request = context.HttpContext.RequestServices.GetRequiredService<UnflaggedRequest>();
+            request.Conversions = conversions;
+            request.Track = track;
+            return true;
         }
         catch (Exception ex)
         {
@@ -134,12 +144,13 @@ public sealed class UnflaggedSoundFilter : IAsyncActionFilter
         return id == Guid.Empty ? null : _users.GetUserById(id);
     }
 
-    // Whether the server is free to convert this app's video, sound and picture both: the user allowed them, the request not
-    // against it, and a profile that takes such a video, posted or registered by the device. With less, the answer could be
-    // no video at all, or one the app can't play: the picture alone is better.
-    private bool MayConvert(User user, HttpContext http, IDictionary<string, object?> arguments)
+    // The ways the server may convert video for this app, sound and picture both: none unless the user is allowed them and the
+    // request not against it, then those of the profile, posted or registered by the device, that StreamBuilder looks at
+    // (863-864). With less, the answer could be no video at all, or one the app can't play: the picture alone is better.
+    private List<TranscodingProfile> Conversions(User user, HttpContext http, IDictionary<string, object?> arguments)
         => user.HasPermission(PermissionKind.EnableAudioPlaybackTranscoding) && user.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding)
             && Asked(arguments, "enableTranscoding") is not false
-            && (Asked(arguments, "deviceProfile") as DeviceProfile ?? _devices.GetCapabilities(http.User.FindFirstValue(Claims.DeviceId))?.DeviceProfile)
-                ?.TranscodingProfiles.Any(p => p.Type == DlnaProfileType.Video && p.Context == EncodingContext.Streaming) == true;
+            && (Asked(arguments, "deviceProfile") as DeviceProfile ?? _devices.GetCapabilities(http.User.FindFirstValue(Claims.DeviceId))?.DeviceProfile) is { } profile
+            ? [.. profile.TranscodingProfiles.Where(p => p.Type == DlnaProfileType.Video && p.Context == EncodingContext.Streaming)]
+            : [];
 }
