@@ -1339,7 +1339,7 @@ function makePlaybackManager(window, player, options) {
     const attachedOr = p => (listed ? p : player);
     // The manager's own read of a player's state. With a list it goes through the manager, as 12.4's does
     // (self.getPlayerState: 3388, 3544, 3615, 3777), so a wrapper on pm.getPlayerState sees it.
-    const stateOf = (p, item, source) => (listed ? pm.getPlayerState(p, item, source) : getPlayerState(p));
+    const stateOf = (p, item, source) => (listed ? pm.getPlayerState(p, item, source) : getPlayerState(p, item, source));
     // reportPlayback (79-104). With a list, a start's report, a stop's and those of the three playlist events carry the
     // queue (addPlaylistToPlaybackReport, 106-129): the manager's, as only what it plays itself is reported.
     function report(kind, state, { event = null, via = null } = {}) {
@@ -1775,16 +1775,19 @@ function makePlaybackManager(window, player, options) {
             p.isChangingStream = true;
             const set = () => setSrcIntoPlayer(attachedOr(p), streamInfo);
             if (p.streamInfo && playSessionId) { // 1790-1797: the old stream's conversion stopped before, which 12.4 waits for, and after
-                const after = () => {
-                    waitedFor = false;
-                    try {
-                        return apiClient.stopActiveEncodings(playSessionId);
-                    } finally {
-                        waitedFor = true;
-                    }
-                };
-                // A request that fails is a rejection nobody hears in 12.4; when the first one does, the change is never made.
-                apiClient.stopActiveEncodings(playSessionId).then(() => set().then(after, after)).catch(failedChange);
+                const request = { id: playSessionId };
+                coming.push(request);
+                const answered = () => { coming = coming.filter(r => r !== request); };
+                const after = () => apiClient.stopActiveEncodings(playSessionId);
+                // A request that fails is a rejection nobody hears in 12.4; when the first one does, the change is never
+                // made. A play() that throws isn't one: it stays unhandled, for the suite to hear.
+                apiClient.stopActiveEncodings(playSessionId).then(() => {
+                    answered();
+                    set().then(after, after).catch(failedChange);
+                }, e => {
+                    answered();
+                    failedChange(e);
+                });
             } else {
                 set();
             }
@@ -1793,12 +1796,15 @@ function makePlaybackManager(window, player, options) {
             changed.catch(failedChange);
         }
     }
-    // The server's end of stopActiveEncodings: the id it was asked for, and its answer, which waits at the gate
-    // stopEncoding but for the request 12.4 doesn't wait for.
-    let waitedFor = true;
+    // The server's end of stopActiveEncodings: the id it was asked for, and its answer. The request a change waits for
+    // waits at the gate stopEncoding, also when a script's wrapper passes it on late; the one after it doesn't. coming:
+    // the first requests that haven't reached the server.
+    let coming = [];
     connections.stopEncoding = id => {
         pm.encodingStops.push(id);
-        return later(undefined, waitedFor ? 'stopEncoding' : undefined);
+        const first = coming.find(r => r.id === id);
+        coming = coming.filter(r => r !== first);
+        return later(undefined, first ? 'stopEncoding' : undefined);
     };
     const failedChange = e => { pm.failedChanges.push({ error: String((e && e.message) || e) }); };
     // What a change of stream asks for (1731-1743): the tracks and the bitrate it is given, else the player's.

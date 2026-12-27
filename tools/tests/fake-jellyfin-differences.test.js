@@ -27,8 +27,8 @@
 //   a copy of the item; a play's aspectRatio, carried to the player
 //   The items' wait (all-bug-fake-jellyfin-items-gate-given-items): only where 12.4 asks the server before the start
 //   Another device made current (all-bug-fake-jellyfin-remote-autoplay): what plays here goes on there
-//   Session ids (all-bug-fake-own-play-session-id): what a player tells itself, in its state and its reports; a change
-//   of stream asks the server to stop the old conversion
+//   Session ids (all-bug-fake-own-play-session-id): what a player tells itself, in its state and its reports; a
+//   start's report; a change of stream asks the server to stop the old conversion
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -1080,6 +1080,20 @@ async function thePlayersOwnAnswers() {
     }
 }
 
+// onPlaybackStarted (3388) gives the state the item and the media source that start: they win over the player's own
+// (2192-2193).
+async function aStartsReport() {
+    for (const [how, make] of [['the one player', setup], ['in a list', beside]]) {
+        const t = make();
+        t.player.currentItem = () => null;
+        t.player.currentMediaSource = () => null;
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        const start = t.pm.reports.find(r => r.kind === 'start') || {};
+        check(`a start's report, ${how}: of the item that starts, whatever the player says it holds`, start.ItemId === 'b1' && start.MediaSourceId === 'b1', start);
+    }
+}
+
 // ---- a change of stream asks the server to stop the old conversion
 
 // changeStreamToUrl (1785-1800): stopActiveEncodings on the client of the item's server (1735), before the new source,
@@ -1139,6 +1153,39 @@ async function theOldConversionStopped() {
         check(name + 'only the second failed: the change made', t.calls.join() === 'srv1 ps1,play,srv1 ps1' && t.player.isChangingStream === false, t.calls);
     }
     {
+        const t = await playing({ hold: ['stopEncoding'] });
+        const { stopActiveEncodings } = proto(t);
+        proto(t).stopActiveEncodings = function (id) { return Promise.resolve().then(() => stopActiveEncodings.call(this, id)); };
+        await seek(t);
+        const first = t.pm.held('stopEncoding');
+        t.pm.release('stopEncoding');
+        await turns();
+        check(name + 'passed on late by a wrapper: the first held, the second not', first === 1 && t.pm.held('stopEncoding') === 0
+            && t.pm.encodingStops.join() === 'ps1,ps1', { first, second: t.pm.held('stopEncoding') });
+    }
+    {
+        // the first answered by a wrapper: nothing of it is left for a request that comes later
+        const t = await playing({ hold: ['stopEncoding'] });
+        let asked = 0;
+        const { stopActiveEncodings } = proto(t);
+        proto(t).stopActiveEncodings = function (id) { return asked++ ? stopActiveEncodings.call(this, id) : Promise.resolve(); };
+        await seek(t);
+        check(name + 'the first answered by a wrapper: the second not held', t.pm.held('stopEncoding') === 0 && t.pm.encodingStops.join() === 'ps1', t.pm.encodingStops);
+    }
+    {
+        // a bug of the player's: the suite hears of it (tools/checks.js counts an unhandled rejection as a failure)
+        const t = await playing();
+        t.player.play = () => { throw new TypeError('player bug'); };
+        const heard = process.listeners('unhandledRejection'), unheard = [];
+        process.removeAllListeners('unhandledRejection');
+        process.on('unhandledRejection', e => unheard.push(e.message));
+        await seek(t);
+        process.removeAllListeners('unhandledRejection');
+        heard.forEach(fn => process.on('unhandledRejection', fn));
+        check(name + "a player's play() that throws isn't taken for a failed request", unheard.join() === 'player bug' && !t.pm.failedChanges.length,
+            { unheard, failed: t.pm.failedChanges });
+    }
+    {
         const t = setup({ answer: () => 'DirectPlay' });
         t.player.seekable = () => false;
         await t.pm.play({ items: [book('b1')] });
@@ -1179,7 +1226,7 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
     skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, aspectRatioReachesThePlayer, aStopThatGoesNowhere,
     theItemsWait, playbackMovesToTheRemotePlayer,
-    thePlayersOwnAnswers, theOldConversionStopped];
+    thePlayersOwnAnswers, aStartsReport, theOldConversionStopped];
 
 run(async () => {
     for (const section of SECTIONS) {

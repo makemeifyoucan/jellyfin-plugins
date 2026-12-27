@@ -15,7 +15,7 @@ if (!folder || !fs.existsSync(folder)) {
 }
 // Every write but those of false (!1).
 const WRITE = /\.isChangingStream\s*=(?!\s*(?:=|!1\b|false\b))/g;
-const IN_ORDER = /([\w$]+)\.isChangingStream\s*=\s*(?:!0|true)\s*[,;]\s*(?:if\s*\(\s*)?\1\.streamInfo\s*&&[^;{}]{0,40}?[?){\s]+[\w$]+\.stopActiveEncodings\(/g;
+const IN_ORDER = /(?<![\w$.])([\w$]+)\.isChangingStream\s*=\s*(?:!0|true)\s*[,;]\s*(?:if\s*\(\s*)?\1\.streamInfo\s*&&[^;{}]{0,40}?[?){\s]+[\w$]+\.stopActiveEncodings\(/g;
 
 let writes = 0, inOrder = 0;
 for (const file of fs.readdirSync(folder, { recursive: true })) {

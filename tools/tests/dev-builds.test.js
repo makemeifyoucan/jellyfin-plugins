@@ -150,6 +150,7 @@ for (const [what, text, status] of [
     ['a call between the write and the look', MINIFIED.replace('=!0,', '=!0,f(i),'), 1],
     ['the look before the write', 'var s=i.streamInfo&&n;i.isChangingStream=!0,s?e.stopActiveEncodings(n):I()', 1],
     ['another player\'s streamInfo', MINIFIED.replace('i.streamInfo', 'o.streamInfo'), 1],
+    ['another player\'s streamInfo, its name the end of the first one\'s', MINIFIED.replace('i.isChangingStream=!0', 'ai.isChangingStream=!0'), 1],
     ['no look at streamInfo', MINIFIED.replace('i.streamInfo&&n', 'n'), 1],
     ['no isChangingStream at all', 'x;', 1]
 ]) {
