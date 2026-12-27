@@ -9,11 +9,14 @@
 // lead to. The place itself is Jellyfin's own (query.StartIndex, 448), out of reach, but it only moves by the Limit as
 // those buttons are pressed, and the request goes out within the press (461-479, refreshItems, fetchData; the API
 // client calls fetch at once): so it is kept here too, on the list's page, which Jellyfin keeps with its own place for
-// Back. A request sent within a press of Play all asks from the first item, as Jellyfin does (762); one sent on its
-// own (after a video, or a lost connection) for the page shown.
+// Back. Play all's request asks from the first item, as Jellyfin does (762): it goes out within its press, and has a
+// Limit of its own (300), which tells it apart when the API client sends it again after a lost connection. Any other
+// request (after a video, or sent again) asks for the page the list is on.
 // Checking: one look settles it. A request without a start or a total is the bug (and repaired), one with both is
 // Jellyfin's fix (fixed). Watching (off): the list is left as it is until the bug is seen.
-var nextUpPage = null; // the list's page, while it is the one shown
+// The list's page, from when it is about to show until the next page is: not by the address, which changes as a link is
+// pressed, while the list may still be fetched again and is then kept as it is for Back.
+var nextUpPage = null;
 var nextUpPress = null; // the button being pressed, until the press is over: 'next', 'previous' or 'play'
 
 function nextUpList() {
@@ -22,7 +25,7 @@ function nextUpList() {
 }
 
 function nextUpPressed(e) {
-    var button = nextUpList() && e.target && e.target.closest ? e.target.closest('.btnNextPage, .btnPreviousPage, .btnPlay') : null;
+    var button = nextUpPage && e.target && e.target.closest ? e.target.closest('.btnNextPage, .btnPreviousPage, .btnPlay') : null;
     if (button) {
         nextUpPress = button.classList.contains('btnPlay') ? 'play' : button.classList.contains('btnNextPage') ? 'next' : 'previous';
         setTimeout(function () { nextUpPress = null; }, 0);
@@ -31,18 +34,18 @@ function nextUpPressed(e) {
 
 // Where the list's request starts: the place kept on its page, moved by the press the request is sent in.
 function nextUpStart(limit) {
-    if (!nextUpPage || nextUpPress === 'play') {
+    var place = nextUpPage.__wcfNextUp || (nextUpPage.__wcfNextUp = { start: 0, limit: limit }); // its first request
+    if (nextUpPress === 'play' || limit !== place.limit) {
         return 0;
     }
-    var start = nextUpPage.__wcfNextUp || 0;
     if (nextUpPress) {
-        start = nextUpPage.__wcfNextUp = Math.max(0, nextUpPress === 'next' ? start + limit : start - limit);
+        place.start = Math.max(0, nextUpPress === 'next' ? place.start + limit : place.start - limit);
     }
-    return start;
+    return place.start;
 }
 
 function nextUpAddress(method, url) {
-    if (url.indexOf('/Shows/NextUp?') < 0 || !nextUpList()) {
+    if (!nextUpPage || url.indexOf('/Shows/NextUp?') < 0) {
         return;
     }
     var hasStart = /[?&]StartIndex=/.test(url), hasTotal = !/[?&]EnableTotalRecordCount=false/.test(url);
@@ -56,7 +59,7 @@ function nextUpAddress(method, url) {
 }
 
 FIXES['next-up-list'] = function () {
-    document.addEventListener('viewshow', function (e) {
+    document.addEventListener('viewbeforeshow', function (e) {
         nextUpPage = nextUpList() ? e.target : null;
     }, true);
     document.addEventListener('click', nextUpPressed, true);

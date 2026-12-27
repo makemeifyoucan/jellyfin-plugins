@@ -50,18 +50,19 @@ async function nextUp(fixes, { shows = 5, limit = 2, fixed, hash = HASH } = {}) 
                 page.querySelectorAll('.btnPreviousPage').forEach(b => b.addEventListener('click', move(() => Math.max(0, start - limit))));
             }).catch(() => {}).finally(() => { loading = false; });
         };
-        page.querySelector('.btnPlay').addEventListener('click', () => ask(0, 300).then(r => { list.played = r.Items.join(); }));
+        page.querySelector('.btnPlay').addEventListener('click', () => ask(0, 300).then(r => { list.played = r.Items.join(); }).catch(() => {}));
         list.press = async name => {
             const button = page.querySelector('.' + name);
             if (button && !button.disabled) { button.firstChild.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); }
             await wait(20);
             return !!button && !button.disabled;
         };
+        viewEvent(page, 'viewbeforeshow');
         viewEvent(page, 'viewshow');
         await list.refresh();
         return list;
     };
-    const back = list => { viewEvent(list.page, 'viewshow'); return list; };
+    const back = list => { ['viewbeforeshow', 'viewshow'].forEach(name => viewEvent(list.page, name)); return list; };
     return Object.assign(s, { asked, server, ask, open, back, count: () => appliedCount(w, 'next-up-list') });
 }
 test('next-up-list', async check => {
@@ -103,6 +104,20 @@ test('next-up-list', async check => {
     s.server.down = false;
     await first.refresh();
     check('next-up-list: a page that never came (a lost connection): asked again, the page Jellyfin went to', first.shown === '1,2' && first.paging === '1-2 of 5', first.shown);
+    await first.press('btnNextPage');
+    s.server.down = true;
+    await first.press('btnPlay');
+    s.server.down = false;
+    await s.ask(0, 300);
+    check('next-up-list: Play all sent again by the API client after a lost connection: still from the first', /Limit=300.*StartIndex=0/.test(s.asked[s.asked.length - 1]), s.asked[s.asked.length - 1]);
+    s.w.location.hash = '#/details?id=1';
+    await first.refresh();
+    check('next-up-list: fetched again as a link is followed, the next page still loading: the page shown, for Back', first.shown === '3,4' && first.paging === '3-4 of 5', first.shown + ' ' + first.paging);
+    const details = s.doc.createElement('div'), count = s.count();
+    s.doc.body.appendChild(details);
+    viewEvent(details, 'viewbeforeshow');
+    await s.ask(0, 2);
+    check('next-up-list: ...and once that page is there, left alone', s.count() === count);
     const one = await (await nextUp(['next-up-list'], { shows: 2 })).open();
     check('next-up-list: all on one page: counted right, no buttons', one.paging === '1-2 of 2' && !one.page.querySelector('.btnNextPage'), one.paging);
     const whole = await (await nextUp(['next-up-list'], { limit: 0 })).open();
