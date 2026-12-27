@@ -8,43 +8,114 @@
 <div id="SciLogPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #SciLogPage .sciIntro { margin: 0 0 1.5em; }
-        #SciLogPage .sciHead > .sectionTitle { font-weight: 700; }
-        #SciLogPage .sciFilters { display: flex; flex-wrap: wrap; gap: 0 1em; align-items: flex-end; }
-        #SciLogPage .sciFilters > .selectContainer,
-        #SciLogPage .sciFilters > .inputContainer { flex: 1 1 12em; margin-bottom: 1em; }
-        #SciLogPage .sciFilters > .sciSearch { flex: 2 1 16em; }
-        #SciLogPage .sciFilters > .checkboxContainer { flex: 0 0 auto; margin-bottom: 1.2em; }
-        #SciLogPage .sciSummary { margin: .5em 0 1em; }
+        /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
+        #SciLogPage { --sciGap: 1.25em; }
+        #SciLogPage .sectionTitleContainer { margin: 0; }
+        #SciLogPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
+        #SciLogPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #SciLogPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciLogPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciLogPage .sciHead > h3.sectionTitle { margin: 0; }
+        #SciLogPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
+        #SciLogPage .sciGroup { margin: 0 0 2em; min-width: 0; }
+        #SciLogPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
+        #SciLogPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciLogPage .sciPanel p { margin: 0 0 .4em; }
+        #SciLogPage .sciPanel p:last-child { margin-bottom: 0; }
+        #SciLogPage .fieldDescription { padding-left: 0; font-size: .92em; }
+        #SciLogPage .sciPanel + .fieldDescription { margin-top: .6em; }
+        #SciLogPage .secondaryText { font-size: .92em; font-weight: 400; }
         #SciLogPage .sciNothing { opacity: .7; }
         #SciLogPage .sciError { color: var(--jf-palette-error-light, #f44336); }
         #SciLogPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
             background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciLogPage .sciPath { overflow-wrap: anywhere; }
+        #SciLogPage .sciHead .raised,
+        #SciLogPage .sciPanel .raised { margin: 0; padding: .6em 1em; }
+        #SciLogPage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
+        #SciLogPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #SciLogPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
+        #SciLogPage form .sciButtons { margin-top: .8em; }
+        /* A state's icon: in the words' colour, or what it says. */
+        #SciLogPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #SciLogPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
+        #SciLogPage .sciIcon.sciWarn { color: var(--jf-palette-warning-main, #f2b01e); }
+        #SciLogPage .sciIcon.sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciLogPage .sciIcon.sciNews { color: var(--jf-palette-primary-main, #00a4dc); }
+        #SciLogPage .sciVerdict { display: flex; align-items: center; gap: .8em; }
+        #SciLogPage .sciVerdict .sciIcon { font-size: 2.2em; }
+        #SciLogPage .sciVerdict h3.sectionTitle { margin: 0; }
+        #SciLogPage .sciFindings { list-style: none; padding: 0; margin: 0; }
+        #SciLogPage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciLogPage .sciFindings li:first-child { margin-top: .9em; }
+        #SciLogPage .sciFindings li:last-child { padding-bottom: 0; }
+        #SciLogPage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
+        /* A share of something, under or over its words (they say the same). */
+        #SciLogPage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciLogPage .sciBar > div { height: 100%; border-radius: 2px; background: var(--jf-palette-primary-main, #00a4dc); }
+        #SciLogPage .sciBar > .sciGood { background: var(--jf-palette-success-main, #66bb6a); }
+        #SciLogPage .sciBar > .sciWarn { background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciLogPage .sciBar > .sciBad { background: var(--jf-palette-error-light, #f44336); }
         #SciLogPage .sciTable { overflow-x: auto; }
         #SciLogPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
-        #SciLogPage .sciTable .detailTableHeaderCell,
-        #SciLogPage .sciTable .detailTableBodyCell { padding: .4em .6em; vertical-align: top; text-align: left; }
+        #SciLogPage .sciTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; }
+        #SciLogPage .sciTable .detailTableBodyCell { padding: .8em .8em .8em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciLogPage .sciTable .detailTableBodyCell:last-child { padding-right: 0; }
         #SciLogPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
-        /* Not sciTime: the page script's corner card styles that name for the whole document. */
-        #SciLogPage .sciLogTime { white-space: nowrap; }
-        #SciLogPage .sciMessage { overflow-wrap: anywhere; }
-        #SciLogPage .sciDetail { margin: .3em 0 0; }
-        #SciLogPage .sciDetail pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; margin: .4em 0 0; }
-        #SciLogPage .sciNew { border-left: 3px solid var(--jf-palette-primary-main, #00a4dc); }
-        #SciLogPage .sciMore { margin: 1em 0 2em; }
+        #SciLogPage .sciTable table > tbody:first-child > tr:first-child { border-top: 0; }
+        @media all and (min-width: 40.01em) { #SciLogPage .sciTable tbody tr:last-child > .detailTableBodyCell { padding-bottom: .2em; } }
+        #SciLogPage .sciTable p { margin: 0 0 .2em; }
+        #SciLogPage .sciTable .sciRowButtons { justify-content: flex-end; flex-wrap: nowrap; }
+        #SciLogPage .sciTable form { max-width: 54em; font-weight: 400; }
         #SciLogPage .sciLabel { display: none; }
+        #SciLogPage .sciFacts .detailTableBodyCell { padding-top: .45em; padding-bottom: .45em; }
+        #SciLogPage .sciFacts .detailTableBodyCell:first-child { color: inherit; width: 40%; }
+        /* Wide screens: two parts side by side, as on Jellyfin's dashboard. */
+        @media all and (min-width: 75em) {
+            #SciLogPage .sciTwo { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.5em; align-items: start; }
+            #SciLogPage .sciTwo > .sciWide { grid-column: 1 / -1; }
+        }
         /* Phones: each row becomes a block, with the column names beside the values. */
         @media all and (max-width: 40em) {
+            #SciLogPage { --sciGap: 1em; }
             #SciLogPage .sciTable thead { display: none; }
             #SciLogPage .sciTable table,
             #SciLogPage .sciTable tbody,
             #SciLogPage .sciTable tr { display: block; }
-            #SciLogPage .sciTable tbody tr { padding: .5em 0; }
-            #SciLogPage .sciTable .detailTableBodyCell { display: flow-root; padding: .1em 0 .1em 5.5em; }
+            #SciLogPage .sciTable tbody tr { padding: .8em 0; }
+            #SciLogPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
+            #SciLogPage .sciTable tbody tr:last-child { padding-bottom: 0; }
+            #SciLogPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
             #SciLogPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciLogPage .sciTable .sciEmpty { display: none; }
-            #SciLogPage .sciLabel { display: block; float: left; width: 5em; margin-left: -5.5em; }
+            #SciLogPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
+            #SciLogPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
+            #SciLogPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
+            /* Facts stay two columns: a name and its value. */
+            #SciLogPage .sciFacts table { display: table; }
+            #SciLogPage .sciFacts tbody { display: table-row-group; }
+            #SciLogPage .sciFacts tbody tr { display: table-row; }
+            #SciLogPage .sciFacts .detailTableBodyCell,
+            #SciLogPage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
         }
+        /* This page's own. */
+        #SciLogPage .sciFilters { display: flex; flex-wrap: wrap; gap: 1em; align-items: flex-end; margin: 0 0 1em; }
+        #SciLogPage .sciFilters > .selectContainer,
+        #SciLogPage .sciFilters > .inputContainer { flex: 1 1 12em; margin: 0; }
+        #SciLogPage .sciFilters > .sciSearch { flex: 2 1 16em; }
+        #SciLogPage .sciFilters > .checkboxContainer { flex: 0 0 auto; margin: 0 0 .35em; }
+        #SciLogPage .sciSummary { margin: 0 0 .6em; }
+        @media all and (min-width: 40.01em) { #SciLogPage .sciTable .detailTableBodyCell { padding-top: .5em; padding-bottom: .5em; vertical-align: top; } }
+        /* Not sciTime: the page script's corner card styles that name for the whole document. */
+        #SciLogPage .sciLogTime { white-space: nowrap; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #SciLogPage .sciTable .detailTableBodyCell:nth-child(3) { color: inherit; }
+        #SciLogPage .sciMessage { overflow-wrap: anywhere; }
+        #SciLogPage .sciDetail { margin: .3em 0 0; }
+        #SciLogPage .sciDetail pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; margin: .4em 0 0; padding: .8em 1em; border-radius: 4px;
+            background: var(--jf-palette-background-default, #101010); color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #SciLogPage .sciNew { box-shadow: inset 3px 0 var(--jf-palette-primary-main, #00a4dc); }
+        #SciLogPage .sciNew > td:first-child { padding-left: .8em; }
+        #SciLogPage .sciMore { margin: 1em 0 2em; }
     </style>
     <div data-role="content">
         <div class="content-primary">
@@ -54,7 +125,7 @@
             <p class="sciIntro">Jellyfin's log, newest first, each entry with its details (an error's exception) together.
                 <a is="emby-linkbutton" class="button-link" id="sciRaw" href="#/dashboard/logs">Dashboard › Logs</a> has the files as they are.</p>
 
-            <div class="sciFilters">
+            <div class="sciFilters paperList sciPanel">
                 <div class="selectContainer">
                     <select is="emby-select" id="sciFile" label="File"></select>
                 </div>
@@ -204,6 +275,9 @@
                 ] };
             }
 
+            // Jellyfin's own panel (paperList), as the parts of its dashboard are in.
+            function panel(html) { return '<div class="paperList sciPanel">' + html + '</div>'; }
+
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
             function table(heads, rows) {
                 return '<div class="sciTable"><table class="detailTable"><thead><tr>' +
@@ -253,7 +327,7 @@
             function draw(kept) {
                 drawFollow();
                 if (!kept) {
-                    q('sciEntries').innerHTML = entries.length ? table(HEADS, entries.map(row)) : '';
+                    q('sciEntries').innerHTML = entries.length ? panel(table(HEADS, entries.map(row))) : '';
                 }
                 q('sciSummary').textContent = summary();
                 q('sciOlder').classList.toggle('hide', !more);

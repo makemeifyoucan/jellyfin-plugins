@@ -8,43 +8,123 @@
 <div id="SciSessionsPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #SciSessionsPage .sciIntro { margin: 0 0 2em; }
-        #SciSessionsPage .sciGroup { margin-bottom: 2em; }
-        #SciSessionsPage .sciGroup > .sectionTitle { font-weight: 700; margin: 0 0 1em; }
-        #SciSessionsPage .sciTiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); gap: 1em; }
-        #SciSessionsPage .sciTiles > p { grid-column: 1 / -1; margin: 0; }
-        #SciSessionsPage .sciTileValue { font-size: 1.6em; font-weight: 600; font-variant-numeric: tabular-nums; }
+        /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
+        #SciSessionsPage { --sciGap: 1.25em; }
+        #SciSessionsPage .sectionTitleContainer { margin: 0; }
+        #SciSessionsPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
+        #SciSessionsPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #SciSessionsPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciSessionsPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciSessionsPage .sciHead > h3.sectionTitle { margin: 0; }
+        #SciSessionsPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
+        #SciSessionsPage .sciGroup { margin: 0 0 2em; min-width: 0; }
+        #SciSessionsPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
+        #SciSessionsPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciSessionsPage .sciPanel p { margin: 0 0 .4em; }
+        #SciSessionsPage .sciPanel p:last-child { margin-bottom: 0; }
+        #SciSessionsPage .fieldDescription { padding-left: 0; font-size: .92em; }
+        #SciSessionsPage .sciPanel + .fieldDescription { margin-top: .6em; }
+        #SciSessionsPage .secondaryText { font-size: .92em; font-weight: 400; }
         #SciSessionsPage .sciNothing { opacity: .7; }
         #SciSessionsPage .sciError { color: var(--jf-palette-error-light, #f44336); }
         #SciSessionsPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
             background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciSessionsPage .sciPath { overflow-wrap: anywhere; }
+        #SciSessionsPage .sciHead .raised,
+        #SciSessionsPage .sciPanel .raised { margin: 0; padding: .6em 1em; }
+        #SciSessionsPage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
+        #SciSessionsPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #SciSessionsPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
+        #SciSessionsPage form .sciButtons { margin-top: .8em; }
+        /* A state's icon: in the words' colour, or what it says. */
+        #SciSessionsPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #SciSessionsPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
+        #SciSessionsPage .sciIcon.sciWarn { color: var(--jf-palette-warning-main, #f2b01e); }
+        #SciSessionsPage .sciIcon.sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciSessionsPage .sciIcon.sciNews { color: var(--jf-palette-primary-main, #00a4dc); }
+        #SciSessionsPage .sciVerdict { display: flex; align-items: center; gap: .8em; }
+        #SciSessionsPage .sciVerdict .sciIcon { font-size: 2.2em; }
+        #SciSessionsPage .sciVerdict h3.sectionTitle { margin: 0; }
+        #SciSessionsPage .sciFindings { list-style: none; padding: 0; margin: 0; }
+        #SciSessionsPage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciSessionsPage .sciFindings li:first-child { margin-top: .9em; }
+        #SciSessionsPage .sciFindings li:last-child { padding-bottom: 0; }
+        #SciSessionsPage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
+        /* A share of something, under or over its words (they say the same). */
+        #SciSessionsPage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciSessionsPage .sciBar > div { height: 100%; border-radius: 2px; background: var(--jf-palette-primary-main, #00a4dc); }
+        #SciSessionsPage .sciBar > .sciGood { background: var(--jf-palette-success-main, #66bb6a); }
+        #SciSessionsPage .sciBar > .sciWarn { background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciSessionsPage .sciBar > .sciBad { background: var(--jf-palette-error-light, #f44336); }
         #SciSessionsPage .sciTable { overflow-x: auto; }
         #SciSessionsPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
-        #SciSessionsPage .sciTable .detailTableHeaderCell,
-        #SciSessionsPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #SciSessionsPage .sciTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; }
+        #SciSessionsPage .sciTable .detailTableBodyCell { padding: .8em .8em .8em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciSessionsPage .sciTable .detailTableBodyCell:last-child { padding-right: 0; }
         #SciSessionsPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciSessionsPage .sciTable table > tbody:first-child > tr:first-child { border-top: 0; }
+        @media all and (min-width: 40.01em) { #SciSessionsPage .sciTable tbody tr:last-child > .detailTableBodyCell { padding-bottom: .2em; } }
         #SciSessionsPage .sciTable p { margin: 0 0 .2em; }
+        #SciSessionsPage .sciTable .sciRowButtons { justify-content: flex-end; flex-wrap: nowrap; }
+        #SciSessionsPage .sciTable form { max-width: 54em; font-weight: 400; }
         #SciSessionsPage .sciLabel { display: none; }
-        #SciSessionsPage .sciStop,
-        #SciSessionsPage .sciMessage { display: flex; gap: .5em; flex-wrap: wrap; align-items: flex-end; }
-        #SciSessionsPage .sciStop .inputContainer { flex: 1 1 16em; margin: 0; }
-        #SciSessionsPage .sciMessage .inputContainer { flex: 1 1 20em; margin: 0; }
+        #SciSessionsPage .sciFacts .detailTableBodyCell { padding-top: .45em; padding-bottom: .45em; }
+        #SciSessionsPage .sciFacts .detailTableBodyCell:first-child { color: inherit; width: 40%; }
+        /* Wide screens: two parts side by side, as on Jellyfin's dashboard. */
+        @media all and (min-width: 75em) {
+            #SciSessionsPage .sciTwo { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.5em; align-items: start; }
+            #SciSessionsPage .sciTwo > .sciWide { grid-column: 1 / -1; }
+        }
         /* Phones: each row becomes a block, with the column names beside the values. */
         @media all and (max-width: 40em) {
+            #SciSessionsPage { --sciGap: 1em; }
             #SciSessionsPage .sciTable thead { display: none; }
             #SciSessionsPage .sciTable table,
             #SciSessionsPage .sciTable tbody,
             #SciSessionsPage .sciTable tr { display: block; }
-            #SciSessionsPage .sciTable tbody tr { padding: .6em 0; }
-            #SciSessionsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
-            #SciSessionsPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; }
+            #SciSessionsPage .sciTable tbody tr { padding: .8em 0; }
+            #SciSessionsPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
+            #SciSessionsPage .sciTable tbody tr:last-child { padding-bottom: 0; }
+            #SciSessionsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
+            #SciSessionsPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciSessionsPage .sciTable .sciEmpty { display: none; }
-            #SciSessionsPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
+            #SciSessionsPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
+            #SciSessionsPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
+            #SciSessionsPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
+            /* Facts stay two columns: a name and its value. */
+            #SciSessionsPage .sciFacts table { display: table; }
+            #SciSessionsPage .sciFacts tbody { display: table-row-group; }
+            #SciSessionsPage .sciFacts tbody tr { display: table-row; }
+            #SciSessionsPage .sciFacts .detailTableBodyCell,
+            #SciSessionsPage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
         }
+        /* This page's own. */
+        #SciSessionsPage .sciTiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(11em, 1fr)); gap: 1em; }
+        #SciSessionsPage .sciTiles > p { grid-column: 1 / -1; margin: 0; }
+        #SciSessionsPage .sciTile { padding: .8em 1em; }
+        #SciSessionsPage .sciTileTop { display: flex; justify-content: space-between; align-items: center; }
+        #SciSessionsPage .sciTileValue { font-size: 1.6em; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciSessionsPage .sciTile .sciBar { margin: .5em 0 .2em; }
+        #SciSessionsPage .sciTiles + .fieldDescription { margin-top: .8em; }
+        #SciSessionsPage #sciPlaying .detailTableBodyCell { vertical-align: top; }
+        #SciSessionsPage #sciPlaying .detailTableBodyCell:first-child { width: 25%; }
+        #SciSessionsPage #sciPlaying .detailTableBodyCell:nth-child(2) { width: 27%; }
+        #SciSessionsPage #sciPlaying .sciBar { max-width: 18em; }
+        #SciSessionsPage #sciPlaying .detailTableBodyCell > p + p:not(.secondaryText) { color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); font-size: .92em; }
+        #SciSessionsPage #sciPlaying .detailTableBodyCell:last-child { text-align: right; }
+        #SciSessionsPage #sciPlaying form { text-align: left; }
+        @media all and (max-width: 40em) {
+            #SciSessionsPage #sciPlaying .detailTableBodyCell { width: auto !important; text-align: left !important; }
+            #SciSessionsPage #sciPlaying .sciBar { max-width: none; }
+        }
+        #SciSessionsPage .sciStop,
+        #SciSessionsPage .sciMessage { display: flex; gap: .8em; flex-wrap: wrap; align-items: flex-end; }
+        #SciSessionsPage .sciStop .inputContainer { flex: 1 1 16em; margin: 0; }
+        #SciSessionsPage .sciMessage .inputContainer { flex: 1 1 14em; margin: 0; }
     </style>
     <div data-role="content">
         <div class="content-primary">
-            <div class="sectionTitleContainer flex align-items-center">
+            <div class="sectionTitleContainer flex align-items-center sciHead">
                 <h2 class="sectionTitle">Sessions</h2>
             </div>
             <p class="sciIntro">Everyone signed in now, what they play and how the server delivers it. Updates every 5 seconds while
@@ -61,20 +141,24 @@
                 <div id="sciPlaying"></div>
             </div>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle">Signed in, not playing</h3>
-                <div id="sciIdle"></div>
-            </div>
+            <div class="sciTwo">
+                <div class="sciGroup">
+                    <h3 class="sectionTitle">Signed in, not playing</h3>
+                    <div id="sciIdle"></div>
+                </div>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle">Message everyone</h3>
-                <form id="sciMessageForm" class="sciMessage">
-                    <div class="inputContainer">
-                        <input is="emby-input" type="text" id="sciMessageText" maxlength="500" label="Message" required>
+                <div class="sciGroup">
+                    <h3 class="sectionTitle">Message everyone</h3>
+                    <div class="paperList sciPanel">
+                        <form id="sciMessageForm" class="sciMessage">
+                            <div class="inputContainer">
+                                <input is="emby-input" type="text" id="sciMessageText" maxlength="500" label="Message" required>
+                            </div>
+                            <button is="emby-button" type="submit" class="raised"><span>Send</span></button>
+                        </form>
+                        <div id="sciMessageResult" class="fieldDescription">Shown for 20 seconds on every device signed in that can show messages.</div>
                     </div>
-                    <button is="emby-button" type="submit" class="raised"><span>Send</span></button>
-                </form>
-                <div id="sciMessageResult" class="fieldDescription">Shown for 20 seconds on every device signed in that can show messages.</div>
+                </div>
             </div>
         </div>
     </div>
@@ -197,6 +281,15 @@
                 return null;
             }
 
+            // Jellyfin's own panel (paperList), as the parts of its dashboard are in.
+            function panel(html) { return '<div class="paperList sciPanel">' + html + '</div>'; }
+            // A Material icon, as Jellyfin draws them; the words beside it say the same.
+            function icon(name, look) { return '<span class="material-icons ' + name + ' sciIcon' + (look ? ' ' + look : '') + '" aria-hidden="true"></span>'; }
+            // A share in percent as a bar; the words beside it say the same.
+            function bar(share, look) {
+                return '<div class="sciBar" aria-hidden="true"><div' + (look ? ' class="' + look + '"' : '') + ' style="width: ' + Math.max(0, Math.min(100, share)).toFixed(1) + '%"></div></div>';
+            }
+
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
             function table(heads, rows) {
                 return '<div class="sciTable"><table class="detailTable"><thead><tr>' +
@@ -216,14 +309,15 @@
                     (s.Remote ? '<p class="secondaryText">Over the internet</p>' : '');
             }
 
-            // The title, and where it is: that line moves on at every refresh while it plays, so it is left empty in the HTML
-            // (put() compares it) and its words go in where[id], set in place once the table is drawn or kept: a position
+            // The title, and where it is: that line and its bar move on at every refresh while it plays, so they are left
+            // empty in the HTML (put() compares it) and go in where[id], set in place once the table is drawn or kept: a position
             // moving on doesn't draw the table again (and take the Stop… a keyboard or a screen reader is on).
             function what(p, id, where) {
                 var of = p.RuntimeTicks > 0 ? clock(p.RuntimeTicks) : null, at = of || p.PositionTicks > 0 ? clock(p.PositionTicks || 0) : null;
                 var line = at ? at + (of ? ' of ' + of : '') + (p.Paused ? ', paused' : '') : p.Paused ? 'Paused' : '';
-                if (line) { where[id] = line; }
+                if (line) { where[id] = { line: line, share: of ? Math.min(100, (p.PositionTicks || 0) / p.RuntimeTicks * 100) : 0 }; }
                 return '<p>' + esc(p.Series ? p.Series + ' · ' + p.Title : p.Title || 'Something') + '</p>' +
+                    (of ? '<div class="sciBar" aria-hidden="true"><div data-share="' + esc(id) + '"></div></div>' : '') +
                     (line ? '<p class="secondaryText" data-at="' + esc(id) + '"></p>' : '');
             }
 
@@ -277,15 +371,17 @@
             function drawLoad() {
                 var l = data.Load || {};
                 var tiles = [
-                    ['Playing', String(data.Playing || 0)],
-                    ['Converting', String(data.Transcoding || 0)],
-                    ['Jellyfin CPU', percent(l.JellyfinCpu)],
-                    ['Converting CPU', l.FfmpegProcesses ? percent(l.FfmpegCpu) : 'None'],
-                    ['Memory free', l.MemoryAvailableBytes != null ? gb(l.MemoryAvailableBytes) : 'Unknown']
+                    ['Playing', String(data.Playing || 0), 'play_circle_filled'],
+                    ['Converting', String(data.Transcoding || 0), 'sync'],
+                    ['Jellyfin CPU', percent(l.JellyfinCpu), 'memory', l.JellyfinCpu],
+                    ['Converting CPU', l.FfmpegProcesses ? percent(l.FfmpegCpu) : 'None', 'memory', l.FfmpegProcesses ? l.FfmpegCpu : 0],
+                    ['Memory free', l.MemoryAvailableBytes != null ? gb(l.MemoryAvailableBytes) : 'Unknown', 'storage',
+                        l.MemoryAvailableBytes != null && l.MemoryTotalBytes > 0 ? 100 - l.MemoryAvailableBytes / l.MemoryTotalBytes * 100 : null]
                 ];
                 put('sciLoad', tiles.map(function (t) {
                     var quiet = t[1] === '0' || t[1] === 'None' || t[1] === '0%' || t[1] === 'Unknown';
-                    return '<div><div class="secondaryText">' + esc(t[0]) + '</div><div class="sciTileValue' + (quiet ? ' sciNothing' : '') + '">' + esc(t[1]) + '</div></div>';
+                    return '<div class="paperList sciPanel sciTile"><div class="sciTileTop"><div class="secondaryText">' + esc(t[0]) + '</div>' + icon(t[2]) + '</div><div class="sciTileValue' + (quiet ? ' sciNothing' : '') + '">' + esc(t[1]) + '</div>' +
+                        (t[3] != null ? bar(t[3]) : '') + '</div>';
                 }).join(''));
                 var note = [];
                 if (l.Cores) { note.push('CPU is a share of all ' + plural(l.Cores, 'core', 'cores') + '.'); }
@@ -301,7 +397,7 @@
                 // so it goes, or draw() would leave the table alone from then on.
                 if (!playing.some(function (s) { return s.Id === stopping; })) { stopping = null; }
                 if (!playing.length) {
-                    put('sciPlaying', '<p class="sciNothing">Nobody is playing anything.</p>');
+                    put('sciPlaying', panel('<p class="sciNothing">Nobody is playing anything.</p>'));
                     return;
                 }
                 var rows = [], where = {};
@@ -320,10 +416,13 @@
                 var had = focusedSession();
                 if (had === null && nowhere()) { had = lost; }
                 lost = null;
-                var changed = put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows));
+                var changed = put('sciPlaying', panel(table(['Who', 'Playing', 'How', ''], rows)));
                 [].forEach.call(q('sciPlaying').querySelectorAll('[data-at]'), function (line) {
-                    var words = where[line.getAttribute('data-at')] || '';
+                    var words = (where[line.getAttribute('data-at')] || {}).line || '';
                     if (line.textContent !== words) { line.textContent = words; }
+                });
+                [].forEach.call(q('sciPlaying').querySelectorAll('[data-share]'), function (bar) {
+                    bar.style.width = ((where[bar.getAttribute('data-share')] || {}).share || 0).toFixed(1) + '%';
                 });
                 if (!changed) { return; }
                 var input = q('sciPlaying').querySelector('[data-stopmessage]');
@@ -350,8 +449,8 @@
             function drawIdle() {
                 var idle = list(data.Sessions).filter(function (s) { return s && !s.Playing; });
                 put('sciIdle', idle.length
-                    ? table(['Who', 'Last active'], idle.map(function (s) { return { cells: [who(s), esc(ago(s.LastActivityUtc))] }; }))
-                    : '<p class="sciNothing">Nobody else.</p>');
+                    ? panel(table(['Who', 'Last active'], idle.map(function (s) { return { cells: [who(s), esc(ago(s.LastActivityUtc))] }; })))
+                    : panel('<p class="sciNothing">Nobody else.</p>'));
             }
 
             function draw() {

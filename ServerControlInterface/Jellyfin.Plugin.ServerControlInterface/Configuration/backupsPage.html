@@ -8,45 +8,110 @@
 <div id="SciBackupsPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button,emby-checkbox">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #SciBackupsPage .sciIntro { margin: 0 0 2em; }
-        #SciBackupsPage .sciHead > .sectionTitle { font-weight: 700; }
-        #SciBackupsPage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
+        #SciBackupsPage { --sciGap: 1.25em; }
+        #SciBackupsPage .sectionTitleContainer { margin: 0; }
+        #SciBackupsPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #SciBackupsPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #SciBackupsPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciBackupsPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciBackupsPage .sciHead > h3.sectionTitle { margin: 0; }
+        #SciBackupsPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
+        #SciBackupsPage .sciGroup { margin: 0 0 2em; min-width: 0; }
+        #SciBackupsPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
+        #SciBackupsPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciBackupsPage .sciPanel p { margin: 0 0 .4em; }
+        #SciBackupsPage .sciPanel p:last-child { margin-bottom: 0; }
+        #SciBackupsPage .fieldDescription { padding-left: 0; font-size: .92em; }
+        #SciBackupsPage .sciPanel + .fieldDescription { margin-top: .6em; }
+        #SciBackupsPage .secondaryText { font-size: .92em; font-weight: 400; }
         #SciBackupsPage .sciNothing { opacity: .7; }
         #SciBackupsPage .sciError { color: var(--jf-palette-error-light, #f44336); }
         #SciBackupsPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
             background: var(--jf-palette-warning-main, #f2b01e); }
-        #SciBackupsPage .sciTable { overflow-x: auto; margin: 0 0 1em; }
-        #SciBackupsPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
-        #SciBackupsPage .sciTable .detailTableHeaderCell,
-        #SciBackupsPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
-        #SciBackupsPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
-        #SciBackupsPage .sciTable p { margin: 0 0 .2em; }
         #SciBackupsPage .sciPath { overflow-wrap: anywhere; }
+        #SciBackupsPage .sciHead .raised,
+        #SciBackupsPage .sciPanel .raised { margin: 0; padding: .6em 1em; }
+        #SciBackupsPage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
+        #SciBackupsPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #SciBackupsPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
+        #SciBackupsPage form .sciButtons { margin-top: .8em; }
+        /* A state's icon: in the words' colour, or what it says. */
+        #SciBackupsPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #SciBackupsPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
+        #SciBackupsPage .sciIcon.sciWarn { color: var(--jf-palette-warning-main, #f2b01e); }
+        #SciBackupsPage .sciIcon.sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciBackupsPage .sciIcon.sciNews { color: var(--jf-palette-primary-main, #00a4dc); }
+        #SciBackupsPage .sciVerdict { display: flex; align-items: center; gap: .8em; }
+        #SciBackupsPage .sciVerdict .sciIcon { font-size: 2.2em; }
+        #SciBackupsPage .sciVerdict h3.sectionTitle { margin: 0; }
+        #SciBackupsPage .sciFindings { list-style: none; padding: 0; margin: 0; }
+        #SciBackupsPage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciBackupsPage .sciFindings li:first-child { margin-top: .9em; }
+        #SciBackupsPage .sciFindings li:last-child { padding-bottom: 0; }
+        #SciBackupsPage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
+        /* A share of something, under or over its words (they say the same). */
+        #SciBackupsPage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciBackupsPage .sciBar > div { height: 100%; border-radius: 2px; background: var(--jf-palette-primary-main, #00a4dc); }
+        #SciBackupsPage .sciBar > .sciGood { background: var(--jf-palette-success-main, #66bb6a); }
+        #SciBackupsPage .sciBar > .sciWarn { background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciBackupsPage .sciBar > .sciBad { background: var(--jf-palette-error-light, #f44336); }
+        #SciBackupsPage .sciTable { overflow-x: auto; }
+        #SciBackupsPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
+        #SciBackupsPage .sciTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; }
+        #SciBackupsPage .sciTable .detailTableBodyCell { padding: .8em .8em .8em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciBackupsPage .sciTable .detailTableBodyCell:last-child { padding-right: 0; }
+        #SciBackupsPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciBackupsPage .sciTable table > tbody:first-child > tr:first-child { border-top: 0; }
+        @media all and (min-width: 40.01em) { #SciBackupsPage .sciTable tbody tr:last-child > .detailTableBodyCell { padding-bottom: .2em; } }
+        #SciBackupsPage .sciTable p { margin: 0 0 .2em; }
+        #SciBackupsPage .sciTable .sciRowButtons { justify-content: flex-end; flex-wrap: nowrap; }
+        #SciBackupsPage .sciTable form { max-width: 54em; font-weight: 400; }
         #SciBackupsPage .sciLabel { display: none; }
-        #SciBackupsPage form { font-weight: normal; }
-        #SciBackupsPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; }
-        #SciBackupsPage form .sciButtons { margin-top: .6em; }
-        #SciBackupsPage form .checkboxContainer { margin: .4em 0; }
-        #SciBackupsPage form .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
-        #SciBackupsPage .sciWaiting { margin: 0 0 1.5em; }
-        #SciBackupsPage .sciWaiting p { margin: 0 0 .4em; }
+        #SciBackupsPage .sciFacts .detailTableBodyCell { padding-top: .45em; padding-bottom: .45em; }
+        #SciBackupsPage .sciFacts .detailTableBodyCell:first-child { color: inherit; width: 40%; }
+        /* Wide screens: two parts side by side, as on Jellyfin's dashboard. */
+        @media all and (min-width: 75em) {
+            #SciBackupsPage .sciTwo { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.5em; align-items: start; }
+            #SciBackupsPage .sciTwo > .sciWide { grid-column: 1 / -1; }
+        }
         /* Phones: each row becomes a block, with the column names beside the values. */
         @media all and (max-width: 40em) {
+            #SciBackupsPage { --sciGap: 1em; }
             #SciBackupsPage .sciTable thead { display: none; }
             #SciBackupsPage .sciTable table,
             #SciBackupsPage .sciTable tbody,
             #SciBackupsPage .sciTable tr { display: block; }
-            #SciBackupsPage .sciTable tbody tr { padding: .6em 0; }
-            #SciBackupsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #SciBackupsPage .sciTable tbody tr { padding: .8em 0; }
+            #SciBackupsPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
+            #SciBackupsPage .sciTable tbody tr:last-child { padding-bottom: 0; }
+            #SciBackupsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
             #SciBackupsPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciBackupsPage .sciTable .sciEmpty { display: none; }
-            #SciBackupsPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
+            #SciBackupsPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
+            #SciBackupsPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
+            #SciBackupsPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
+            /* Facts stay two columns: a name and its value. */
+            #SciBackupsPage .sciFacts table { display: table; }
+            #SciBackupsPage .sciFacts tbody { display: table-row-group; }
+            #SciBackupsPage .sciFacts tbody tr { display: table-row; }
+            #SciBackupsPage .sciFacts .detailTableBodyCell,
+            #SciBackupsPage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
         }
+        /* This page's own. */
+        #SciBackupsPage .sciTable .checkboxContainer { margin: .4em 0; }
+        #SciBackupsPage .sciTable .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #SciBackupsPage .sciTable .checkboxFieldDescription { padding-left: 2.4em; }
+        #SciBackupsPage .sciWaiting { margin: 0 0 1em; }
+        #SciBackupsPage #sciResult:empty { display: none; }
+        #SciBackupsPage #sciAbout { max-width: 60em; margin-top: 1em; }
+        #SciBackupsPage #sciAbout p { margin: 0 0 .6em; }
     </style>
     <div data-role="content">
         <div class="content-primary">
-            <h2 class="sectionTitle">Settings backups</h2>
+            <div class="sectionTitleContainer flex align-items-center sciHead">
+                <h2 class="sectionTitle">Settings backups</h2>
+            </div>
             <p class="sciIntro">Copies of Jellyfin's settings, your libraries' options and your plugins' settings. The server makes one before a
                 plugin is installed, when Jellyfin stops and once a day, if something changed since the last one. You choose
                 what to put back from one. Users, their passwords and
@@ -61,7 +126,7 @@
                 <input type="file" id="sciFile" accept=".zip" class="hide">
             </div>
             <p id="sciResult" role="status" tabindex="-1"></p>
-            <div id="sciWaiting" class="sciWaiting hide">
+            <div id="sciWaiting" class="sciWaiting paperList sciPanel hide">
                 <div id="sciWaitingText"></div>
                 <div class="sciButtons">
                     <button is="emby-button" type="button" class="raised" id="sciRestart"><span>Restart…</span></button>
@@ -113,6 +178,9 @@
             function copy(id) { return list(report && report.Copies).filter(function (c) { return c.Id === id; })[0] || null; }
             function url(id, more) { return ApiClient.getUrl('ServerControlInterface/Backups' + (id ? '/' + encodeURIComponent(id) + (more || '') : '')); }
 
+            // Jellyfin's own panel (paperList), as the parts of its dashboard are in.
+            function panel(html) { return '<div class="paperList sciPanel">' + html + '</div>'; }
+
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
             function table(heads, rows) {
                 return '<div class="sciTable"><table class="detailTable"><thead><tr>' +
@@ -154,9 +222,9 @@
             }
 
             function actions(c) {
-                return '<div class="sciButtons">' + (c.ServerVersion ? '<button is="emby-button" type="button" class="raised" data-putback="' + esc(c.Id) + '"><span>Put back…</span></button>' : '') +
-                    '<button is="emby-button" type="button" class="raised" data-download="' + esc(c.Id) + '"><span>Download</span></button>' +
-                    '<button is="emby-button" type="button" class="raised" data-delete="' + esc(c.Id) + '"><span>Delete…</span></button></div>';
+                return '<div class="sciButtons sciRowButtons">' + (c.ServerVersion ? '<button is="emby-button" type="button" class="raised" data-putback="' + esc(c.Id) + '"><span>Put back…</span></button>' : '') +
+                    '<button is="emby-button" type="button" class="button-flat" data-download="' + esc(c.Id) + '"><span>Download</span></button>' +
+                    '<button is="emby-button" type="button" class="button-flat" data-delete="' + esc(c.Id) + '"><span>Delete…</span></button></div>';
             }
 
             function deleteForm(c) {
@@ -259,8 +327,8 @@
                     if (form && c.Id === form.id) { rows.push([form.parts ? putBackForm(c) : deleteForm(c)]); }
                 });
                 q('sciCount').textContent = copies.length === 1 ? '1 copy' : copies.length ? copies.length + ' copies' : 'Copies';
-                q('sciCopies').innerHTML = rows.length ? table(['Made', 'Why', 'Jellyfin', 'What changed', ''], rows)
-                    : report ? quiet('None yet. The server makes the first one within a day, or press Back up now.') : '';
+                q('sciCopies').innerHTML = rows.length ? panel(table(['Made', 'Why', 'Jellyfin', 'What changed', ''], rows))
+                    : report ? panel(quiet('None yet. The server makes the first one within a day, or press Back up now.')) : '';
                 q('sciFolder').textContent = report ? report.Folder : '';
                 q('sciAbout').classList.toggle('hide', !report);
                 notice();

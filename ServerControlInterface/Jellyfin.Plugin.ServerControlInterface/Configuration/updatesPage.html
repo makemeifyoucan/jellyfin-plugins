@@ -8,50 +8,105 @@
 <div id="SciUpdatesPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #SciUpdatesPage .sciIntro { margin: 0 0 2em; }
-        #SciUpdatesPage .sciGroup { margin-bottom: 2em; }
-        #SciUpdatesPage .sciGroup > .sectionTitle,
-        #SciUpdatesPage .sciHead > .sectionTitle { font-weight: 700; }
-        #SciUpdatesPage .sciGroup > .sectionTitle { margin: 0 0 1em; }
-        #SciUpdatesPage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
+        #SciUpdatesPage { --sciGap: 1.25em; }
+        #SciUpdatesPage .sectionTitleContainer { margin: 0; }
+        #SciUpdatesPage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #SciUpdatesPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #SciUpdatesPage .sciFindings { list-style: none; padding: 0; margin: 0 0 .5em; }
-        #SciUpdatesPage .sciFindings li { margin: 0 0 .6em; }
+        #SciUpdatesPage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciUpdatesPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciUpdatesPage .sciHead > h3.sectionTitle { margin: 0; }
+        #SciUpdatesPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
+        #SciUpdatesPage .sciGroup { margin: 0 0 2em; min-width: 0; }
+        #SciUpdatesPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
+        #SciUpdatesPage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #SciUpdatesPage .sciPanel p { margin: 0 0 .4em; }
+        #SciUpdatesPage .sciPanel p:last-child { margin-bottom: 0; }
+        #SciUpdatesPage .fieldDescription { padding-left: 0; font-size: .92em; }
+        #SciUpdatesPage .sciPanel + .fieldDescription { margin-top: .6em; }
+        #SciUpdatesPage .secondaryText { font-size: .92em; font-weight: 400; }
         #SciUpdatesPage .sciNothing { opacity: .7; }
         #SciUpdatesPage .sciError { color: var(--jf-palette-error-light, #f44336); }
         #SciUpdatesPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
             background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciUpdatesPage .sciPath { overflow-wrap: anywhere; }
+        #SciUpdatesPage .sciHead .raised,
+        #SciUpdatesPage .sciPanel .raised { margin: 0; padding: .6em 1em; }
+        #SciUpdatesPage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
+        #SciUpdatesPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #SciUpdatesPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
+        #SciUpdatesPage form .sciButtons { margin-top: .8em; }
+        /* A state's icon: in the words' colour, or what it says. */
+        #SciUpdatesPage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #SciUpdatesPage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
+        #SciUpdatesPage .sciIcon.sciWarn { color: var(--jf-palette-warning-main, #f2b01e); }
+        #SciUpdatesPage .sciIcon.sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciUpdatesPage .sciIcon.sciNews { color: var(--jf-palette-primary-main, #00a4dc); }
+        #SciUpdatesPage .sciVerdict { display: flex; align-items: center; gap: .8em; }
+        #SciUpdatesPage .sciVerdict .sciIcon { font-size: 2.2em; }
+        #SciUpdatesPage .sciVerdict h3.sectionTitle { margin: 0; }
+        #SciUpdatesPage .sciFindings { list-style: none; padding: 0; margin: 0; }
+        #SciUpdatesPage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciUpdatesPage .sciFindings li:first-child { margin-top: .9em; }
+        #SciUpdatesPage .sciFindings li:last-child { padding-bottom: 0; }
+        #SciUpdatesPage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
+        /* A share of something, under or over its words (they say the same). */
+        #SciUpdatesPage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciUpdatesPage .sciBar > div { height: 100%; border-radius: 2px; background: var(--jf-palette-primary-main, #00a4dc); }
+        #SciUpdatesPage .sciBar > .sciGood { background: var(--jf-palette-success-main, #66bb6a); }
+        #SciUpdatesPage .sciBar > .sciWarn { background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciUpdatesPage .sciBar > .sciBad { background: var(--jf-palette-error-light, #f44336); }
         #SciUpdatesPage .sciTable { overflow-x: auto; }
         #SciUpdatesPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
-        #SciUpdatesPage .sciTable .detailTableHeaderCell,
-        #SciUpdatesPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #SciUpdatesPage .sciTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; }
+        #SciUpdatesPage .sciTable .detailTableBodyCell { padding: .8em .8em .8em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #SciUpdatesPage .sciTable .detailTableBodyCell:last-child { padding-right: 0; }
         #SciUpdatesPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciUpdatesPage .sciTable table > tbody:first-child > tr:first-child { border-top: 0; }
+        @media all and (min-width: 40.01em) { #SciUpdatesPage .sciTable tbody tr:last-child > .detailTableBodyCell { padding-bottom: .2em; } }
         #SciUpdatesPage .sciTable p { margin: 0 0 .2em; }
-        #SciUpdatesPage .sciPath { overflow-wrap: anywhere; }
+        #SciUpdatesPage .sciTable .sciRowButtons { justify-content: flex-end; flex-wrap: nowrap; }
+        #SciUpdatesPage .sciTable form { max-width: 54em; font-weight: 400; }
         #SciUpdatesPage .sciLabel { display: none; }
-        #SciUpdatesPage form { font-weight: normal; }
-        #SciUpdatesPage .sciChanges { white-space: pre-line; overflow-wrap: anywhere; }
-        #SciUpdatesPage .sciTable details { margin: .3em 0; }
-        #SciUpdatesPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; margin-top: .6em; }
-        #SciUpdatesPage .sciWaiting { display: flex; gap: .5em 1em; flex-wrap: wrap; align-items: center; margin: 0 0 1em; }
-        #SciUpdatesPage .sciWaiting p { margin: 0; }
+        #SciUpdatesPage .sciFacts .detailTableBodyCell { padding-top: .45em; padding-bottom: .45em; }
+        #SciUpdatesPage .sciFacts .detailTableBodyCell:first-child { color: inherit; width: 40%; }
+        /* Wide screens: two parts side by side, as on Jellyfin's dashboard. */
+        @media all and (min-width: 75em) {
+            #SciUpdatesPage .sciTwo { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.5em; align-items: start; }
+            #SciUpdatesPage .sciTwo > .sciWide { grid-column: 1 / -1; }
+        }
         /* Phones: each row becomes a block, with the column names beside the values. */
         @media all and (max-width: 40em) {
+            #SciUpdatesPage { --sciGap: 1em; }
             #SciUpdatesPage .sciTable thead { display: none; }
             #SciUpdatesPage .sciTable table,
             #SciUpdatesPage .sciTable tbody,
             #SciUpdatesPage .sciTable tr { display: block; }
-            #SciUpdatesPage .sciTable tbody tr { padding: .6em 0; }
-            #SciUpdatesPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #SciUpdatesPage .sciTable tbody tr { padding: .8em 0; }
+            #SciUpdatesPage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
+            #SciUpdatesPage .sciTable tbody tr:last-child { padding-bottom: 0; }
+            #SciUpdatesPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
             #SciUpdatesPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #SciUpdatesPage .sciTable .sciEmpty { display: none; }
-            #SciUpdatesPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
-            /* The server's facts stay two columns: a name and its value. */
+            #SciUpdatesPage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
+            #SciUpdatesPage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
+            #SciUpdatesPage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
+            /* Facts stay two columns: a name and its value. */
             #SciUpdatesPage .sciFacts table { display: table; }
             #SciUpdatesPage .sciFacts tbody { display: table-row-group; }
             #SciUpdatesPage .sciFacts tbody tr { display: table-row; }
             #SciUpdatesPage .sciFacts .detailTableBodyCell,
             #SciUpdatesPage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
+        }
+        /* This page's own. */
+        #SciUpdatesPage .sciChanges { white-space: pre-line; overflow-wrap: anywhere; }
+        #SciUpdatesPage .sciTable details { margin: .3em 0 0; }
+        #SciUpdatesPage .sciWaiting { display: flex; gap: .5em 1em; flex-wrap: wrap; align-items: center; justify-content: space-between; margin: 0 0 1em; }
+        #SciUpdatesPage .sciWaiting p { margin: 0; }
+        #SciUpdatesPage #sciResult:empty { display: none; }
+        @media all and (min-width: 40.01em) {
+            #SciUpdatesPage #sciPlugins .detailTableBodyCell:first-child { width: 27%; }
+            #SciUpdatesPage #sciPlugins .detailTableBodyCell:nth-child(2) { width: 25%; }
         }
     </style>
     <div data-role="content">
@@ -63,21 +118,25 @@
             <p class="sciIntro">New versions of Jellyfin and of the plugins installed. The server looks for them when you open this page;
                 nothing is installed from here until you say so.</p>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle" id="sciVerdict">Checking…</h3>
-                <ul id="sciFindings" class="sciFindings"></ul>
-                <div id="sciChecked" class="fieldDescription"></div>
-            </div>
+            <div class="sciTwo">
+                <div class="sciGroup paperList sciPanel">
+                    <div class="sciVerdict"><span class="material-icons hourglass_empty sciIcon" id="sciMark" aria-hidden="true"></span><div>
+                            <h3 class="sectionTitle" id="sciVerdict">Checking…</h3>
+                            <div id="sciChecked" class="fieldDescription"></div>
+                    </div></div>
+                    <ul id="sciFindings" class="sciFindings"></ul>
+                </div>
 
-            <div class="sciGroup">
-                <h3 class="sectionTitle">Jellyfin</h3>
-                <div id="sciJellyfin" class="sciFacts"></div>
+                <div class="sciGroup paperList sciPanel">
+                    <h3 class="sectionTitle">Jellyfin</h3>
+                    <div id="sciJellyfin" class="sciFacts"></div>
+                </div>
             </div>
 
             <div class="sciGroup">
                 <h3 class="sectionTitle">Plugins</h3>
                 <p id="sciResult" role="status" tabindex="-1"></p>
-                <div id="sciWaiting" class="sciWaiting hide">
+                <div id="sciWaiting" class="sciWaiting paperList sciPanel hide">
                     <p id="sciWaitingText"></p>
                     <button is="emby-button" type="button" class="raised" id="sciRestart"><span>Restart…</span></button>
                 </div>
@@ -122,6 +181,13 @@
             function at(repository) { return ' <span class="secondaryText sciPath">' + esc(repository.Url) + '</span>'; }
             function plugin(id) { return list(report && report.Plugins).filter(function (p) { return p.Id === id; })[0] || null; }
 
+            // Jellyfin's own panel (paperList), as the parts of its dashboard are in.
+            function panel(html) { return '<div class="paperList sciPanel">' + html + '</div>'; }
+            // A Material icon, as Jellyfin draws them; the words beside it say the same.
+            function icon(name, look) { return '<span class="material-icons ' + name + ' sciIcon' + (look ? ' ' + look : '') + '" aria-hidden="true"></span>'; }
+            // The icon beside the verdict: the check still running without a name.
+            function mark(name, look) { q('sciMark').className = 'material-icons sciIcon ' + (name || 'hourglass_empty') + (look ? ' ' + look : ''); }
+
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
             function table(heads, rows) {
                 var named = heads.some(Boolean);
@@ -142,26 +208,27 @@
                 var server = report.NewestServer, unread = list(report.Unread), findings = [];
                 var unlisted = report.Repositories ? list(report.Plugins).filter(function (p) { return !p.Listed && !p.Removed; }).length : 0;
                 var updates = list(report.Plugins).filter(function (p) { return p.Update; }).length + (server && server.Newer ? 1 : 0);
-                if (server && server.Newer) { findings.push(dot(esc('Jellyfin ' + server.Version + ' is out: this server runs ' + report.ServerVersion + '.'))); }
-                if (!server) { findings.push(dot('Jellyfin\'s newest version couldn\'t be read from repo.jellyfin.org.')); }
+                if (server && server.Newer) { findings.push(esc('Jellyfin ' + server.Version + ' is out: this server runs ' + report.ServerVersion + '.')); }
+                if (!server) { findings.push('Jellyfin\'s newest version couldn\'t be read from repo.jellyfin.org.'); }
                 unread.forEach(function (r) {
-                    findings.push(dot(esc('The plugin repository "' + name(r) + '" couldn\'t be read, or lists no plugins. The server\'s log says which.') + at(r)));
+                    findings.push(esc('The plugin repository "' + name(r) + '" couldn\'t be read, or lists no plugins. The server\'s log says which.') + at(r));
                 });
                 if (unlisted && !unread.length) {
-                    findings.push(dot(plural(unlisted, 'plugin is', 'plugins are') + ' in none of your repositories, so ' + (unlisted === 1 ? 'its' : 'their') + ' updates can\'t be seen here.'));
+                    findings.push(plural(unlisted, 'plugin is', 'plugins are') + ' in none of your repositories, so ' + (unlisted === 1 ? 'its' : 'their') + ' updates can\'t be seen here.');
                 }
                 var blocked = list(report.Plugins).filter(function (p) { return p.Blocked; });
                 blocked.forEach(function (p) {
-                    findings.push(dot(esc(p.Name + ' ' + p.Blocked + ' can\'t be installed: its repository doesn\'t say properly which Jellyfin ' + p.BlockedBy + ' needs, ' +
-                        'and Jellyfin then installs no version of it. Only who makes the plugin can put that right.')));
+                    findings.push(esc(p.Name + ' ' + p.Blocked + ' can\'t be installed: its repository doesn\'t say properly which Jellyfin ' + p.BlockedBy + ' needs, ' +
+                        'and Jellyfin then installs no version of it. Only who makes the plugin can put that right.'));
                 });
-                if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Manage Repositories has them.')); }
-                if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }
+                if (!report.Repositories) { findings.push('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Manage Repositories has them.'); }
+                if (!report.Plugins) { findings.push('Jellyfin was changing its plugins as they were read. Check again.'); }
                 q('sciVerdict').textContent = updates ? plural(updates, 'update', 'updates') + ' available'
                     : blocked.length ? plural(blocked.length, 'newer version', 'newer versions') + ' found, but Jellyfin can\'t install ' + (blocked.length === 1 ? 'it' : 'them')
                     : findings.length ? 'No updates found, but not everything could be checked'
                     : list(report.Plugins).some(function (p) { return list(p.Beside).length; }) ? 'No updates found' : 'Everything is up to date';
-                q('sciFindings').innerHTML = findings.map(function (f) { return '<li>' + f + '</li>'; }).join('');
+                mark(updates ? 'system_update_alt' : findings.length ? 'warning' : 'check_circle', updates ? 'sciNews' : findings.length ? 'sciWarn' : 'sciGood');
+                q('sciFindings').innerHTML = findings.map(function (f) { return '<li>' + icon('warning', 'sciWarn') + '<span>' + f + '</span></li>'; }).join('');
                 q('sciChecked').textContent = 'Checked ' + when(report.CheckedUtc, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
             }
 
@@ -180,6 +247,7 @@
 
             function newestCell(p) {
                 var html = '', update = p.Update, later = p.NeedsServer;
+                var fine = p.Listed && !update && !p.Blocked && !later;
                 if (p.Removed) { return quiet('Removed at the next restart'); }
                 if (update) {
                     var released = day(update.ReleasedUtc);
@@ -191,15 +259,15 @@
                     html = quiet(list(report.Unread).length ? 'Not found in the repositories that could be read' : 'In none of your repositories');
                 } else if (p.Blocked) {
                     html = '<p>' + dot(esc(p.Blocked)) + '</p>' + second('Jellyfin can\'t install it: see above.');
-                } else if (!later) {
-                    html = quiet(list(p.Beside).length ? 'Nothing newer than ' + p.Beside[0].Version : 'Up to date');
+                } else if (fine) {
+                    html = quiet((list(p.Beside).length ? 'Nothing newer than ' + p.Beside[0].Version : 'Up to date') + (p.AutoUpdate ? ' · Automatic' : ''));
                 }
                 if (p.Held) {
                     html += second(p.Held + ' isn\'t offered: a newer version, ' + p.Beside[0].Version + ', is installed.');
                 }
                 // Said even with no update offered: the task may install a version held back or failed here.
-                if (p.AutoUpdate) {
-                    html += second('Jellyfin\'s Update Plugins task updates this plugin by itself.');
+                if (p.AutoUpdate && !fine) {
+                    html += second('Automatic');
                 }
                 return html + (later ? second(later.Version + ' needs Jellyfin ' + later.Needs + ' or later.') : '');
             }
@@ -215,8 +283,8 @@
 
             function actionCell(p) {
                 if (!p.Update) { return ''; }
-                return '<button is="emby-button" type="button" class="raised" data-update="' + esc(p.Id) + '"' + (installing || p.Installing ? ' disabled' : '') + '><span>' +
-                    (installing === p.Id || p.Installing ? 'Installing…' : 'Update…') + '</span></button>';
+                return '<div class="sciButtons sciRowButtons"><button is="emby-button" type="button" class="raised" data-update="' + esc(p.Id) + '"' + (installing || p.Installing ? ' disabled' : '') + '><span>' +
+                    (installing === p.Id || p.Installing ? 'Installing…' : 'Update…') + '</span></button></div>';
             }
 
             function form(p) {
@@ -246,8 +314,9 @@
                         if (p.Update && opened === p.Id) { rows.push([form(p)]); }
                     });
                 });
-                q('sciPlugins').innerHTML = rows.length ? table(['Plugin', 'Installed', 'Newest', ''], rows)
-                    : quiet(report.Plugins ? 'No plugins installed.' : 'Unknown.');
+                var automatic = plugins.some(function (p) { return p.AutoUpdate && !p.Removed; }) ? '<div class="fieldDescription">Automatic: Jellyfin\'s Update Plugins task updates the plugin by itself.</div>' : '';
+                q('sciPlugins').innerHTML = rows.length ? panel(table(['Plugin', 'Installed', 'Newest', ''], rows)) + automatic
+                    : panel(quiet(report.Plugins ? 'No plugins installed.' : 'Unknown.'));
                 var waiting = plugins.filter(function (p) { return p.Waiting; }).length;
                 q('sciWaiting').classList.toggle('hide', !waiting);
                 q('sciWaitingText').textContent = plural(waiting, 'plugin waits', 'plugins wait') + ' for a restart.';
@@ -256,6 +325,7 @@
             function draw() {
                 if (!report) {
                     q('sciVerdict').textContent = 'Couldn\'t check for updates';
+                    mark('error', 'sciError');
                     ['sciFindings', 'sciJellyfin', 'sciPlugins'].forEach(function (id) { q(id).innerHTML = ''; });
                     q('sciChecked').textContent = '';
                     q('sciWaiting').classList.add('hide');

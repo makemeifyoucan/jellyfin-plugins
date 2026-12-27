@@ -37,6 +37,9 @@ const sick = {
 const fine = { CheckedUtc: iso(now), Findings: [], LogNewestUtc: iso(now - 6e4), Disks: [{ Id: 'a', FreeBytes: 400 * G, TotalBytes: 1000 * G, Level: 0, Folders: [{ Label: 'Server data', Path: '/config', Server: true }] }],
     Missing: [], FailedTasks: [], LogErrors: [], FfmpegPath: '/ffmpeg', FfmpegVersion: '7.1', HardwareAcceleration: 'qsv', ServerVersion: '12.4.0', StartedUtc: iso(now - 30000), UncleanStarts: 0 };
 
+// The verdict's icon and its look.
+const mark = doc => doc.querySelector('#sciMark').className.replace('material-icons sciIcon ', '');
+
 async function open(answers) {
     const w = pageWindow(html, 'ServerControlHealth');
     // shown.hold: each check waits for the test to answer it (shown.held[i](report or Error)).
@@ -64,11 +67,17 @@ run(async () => {
         check('asks the Health endpoint', /ServerControlInterface\/Health$/.test(shown.gets[0]));
         check('verdict: problems and things to look at counted', doc.querySelector('#sciVerdict').textContent === '2 problems and 1 thing to look at', doc.querySelector('#sciVerdict').textContent);
         const items = [...doc.querySelectorAll('#sciFindings li')];
-        check('findings: errors in error text, warnings with a dot (levels as names or numbers)', items.length === 3 && items[0].querySelector('.sciError') && items[1].querySelector('.sciError') && items[2].querySelector('.sciDot') && !items[2].querySelector('.sciError'));
+        const icons = items.map(li => li.querySelector('.material-icons').className);
+        check('findings: errors in error text with its icon, warnings with theirs (levels as names or numbers)', items.length === 3 && items.slice(0, 2).every(li => li.querySelector('span.sciError:not(.material-icons)')) &&
+            !items[2].querySelector('.sciError') && icons.join() === 'material-icons error sciIcon sciError,material-icons error sciIcon sciError,material-icons warning sciIcon sciWarn', icons.join());
+        check('verdict: the worst finding\'s icon, hidden from screen readers (the words say it)', mark(doc) === 'error sciError' && doc.querySelector('#sciMark').getAttribute('aria-hidden') === 'true', mark(doc));
         check('findings: when it was checked', /^Checked /.test(doc.querySelector('#sciChecked').textContent));
         const disks = [...doc.querySelectorAll('#sciStorage tbody tr')];
         check('storage: one row a disk, free of total with a share', disks.length === 2 && /1\.0 GB of 100\.0 GB \(1%\)/.test(disks[0].textContent) && /500\.0 GB of 4\.0 TB \(12%\)/.test(disks[1].textContent), disks.map(d => d.textContent).join(' / '));
         check('storage: the full disk in error text, the fine one plain', !!disks[0].querySelector('.sciError') && !disks[1].querySelector('.sciError, .sciDot'));
+        const bars = disks.map(d => d.querySelector('.sciBar > div'));
+        check('storage: a bar with the share used, in its level\'s colour', bars[0].style.width === '99%' && bars[0].className === 'sciBad' && bars[1].style.width === '88%' && bars[1].className === 'sciGood',
+            bars.map(b => b.outerHTML).join(' / '));
         check('storage: folders with their paths, the file system named', /Transcodes/.test(disks[0].textContent) && /\/cache\/transcodes/.test(disks[0].textContent) && /ext4/.test(disks[0].textContent) && /Movies.*Music/.test(disks[1].textContent));
         check('storage: the description gives both levels for a disk with only libraries, as the server judges it (HealthRules.DiskLevel)',
             /A disk with only libraries is a problem under 1 GB, and worth a look under 5 GB\./.test(doc.querySelector('#sciStorage .fieldDescription').textContent),
@@ -88,9 +97,9 @@ run(async () => {
         check('spinner gone, no errors', shown.loading === 0 && errors.length === 0, errors.join(' | '));
 
         doc.querySelector('#sciCheck').click();
-        check('Check again: off while checking', doc.querySelector('#sciCheck').disabled && doc.querySelector('#sciVerdict').textContent === 'Checking…');
+        check('Check again: off while checking', doc.querySelector('#sciCheck').disabled && doc.querySelector('#sciVerdict').textContent === 'Checking…' && mark(doc) === 'hourglass_empty', mark(doc));
         await wait(20);
-        check('Check again: draws the new report', shown.gets.length === 2 && doc.querySelector('#sciVerdict').textContent === 'Nothing wrong found' && !doc.querySelector('#sciCheck').disabled);
+        check('Check again: draws the new report', shown.gets.length === 2 && doc.querySelector('#sciVerdict').textContent === 'Nothing wrong found' && mark(doc) === 'check_circle sciGood' && !doc.querySelector('#sciCheck').disabled);
         check('fine: nothing listed, faded words', doc.querySelectorAll('#sciFindings li').length === 0 && /^None failed the last time they ran\.$/.test(doc.querySelector('#sciTasks .sciNothing').textContent) &&
             /^None found\.$/.test(doc.querySelector('#sciLog .sciNothing').textContent) && /None/.test(doc.querySelector('#sciServer .sciNothing').textContent));
         check('fine: no missing folders, acceleration in the Sessions page\'s words', !/Not there/.test(doc.querySelector('#sciStorage').textContent) &&
@@ -106,7 +115,7 @@ run(async () => {
         const { doc, errors, close } = await open({ Findings: [{ Level: 1, Text: 'x' }], Disks: [], Missing: [], StorageTimedOut: true, FfmpegPath: null });
         check('timed out: said, with a dot', /didn't answer in time/.test(doc.querySelector('#sciStorage').textContent) && !!doc.querySelector('#sciStorage .sciDot') && !/No disks reported/.test(doc.querySelector('#sciStorage').textContent));
         check('no ffmpeg: in error text', /Not found/.test(doc.querySelector('#sciServer .sciError').textContent));
-        check('one warning in words', doc.querySelector('#sciVerdict').textContent === '1 thing to look at');
+        check('one warning in words, with its icon', doc.querySelector('#sciVerdict').textContent === '1 thing to look at' && mark(doc) === 'warning sciWarn', mark(doc));
         check('timed out: no errors', errors.length === 0, errors.join(' | '));
         close();
     }

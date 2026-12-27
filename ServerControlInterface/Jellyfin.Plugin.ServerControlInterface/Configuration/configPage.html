@@ -8,147 +8,232 @@
 <div id="ServerControlInterfacePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #ServerControlInterfacePage .sciIntro { margin: 0 0 2em; }
-        #ServerControlInterfacePage .sciGroup > .sectionTitle,
-        #ServerControlInterfacePage .sciHead > .sectionTitle { font-weight: 700; }
-        #ServerControlInterfacePage .sciGroup > .sectionTitle { margin: 0 0 1em; }
-        /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
-        #ServerControlInterfacePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
-        #ServerControlInterfacePage .sciSave { margin-top: 1em; }
-        #ServerControlInterfacePage .sciResults { margin-top: 2em; }
-        #ServerControlInterfacePage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
-        #ServerControlInterfacePage .sciHead > .sectionTitle { flex-grow: 1; }
-        #ServerControlInterfacePage .sciBlock { margin-bottom: 2em; }
-        #ServerControlInterfacePage .sciBlock p { margin: 0 0 .5em; }
+        /* The look the plugin's pages share, the same in each (tests/js/pages-look.test.js): Jellyfin's own dashboard's. */
+        #ServerControlInterfacePage { --sciGap: 1.25em; }
+        #ServerControlInterfacePage .sectionTitleContainer { margin: 0; }
+        #ServerControlInterfacePage .sciHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
+        #ServerControlInterfacePage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #ServerControlInterfacePage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
+        #ServerControlInterfacePage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #ServerControlInterfacePage .sciHead > h3.sectionTitle { margin: 0; }
+        #ServerControlInterfacePage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
+        #ServerControlInterfacePage .sciGroup { margin: 0 0 2em; min-width: 0; }
+        #ServerControlInterfacePage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
+        #ServerControlInterfacePage .sciGroup.sciPanel { margin: 0 0 2em; }
+        #ServerControlInterfacePage .sciPanel p { margin: 0 0 .4em; }
+        #ServerControlInterfacePage .sciPanel p:last-child { margin-bottom: 0; }
+        #ServerControlInterfacePage .fieldDescription { padding-left: 0; font-size: .92em; }
+        #ServerControlInterfacePage .sciPanel + .fieldDescription { margin-top: .6em; }
+        #ServerControlInterfacePage .secondaryText { font-size: .92em; font-weight: 400; }
         #ServerControlInterfacePage .sciNothing { opacity: .7; }
         #ServerControlInterfacePage .sciError { color: var(--jf-palette-error-light, #f44336); }
         #ServerControlInterfacePage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
             background: var(--jf-palette-warning-main, #f2b01e); }
+        #ServerControlInterfacePage .sciPath { overflow-wrap: anywhere; }
+        #ServerControlInterfacePage .sciHead .raised,
+        #ServerControlInterfacePage .sciPanel .raised { margin: 0; padding: .6em 1em; }
+        #ServerControlInterfacePage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
+        #ServerControlInterfacePage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #ServerControlInterfacePage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
+        #ServerControlInterfacePage form .sciButtons { margin-top: .8em; }
+        /* A state's icon: in the words' colour, or what it says. */
+        #ServerControlInterfacePage .sciIcon { flex: none; font-size: 1.4em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
+        #ServerControlInterfacePage .sciIcon.sciGood { color: var(--jf-palette-success-main, #66bb6a); }
+        #ServerControlInterfacePage .sciIcon.sciWarn { color: var(--jf-palette-warning-main, #f2b01e); }
+        #ServerControlInterfacePage .sciIcon.sciError { color: var(--jf-palette-error-light, #f44336); }
+        #ServerControlInterfacePage .sciIcon.sciNews { color: var(--jf-palette-primary-main, #00a4dc); }
+        #ServerControlInterfacePage .sciVerdict { display: flex; align-items: center; gap: .8em; }
+        #ServerControlInterfacePage .sciVerdict .sciIcon { font-size: 2.2em; }
+        #ServerControlInterfacePage .sciVerdict h3.sectionTitle { margin: 0; }
+        #ServerControlInterfacePage .sciFindings { list-style: none; padding: 0; margin: 0; }
+        #ServerControlInterfacePage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #ServerControlInterfacePage .sciFindings li:first-child { margin-top: .9em; }
+        #ServerControlInterfacePage .sciFindings li:last-child { padding-bottom: 0; }
+        #ServerControlInterfacePage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
+        /* A share of something, under or over its words (they say the same). */
+        #ServerControlInterfacePage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #ServerControlInterfacePage .sciBar > div { height: 100%; border-radius: 2px; background: var(--jf-palette-primary-main, #00a4dc); }
+        #ServerControlInterfacePage .sciBar > .sciGood { background: var(--jf-palette-success-main, #66bb6a); }
+        #ServerControlInterfacePage .sciBar > .sciWarn { background: var(--jf-palette-warning-main, #f2b01e); }
+        #ServerControlInterfacePage .sciBar > .sciBad { background: var(--jf-palette-error-light, #f44336); }
         #ServerControlInterfacePage .sciTable { overflow-x: auto; }
-        #ServerControlInterfacePage .sciTable table { font-variant-numeric: tabular-nums; }
-        #ServerControlInterfacePage .sciTable .detailTableHeaderCell,
-        #ServerControlInterfacePage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #ServerControlInterfacePage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
+        #ServerControlInterfacePage .sciTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; }
+        #ServerControlInterfacePage .sciTable .detailTableBodyCell { padding: .8em .8em .8em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #ServerControlInterfacePage .sciTable .detailTableBodyCell:last-child { padding-right: 0; }
         #ServerControlInterfacePage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #ServerControlInterfacePage .sciTable table > tbody:first-child > tr:first-child { border-top: 0; }
+        @media all and (min-width: 40.01em) { #ServerControlInterfacePage .sciTable tbody tr:last-child > .detailTableBodyCell { padding-bottom: .2em; } }
+        #ServerControlInterfacePage .sciTable p { margin: 0 0 .2em; }
+        #ServerControlInterfacePage .sciTable .sciRowButtons { justify-content: flex-end; flex-wrap: nowrap; }
+        #ServerControlInterfacePage .sciTable form { max-width: 54em; font-weight: 400; }
         #ServerControlInterfacePage .sciLabel { display: none; }
+        #ServerControlInterfacePage .sciFacts .detailTableBodyCell { padding-top: .45em; padding-bottom: .45em; }
+        #ServerControlInterfacePage .sciFacts .detailTableBodyCell:first-child { color: inherit; width: 40%; }
+        /* Wide screens: two parts side by side, as on Jellyfin's dashboard. */
+        @media all and (min-width: 75em) {
+            #ServerControlInterfacePage .sciTwo { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.5em; align-items: start; }
+            #ServerControlInterfacePage .sciTwo > .sciWide { grid-column: 1 / -1; }
+        }
         /* Phones: each row becomes a block, with the column names beside the values. */
         @media all and (max-width: 40em) {
+            #ServerControlInterfacePage { --sciGap: 1em; }
             #ServerControlInterfacePage .sciTable thead { display: none; }
             #ServerControlInterfacePage .sciTable table,
             #ServerControlInterfacePage .sciTable tbody,
             #ServerControlInterfacePage .sciTable tr { display: block; }
-            #ServerControlInterfacePage .sciTable tbody tr { padding: .6em 0; }
-            #ServerControlInterfacePage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #ServerControlInterfacePage .sciTable tbody tr { padding: .8em 0; }
+            #ServerControlInterfacePage .sciTable tbody tr:first-child { padding-top: 0; border-top: 0; }
+            #ServerControlInterfacePage .sciTable tbody tr:last-child { padding-bottom: 0; }
+            #ServerControlInterfacePage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 6em; }
             #ServerControlInterfacePage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
             #ServerControlInterfacePage .sciTable .sciEmpty { display: none; }
-            #ServerControlInterfacePage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; }
+            #ServerControlInterfacePage .sciTable .sciRowButtons { justify-content: flex-start; flex-wrap: wrap; margin: .4em 0 0 -6em; }
+            #ServerControlInterfacePage .sciTable .detailTableBodyCell { overflow-wrap: anywhere; }
+            #ServerControlInterfacePage .sciLabel { display: block; float: left; width: 6em; margin-left: -6.522em; }
+            /* Facts stay two columns: a name and its value. */
+            #ServerControlInterfacePage .sciFacts table { display: table; }
+            #ServerControlInterfacePage .sciFacts tbody { display: table-row-group; }
+            #ServerControlInterfacePage .sciFacts tbody tr { display: table-row; }
+            #ServerControlInterfacePage .sciFacts .detailTableBodyCell,
+            #ServerControlInterfacePage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
         }
+        /* This page's own. */
+        #ServerControlInterfacePage form { max-width: none; }
+        /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
+        #ServerControlInterfacePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; color: var(--jf-palette-text-primary, #ffffff); }
+        #ServerControlInterfacePage .checkboxFieldDescription { padding-left: 2.4em; }
+        #ServerControlInterfacePage .sciPanel > .checkboxContainer { margin: 0 0 1em; padding: 0 0 1em; border-bottom: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #ServerControlInterfacePage .sciPanel > .checkboxContainer:last-child { margin: 0; padding: 0; border: 0; }
+        #ServerControlInterfacePage .sciPanel .inputContainer,
+        #ServerControlInterfacePage .sciPanel .selectContainer { margin: 0 0 1.1em; }
+        #ServerControlInterfacePage .sciPanel > .inputContainer:last-child { margin-bottom: 0; }
+        #ServerControlInterfacePage .sciShort { max-width: 16em; }
+        #ServerControlInterfacePage #sciPlan:empty,
+        #ServerControlInterfacePage #sciHistory:empty { display: none; }
+        #ServerControlInterfacePage #sciHistory > p { margin-bottom: 1em; }
+        #ServerControlInterfacePage #sciMaintForm { margin-top: 1em; }
+        #ServerControlInterfacePage #sciMaintForm .fieldDescription { margin-top: .8em; }
+        #ServerControlInterfacePage .sciSave { margin: 0 0 2em; }
     </style>
     <div data-role="content">
         <div class="content-primary">
-            <form id="ServerControlInterfaceForm">
-                <div class="sectionTitleContainer flex align-items-center">
-                    <h2 class="sectionTitle">Server Control Interface</h2>
-                </div>
-                <p class="sciIntro">Restart Jellyfin when it suits you, and know when it's back; see in a corner card when a health check turns bad;
-                    keep everyone but administrators out while you work on it. Only administrators see any of it.</p>
+            <div class="sectionTitleContainer flex align-items-center sciHead">
+                <h2 class="sectionTitle">Server Control Interface</h2>
+            </div>
+            <p class="sciIntro">Restart Jellyfin when it suits you, and know when it's back; see in a corner card when a health check turns bad;
+                keep everyone but administrators out while you work on it. Only administrators see any of it.</p>
 
-                <div class="verticalSection verticalSection-extrabottompadding sciGroup">
-                    <h3 class="sectionTitle">Restarting</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="ReplaceRestartButton"><span>Ask when and how to restart, and before shutting down</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">The dashboard's Restart button shows who is watching, which tasks
-                            are running and which plugins wait for the restart. Then it restarts now, when nobody is watching, in a few minutes
-                            with a warning on viewers' screens, or at a set time. The Shut down button first says what a shutdown stops, and
-                            whether Jellyfin may start again by itself.</div>
+            <div class="sciTwo">
+                <form id="ServerControlInterfaceForm">
+                    <div class="sciGroup">
+                        <h3 class="sectionTitle">Restarting</h3>
+                        <div class="paperList sciPanel">
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label><input is="emby-checkbox" type="checkbox" id="ReplaceRestartButton"><span>Ask when and how to restart, and before shutting down</span></label>
+                                <div class="fieldDescription checkboxFieldDescription">The dashboard's Restart button shows who is watching, which tasks
+                                    are running and which plugins wait for the restart. Then it restarts now, when nobody is watching, in a few minutes
+                                    with a warning on viewers' screens, or at a set time. The Shut down button first says what a shutdown stops, and
+                                    whether Jellyfin may start again by itself.</div>
+                            </div>
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label><input is="emby-checkbox" type="checkbox" id="ShowRestartCard"><span>Follow restarts in a corner card</span></label>
+                                <div class="fieldDescription checkboxFieldDescription">Shows each stage of a restart, whoever started it: shutting down,
+                                    offline, starting, back. Then it says how long it took and whether every plugin loaded.</div>
+                                <details class="fieldDescription checkboxFieldDescription">
+                                    <summary class="button-link focusable">Details</summary>
+                                    While the server restarts it can't send any page, so the card runs in the page that was already open. Reloading
+                                    the page before Jellyfin is back would lose it, so the browser asks first. If Jellyfin takes much longer than
+                                    usual, the card says so and names any plugin installed for this restart, the usual cause. The tab's title follows
+                                    the restart too, and the Restart dialog can add a notification and a sound for a tab in the background.
+                                </details>
+                            </div>
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label><input is="emby-checkbox" type="checkbox" id="ReloadWhenBack"><span>Reload the page when Jellyfin is back</span></label>
+                                <div class="fieldDescription checkboxFieldDescription">So it runs the server's current scripts: a plugin installed or updated
+                                    by the restart changes them. While something plays in the page, the card offers the reload
+                                    instead. The card's report stays after the reload.</div>
+                            </div>
+                            <div class="inputContainer sciShort">
+                                <input is="emby-input" type="number" id="CountdownMinutes" min="1" max="1440" label="Minutes of warning the dialog offers">
+                            </div>
+                            <div class="inputContainer">
+                                <input is="emby-input" type="text" id="ViewerMessage" maxlength="500" label="Message on viewers' screens">
+                                <div class="fieldDescription">Shown after the time left: "Jellyfin restarts in 5 minutes." and then this message.</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="ShowRestartCard"><span>Follow restarts in a corner card</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Shows each stage of a restart, whoever started it: shutting down,
-                            offline, starting, back. Then it says how long it took and whether every plugin loaded.</div>
-                        <details class="fieldDescription checkboxFieldDescription">
-                                <summary class="button-link focusable">Details</summary>
-                                While the server restarts it can't send any page, so the card runs in the page that was already open. Reloading
-                                the page before Jellyfin is back would lose it, so the browser asks first. If Jellyfin takes much longer than
-                                usual, the card says so and names any plugin installed for this restart, the usual cause. The tab's title follows
-                                the restart too, and the Restart dialog can add a notification and a sound for a tab in the background.
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="ReloadWhenBack"><span>Reload the page when Jellyfin is back</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">So it runs the server's current scripts: a plugin installed or updated
-                            by the restart changes them. While something plays in the page, the card offers the reload
-                            instead. The card's report stays after the reload.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <input is="emby-input" type="number" id="CountdownMinutes" min="1" max="1440" label="Minutes of warning the dialog offers">
-                    </div>
-                    <div class="inputContainer">
-                        <input is="emby-input" type="text" id="ViewerMessage" maxlength="500" label="Message on viewers' screens">
-                        <div class="fieldDescription">Shown after the time left: "Jellyfin restarts in 5 minutes." and then this message.</div>
-                    </div>
-                </div>
 
-                <div class="verticalSection sciGroup">
-                    <h3 class="sectionTitle">Health</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="HealthAlerts"><span>Say when a health check turns bad</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Every 5 minutes the server checks its disks, library folders, plugins,
-                            scheduled tasks and ffmpeg, and notes a start after a crash. What's wrong shows in the corner of administrators' dashboard
-                            pages until it is dismissed on that device, and again when it changes. Server health has the whole check, the log
-                            included. Each check asks every library folder how much room is left: if disks or a NAS set to sleep stop sleeping,
-                            turn this off.</div>
+                    <div class="sciGroup">
+                        <h3 class="sectionTitle">Health</h3>
+                        <div class="paperList sciPanel">
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label><input is="emby-checkbox" type="checkbox" id="HealthAlerts"><span>Say when a health check turns bad</span></label>
+                                <div class="fieldDescription checkboxFieldDescription">Every 5 minutes the server checks its disks, library folders, plugins,
+                                    scheduled tasks and ffmpeg, and notes a start after a crash. What's wrong shows in the corner of administrators' dashboard
+                                    pages until it is dismissed on that device, and again when it changes. Server health has the whole check, the log
+                                    included. Each check asks every library folder how much room is left: if disks or a NAS set to sleep stop sleeping,
+                                    turn this off.</div>
+                            </div>
+                        </div>
                     </div>
-                </div>
-                <div class="fieldDescription">Changes apply to the next page load on each device.</div>
-                <div class="sciSave">
-                    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
-                </div>
-            </form>
-
-            <div class="sciResults">
-                <div class="sectionTitleContainer flex align-items-center sciHead">
-                    <h3 class="sectionTitle">Scheduled restart</h3>
-                    <button is="emby-button" type="button" class="raised" id="sciRestart"><span>Restart…</span></button>
-                    <button is="emby-button" type="button" class="raised hide" id="sciCancel"><span>Cancel restart</span></button>
-                </div>
-                <div id="sciPlan" class="sciBlock"></div>
-
-                <div class="sectionTitleContainer flex align-items-center sciHead">
-                    <h3 class="sectionTitle">Maintenance mode</h3>
-                    <button is="emby-button" type="button" class="raised hide" id="sciMaintOff"><span>Turn off</span></button>
-                </div>
-                <div id="sciMaint" class="sciBlock"></div>
-                <form id="sciMaintForm" class="sciBlock hide">
-                    <div class="inputContainer">
-                        <input is="emby-input" type="text" id="sciMaintMessage" maxlength="500" label="Message for viewers">
+                    <div class="fieldDescription">Changes apply to the next page load on each device.</div>
+                    <div class="sciSave">
+                        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
                     </div>
-                    <div class="selectContainer">
-                        <select is="emby-select" id="sciMaintMode" label="What's playing">
-                            <option value="now">Stops now, with the message on their screen</option>
-                            <option value="finish">Can finish, but nothing new starts</option>
-                        </select>
-                    </div>
-                    <div class="selectContainer">
-                        <select is="emby-select" id="sciMaintHours" label="Turns off by itself">
-                            <option value="0">No: when you turn it off</option>
-                            <option value="1">In 1 hour</option>
-                            <option value="2">In 2 hours</option>
-                            <option value="4">In 4 hours</option>
-                            <option value="8">In 8 hours</option>
-                            <option value="24">In a day</option>
-                        </select>
-                    </div>
-                    <button is="emby-button" type="submit" class="raised"><span>Turn on maintenance mode</span></button>
-                    <div class="fieldDescription">While it's on, only administrators can use Jellyfin. Everyone else sees the message (in apps
-                        that show messages, and on a maintenance screen in the web client and the Android app), and can't sign in. It stays on
-                        through restarts.</div>
                 </form>
 
-                <div class="sectionTitleContainer flex align-items-center sciHead">
-                    <h3 class="sectionTitle">Recent restarts</h3>
-                    <button is="emby-button" type="button" class="raised" id="sciRefresh"><span>Refresh</span></button>
+                <div class="sciResults">
+                    <div class="sciGroup">
+                        <div class="sectionTitleContainer flex align-items-center sciHead">
+                            <h3 class="sectionTitle">Scheduled restart</h3>
+                            <button is="emby-button" type="button" class="raised" id="sciRestart"><span>Restart…</span></button>
+                            <button is="emby-button" type="button" class="raised hide" id="sciCancel"><span>Cancel restart</span></button>
+                        </div>
+                        <div id="sciPlan" class="paperList sciPanel"></div>
+                    </div>
+                    <div class="sciGroup">
+                        <div class="sectionTitleContainer flex align-items-center sciHead">
+                            <h3 class="sectionTitle">Maintenance mode</h3>
+                            <button is="emby-button" type="button" class="raised hide" id="sciMaintOff"><span>Turn off</span></button>
+                        </div>
+                        <div class="paperList sciPanel">
+                            <div id="sciMaint"></div>
+                            <form id="sciMaintForm" class="hide">
+                                <div class="inputContainer">
+                                    <input is="emby-input" type="text" id="sciMaintMessage" maxlength="500" label="Message for viewers">
+                                </div>
+                                <div class="selectContainer">
+                                    <select is="emby-select" id="sciMaintMode" label="What's playing">
+                                        <option value="now">Stops now, with the message on their screen</option>
+                                        <option value="finish">Can finish, but nothing new starts</option>
+                                    </select>
+                                </div>
+                                <div class="selectContainer">
+                                    <select is="emby-select" id="sciMaintHours" label="Turns off by itself">
+                                        <option value="0">No: when you turn it off</option>
+                                        <option value="1">In 1 hour</option>
+                                        <option value="2">In 2 hours</option>
+                                        <option value="4">In 4 hours</option>
+                                        <option value="8">In 8 hours</option>
+                                        <option value="24">In a day</option>
+                                    </select>
+                                </div>
+                                <button is="emby-button" type="submit" class="raised"><span>Turn on maintenance mode</span></button>
+                                <div class="fieldDescription">While it's on, only administrators can use Jellyfin. Everyone else sees the message (in apps
+                                    that show messages, and on a maintenance screen in the web client and the Android app), and can't sign in. It stays on
+                                    through restarts.</div>
+                            </form>
+                        </div>
+                    </div>
                 </div>
-                <div id="sciHistory" class="sciBlock"></div>
+                <div class="sciGroup sciWide">
+                    <div class="sectionTitleContainer flex align-items-center sciHead">
+                        <h3 class="sectionTitle">Recent restarts</h3>
+                        <button is="emby-button" type="button" class="raised" id="sciRefresh"><span>Refresh</span></button>
+                    </div>
+                    <div id="sciHistory" class="paperList sciPanel"></div>
+                </div>
             </div>
         </div>
     </div>
