@@ -27,6 +27,8 @@
 //   a copy of the item; a play's aspectRatio, carried to the player
 //   The items' wait (all-bug-fake-jellyfin-items-gate-given-items): only where 12.4 asks the server before the start
 //   Another device made current (all-bug-fake-jellyfin-remote-autoplay): what plays here goes on there
+//   Session ids (all-bug-fake-own-play-session-id): what a player tells itself, in its state and its reports; a
+//   start's report; a change of stream asks the server to stop the old conversion
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -1052,6 +1054,169 @@ async function playbackMovesToTheRemotePlayer() {
     }
 }
 
+// ---- what a player tells itself, in its state and its reports
+
+// playbackmanager.js 734-784 (currentItem, currentMediaSource, playMethod, playSessionId: a player's own answer first),
+// which getPlayerState reads (2181-2223). DogEar's player gives a session id for a file played directly.
+async function thePlayersOwnAnswers() {
+    for (const [how, make] of [['the one player', setup], ['in a list', beside]]) {
+        const name = `a player's own answers, ${how}: `;
+        const t = make();
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        const without = t.pm.getPlayerState(t.player).PlayState;
+        t.player.playSessionId = () => 'its own';
+        t.player.playMethod = () => 'Transcode';
+        t.player.currentItem = () => Object.assign(book('b1'), { Name: 'told' });
+        t.player.currentMediaSource = () => ({ Id: 'told', RunTimeTicks: 1 });
+        const state = t.pm.getPlayerState(t.player);
+        t.Events.trigger(t.player, 'pause');
+        const last = t.pm.reports[t.pm.reports.length - 1];
+        check(name + "without any, its stream's", without.PlaySessionId === '' && without.PlayMethod === 'DirectPlay' && without.MediaSourceId === 'b1', without);
+        check(name + 'its session id, in the state and in a report', state.PlayState.PlaySessionId === 'its own' && last.event === 'pause'
+            && last.PlaySessionId === 'its own', { state: state.PlayState, last });
+        check(name + 'its play method, item and media source', state.PlayState.PlayMethod === 'Transcode' && state.NowPlayingItem.Name === 'told'
+            && state.PlayState.MediaSourceId === 'told', state);
+    }
+}
+
+// onPlaybackStarted (3388) gives the state the item and the media source that start: they win over the player's own
+// (2192-2193).
+async function aStartsReport() {
+    for (const [how, make] of [['the one player', setup], ['in a list', beside]]) {
+        const t = make();
+        t.player.currentItem = () => null;
+        t.player.currentMediaSource = () => null;
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        const start = t.pm.reports.find(r => r.kind === 'start') || {};
+        check(`a start's report, ${how}: of the item that starts, whatever the player says it holds`, start.ItemId === 'b1' && start.MediaSourceId === 'b1', start);
+    }
+}
+
+// ---- a change of stream asks the server to stop the old conversion
+
+// changeStreamToUrl (1785-1800): stopActiveEncodings on the client of the item's server (1735), before the new source,
+// which waits for it, and again once the source is set, which nothing waits for.
+async function theOldConversionStopped() {
+    const name = "a change of stream's stopActiveEncodings: ";
+    // A transcoded book in a player that can't seek by itself. calls: the requests and the plays, in order.
+    const playing = async options => {
+        const t = setup(Object.assign({ answer: () => 'Transcode' }, options));
+        t.player.seekable = () => false;
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        t.calls = [];
+        const { play } = t.player;
+        t.player.play = info => { t.calls.push('play'); return play(info); };
+        return t;
+    };
+    const proto = t => Object.getPrototypeOf(t.window.ApiClient);
+    const wrap = (t, answer) => {
+        const { stopActiveEncodings } = proto(t);
+        proto(t).stopActiveEncodings = function (id) {
+            t.calls.push(`${this.serverId()} ${id}`);
+            return answer ? answer(id) : stopActiveEncodings.call(this, id);
+        };
+    };
+    const seek = async t => { t.pm.seek(1200000000); await turns(); };
+    {
+        const t = await playing({ hold: ['stopEncoding'] });
+        wrap(t);
+        await seek(t);
+        const waiting = [t.calls.join(), t.pm.held('stopEncoding'), t.pm.encodingStops.join()];
+        t.pm.release('stopEncoding');
+        await turns();
+        check(name + 'asked before the new source, which waits for its answer', waiting.join('|') === 'srv1 ps1|1|ps1', waiting);
+        check(name + 'and once it is set, held at no gate, of a wrapper on the prototype too', t.calls.join() === 'srv1 ps1,play,srv1 ps1'
+            && t.pm.held('stopEncoding') === 0 && t.pm.encodingStops.join() === 'ps1,ps1', { calls: t.calls, stops: t.pm.encodingStops });
+    }
+    {
+        const t = await playing({ hold: ['stopEncoding'] });
+        wrap(t, () => Promise.resolve());
+        await seek(t);
+        check(name + 'answered by a wrapper: the change goes on, and nothing reaches the server', t.calls.join() === 'srv1 ps1,play,srv1 ps1'
+            && t.pm.encodingStops.length === 0, { calls: t.calls, stops: t.pm.encodingStops });
+    }
+    {
+        const t = await playing();
+        wrap(t, () => Promise.reject(new Error('refused')));
+        await seek(t);
+        check(name + 'failed: the change is never made', t.calls.join() === 'srv1 ps1' && t.player.isChangingStream === true
+            && t.pm.failedChanges.map(f => f.error).join() === 'refused', { calls: t.calls, failed: t.pm.failedChanges });
+    }
+    {
+        const t = await playing();
+        let asked = 0;
+        wrap(t, () => (asked++ ? Promise.reject(new Error('refused')) : Promise.resolve()));
+        await seek(t);
+        check(name + 'only the second failed: the change made', t.calls.join() === 'srv1 ps1,play,srv1 ps1' && t.player.isChangingStream === false, t.calls);
+    }
+    {
+        const t = await playing({ hold: ['stopEncoding'] });
+        const { stopActiveEncodings } = proto(t);
+        proto(t).stopActiveEncodings = function (id) { return Promise.resolve().then(() => stopActiveEncodings.call(this, id)); };
+        await seek(t);
+        const first = t.pm.held('stopEncoding');
+        t.pm.release('stopEncoding');
+        await turns();
+        check(name + 'passed on late by a wrapper: the first held, the second not', first === 1 && t.pm.held('stopEncoding') === 0
+            && t.pm.encodingStops.join() === 'ps1,ps1', { first, second: t.pm.held('stopEncoding') });
+    }
+    {
+        // the first answered by a wrapper: nothing of it is left for a request that comes later
+        const t = await playing({ hold: ['stopEncoding'] });
+        let asked = 0;
+        const { stopActiveEncodings } = proto(t);
+        proto(t).stopActiveEncodings = function (id) { return asked++ ? stopActiveEncodings.call(this, id) : Promise.resolve(); };
+        await seek(t);
+        check(name + 'the first answered by a wrapper: the second not held', t.pm.held('stopEncoding') === 0 && t.pm.encodingStops.join() === 'ps1', t.pm.encodingStops);
+    }
+    {
+        // a bug of the player's: the suite hears of it (tools/checks.js counts an unhandled rejection as a failure)
+        const t = await playing();
+        t.player.play = () => { throw new TypeError('player bug'); };
+        const heard = process.listeners('unhandledRejection'), unheard = [];
+        process.removeAllListeners('unhandledRejection');
+        process.on('unhandledRejection', e => unheard.push(e.message));
+        await seek(t);
+        process.removeAllListeners('unhandledRejection');
+        heard.forEach(fn => process.on('unhandledRejection', fn));
+        check(name + "a player's play() that throws isn't taken for a failed request", unheard.join() === 'player bug' && !t.pm.failedChanges.length,
+            { unheard, failed: t.pm.failedChanges });
+    }
+    {
+        const t = setup({ answer: () => 'DirectPlay' });
+        t.player.seekable = () => false;
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        await seek(t);
+        const none = t.pm.encodingStops.length;
+        t.player.playSessionId = () => 'its own';
+        await seek(t);
+        check(name + 'none for a direct play, unless the player names a session', none === 0 && t.pm.encodingStops.join() === 'its own,its own', t.pm.encodingStops);
+    }
+    {
+        const t = await playing();
+        wrap(t);
+        await t.pm.play({ items: [Object.assign(book('b2'), { ServerId: 'srv2' })] });
+        await turns();
+        t.calls.length = 0;
+        await seek(t);
+        const deps = makeDeps(t.window, t.pm), { ServerConnections } = deps;
+        check(name + "asked of the item's server", t.calls.join() === 'srv2 ps2,play,srv2 ps2', t.calls);
+        check(name + "the client is ServerConnections'", ServerConnections.getApiClient('srv1') === t.window.ApiClient
+            && ServerConnections.currentApiClient() === t.window.ApiClient && ServerConnections.getApiClient(book('b1')) === t.window.ApiClient
+            && ServerConnections.getApiClient('srv2') !== t.window.ApiClient && thrown(() => ServerConnections.getApiClient()) === 'item or serverId cannot be null');
+    }
+    {
+        const { window } = new JSDOM('', { url: 'http://srv/web/index.html' });
+        const own = window.ApiClient = {};
+        const { ServerConnections } = makeDeps(window, null);
+        check(name + "a suite's own window.ApiClient stays", window.ApiClient === own && ServerConnections.getApiClient('srv1') !== own);
+    }
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
@@ -1060,7 +1225,8 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, stopWithNothingNextDestroys,
     skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, aspectRatioReachesThePlayer, aStopThatGoesNowhere,
-    theItemsWait, playbackMovesToTheRemotePlayer];
+    theItemsWait, playbackMovesToTheRemotePlayer,
+    thePlayersOwnAnswers, aStartsReport, theOldConversionStopped];
 
 run(async () => {
     for (const section of SECTIONS) {

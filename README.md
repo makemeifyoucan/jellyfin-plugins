@@ -195,8 +195,9 @@ unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable serve
 ```
 
 `dev-check.sh` compiles each plugin against the build's own DLLs (in a temporary worktree, so `artifacts/` stays as it
-is), installs every plugin's zip on it, and checks that each loads, that `live-media.py`'s media is scanned, and that
-every settings page opens. `live-server.sh` takes the build as `JELLYFIN_VERSION`: `unstable` (the latest weekly build),
+is), installs every plugin's zip on it, and checks that each loads, that `live-media.py`'s media is scanned, that
+every settings page opens, and that jellyfin-web still changes a stream in the order DogEar's player rests on
+(`tools/check-stream-change.js`). `live-server.sh` takes the build as `JELLYFIN_VERSION`: `unstable` (the latest weekly build),
 `unstable-<YYYYMMDDHH>`, or a release candidate, looked up under `repo.jellyfin.org`'s `preview/`; each runs in a folder
 of its own (`/tmp/jellyfin-live-<build>`), so the stable server's data stays as it is (it refuses a folder holding
 another build's data, which Jellyfin migrates to its own version). `dev-check.sh` takes the build lock itself, and
