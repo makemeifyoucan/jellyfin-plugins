@@ -199,6 +199,8 @@ public sealed partial class BookService
     //   (RenameTracker.ReadWithin): a refresh that failed leaves the date unset (line 221) until the next scan.
     // Not told: a refresh of the book's own item alone, which Jellyfin doesn't note (ProviderManager.cs line 1165 on). It
     // is over in moments, but for a book of one file whose details are looked up online.
+    // Nor the longer of two refreshes of the same folder at once: Jellyfin keeps one note for both, and the first to end
+    // removes it (ProviderManager.cs lines 1070 and 1086). Both are limits in dogear-limit-edits-put-back.
     // Jellyfin's database busy (a folder above is read from it): one may, and the next pass asks again. A save that has
     // gone through doesn't fail for it.
     private bool OverwriteMayCome(BaseItem item, DateTime since)
