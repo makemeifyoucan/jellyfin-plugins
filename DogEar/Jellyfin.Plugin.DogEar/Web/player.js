@@ -325,8 +325,8 @@
 
         // The listener's Pause: a new stream of the file (a seek's, a retry's: changeStream) comes paused too. No smart
         // rewind before the start has played: nothing was heard, and the server has stepped its place back already.
-        // A stream that broke off was left as it did, not at the Pause that follows (the listener's, or DogEar's as it
-        // gives up asking for it): a Play soon after still asks where the book is.
+        // A stream that broke off was left when its sound stopped (brokenOff.left: broke), not at the Pause that follows
+        // (the listener's, or DogEar's as it gives up asking for it): a Play soon after still asks where the book is.
         function notePaused() {
             leftAt = (brokenOff && brokenOff.stream === opts && hub.brokeOff() && brokenOff.left) || hub.clock();
             rewinds = heard;
