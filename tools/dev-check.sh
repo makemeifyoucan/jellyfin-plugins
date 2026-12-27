@@ -2,7 +2,8 @@
 # Every plugin on a development build of Jellyfin, a release candidate first (README, *Checking against Jellyfin's next
 # version*): each plugin compiled against the build's DLLs, then the zips in artifacts/ (built against the stable
 # version, as users would install them) installed together on it, each loaded, test media scanned, every settings page
-# opened in desktop and phone sizes.
+# opened in desktop and phone sizes. The build's jellyfin-web is read too, for an order of its code DogEar's player rests
+# on (tools/check-stream-change.js).
 #
 #   ./build.sh --no-tests                                        (the zips the server installs)
 #   ./tools/dev-check.sh 13.0-rc1                                (or unstable, unstable-<YYYYMMDDHH>)
@@ -10,7 +11,7 @@
 # The compile runs in a temporary git worktree of HEAD, removed afterwards, so artifacts/ and each plugin's bin and obj
 # stay as they are. The server runs in the build's own folder (tools/live-server.sh), and is stopped however the check
 # ends. Prints each check's result, and exits 1 when one failed. A plugin's own checks on the build (Web Client Fixes'
-# fixes on its jellyfin-web, DogEar's player) are its own conversation's, with that plugin alone.
+# fixes on its jellyfin-web, DogEar's player) run apart, with that plugin alone.
 set -uo pipefail
 
 # No CDPATH: called by a relative path (tools/...), cd would look for that folder there first.
@@ -89,6 +90,10 @@ if git worktree add -q --detach "$WORKTREE" HEAD; then
 else
     result "a worktree of HEAD, for the compile" 1
 fi
+
+# What the plugins' tests can't see change: the fake Jellyfin they run on copies this order.
+node tools/check-stream-change.js "$DLLS/jellyfin-web" 2>&1 | sed 's/^/  /'
+result "jellyfin-web changes a stream in the order DogEar's player rests on (tools/check-stream-change.js)" "${PIPESTATUS[0]}"
 
 # The shared test media, scanned on the build, and every plugin's settings page.
 ./tools/live-media.py --sets movies,shows,music,books,livetv 2>&1 | sed 's/^/  /'
