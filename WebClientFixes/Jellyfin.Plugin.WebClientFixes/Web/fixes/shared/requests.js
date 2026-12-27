@@ -3,6 +3,9 @@
 // of every request as it is opened, all through one wrapper of open() (wrapXhrOpen).
 var xhrOpenFns = null;
 
+// The request for an item's media segments (intros, outros), with its media source's id.
+var SEGMENTS_URL = /\/MediaSegments\/([^/?]+)(\?|$)/i;
+
 // Requests sent to another address: each fn(method, url) of onRequestUrl's runs as an XMLHttpRequest or a fetch of an
 // address given as text (jellyfin-web's always are) is made, and returns the address to use instead, or nothing. The
 // other hooks then hear of that one.
