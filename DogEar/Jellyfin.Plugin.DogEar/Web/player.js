@@ -425,8 +425,9 @@
             if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 uncounted();
             }
-            // taken: DogEar asks for this break (its answer). One it doesn't ask for (a SyncPlay group, a book it
-            // doesn't follow, no page) is jellyfin-web's alone, as without this player's asking.
+            // taken: the break is DogEar's (its answer): it asks for it, or, the book paused, a Play will. One that
+            // isn't (a SyncPlay group, a book it doesn't follow, no page) is jellyfin-web's alone, as without this
+            // player's asking.
             brokenOff.taken = heard && !!tellDogEar('streamLost', brokenOff.left);
         }
 
