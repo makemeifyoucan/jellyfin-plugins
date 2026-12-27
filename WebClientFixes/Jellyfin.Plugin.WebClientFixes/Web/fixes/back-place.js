@@ -176,12 +176,16 @@ function placePageShown(e) {
     due.changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     due.changes.observe(document.body, { childList: true }); // Jellyfin's spinner, added as it first shows
     hearParts(due);
-    placeChanged();
-    window.requestAnimationFrame(function () {
-        if (placeDue === due) {
-            attempt('a page\'s first frame', placeDrawn, [due, !!(e.detail && e.detail.isRestored)]);
-        }
+    due.frame = window.requestAnimationFrame(function () {
+        due.frame = 0;
+        attempt('a page\'s first frame', placeDrawn, [due, !!(e.detail && e.detail.isRestored)]);
     });
+    placeChanged();
+}
+
+// Jellyfin's spinner: one for all pages, none before it first shows.
+function pageSpinner() {
+    return document.getElementsByClassName('docspinner')[0];
 }
 
 // What comes later than the page: its parts, by their sizes (its own box doesn't grow with them, site.scss 88-90), and
@@ -190,7 +194,7 @@ function hearParts(due) {
     for (var part = due.page.firstElementChild; part; part = part.nextElementSibling) {
         due.sizes.observe(part);
     }
-    var spinner = document.getElementsByClassName('docspinner')[0];
+    var spinner = pageSpinner();
     if (spinner) {
         due.changes.observe(spinner, { attributes: true, attributeFilter: ['class'] });
     }
@@ -210,15 +214,19 @@ function placeMutated(records) {
 }
 
 // Something changed: the page has to be still from now. With the fix on, and the place not put back yet, the next
-// frame tries it: once a frame however many changes, and after the first frame's own try.
+// frame tries it: once a frame however many changes, the first frame having its own try.
 function placeChanged() {
     var due = placeDue;
     if (due && due.page) {
         clearTimeout(due.still);
         due.still = setTimeout(function () {
-            attempt('a page once still', tryPlace, [due, true]);
+            if (due.put) {
+                endPlace(); // only the anchoring waited for this
+            } else {
+                attempt('a page once still', tryPlace, [due, true]);
+            }
         }, PLACE_STILL);
-        if (!due.frame && !due.put && due.first !== null && fixing('back-place')) {
+        if (!due.frame && !due.put && fixing('back-place')) {
             due.frame = window.requestAnimationFrame(function () {
                 due.frame = 0;
                 attempt('a page\'s later frame', tryPlace, [due, false]);
@@ -229,10 +237,9 @@ function placeChanged() {
 
 // Shown, as wide as it was, on the tab and the page of results it was left on, and not loading (Jellyfin's spinner).
 function placeReady(due) {
-    var place = due.place;
-    return due.page.getClientRects().length > 0 && window.innerWidth === place.width &&
-        (place.tab === null || openTab(due.page) === place.tab) && pastFirstResults(due.page) === place.past &&
-        !document.querySelector('.docspinner.mdlSpinnerActive');
+    var place = due.place, spinner = pageSpinner();
+    return !(spinner && spinner.classList.contains('mdlSpinnerActive')) && due.page.getClientRects().length > 0 && window.innerWidth === place.width &&
+        (place.tab === null || openTab(due.page) === place.tab) && pastFirstResults(due.page) === place.past;
 }
 
 // The page's first frame: where it is by then, and whether its place could be reached already. Then it isn't judged,
@@ -244,15 +251,8 @@ function placeDrawn(due, restored) {
 }
 
 // A frame of the page, or the page still: puts the place back if the page is ready for it. Still, that ends the
-// restore; in a frame, the restore goes on until the page is still, only to keep the anchoring off until then. Still
-// but not ready, or as far down as it goes already, it waits for the next change.
+// restore; in a frame, only the anchoring's part of it goes on, until the page is still. Still but not ready, or as far down as it goes already, it waits for the next change.
 function tryPlace(due, still) {
-    if (due.put) {
-        if (still) {
-            endPlace();
-        }
-        return;
-    }
     if (!placeReady(due)) {
         return;
     }

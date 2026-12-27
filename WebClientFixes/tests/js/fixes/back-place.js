@@ -67,6 +67,8 @@ async function placePage(fixes, opts = {}) {
         p.show(el, !!o.restored);
         if (o.y !== undefined) { p.y = o.y; }
         await sleep(200);
+        p.before = p.y; // before it is whole
+        p.anchor = doc.documentElement.style.overflowAnchor;
         if (!o.whole) { p.grow(el, h); }
         if (spinner) { spinner.classList.remove('mdlSpinnerActive'); }
         return el;
@@ -79,23 +81,16 @@ const tabs = open => [0, 1].map(i => `<div class="pageTabContent${i === open ? '
 
 test('back-place', async check => {
     const [on, off] = await Promise.all([placePage(['back-place']), placePage([])]);
-    const html = on.doc.documentElement, anchors = [];
+    const html = on.doc.documentElement;
     html.style.overflowAnchor = 'auto';
     await Promise.all([on, off].map(async p => {
         await p.leave();
-        p.back();
-        const el = p.page('indexPage', 800);
-        p.swap(el);
-        p.show(el, false);
-        await sleep(200);
-        p.early = p.y;
-        if (p === on) { anchors.push(html.style.overflowAnchor); }
-        p.grow(el, 2000);
+        await p.home();
         await sleep(50);
     }));
-    anchors.push(html.style.overflowAnchor);
+    const anchors = [on.anchor, html.style.overflowAnchor];
     check('back-place: Home built again after Back: at the top while it is too short, back where it was left in the frame after it is tall enough, told once, nothing reported',
-        on.early === 0 && on.y === 694 && appliedDetails(on.w, 'back-place').join() === '/home: 0 to 694 px' && !checks(on.posts).length, `${on.early} ${on.y} ${appliedDetails(on.w, 'back-place')}`);
+        on.before === 0 && on.y === 694 && appliedDetails(on.w, 'back-place').join() === '/home: 0 to 694 px' && !checks(on.posts).length, `${on.before} ${on.y} ${appliedDetails(on.w, 'back-place')}`);
     check('back-place: scrolled at once, not smoothly', on.writes.length > 0 && on.writes.every(b => b === 'instant'), on.writes.join());
     await sleep(900);
     anchors.push(html.style.overflowAnchor);
