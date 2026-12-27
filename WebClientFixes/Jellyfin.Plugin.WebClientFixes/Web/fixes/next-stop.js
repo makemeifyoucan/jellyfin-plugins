@@ -551,11 +551,11 @@ function letGo(g, player, streamInfo) {
 
 // The player item left current with no stream, its play refused after a Stop that a pick since has dropped (stopInMove's
 // wait, for the player's fade-out): let go of, as skipped-load does (its rule 8), or playbackManager throws there at
-// that pick (3617), which is lost. The gap still being the item's, nothing picked since has stopped anything.
+// that pick (3617), which is lost. The gap still being the item's, nothing picked since has stopped anything; and it
+// stays open, for a Stop before that pick starts: the now-playing bar still names that player (usersStop).
 function freePlayer(item) {
     var current = currentPlayer(foundPm);
     if (gap && gap.item === item && !gap.stopped && queuedPlayer(current) && !current.streamInfo) {
-        gap = null;
         foundPm._currentPlayer = null;
     }
 }

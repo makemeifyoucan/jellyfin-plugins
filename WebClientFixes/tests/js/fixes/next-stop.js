@@ -1443,6 +1443,21 @@ test('next-stop', async check => {
     check('next-stop: Stop as a song fades out for a film, then another song picked before that ends: the film doesn\'t play, the song does, and Stop stops it', runs.every(t => t.played3 && !t.src(t.audio) && !t.pm._currentPlayer && !t.w.__webClientFixes.failed.length), runs.map(t => t.played3 + ' ' + nextStopDetail(t)).join(' | '));
 });
 test('next-stop', async check => {
+    // The same, and a second Stop once the film is refused, before the song reaches its player: by the now-playing bar,
+    // which still names the audio player, or naming none. Neither plays, and Jellyfin has stopped (the queue reset).
+    const again = async (fixes, named) => {
+        const t = await nextStops(fixes, 'audio', { precheck: true, registered: true });
+        await t.pick(filmItem('film9')); await t.precheck(); await t.stop();
+        await t.pick(songItem('song3')); await t.fade(); await t.fetch();
+        await t.step(() => t.pm.stop(named ? t.audio : undefined));
+        await t.precheck();
+        if (t.pm.held('playbackInfo')) { await t.fetch(); }
+        return t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 2 ? '' : `${fixes} ${named}: ${nextStopDetail(t)} plays ${t.audio.plays} counted ${appliedCount(t.w, 'next-stop')}`;
+    };
+    const wrong = (await Promise.all(['f=next-stop', 'f=next-stop,skipped-load'].flatMap(f => [again(f, true), again(f, false)]))).filter(Boolean);
+    check('next-stop: ...a second Stop once the film is refused, before the song reaches its player: the song doesn\'t play, Jellyfin has stopped, each Stop counted', !wrong.length, wrong.join(' | '));
+});
+test('next-stop', async check => {
     // Stop pressed twice while the song playing fades out for a film picked: the second one waits as the first does
     // (passed on, it cuts the fade-out short, and the song stays current with nothing playing).
     const twice = async (named, gap) => {
