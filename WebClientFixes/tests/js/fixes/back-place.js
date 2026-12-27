@@ -16,6 +16,8 @@ async function placePage(fixes, opts = {}) {
         before(win) {
             Object.defineProperty(win, 'scrollY', { get: () => p.y });
             win.innerWidth = 400;
+            win.innerHeight = 800;
+            Object.defineProperty(win.document.documentElement, 'scrollHeight', { get: () => { const page = pageOf(); return page ? page.__h : 800; } });
             win.scrollTo = (a, b) => {
                 const page = pageOf(), to = Math.max(0, Math.min(typeof a === 'object' ? a.top : b, (page ? page.__h : 800) - 800));
                 if (typeof a === 'object') { p.writes.push(a.behavior); }
@@ -143,6 +145,37 @@ test('back-place', async check => {
     await redrawn.home();
     await sleep(50);
     check('back-place: ...and its place isn\'t lost', redrawn.y === 694, redrawn.y);
+    // Shorter for a moment, its scroll event a frame after: whole again by then, or the early scroll's own event not
+    // come yet, or shorter in two steps; a smooth scroll begun meanwhile. clamp: the browser's part.
+    const clamp = (p, el, h) => { el.__h = h; p.y = Math.min(p.y, h - 800); p.sizes.filter(s => s.el.parentNode === el).forEach(s => s.fn()); };
+    const scrolled = p => p.w.dispatchEvent(new p.w.Event('scroll'));
+    await cases(check, async play => ({ p: await placePage(['back-place']), play }), async r => {
+        await r.p.leave();
+        await r.play(r.p, () => r.p.home());
+        await sleep(100);
+        r.soon = r.p.y;
+        await sleep(1200);
+        await r.p.open('#/details?id=b', 'itemDetailPage', 900);
+        await r.p.home();
+        await sleep(50);
+    }, [
+        ['back-place: shorter, and whole again before its scroll event: put back, its place kept', [async (p, home) => {
+            const el = await home(); await sleep(50); clamp(p, el, 800); p.grow(el, 2000); scrolled(p);
+        }], r => r.soon === 694 && r.p.y === 694],
+        ['back-place: shorter right after the early scroll, before its own event: the same', [async (p, home) => {
+            const el = await home(), to = p.w.scrollTo;
+            await new Promise(done => { p.w.scrollTo = a => { to(a); if (p.writes.length % 3 === 0) { p.w.scrollTo = to; done(); } }; });
+            clamp(p, el, 800); scrolled(p); await sleep(30); p.grow(el, 2000);
+        }], r => r.soon === 694 && r.p.y === 694],
+        ['back-place: shorter in two steps: the same', [async (p, home) => {
+            const el = await home(); await sleep(50);
+            for (const h of [1200, 1000]) { clamp(p, el, h); scrolled(p); await sleep(30); }
+            p.grow(el, 2000);
+        }], r => r.soon === 694 && r.p.y === 694],
+        ['back-place: a smooth scroll begun after the early scroll isn\'t stopped, and its place is kept', [async (p, home) => {
+            await home(); await sleep(50); p.writes.length = 0; p.y = 720; scrolled(p); p.stops = p.writes.length; p.y = 900; scrolled(p);
+        }], r => r.p.stops === 0 && r.soon === 900 && r.p.y === 900]
+    ], r => `${r.soon} ${r.p.y} ${r.p.stops}`);
     const read = await placePage(['back-place']);
     await read.leave();
     await read.home();
