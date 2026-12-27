@@ -107,7 +107,7 @@
     hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = hub.giveUp = noop;
     hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = hub.brokeOff = function () { return false; };
     hub.contextState = function () { return 'none'; };
-    hub.lastStop = hub.picks = hub.starts = hub.leftAt = function () { return 0; };
+    hub.lastStop = hub.picks = hub.starts = hub.leftAt = hub.soundLeft = function () { return 0; };
     hub.picksSince = function () { return []; };
     hub.picked = noop;
     hub.stoppedFor = function () { return ''; };
@@ -426,7 +426,7 @@
         function broke() {
             var at = placeMs();
             // left: when the sound stopped, by hub.clock as every time here: at the listener's Pause, for a book that
-            // stands paused, or at the place picked since (placePicked). A new stream that fails before it starts leaves
+            // stands paused, or when a place was picked since (placePicked). A new stream that fails before it starts leaves
             // that as it was; one that starts ends it (started).
             var now = hub.clock();
             brokenOff = { at: now, stream: opts, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
@@ -650,16 +650,14 @@
             placePicked(seekTo.at); // here too: a new stream fires no 'seeking'
         }
 
-        // A place picked, at that time: no smart rewind from it, and while the book stands paused it is the listener's
-        // own: the pause counts from there, and so does a break whose sound isn't back (broke), for a Play's question
-        // and for the ones that follow it with the server away.
+        // A place picked, at that time: no smart rewind from it, and it is the listener's own: a pause counts from
+        // there, and so does a break whose sound isn't back (broke; hub.soundLeft), for a Play's question and for
+        // the ones DogEar asks while the book reconnects.
         function placePicked(at) {
             rewinds = false;
-            if (leftAt) {
-                leftAt = at;
-                if (brokenOff && brokenOff.left) {
-                    brokenOff.left = at;
-                }
+            leftAt = leftAt && at;
+            if (brokenOff && brokenOff.left) {
+                brokenOff.left = at;
             }
         }
 
@@ -2576,6 +2574,7 @@
             return hub.brokeOff() && awaitOrRetryStream(true);
         };
         hub.leftAt = function () { return opts && el.paused ? leftAt : 0; };
+        hub.soundLeft = function () { return brokenOff ? brokenOff.left : 0; }; // 0: no break, or its sound is back
         hub.playOn = playOn;
         hub.seek = seekFile;
 

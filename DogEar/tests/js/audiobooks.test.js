@@ -4065,6 +4065,33 @@ run(async () => {
                 && t.plays() === 0 && !t.player.paused() && t.at() >= 150 && t.at() < 160, { ms, plays: t.plays(), paused: t.player.paused(), at: t.at() });
             t.w.close();
         }
+        for (const paused of [true, false]) {
+            // A place picked while the book reconnects (for a book that stood paused: after the Play, its question not
+            // answered): the listener's own as well, so the questions that follow reach back to the pick alone.
+            const t = await playing(NONE);
+            if (paused) {
+                t.pm.playPause();
+                await wait(10 * 60000);
+                t.again();
+                await wait(10000);
+                t.pm.playPause();
+                await wait(22000); // between two looks
+            } else {
+                t.again();
+                await wait(70000);
+            }
+            t.pm.seek(Math.round(150 * TICKS));
+            const before = t.asked.length;
+            await wait(5000);
+            t.answer = xhr => ({ Moved: Number(new URL(xhr.url).searchParams.get('pausedMs')) > 60000 });
+            await wait(25000); // a look the server answers
+            const ms = t.pausedMs(before);
+            t.back();
+            await wait(5000);
+            check(`a stream broke off${paused ? ', of a book paused before and played since' : ''}, a place picked while it reconnects: the questions cover the time since the pick, and the book plays on from there`,
+                ms.length >= 1 && ms.every(m => m >= 5000 && m < 60000) && t.plays() === 0 && !t.player.paused() && t.at() >= 150 && t.at() < 160, { ms, plays: t.plays(), paused: t.player.paused(), at: t.at() });
+            t.w.close();
+        }
         {
             // Many runs of what can happen while a book reconnects, in a random order: the server answering or not, saying
             // the book didn't move, jellyfin-web's requests held or let through, new streams that play, fail as they

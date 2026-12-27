@@ -120,7 +120,9 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   `endedOrBroke`, `failBreak`): the page asks, not the player: whether the book moved elsewhere, and only "not moved"
   has the player report the break to jellyfin-web again. One record (`lost`) and one rule, `reconnecting()`, say
   whether the break still counts: add no flags beside it. The record says what is shown and asked; what the stream
-  does is the player's to say (`hub.brokeOff`). The book shows as playing meanwhile, with a message at the first try
+  does is the player's to say (`hub.brokeOff`), and so is when the sound stopped (`hub.soundLeft`, by `hub.clock`): at
+  the break, at the listener's Pause for a book that stood paused, or at a place picked since, which is the
+  listener's own. The book shows as playing meanwhile, with a message at the first try
   and one at giving up (the user's decision, 2026-12-27). The player keeps from jellyfin-web what it would answer by
   stopping the book. Two probes pin both sides ("random runs" in `player.test.js` and `audiobooks.test.js`).
 - **A device heard again after its reports stopped coming** (`PlaybackMonitor.Outdated`): where it stands is the book's
