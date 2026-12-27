@@ -39,11 +39,12 @@
         #WebClientFixesPage .wcfMore > div { margin-top: .3em; }
         /* A form longer than the screen: Save stays in view, above the now-playing bar (4.2em high: nowPlayingBar.scss line 32,
            v12.4) while one shows. From 50em wide Jellyfin hides what overflows the page (dashboard.scss lines 48 to 56, v12.4),
-           which would keep Save at the page's end. */
+           which would keep Save at the page's end. What the keyboard's focus reaches scrolls clear of both. */
+        html:has(#WebClientFixesPage:not(.hide)) { scroll-padding-bottom: calc(6.5em + var(--wcfBar, 0em) + env(safe-area-inset-bottom, 0px)); }
+        html:has(.nowPlayingBar:not(.nowPlayingBar-hidden)) { --wcfBar: 4.2em; }
         #WebClientFixesPage > div[data-role=content] { overflow: visible; }
-        #WebClientFixesPage .wcfSave { position: sticky; bottom: env(safe-area-inset-bottom, 0px); z-index: 1; margin: 0 0 1.5em; padding: .75em 0; background: var(--jf-palette-background-default, #101010); }
+        #WebClientFixesPage .wcfSave { position: sticky; bottom: calc(var(--wcfBar, 0em) + env(safe-area-inset-bottom, 0px)); z-index: 1; margin: 0 0 1.5em; padding: .75em 0; background: var(--jf-palette-background-default, #101010); }
         #WebClientFixesPage .wcfSave .button-submit { margin: 0; }
-        body:has(.nowPlayingBar:not(.nowPlayingBar-hidden)) #WebClientFixesPage .wcfSave { bottom: calc(4.2em + env(safe-area-inset-bottom, 0px)); }
         /* Finding a fix. */
         #WebClientFixesPage .wcfFixesHead { margin-bottom: .25em; }
         #WebClientFixesPage .wcfSummary { margin: 0 0 1.25em; }
