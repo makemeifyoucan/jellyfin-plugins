@@ -77,7 +77,11 @@ public sealed partial class BookService
             // The edit is recorded in its write, before the item is saved (ItemWrites): an Identify writing meanwhile
             // forgets the edits made before it, not this one, which is written after it; and a save Jellyfin fails
             // still leaves the edit recorded. A request cut off before its write starts saves nothing (ItemWrites).
-            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, book, book.FolderTitle, RecordEdit(book, req)), ct).ConfigureAwait(false);
+            await ItemWrites.RunAsync(_library, book.Representative, async item =>
+            {
+                await ApplyItemEditsAsync(item, book, book.FolderTitle, RecordEdit(book, req)).ConfigureAwait(false);
+                await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -217,26 +221,27 @@ public sealed partial class BookService
         await ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             var now = _overrides.Get(book.Key);
-            var edit = o.HasItemEdits && now is { HasItemEdits: true };
-            var cover = copy is not null ? now?.CoverFile == o.CoverFile : downloaded is not null && now?.CoverUrl == o.CoverUrl;
-            if (edit)
+            ItemUpdateType? reason = null;
+            if (o.HasItemEdits && now is { HasItemEdits: true })
             {
-                await ApplyItemEditsAsync(item, book, book.Title, now!, save: false).ConfigureAwait(false); // ! : edit says it is there
+                await ApplyItemEditsAsync(item, book, book.Title, now).ConfigureAwait(false);
+                reason = ItemUpdateType.MetadataEdit;
             }
 
-            if (cover && copy is not null)
+            if (copy is not null && now?.CoverFile == o.CoverFile)
             {
                 await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
+                reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
             }
-            else if (cover)
+            else if (downloaded is { } image && now?.CoverUrl == o.CoverUrl)
             {
-                await _covers.SaveAsync(item, downloaded!.Value).ConfigureAwait(false); // ! : cover without a copy is one downloaded
+                await _covers.SaveAsync(item, image).ConfigureAwait(false);
+                reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
             }
 
-            if (edit || cover)
+            if (reason is { } changed)
             {
-                var reason = edit && cover ? ItemUpdateType.MetadataEdit | ItemUpdateType.ImageUpdate : edit ? ItemUpdateType.MetadataEdit : ItemUpdateType.ImageUpdate;
-                await item.UpdateToRepositoryAsync(reason, CancellationToken.None).ConfigureAwait(false);
+                await item.UpdateToRepositoryAsync(changed, CancellationToken.None).ConfigureAwait(false);
             }
         }).ConfigureAwait(false);
     }
@@ -249,8 +254,8 @@ public sealed partial class BookService
     // The author and the series the edit keeps only where they differ from the folders' (Edited) are written as the book
     // shows them: the folders' (or the files' tags') when not kept, so the item keeps them. A title it doesn't keep is
     // unedited: left alone, the item, and Jellyfin's own pages, would go on showing one an edit has emptied.
-    // <paramref name="save"/> false: the caller saves the item, with more on it (PutBackAsync).
-    private async Task ApplyItemEditsAsync(BaseItem item, Book book, string unedited, BookOverride o, bool save = true)
+    // The caller saves the item, as Jellyfin's own item edit does after it (the put-back with a cover on it too).
+    private async Task ApplyItemEditsAsync(BaseItem item, Book book, string unedited, BookOverride o)
     {
         var title = o.Title ?? unedited;
         var author = string.IsNullOrWhiteSpace(o.Author) ? book.FolderAuthor : o.Author;
@@ -289,10 +294,6 @@ public sealed partial class BookService
         await _library.UpdatePeopleAsync(item, people, CancellationToken.None).ConfigureAwait(false);
         locked.Add(MetadataField.Cast);
         item.LockedFields = locked.ToArray();
-        if (save)
-        {
-            await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
-        }
     }
 
     /// <summary>
@@ -323,11 +324,6 @@ public sealed partial class BookService
                 copy = o.CoverFile; // the match's cover replaced it: the copy would only take up space
                 o.CoverFile = null;
                 o.CoverUrl = null;
-            }
-
-            if (!o.HasOwnCover)
-            {
-                o.PutBackSince = null; // nothing of the record's is the item's to carry any more
             }
 
             return o;
@@ -568,7 +564,7 @@ public sealed partial class BookService
                 await image.CopyToAsync(output, ct).ConfigureAwait(false);
             }
 
-            await SetCoverAsync(book, copy, () => RememberCover(book, System.IO.Path.GetFileName(copy), null)).ConfigureAwait(false);
+            await SetCoverAsync(book, copy).ConfigureAwait(false);
         }
         catch
         {
@@ -587,25 +583,25 @@ public sealed partial class BookService
     public async Task SaveCoverFromUrlAsync(Book book, string url, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        await SetCoverFromUrlAsync(book, url, ct, () => RememberCover(book, null, url)).ConfigureAwait(false);
+        await SetCoverFromUrlAsync(book, url, ct).ConfigureAwait(false);
         _index.Invalidate();
     }
 
     /// <summary>
     /// Makes the image file (the plugin's own copy) the book's cover in Jellyfin, on the item as Jellyfin has it then
-    /// (<see cref="ItemWrites"/>), with <paramref name="record"/> (the plugin's record of the cover) in the same write: a
+    /// (<see cref="ItemWrites"/>), with the plugin's record of the cover (by the copy's file name) in the same write: a
     /// scheduled scan that asks whether to keep an admin's cover sees both or neither. Jellyfin writes it and the item
     /// is saved whatever happens to the request, as Jellyfin's own image upload does
     /// (12.4, `Jellyfin.Api/Controllers/ImageController.cs:379-380`): Jellyfin writes the image over the cover's file
     /// (`MediaBrowser.Providers/Manager/ImageSaver.cs:293`, `:303`), so cut off part way, the book could keep a cut
     /// cover file, and cut off after it, a new cover in memory only.
     /// </summary>
-    private Task SetCoverAsync(Book book, string file, Action record) =>
+    private Task SetCoverAsync(Book book, string file) =>
         ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             await SaveCoverCopyAsync(item, file).ConfigureAwait(false);
             await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
-            record();
+            RememberCover(book, System.IO.Path.GetFileName(file), null);
         });
 
     // Has Jellyfin write the image file (the plugin's own copy of an uploaded cover) as the item's cover; the caller
@@ -622,17 +618,17 @@ public sealed partial class BookService
     /// <summary>
     /// Makes the image at the address the book's cover in Jellyfin. The download stops with <paramref name="ct"/>; once
     /// it is in, the image is written and the item saved whatever happens to the request, as with an upload
-    /// (<see cref="SetCoverAsync"/>, <see cref="Metadata.CoverDownloader"/>), <paramref name="record"/> with them. Its
+    /// (<see cref="SetCoverAsync"/>, <see cref="Metadata.CoverDownloader"/>), the plugin's record of the cover with them. Its
     /// host is asked even if it has just timed out: an admin waits.
     /// </summary>
-    private async Task SetCoverFromUrlAsync(Book book, string url, CancellationToken ct, Action record)
+    private async Task SetCoverFromUrlAsync(Book book, string url, CancellationToken ct)
     {
         var cover = await _covers.DownloadAsync(url, ct).ConfigureAwait(false);
         await ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             await _covers.SaveAsync(item, cover).ConfigureAwait(false);
             await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
-            record();
+            RememberCover(book, null, url);
         }).ConfigureAwait(false);
     }
 

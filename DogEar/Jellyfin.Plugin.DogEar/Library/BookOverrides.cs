@@ -222,8 +222,33 @@ public sealed class BookOverrides : IDisposable
         {
             if (!_items.ContainsKey(to) && _items.Remove(from, out var o))
             {
-                o.ItemMadeAgain(DateTime.UtcNow);
+                o.ItemMadeAgain();
                 _items[to] = o;
+                Save();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Notes, in one save, that Jellyfin has made the items of the books at these paths again, where they were
+    /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already stays owed since it was.
+    /// </summary>
+    public void ItemsMadeAgain(IEnumerable<string> keys)
+    {
+        lock (_lock)
+        {
+            var owed = false;
+            foreach (var key in keys)
+            {
+                if (_items.TryGetValue(key, out var o) && o.PutBackSince is null)
+                {
+                    o.ItemMadeAgain();
+                    owed |= o.PutBackSince is not null;
+                }
+            }
+
+            if (owed)
+            {
                 Save();
             }
         }

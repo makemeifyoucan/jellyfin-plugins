@@ -71,9 +71,9 @@ public sealed class BookOverride
 
     /// <summary>
     /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
-    /// details, a cover of its own) is owed to the new one from <paramref name="utcNow"/>. Nothing, when it carried none.
+    /// details, a cover of its own) is owed to the new one from now on. Nothing, when it carried none.
     /// </summary>
-    public void ItemMadeAgain(DateTime utcNow) => PutBackSince = HasItemEdits || HasOwnCover ? utcNow : null;
+    public void ItemMadeAgain() => PutBackSince = HasItemEdits || HasOwnCover ? DateTime.UtcNow : null;
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
     public long? FirstFileSize { get; set; }

@@ -112,7 +112,7 @@ public sealed partial class BookService
         var rep = book.Representative;
 
         detail.Overview = OverviewOf(book);
-        detail.Genres = GenresOf(book);
+        detail.Genres = detail.Book.Genres;
         detail.ProviderIds = new Dictionary<string, string>(rep.ProviderIds ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
 
         foreach (var p in PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Narrator or PersonKind.Writer).Take(20))
@@ -253,11 +253,11 @@ public sealed partial class BookService
     // (MediaBrowser.Providers/MediaInfo/AudioFileProber.cs v12.4 lines 412 and 430), and nothing for the folder. Not
     // the files' once an edit has emptied them (BookOverride.OverviewEmptied): they would come back.
     private string? OverviewOf(Book book) =>
-        book.Representative.Overview ?? (_overrides.Emptied(book.Key).Overview ? null : FilesOverview(book));
+        book.Representative.Overview ?? (FilesOverview(book) is { } files && !_overrides.Emptied(book.Key).Overview ? files : null);
 
     private string[] GenresOf(Book book) =>
         book.Representative.Genres?.Length > 0 ? book.Representative.Genres
-        : _overrides.Emptied(book.Key).Genres ? Array.Empty<string>() : FilesGenres(book);
+        : FilesGenres(book) is { Length: > 0 } files && !_overrides.Emptied(book.Key).Genres ? files : Array.Empty<string>();
 
     // What the files give a book whose own item isn't one of them: none for a book that is its one file, whose item has
     // them itself.
@@ -267,7 +267,7 @@ public sealed partial class BookService
     private static string[] FilesGenres(Book book) =>
         ItemIsAFile(book) ? Array.Empty<string>() : book.Files[0].Genres ?? Array.Empty<string>();
 
-    private static bool ItemIsAFile(Book book) => book.IndexOf(book.Representative.Id) >= 0;
+    private static bool ItemIsAFile(Book book) => book.Representative is not Folder;
 
     private static ProgressDto ToProgressDto(ResumePoint rp, int? chapterIndex) => new()
     {

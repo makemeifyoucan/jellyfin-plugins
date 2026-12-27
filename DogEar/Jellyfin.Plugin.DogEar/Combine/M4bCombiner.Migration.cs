@@ -504,7 +504,7 @@ public sealed partial class M4bCombiner
                 if (o is not null)
                 {
                     FollowFiles(o, m, book);
-                    o.ItemMadeAgain(DateTime.UtcNow); // owed to the new files' item, in the same save as the move
+                    o.ItemMadeAgain(); // owed to the new files' item, in the same save as the move
                 }
 
                 return o;

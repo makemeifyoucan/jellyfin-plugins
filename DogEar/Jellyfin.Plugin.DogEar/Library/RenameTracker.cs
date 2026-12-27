@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -61,11 +60,11 @@ public sealed class RenameTracker : IHostedService
     // is made again, though it counts as made whole (_lastPass, _lastKeys): what it told of the files stands. Under _gate.
     private bool _owedLeft;
 
-    // The items Jellyfin has made (OnItemAdded) that no pass has yet found to be a book's own, and when. One made where
-    // a book was before (its library removed and added again: every item is made again, with the id it had) has none of
-    // the book's edit and no cover, and they are owed to it (OweToItemsMadeAgain). Only in memory: a server stopped
-    // before the pass that follows forgets them.
-    private readonly ConcurrentDictionary<Guid, DateTime> _made = new();
+    // The items Jellyfin has made (OnItemAdded) that no pass has yet found to be a book's own, kept for a day. One made
+    // where a book was before (its library removed and added again: every item is made again, with the id it had) has
+    // none of the book's edit and no cover, and they are owed to it (OweToItemsMadeAgain). Only in memory: a server
+    // stopped before the pass that follows forgets them.
+    private readonly Storage.ExpiringCache<Guid, bool> _made = new(TimeSpan.FromDays(1), int.MaxValue);
 
     // When the last whole pass was made. Under _gate.
     private DateTime _lastPass = DateTime.MinValue;
@@ -162,7 +161,7 @@ public sealed class RenameTracker : IHostedService
     {
         if (e.Item is AudioBook || e.Item.GetType() == typeof(Folder))
         {
-            _made[e.Item.Id] = DateTime.UtcNow;
+            _made.Set(e.Item.Id, true);
         }
     }
 
@@ -197,6 +196,7 @@ public sealed class RenameTracker : IHostedService
         try
         {
             _unread = false;
+            _owedLeft = false;
             var books = _index.GetBooks();
             var files = new Dictionary<Guid, (Book Book, int Index)>();
             var byId = new Dictionary<Guid, Book>();
@@ -241,7 +241,9 @@ public sealed class RenameTracker : IHostedService
             moved += _store.RepointBookmarks(Now);
 
             moved += MoveByFirstFile(byId, files, keyed);
-            moved += await MoveOverridesAsync(byPath, keyed, files).ConfigureAwait(false);
+            moved += MoveOverrides(byPath, keyed, files);
+            OweToItemsMadeAgain(books);
+            _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
             {
@@ -584,7 +586,7 @@ public sealed class RenameTracker : IHostedService
         }
     }
 
-    private async Task<int> MoveOverridesAsync(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
+    private int MoveOverrides(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
         foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
@@ -610,55 +612,27 @@ public sealed class RenameTracker : IHostedService
             moved++;
         }
 
-        OweToItemsMadeAgain(books.Values);
-        await PutBackOwedAsync(books).ConfigureAwait(false);
         return moved;
     }
 
     // A book's own item that Jellyfin has made since the last pass, the book where it was (a renamed book's record is
-    // owed by its move, above): the edit and the cover kept for the book are owed to it. An item that is no book's own
-    // yet (a folder made before its files, a library not ticked yet) is looked for again for a day.
-    private void OweToItemsMadeAgain(IEnumerable<Book> books)
+    // owed by its move, MoveOverrides): the edit and the cover kept for the book are owed to it. An item that is no
+    // book's own yet (a folder made before its files, a library not ticked yet) is looked for again while it is kept.
+    private void OweToItemsMadeAgain(IReadOnlyList<Book> books)
     {
-        if (_made.IsEmpty)
+        if (_made.Count > 0)
         {
-            return;
-        }
-
-        foreach (var book in books)
-        {
-            if (_made.TryRemove(book.Id, out _))
-            {
-                _overrides.Update(book.Key, o =>
-                {
-                    if (o is not { PutBackSince: null })
-                    {
-                        return null; // nothing kept for the book, or owed already
-                    }
-
-                    o.ItemMadeAgain(DateTime.UtcNow);
-                    return o.PutBackSince is null ? null : o;
-                });
-            }
-        }
-
-        var old = DateTime.UtcNow - Recent;
-        foreach (var (id, at) in _made)
-        {
-            if (at < old)
-            {
-                _made.TryRemove(id, out _);
-            }
+            _overrides.ItemsMadeAgain(books.Where(b => _made.TryTake(b.Id)).Select(b => b.Key));
         }
     }
 
     // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
     // convert (M4bCombiner.MoveEditsAsync), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
     // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
-    // is away.
-    private async Task PutBackOwedAsync(Dictionary<string, Book> books)
+    // is away. True when Jellyfin couldn't take one (_owedLeft).
+    private async Task<bool> PutBackOwedAsync(Dictionary<string, Book> books)
     {
-        _owedLeft = false;
+        var left = false;
         foreach (var (path, o) in _overrides.Owed())
         {
             if (!books.TryGetValue(path, out var book))
@@ -676,10 +650,12 @@ public sealed class RenameTracker : IHostedService
                 // HttpClient's timeout (a TaskCanceledException) is a failure like any other, and the pass goes on.
                 // What Jellyfin refused (its database busy) is tried again in a minute; a cover's address that didn't
                 // answer, at the next pass a change in the library brings, or the first after a start.
-                _owedLeft |= ex is not (System.Net.Http.HttpRequestException or OperationCanceledException);
+                left |= ex is not (System.Net.Http.HttpRequestException or OperationCanceledException);
                 _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved: it tries again", book.Title);
             }
         }
+
+        return left;
     }
 
     // Whether a book is still at its old path, though not in the index (its library left out in the settings): its file is,
