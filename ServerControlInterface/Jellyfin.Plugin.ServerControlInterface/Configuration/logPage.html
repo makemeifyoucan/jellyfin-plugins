@@ -115,9 +115,10 @@
         #SciLogPage .sciDetail { margin: .3em 0 0; }
         #SciLogPage .sciDetail pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; margin: .4em 0 0; padding: .8em 1em; border-radius: 4px;
             background: var(--jf-palette-background-default, #101010); color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
-        #SciLogPage .sciNew { box-shadow: inset 3px 0 var(--jf-palette-primary-main, #00a4dc); }
-        @media all and (min-width: 40.01em) { #SciLogPage .sciNew > td:first-child { padding-left: .8em; } }
-        @media all and (max-width: 40em) { #SciLogPage .sciTable tbody tr.sciNew { padding-left: .8em; } }
+        /* On the first cell where the rows are a table's (a row of a collapsed table has no shadow of its own), and on the
+           whole row where it is a block. */
+        @media all and (min-width: 40.01em) { #SciLogPage .sciNew > td:first-child { padding-left: .8em; box-shadow: inset 3px 0 var(--jf-palette-primary-main, #00a4dc); } }
+        @media all and (max-width: 40em) { #SciLogPage .sciTable tbody tr.sciNew { padding-left: .8em; box-shadow: inset 3px 0 var(--jf-palette-primary-main, #00a4dc); } }
         #SciLogPage .sciMore { margin: 1em 0 2em; }
     </style>
     <div data-role="content">
