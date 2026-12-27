@@ -721,7 +721,8 @@ test('server-wait', async check => {
     const entry = (t, i) => t.pm._playQueueManager.getPlaylist()[i].PlaylistItemId;
     for (const [name, change, expected] of [
         ['the song that waits removed', t => t.pm.removeFromPlaylist([entry(t, 1)]), 'song1,song3'],
-        ['another put before it (Play next)', t => t.pm.queueNext({ items: [songItem('sooner')] }), 'song1,sooner'],
+        ['another put before it (Play next)', t => t.pm.queueNext({ items: [songItem('sooner')] }), 'song1,song2'],
+        ['Repeat One turned on', t => t.pm.setRepeatMode('RepeatOne'), 'song1,song2'],
         ['one added at its end', t => t.pm.queue({ items: [songItem('later')] }), 'song1,song2'],
         ['every song after this one removed', t => t.pm.removeFromPlaylist([entry(t, 1), entry(t, 2)]), 'song1']
     ]) {
@@ -729,7 +730,7 @@ test('server-wait', async check => {
         change(t);
         await wait(2000);
         await t.back(5000);
-        check('queue: ' + name + ': the one that is next then plays', t.starts.join() === expected && !t.said(), t.detail());
+        check('queue: ' + name + ': ' + (expected === 'song1,song2' ? 'what waits still plays' : 'the next one, if any, plays'), t.starts.join() === expected && !t.said(), t.detail());
     }
     // While a Previous waits: the current player is what playbackManager.queue goes by (3274).
     const t = await queue(songs(), { fixes: SCRIPT_FIXES });
@@ -752,6 +753,40 @@ test('server-wait', async check => {
     t.next();
     await t.back();
     check('a Pause while a song waits: it comes paused; and playing, with Next pressed since', paused && t.starts.length === 2 && !t.lastElement().paused, paused + ' ' + t.lastElement().paused + ' ' + t.detail());
+});
+test('server-wait', async check => {
+    const t = await waiting(songs(), { fixes: SCRIPT_FIXES });
+    t.pm.pause(t.pm.getCurrentPlayer());
+    t.pm.removeFromPlaylist([t.pm._playQueueManager.getPlaylist()[1].PlaylistItemId]);
+    await t.back(5000);
+    check('a Pause while a song waits, then that song removed: the one after comes paused', t.starts.join() === 'song1,song3' && t.lastElement().paused, t.lastElement().paused + ' ' + t.detail());
+});
+test('server-wait', async check => {
+    // A pick on its way (its intros, a bitrate test) as the server answers the held request.
+    for (const [name, fixes] of EVERY) {
+        for (const [what, fails, expected] of [['plays', false, 'song1,picked'], ['fails: the queue goes on', true, 'song1,song2']]) {
+            const t = await waiting(songs(), { fixes }), gate = fails ? 'items' : 'precheck';
+            t.pm.hold(gate);
+            const played = t.pm.play(fails ? { ids: ['picked'], serverId: 'srv1' } : { items: [filmItem('picked')] });
+            Promise.resolve(played).catch(() => {});
+            await t.back(6000);
+            const waits = t.starts.length === 1;
+            t.pm.unhold(gate);
+            t.pm.release(...[gate].concat(fails ? new Error('refused') : []));
+            await wait(5000);
+            check('a pick on its way as the server is back, ' + name + ': it ' + what, waits && t.starts.join() === expected && !t.said(), waits + ' ' + t.detail());
+        }
+    }
+});
+test('server-wait', async check => {
+    // A web trailer: an address, no id. The fake has no player for it: jellyfin-web's throws on one that holds nothing (3617).
+    for (const [name, fixes] of EVERY) {
+        const t = await waiting(songs(), { fixes });
+        Promise.resolve(t.pm.play({ items: [{ Name: 'Trailer', Url: 'https://www.youtube.com/watch?v=x', MediaType: 'Video', Type: 'Trailer', ServerId: 'srv1' }] })).catch(() => {});
+        const free = !t.pm._currentPlayer;
+        await t.back(5000);
+        check('a web trailer while a song waits, ' + name + ': the player is let go, the wait over', free && t.starts.length === 1 && !t.starts.includes('song2'), free + ' ' + t.detail());
+    }
 });
 test('server-wait', async check => {
     // Theme songs aren't waited for: the next page has its own.
