@@ -71,10 +71,12 @@ stops it at once: it installs the npm packages again if `node_modules` isn't wha
 already), runs the tests of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files
 against the organization rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A
 plugin's `tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. Each
-script must also stay the same code when sent without its comments (the opening `/* */` block, whole-line `//` comments,
-blank lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or
-template literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and
-stripped). The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from
+script must also stay the same code when sent without its comments (the opening `/* */` block, `//` comments, blank
+lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or template
+literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
+The strip has no JavaScript parser, so it leaves a `//` comment after code where only one could tell that it is a
+comment, mostly after a division or a regular expression on the same line (`uncommented()` in `tools/strip.js` has the
+whole list; `check-served.js` counts those left). The build strips every script a plugin embeds (`tools/strip-scripts.targets`, from
 `Directory.Build.targets`), and stops on one outside the project's folder, or on two of one manifest name.
 `tools/strip.js` then strips only what `check-served.js` checks, and stops the build on anything else: a plugin's own
 scripts (its folder holds a `build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside `bin/`, `obj/`
@@ -198,9 +200,9 @@ another build's data, which Jellyfin migrates to its own version). `dev-check.sh
 `live-server.sh` starts only under it, as every live check does (CLAUDE.md *The lock*). `dev-check.sh` ends by naming the build and its folder: a plugin's own
 checks on it set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own)
 find that folder, and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in
-between from starting another folder. A weekly scheduled check in the All plugins conversation watches for release
-candidates (Plugin TODOs, `all-task-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin
-its own checks on it, with that plugin alone.
+between from starting another folder. A weekly scheduled check (Plugin TODOs, `all-task-jellyfin-next-watch`) watches
+for release candidates and, at each one, runs `dev-check.sh` and hands each plugin its own checks on it, with that
+plugin alone.
 
 ### jellyfin-web's own tests and build
 
