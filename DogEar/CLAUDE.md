@@ -77,8 +77,8 @@ dogear-limit-start-on-its-way.
 - ***the newest start wins***: every play asked of playbackManager has a number (`noteStart`), and a book's file isn't
   played while a newer play is under way (`loses`, `losesLate`). What a play started isn't taken back: a book's file
   still on its way gives way to whatever another local player starts first, older or newer (`giveWay`). Jellyfin's
-  players aren't stopped: an older song that starts once the book plays, plays beside it
-  (`wcf-bug-late-song-beside-book`).
+  players aren't stopped: an older song that starts once the book plays, plays beside it, unless Web Client Fixes (0.31
+  or later) refuses it (`wcf-bug-late-song-beside-book`).
 - ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
   (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
 
