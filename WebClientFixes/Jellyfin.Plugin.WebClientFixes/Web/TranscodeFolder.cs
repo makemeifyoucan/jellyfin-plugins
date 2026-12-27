@@ -43,9 +43,7 @@ public sealed partial class TranscodeFolder : IHostedService
     private const string Settings = "encoding";
     private const string CleanTask = "DeleteTranscodeFiles";
 
-    // The folder above the transcodes holds an empty .ignore, which keeps library scans and the library monitor out
-    // (DotIgnoreIgnoreRule.cs 75-79); beside the transcodes, it would be deleted with them.
-    private static readonly string _own = Path.Combine(".jellyfin", "transcodes");
+    private const string OwnName = "transcodes"; // the folder's, in .jellyfin (OwnFolder)
 
     private readonly object _lock = new(); // one look at a time: each may make the folder and save
     private readonly IServerConfigurationManager _config;
@@ -88,7 +86,7 @@ public sealed partial class TranscodeFolder : IHostedService
     /// <summary>The folder of Jellyfin's own in a folder that holds other files.</summary>
     /// <param name="folder">The folder picked.</param>
     /// <returns>Its path.</returns>
-    public static string Own(string folder) => Path.Combine(folder, _own);
+    public static string Own(string folder) => OwnFolder.In(folder, OwnName);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -114,8 +112,6 @@ public sealed partial class TranscodeFolder : IHostedService
     // An app may ask for a format not here: it only moves the transcodes, where taking any format could lose media.
     [GeneratedRegex(@"^(?:\.jellyfin-transcode|[0-9a-f]{32}(?:-?[0-9]+)?\.(?:m3u8|ts|m4s|mp4|mkv|webm|mov|avi|asf|wmv|mpg|mpeg|ogv|flv|3gp|aac|mp3|m4a|m4b|flac|ogg|oga|opus|wav|wma|ac3|eac3|vtt|pcm|m2ts|mts|m4v|mka|mp2|adts|dts|alac|caf|amr|wv|ape)(?:\.tmp)?)$")]
     private static partial Regex Transcode();
-
-    private static bool IsOwn(string folder) => Path.TrimEndingDirectorySeparator(folder).EndsWith(Path.DirectorySeparatorChar + _own, StringComparison.Ordinal);
 
     // Raised before the setting is kept and written, with the object that will be (BaseConfigurationManager.cs 340).
     private void OnSaving(object? sender, ConfigurationUpdateEventArgs e)
@@ -182,11 +178,10 @@ public sealed partial class TranscodeFolder : IHostedService
     private void Move(EncodingOptions options)
     {
         var picked = options.TranscodingTempPath;
-        var own = Own(picked);
+        string own;
         try
         {
-            Directory.CreateDirectory(own);
-            File.Create(Path.Combine(Path.GetDirectoryName(own)!, ".ignore")).Dispose(); // Own is always two folders down
+            own = OwnFolder.Make(picked, OwnName);
         }
         catch (Exception ex)
         {
@@ -202,7 +197,7 @@ public sealed partial class TranscodeFolder : IHostedService
     // to lose.
     private bool NeedsOwn(string? folder)
     {
-        if (string.IsNullOrWhiteSpace(folder) || IsOwn(folder) || !Directory.Exists(folder))
+        if (string.IsNullOrWhiteSpace(folder) || OwnFolder.Is(folder, OwnName) || !Directory.Exists(folder))
         {
             return false;
         }
