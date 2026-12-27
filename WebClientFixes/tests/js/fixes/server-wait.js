@@ -1,6 +1,6 @@
 // ================================================================== server-wait
 'use strict';
-const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, songItem, test, until, wait } = require('../shared');
+const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, shiftClock, songItem, test, THEME_PLAY, until, viewEvent, wait } = require('../shared');
 
 // hls.js's segment loader as 1.6.16 has it (src/utils/xhr-loader.ts), its requests answered by answer(url): a status.
 // Its fragment loader hands it a policy with the retries taken out (loader/fragment-loader.ts).
@@ -31,15 +31,16 @@ function hlsWith(answer) {
 }
 const SEGMENT = 'http://srv/videos/f1/hls1/main/12.mp4?api_key=k';
 // A film playing through hls.js (the player's _hlsPlayer), and its next segment asked for as hls.js's fragment loader
-// does. heard: what jellyfin-web would hear of it. opts.before(t): just before.
+// does. heard: what jellyfin-web would hear of it. opts.before(t): just before. opts.playlist: a playlist's request
+// instead, of that type (its loader's context, loader/playlist-loader.ts), 'level' or 'manifest'.
 async function segmentAsked(answer, opts = {}) {
     const hls = hlsWith(answer), t = await playing([200], { film: true, fixes: opts.fixes }), heard = [];
     t.w.Hls = hls.Hls;
-    const config = Object.assign({}, hls.Hls.DefaultConfig), loader = new (config.fLoader || config.loader)(config);
+    const config = Object.assign({}, hls.Hls.DefaultConfig), loader = new ((opts.playlist ? config.pLoader : config.fLoader) || config.loader)(config);
     t.video._hlsPlayer = { config, destroy() {} };
     if (opts.before) { opts.before(t); }
-    loader.load({ url: opts.url || SEGMENT }, { loadPolicy: { maxLoadTimeMs: 120000, errorRetry: null, timeoutRetry: null } }, { onSuccess: () => heard.push('loaded'), onError: e => heard.push('error ' + e.code) });
-    return { w: t.w, heard, loader, asked: hls.asked };
+    loader.load(Object.assign({ url: opts.url || SEGMENT }, opts.playlist ? { type: opts.playlist } : {}), { loadPolicy: { maxLoadTimeMs: 120000, errorRetry: null, timeoutRetry: null } }, { onSuccess: () => heard.push('loaded'), onError: e => heard.push('error ' + e.code) });
+    return { t, w: t.w, heard, loader, asked: hls.asked };
 }
 
 test('server-wait', async check => {
@@ -69,33 +70,37 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     // Failures that aren't the server's being away, other servers' addresses, a stream that hasn't started (its play is
     // still Jellyfin's to refuse) and other players' are Jellyfin's.
-    for (const [name, code, tries, opts] of [
-        ['a conversion that failed', 500, 2], ['a segment that is gone', 404, 2],
+    // (what the server refuses once it is there is told to playbackManager too, and counted: 'refused', below)
+    for (const [name, code, tries, opts, told = 0] of [
+        ['a conversion that failed', 500, 2, {}, 1], ['a segment that is gone', 404, 2, {}, 1],
         ['another server', 503, 1, { url: 'http://elsewhere/hls/1.ts' }],
         ['a stream still loading', 503, 1, { before: t => { t.video.streamInfo.started = false; } }],
         ['an hls.js that isn\'t the player\'s', 503, 1, { before: t => { t.video._hlsPlayer = { config: {}, destroy() {} }; } }]
     ]) {
         const s = await segmentAsked(() => code, opts);
         await wait(5000);
-        check('hls: ' + name + ': Jellyfin hears of it', s.heard.join() === 'error ' + code && s.asked.length === tries && !appliedCount(s.w, 'server-wait'), s.heard.join() + ' ' + s.asked.length);
+        check('hls: ' + name + ': Jellyfin hears of it', s.heard.join() === 'error ' + code && s.asked.length === tries && appliedCount(s.w, 'server-wait') === told, s.heard.join() + ' ' + s.asked.length);
     }
 });
 test('server-wait', async check => {
-    // A loader someone else gave hls.js for its segments stays.
-    const hls = hlsWith(() => 200), theirs = function () {};
-    hls.Hls.DefaultConfig.fLoader = theirs;
-    const { w } = await setup(['server-wait']);
-    w.Hls = hls.Hls;
-    check('hls: another loader for segments is left alone', hls.Hls.DefaultConfig.fLoader === theirs && !w.__webClientFixes.failed.length);
+    // A loader someone else gave hls.js, for its segments or its playlists, stays.
+    for (const name of ['fLoader', 'pLoader']) {
+        const hls = hlsWith(() => 200), theirs = function () {};
+        hls.Hls.DefaultConfig[name] = theirs;
+        const { w } = await setup(['server-wait']);
+        w.Hls = hls.Hls;
+        check('hls: another ' + name + ' is left alone', hls.Hls.DefaultConfig[name] === theirs && !w.__webClientFixes.failed.length);
+    }
 });
 
 // jellyfin-web 12.4's playback (jellyfinPlayback) with a song, or opts.film a film, at 1:00 of its three minutes, and what
 // the server answers for its address: a status, 0 for a refusal, or 'silence'. opts.from: the film's resume point, in seconds.
 async function playing(answers, opts = {}) {
-    const asked = [];
+    const asked = [], notes = [];
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
         players: opts.players,
         before: win => {
+            win.Dashboard = { alert: text => notes.push(text) };
             win.fetch = (url, init = {}) => {
                 asked.push(Object.assign({ url }, init));
                 const status = answers.length > 1 ? answers.shift() : answers[0];
@@ -111,7 +116,7 @@ async function playing(answers, opts = {}) {
     if (opts.src) { el.src = opts.src; el.play(); await wait(0); }
     t.media.advance(el, 60);
     const loads = t.media.loads.length;
-    return Object.assign(t, { el, asked, reloads: () => t.media.loads.length - loads, heard: () => t.pm.errors.map(e => e.type).join() });
+    return Object.assign(t, { el, asked, notes, reloads: () => t.media.loads.length - loads, heard: () => t.pm.errors.map(e => e.type).join() });
 }
 test('server-wait', async check => {
     const t = await playing([0, 530, 503, 200]), url = t.el.src;
@@ -257,9 +262,331 @@ test('server-wait', async check => {
         check('element: ' + name + ' while it waits: left alone', !appliedCount(t.w, 'server-wait') && !t.heard() && t.asked.length === 1, [appliedCount(t.w, 'server-wait'), t.heard(), t.asked.length].join());
     }
 });
+
+// ---------------------------------------------------------------- playlists, and what the server refuses for good
+
+const NOTE = 'Connection lost. Playback goes on by itself when it is back.';
+const TV_LIST = 'http://srv/videos/c1/main.m3u8?api_key=k';
+test('server-wait', async check => {
+    // A channel's playlist, asked for all the time.
+    const answers = [0, 502, 503, 200], s = await segmentAsked(() => answers.shift(), { playlist: 'level', url: TV_LIST });
+    await wait(10000);
+    check('hls: a playlist waits for the server as a segment does', s.heard.join() === 'loaded' && s.asked.length === 4 && appliedCount(s.w, 'server-wait') === 1, s.heard.join() + ' ' + s.asked.length);
+    const first = await segmentAsked(() => 503, { playlist: 'manifest', url: TV_LIST });
+    await wait(5000);
+    check('hls: the first playlist, asked for before anything plays, is Jellyfin\'s', first.heard.join() === 'error 503' && first.asked.length === 1, first.heard.join() + ' ' + first.asked.length);
+});
+test('server-wait', async check => {
+    // The note: not for a wait nobody sees, once when the picture stands still, and again for another break.
+    const playingOn = await segmentAsked(() => 503);
+    await wait(20000);
+    check('note: none while what is loaded plays on', !playingOn.t.notes.length, playingOn.t.notes.join());
+    let status = 503;
+    const dry = await segmentAsked(() => status, { before: t => { Object.defineProperty(t.el, 'readyState', { value: 2 }); } });
+    await wait(1000);
+    const early = dry.t.notes.length;
+    await wait(300000);
+    check('note: said once the picture stands still, once', !early && dry.t.notes.join('|') === NOTE, early + ' ' + dry.t.notes.join('|'));
+    status = 200;
+    await wait(3000);
+    await wait(120000);
+    status = 503;
+    dry.loader.load(dry.loader.context, { loadPolicy: { errorRetry: null } }, { onSuccess() {}, onError() {} });
+    await wait(5000);
+    check('note: said again for another break', dry.t.notes.length === 2, dry.t.notes.length);
+    dry.loader.destroy();
+    playingOn.loader.destroy();
+});
+
+// A film converted on the fly (or opts.live, a channel) at 1:00, whose stream the server refuses for good, as jellyfin-web
+// has it then: hls.js ended, its element empty, and nobody told (bindEventsToHlsPlayer, 275-292). opts.between(t): what
+// happens meanwhile. opts.sooner(t): before the refusal.
+async function refused(opts = {}) {
+    const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
+        hls: true,
+        profile: { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] },
+        before: win => { win.Dashboard = { alert() {} }; }
+    });
+    const hls = hlsWith(() => 404);
+    t.w.Hls = hls.Hls;
+    t.pm.play({ items: [Object.assign(filmItem('film1'), { Container: 'mkv' })] });
+    await t.started(0);
+    const el = t.lastElement(), player = t.video, config = Object.assign({}, hls.Hls.DefaultConfig);
+    t.media.advance(el, 60);
+    const refuse = () => {
+        const mine = player._hlsPlayer;
+        mine.config = config;
+        const loader = new (config.fLoader || config.loader)(config);
+        loader.load({ url: SEGMENT }, { loadPolicy: { errorRetry: null } }, { onSuccess() {}, onError: () => mine.destroy() });
+    };
+    if (opts.live) { Object.assign(player.streamInfo, { liveStreamId: 'live1', url: player.streamInfo.url + '&LiveStreamId=live1&AllowVideoStreamCopy=false&TranscodeReasons=ContainerNotSupported' }); }
+    if (opts.sooner) { opts.sooner(t); }
+    const stream = player.streamInfo;
+    refuse();
+    await wait(2002); // asked for twice, two seconds apart
+    if (opts.between) { opts.between(t, stream); }
+    await wait(1000);
+    return Object.assign(t, { el, player, stream, refuse });
+}
+test('server-wait', async check => {
+    const t = await refused();
+    check('refused: Jellyfin is told, once, and tries again from the place', t.pm.errors.length === 1 && t.pm.errors[0].type === 'SERVER_ERROR' && t.pm.errors[0].retried && t.pm.errors[0].ticks === 600000000, JSON.stringify(t.pm.errors));
+    check('refused: the film goes on in its new stream', t.pm.changes.length === 1 && t.player.streamInfo !== t.stream && appliedCount(t.w, 'server-wait') === 1, t.pm.changes.length + ' ' + appliedCount(t.w, 'server-wait'));
+});
+test('server-wait', async check => {
+    for (const [name, between, errors] of [
+        // jellyfin-web's PR 8958 tells playbackManager of it itself
+        ['told by jellyfin-web already', t => t.w.Events.trigger(t.video, 'error', [{ type: 'SERVER_ERROR' }]), 1],
+        ['stopped meanwhile', t => t.pm.stop(), 0],
+        ['a change of stream under way', t => { t.video.isChangingStream = true; }, 0],
+        ['hls.js still playing', (t, stream) => { t.video._hlsPlayer.media = t.lastElement(); }, 0]
+    ]) {
+        const t = await refused({ between });
+        check('refused, ' + name + ': nothing more is told', t.pm.errors.length === errors, JSON.stringify(t.pm.errors));
+    }
+});
+test('server-wait', async check => {
+    // After a restart the server has no stream for the channel's LiveStreamId: the retry has to open it anew.
+    const t = await refused({ live: true });
+    check('live: the retry asks for no old stream, and may take the picture as it is', t.stream.liveStreamId === null && !/TranscodeReasons|StreamCopy/.test(t.stream.url) && t.pm.errors.length === 1 && t.pm.errors[0].retried, t.stream.url + ' ' + JSON.stringify(t.pm.errors));
+    // It fails again at once: the second time the channel is Jellyfin's to give up.
+    await until(() => t.player.streamInfo !== t.stream && t.player._hlsPlayer && !t.player._hlsPlayer.destroyed);
+    Object.assign(t.player.streamInfo, { liveStreamId: 'live2' });
+    const second = t.player.streamInfo;
+    t.refuse();
+    await wait(4000);
+    check('live: opened anew once a minute at most', second.liveStreamId === 'live2' && t.pm.errors.length === 2, second.liveStreamId + ' ' + t.pm.errors.length);
+});
+
+// ---------------------------------------------------------------- the next item
+
+const showItem = id => Object.assign(filmItem(id), { Type: 'Episode' });
+const LIMIT = 300000;
+// jellyfin-web 12.4's playbackManager with items playing, the first one started. Each play asks the server for its item
+// first (getItem, playbackmanager.js 2681), through fetch, the answer being server.status (0: none): the fake doesn't
+// ask, so a player's getDeviceProfile, which the play waits for as well, does. asked: the ids asked for since the first
+// item; starts: the items started; notes, spinner (shown or not); said(): Jellyfin's error messages.
+async function queue(items, opts = {}) {
+    const server = { status: 200 }, asked = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
+    const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
+        players: opts.players,
+        pm: { loading: spinner },
+        before: win => {
+            win.Loading = spinner;
+            win.Dashboard = { alert: text => notes.push(text) };
+            win.fetch = url => {
+                asked.push(/Items\/([^/?]+)$/.exec(url)[1]);
+                const status = typeof server.status === 'function' ? server.status() : server.status;
+                return status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch'));
+            };
+        }
+    });
+    t.pm.getPlayers().forEach(player => {
+        const profile = player.getDeviceProfile;
+        player.getDeviceProfile = function (item, options) {
+            return options ? profile.apply(this, arguments) : t.w.fetch('http://srv/Users/u1/Items/' + item.Id).then(r => (r.status < 400 ? profile.apply(this, arguments) : Promise.reject(r)));
+        };
+    });
+    t.w.Events.on(t.pm, 'playbackstart', (e, player, state) => starts.push(state.NowPlayingItem.Id));
+    t.pm.play({ items });
+    await until(() => starts.length);
+    await wait(10);
+    asked.length = 0;
+    return Object.assign(t, {
+        server, asked, starts, notes, spinner,
+        said: () => t.pm.messages.join(),
+        next: () => t.pm.nextTrack(t.pm.getCurrentPlayer()),
+        back: async ms => { server.status = 200; await wait(ms == null ? 2500 : ms); }, // the server is back
+        detail: () => ['starts ' + starts, 'asked ' + asked, 'said ' + t.pm.messages, 'notes ' + notes.length, 'spinner ' + spinner.on, 'applied ' + appliedCount(t.w, 'server-wait'), 'failed ' + t.w.__webClientFixes.failed].join('; ')
+    });
+}
+const songs = () => ['song1', 'song2', 'song3'].map(songItem), shows = () => ['show1', 'show2', 'show3'].map(showItem);
+// The same, its server away, and Next pressed: waiting for ms.
+async function waiting(items, opts = {}, ms = 5000) {
+    const t = await queue(items, opts);
+    t.server.status = opts.status == null ? 0 : opts.status;
+    t.next();
+    await wait(ms);
+    return t;
+}
+test('server-wait', async check => {
+    for (const [kind, items, second] of [['song', songs(), 'song2'], ['episode', shows(), 'show2']]) {
+        const t = await queue(items);
+        t.server.status = 0;
+        t.media.finish(t.lastElement());
+        await wait(5000);
+        const waited = t.starts.length === 1 && !t.said() && t.asked.length === 3 && t.asked.every(id => id === second);
+        check('next ' + kind + ': at the end of one, the next waits, asked for every two seconds', waited, t.detail());
+        check('next ' + kind + ': a note says so, once', t.notes.join('|') === NOTE, t.detail());
+        t.server.status = 503;
+        await wait(20000);
+        await t.back();
+        check('next ' + kind + ': it plays once the server is back', t.starts.join() === items[0].Id + ',' + second && !t.said() && t.notes.length === 1 && appliedCount(t.w, 'server-wait') === 1, t.detail());
+        const asked = t.asked.length;
+        await wait(10000);
+        check('next ' + kind + ': and is asked for no more', t.asked.length === asked, t.detail());
+        t.next();
+        await wait(100);
+        check('next ' + kind + ': the queue goes on after it', t.starts.length === 3 && !t.said(), t.detail());
+    }
+});
+test('server-wait', async check => {
+    // A break of a moment: no note.
+    const t = await waiting(songs(), {}, 1000);
+    await t.back();
+    check('next: a break of a moment is waited out without a word', t.starts.join() === 'song1,song2' && !t.notes.length && !t.said(), t.detail());
+});
+test('server-wait', async check => {
+    // The phone's signal is back: no two seconds' wait.
+    const t = await waiting(songs(), {}, 5000), asked = t.asked.length;
+    t.server.status = 200;
+    t.w.dispatchEvent(new t.w.Event('online'));
+    await wait(50);
+    check('next: asked for at once when the browser is back online', t.starts.join() === 'song1,song2' && t.asked.length === asked + 1, t.detail());
+    t.w.dispatchEvent(new t.w.Event('online'));
+    await wait(5000);
+    check('next: not again after it', t.asked.length === asked + 1, t.detail());
+});
+test('server-wait', async check => {
+    // The spinner: jellyfin-web shows it for a song too, over every page.
+    const song = await waiting(songs()), show = await waiting(shows());
+    check('next: no spinner over the pages while a song waits; an episode keeps its own', !song.spinner.on && show.spinner.on, song.detail() + ' / ' + show.detail());
+});
+test('server-wait', async check => {
+    // Pressed again, and gone back, while it waits.
+    const next = await waiting(songs(), {}, 5000), asked = next.asked.length;
+    next.next();
+    await wait(50);
+    check('next: pressed again while it waits: asked for at once, the same one', next.asked.length === asked + 1 && next.asked[asked] === 'song2', next.detail());
+    await next.back();
+    check('next: pressed again while it waits: that one plays', next.starts.join() === 'song1,song2' && !next.said(), next.detail());
+
+    for (const [name, items, move, played] of [
+        ['Previous', songs(), t => t.pm.previousTrack(t.pm.getCurrentPlayer()), 'song2'],
+        ['Previous, an episode', shows(), t => t.pm.previousTrack(t.pm.getCurrentPlayer()), 'show2'],
+        ['another entry of the queue', songs(), t => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer()), 'song1']
+    ]) {
+        const t = await queue(items);
+        t.next();
+        await wait(100); // the second plays
+        t.server.status = 0;
+        t.next();
+        await wait(5000);
+        move(t);
+        await wait(5000);
+        const still = !t.said() && t.starts.length === 2;
+        await t.back();
+        const expected = name.startsWith('Previous') ? items[0].Id : played;
+        check('next: ' + name + ' while it waits: that one waits in its place, and plays', still && t.starts[2] === expected && t.starts.length === 3 && !t.said(), t.detail());
+    }
+});
+test('server-wait', async check => {
+    // Something else picked while it waits: before the server is back (Jellyfin's to refuse), and once it is.
+    for (const [name, items, pick] of [['a song, over a song', songs(), songItem('picked')], ['a film, over a song', songs(), filmItem('picked')], ['a song, over an episode', shows(), songItem('picked')], ['an episode, over an episode', shows(), showItem('picked')]]) {
+        const t = await waiting(items);
+        t.server.status = 200;
+        t.pm.play({ items: [pick] });
+        await wait(10000);
+        check('next: ' + name + ' picked while it waits plays, and the next one never does', t.starts.join() === items[0].Id + ',picked' && !t.said() && t.pm.getCurrentPlayer() === (pick.MediaType === 'Audio' ? t.audio : t.video), t.detail());
+    }
+    const away = await waiting(songs());
+    away.pm.play({ items: [songItem('picked')] });
+    await wait(100);
+    check('next: picked with the server still away: Jellyfin says so', away.said() === 'ErrorDefault', away.detail());
+    await away.back(10000);
+    check('next: and the one that waited doesn\'t play after it', away.starts.length === 1, away.detail());
+});
+test('server-wait', async check => {
+    // What plays beside a song leaves the wait alone: a photo, a theme song.
+    for (const [name, options] of [['a photo', { items: [{ Id: 'photo1', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' }] }], ['a book', { items: [{ Id: 'book1', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' }] }]]) {
+        const t = await waiting(songs());
+        Promise.resolve(t.pm.play(options)).catch(() => {}); // the fake has no player for it
+        await wait(100);
+        await t.back();
+        check('next: ' + name + ' opened while a song waits: the song still plays', t.starts.includes('song2'), t.detail());
+    }
+    const theme = await waiting(songs());
+    theme.server.status = 200;
+    const played = await Promise.resolve(theme.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY))).then(() => true, () => false);
+    await wait(3000);
+    check('next: a theme song on a page opened as the server is back: not played, and jellyfin-web told so; the queue goes on', !played && theme.starts.join() === 'song1,song2' && !theme.said(), theme.detail());
+});
+test('server-wait', async check => {
+    // A Stop, with and without the player named.
+    for (const [name, items, fixes] of [['a song', songs()], ['an episode', shows()], ['a song, with next-stop', songs(), ['server-wait', 'next-stop']], ['an episode, with next-stop', shows(), ['server-wait', 'next-stop']]]) {
+        const t = await waiting(items, { fixes }), asked = t.asked.length;
+        t.pm.stop(t.pm.getCurrentPlayer());
+        await wait(100);
+        const quiet = !t.said() && !t.spinner.on;
+        await t.back(20000);
+        check('next: a Stop while ' + name + ' waits ends it for good, with no message', quiet && t.starts.length === 1 && t.asked.length === asked && !t.said(), t.detail());
+    }
+    // A Stop while the first request is still on its way: its failure is nobody's any more.
+    const t = await queue(songs());
+    t.server.status = 0;
+    t.next();
+    t.pm.stop(t.pm.getCurrentPlayer());
+    await wait(10000);
+    check('next: a Stop before the server failed to answer: no message, nothing plays', !t.said() && t.starts.length === 1 && t.asked.length <= 1, t.detail());
+});
+test('server-wait', async check => {
+    // The video page closed while an episode waits; a song's wait has no page.
+    for (const [name, items, plays] of [['an episode', shows(), false], ['a song', songs(), true]]) {
+        const t = await waiting(items), page = t.w.document.body.appendChild(t.w.document.createElement('div'));
+        page.id = 'videoOsdPage';
+        viewEvent(page, 'viewbeforehide');
+        await wait(10);
+        await t.back(10000);
+        check('next: the video page closed while ' + name + ' waits: ' + (plays ? 'it still plays' : 'the wait ends'), (t.starts.length === 2) === plays && !t.said(), t.detail());
+    }
+});
+test('server-wait', async check => {
+    // Five minutes, and no more.
+    const t = await waiting(songs(), {}, LIMIT - 5000), before = !t.said() && t.starts.length === 1;
+    await wait(8000);
+    const asked = t.asked.length;
+    check('next: given up after five minutes, with Jellyfin\'s message', before && t.said() === 'ErrorDefault' && t.notes.length === 1, t.detail());
+    await t.back(10000);
+    check('next: and not asked for after that', t.starts.length === 1 && t.asked.length === asked, t.detail());
+    // A phone asleep: its timers stood still, its clock didn't.
+    const slept = await waiting(songs());
+    shiftClock(slept.w, () => 3 * 3600000);
+    await slept.back(3000);
+    check('next: after hours asleep nothing starts playing', slept.starts.length === 1 && slept.said() === 'ErrorDefault', slept.detail());
+});
+test('server-wait', async check => {
+    // What isn't the server's being away is Jellyfin's, at once.
+    for (const status of [401, 403, 404, 500]) {
+        const t = await waiting(songs(), { status }, 100);
+        check('next: refused with ' + status + ': Jellyfin says so at once', t.said() === 'ErrorDefault' && t.asked.length === 1, t.detail());
+    }
+    // Gone by the time the server is back.
+    const gone = await waiting(songs());
+    gone.server.status = 404;
+    await wait(3000);
+    check('next: refused once the server is back: Jellyfin says so', gone.said() === 'ErrorDefault' && gone.starts.length === 1, gone.detail());
+});
+test('server-wait', async check => {
+    // Left to Jellyfin: a first play, another plugin's player, a SyncPlay group.
+    const first = await queue(songs());
+    first.server.status = 0;
+    first.pm.play({ items: [songItem('other')] });
+    await wait(100);
+    check('left alone: a play', first.said() === 'ErrorDefault' && first.asked.length === 1, first.detail());
+    const theirs = await waiting(songs(), { players: p => [p.another('otherplayer'), p.video] }, 100);
+    check('left alone: another plugin\'s player', theirs.said() === 'ErrorDefault' && theirs.asked.length === 1, theirs.detail());
+    const group = await queue(songs());
+    group.pm.syncPlayEnabled = true;
+    group.server.status = 0;
+    group.next();
+    await wait(100);
+    check('left alone: a SyncPlay group', group.said() === 'ErrorDefault' && group.asked.length === 1, group.detail());
+});
 test('server-wait', async check => {
     const t = await playing([503, 200], { fixes: ['wake-audio'] }), s = await segmentAsked(() => 503, { fixes: ['wake-audio'] });
     t.media.fail(t.el, 2);
     await wait(2500);
     check('off: both failures are Jellyfin\'s', s.heard.join() === 'error 503' && t.pm.errors.length === 1 && !t.asked.length, s.heard.join() + ' ' + t.heard());
+    const next = await waiting(songs(), { fixes: ['wake-audio'] }, 100);
+    check('off: so is the next item\'s', next.said() === 'ErrorDefault' && next.asked.length === 1, next.detail());
 });
