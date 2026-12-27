@@ -13,22 +13,22 @@
 // item's place and played mark as they are for a stop report marked Failed (SessionManager.cs v12.4 1178): seen live
 // on 12.4, with reports posted by hand. jellyfin-web never sets Failed, its reports are copies of that state's
 // PlayState (79-104), and only a stop report has a Failed for the server to read (PlaybackStopInfo.cs 60). So a stop
-// needs no place from the page: the one fetched with the item is out of date once the item has played, and may be
-// another version's.
+// needs no place from the page.
 // The position of such a state depends on what can be made of it:
 // - Only a stop report, when it is read before the play is answered and names no item: jellyfin-web makes no progress
 //   report before streamInfo.started (3398, 3780), and the start report's read names its item (3388). It gets no
 //   position, for the server's plugins: they are told of a stop with its position but not that it failed
 //   (1159-1173), and take one with none for a failed start (DogEar's reads it so).
-// - A start or progress report too, otherwise: a play answered before the item plays (Jellyfin Desktop's players,
-//   a play the browser refused, a file that failed to load, whose play Jellyfin reports as started, 2774-2782), and
-//   the start reported after a Stop for the load it ended (read from a player torn down, so with no position at
-//   all). The server saves a progress report's position as the place (979-985), and keeps a start or progress
-//   report's as the session's last, which its own stop of a session it hasn't heard from in five minutes (655-661),
-//   not marked Failed, saves: with none, it takes the item for played (1195-1197). Seen live on 12.4: a film marked
-//   played 10 minutes after a progress report with none, and at 0:00 after a start report at 0:00. So it gets the
-//   place the page has for the item (pagePlace), as close to the server's as the page can tell, else 0:00, never
-//   none. That place can be out of date for an item played since it was fetched (picked again from the queue).
+// - Otherwise a start or progress report too: it gets the place the page has for the item (pagePlace), else 0:00,
+//   never none.
+//   When: a play answered before the item plays (Jellyfin Desktop's players, a play the browser refused, a file that
+//   failed to load, whose play Jellyfin reports as started, 2774-2782), and the start reported after a Stop for the
+//   load it ended (read from a player torn down, so with no position at all).
+//   Why: the server saves a progress report's position as the place (979-985). It keeps a start or progress report's
+//   as the session's last, which its own stop of a session it hasn't heard from in five minutes (655-661), not marked
+//   Failed, saves: with none, it takes the item for played (1195-1197). Seen live on 12.4: a film marked played 10
+//   minutes after a progress report with none, and at 0:00 after a start report at 0:00.
+//   That place is out of date for an item played since it was fetched (picked again from the queue).
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
@@ -89,10 +89,10 @@ function loadingState(state, player, named) {
     // 0, or NaN from a player already torn down
     var read = state.__wcfLoading = { bug: atPlace };
     if (repairing('loading-place')) {
-        var stream = player.streamInfo, stopOnly = !named && !stream.started; // what can be made of it (above)
+        var stream = player.streamInfo;
         play.Failed = true;
-        play.PositionTicks = stopOnly ? null : pagePlace(stream);
-        read.counted = stopOnly || play.PositionTicks > 0;
+        play.PositionTicks = named || stream.started ? pagePlace(stream) : null; // null: only a stop report (above)
+        read.counted = play.PositionTicks !== 0;
     }
 }
 

@@ -12,9 +12,12 @@ const {
 // opts.parts(t): the players changed before anything plays. stopped(): the second item's stop reports, each as its
 // position ('none' for a report with no position), then ' failed' for one marked Failed: LEFT is the fix's, for a
 // stop before the play was answered. fails(): its file, and each of Jellyfin's retries, failing to load.
+// AT_PAGE: a report at the place the page has, where the play was answered or the start is reported.
+// meanwhile(t): the second item's start and progress reports, each as its kind and stopOf's.
 // opts.overSong: the first item is a song, so that the second, a film, is the video player's first.
-const FIVE_MINUTES = 3000000000, LEFT = 'none failed';
+const FIVE_MINUTES = 3000000000, LEFT = 'none failed', AT_PAGE = `${FIVE_MINUTES} failed`;
 const stopOf = r => (r.PositionTicks === null || r.PositionTicks === undefined ? 'none' : String(r.PositionTicks)) + (r.Failed ? ' failed' : '');
+const meanwhile = t => t.pm.reports.filter(r => r.ItemId === 'second' && r.kind !== 'stopped').map(r => `${r.kind} ${stopOf(r)}`);
 async function loadingAt(fixes, opts = {}) {
     const t = await firstStop(fixes, { slow: true, made: opts.made, updateVideoUrl: opts.updateVideoUrl }), start = 'start' in opts ? opts.start : FIVE_MINUTES;
     const item = id => Object.assign((opts.song || opts.book ? songItem : filmItem)(id), opts.book && { Type: 'AudioBook' }, { RunTimeTicks: 2 * FIVE_MINUTES, UserData: { PlaybackPositionTicks: opts.saved === undefined ? FIVE_MINUTES : opts.saved } });
@@ -395,40 +398,37 @@ test('loading-place', async check => {
     // each is at the 0:00 Jellyfin read, and the stop isn't counted: the progress report has taken the place. Once
     // the player says 'playing', the reports are Jellyfin's own.
     const early = t => { t.video.id = 'mpvvideoplayer'; const play = t.video.play; t.video.play = function () { play.apply(this, arguments).catch(() => {}); return t.w.Promise.resolve(); }; };
-    const told = (t, kind) => Array.from(new Set(t.pm.reports.filter(r => r.kind === kind && r.ItemId === 'second').map(stopOf))).join(); // each report's, once
-    const [on, off, left, bare] = await Promise.all(['f=loading-place', 'f=', 'f=loading-place', 'f=loading-place'].map((f, i) => loadingAt(f, { parts: early, saved: i === 3 ? 0 : undefined })));
+    const at = (f, saved) => loadingAt(f, { parts: early, saved });
+    const [on, off, left, bare] = await Promise.all([at('f=loading-place'), at('f='), at('f=loading-place'), at('f=loading-place', 0)]);
     for (const t of [on, off, left, bare]) {
         await until(() => /second$/.test(t.startedItems()), 30000); await followed();
         t.pm.progress(); await followed();
-        t.before = `start ${told(t, 'start')} progress ${told(t, 'progress')}`;
+        t.before = Array.from(new Set(meanwhile(t))).join(); // each report, once
     }
     for (const t of [on, off]) {
         t.media.honorFragment = true; t.media.metadata(t.el, 600); await followed(); t.media.advance(t.el, 10);
         t.pm.progress(); await followed();
-        t.after = told(t, 'progress').split(',').pop();
+        t.after = meanwhile(t).pop();
     }
     for (const t of [left, bare]) { await t.pm.stop(); await followed(); }
-    const AT_PAGE = `${FIVE_MINUTES} failed`;
-    check('loading-place: a player that answers its play before it plays: the start and the progress reported meanwhile at the place the page has, never with no position', on.before === `start ${AT_PAGE} progress ${AT_PAGE}` && untold(on), `${on.before} ${on.told()}`);
-    check('loading-place: ...off: both at 0:00 (the server keeps a progress report\'s)', off.before === 'start 0 progress 0', off.before);
-    check('loading-place: ...once it plays: where the player is, nothing counted', on.after === String(FIVE_MINUTES + 100000000) && on.after === off.after && untold(on), `on ${on.after} off ${off.after}`);
+    check('loading-place: a player that answers its play before it plays: the start and the progress reported meanwhile at the place the page has, never with no position', on.before === `start ${AT_PAGE},progress ${AT_PAGE}` && untold(on), `${on.before} ${on.told()}`);
+    check('loading-place: ...off: both at 0:00 (the server keeps a progress report\'s)', off.before === 'start 0,progress 0', off.before);
+    check('loading-place: ...once it plays: where the player is, nothing counted', on.after === `progress ${FIVE_MINUTES + 100000000}` && on.after === off.after && untold(on), `on ${on.after} off ${off.after}`);
     check('loading-place: ...stopped before it plays: failed, at that place, counted once', placeKept(left, '', AT_PAGE), `${left.before} ${left.told()}`);
-    check('loading-place: ...the page with no place for it: each at the 0:00 Jellyfin read, the stop failed and not counted', bare.before === 'start 0 failed progress 0 failed' && bare.stopped() === '0 failed' && untold(bare), `${bare.before} ${bare.told()}`);
+    check('loading-place: ...the page with no place for it: each at the 0:00 Jellyfin read, the stop failed and not counted', bare.before === 'start 0 failed,progress 0 failed' && bare.stopped() === '0 failed' && untold(bare), `${bare.before} ${bare.told()}`);
 });
 test('loading-place', async check => {
     // A file that fails to load: Jellyfin reports its play as started all the same (playbackmanager.js v12.4
     // 2774-2782), and progress reports follow before the stop, which comes as its retry fails too. Those are at the
     // place the page has, the stop with no position. late: no fix withholds the start Jellyfin reports after a Stop
     // for the load it ended, read from a player torn down: at the page's place too, not with none.
-    const others = t => t.pm.reports.filter(r => r.ItemId === 'second' && r.kind !== 'stopped').map(r => `${r.kind} ${stopOf(r)}`).join();
-    const AT_PAGE = `${FIVE_MINUTES} failed`;
     const [failed, off, late, lateOff] = await Promise.all(['f=loading-place', 'f=', 'f=loading-place', 'f='].map(f => loadingAt(f)));
     for (const t of [failed, off]) { await t.fails(); }
-    for (const t of [late, lateOff]) { await t.pm.stop(); await followed(); t.media.metadata(t.el, 600); await until(() => /start/.test(others(t)), 30000); await followed(); }
-    check('loading-place: a file failing to load: the start and progress reported before its stop at the place the page has, the stop with no position, counted once', others(failed) === `start ${AT_PAGE},progress ${AT_PAGE},progress ${AT_PAGE}` && placeKept(failed), `${others(failed)} ${failed.told()}`);
-    check('loading-place: ...off: each at 0:00, which the server keeps', others(off) === 'start 0,progress 0,progress 0' && off.stopped() === '0', `${others(off)} ${off.told()}`);
-    check('loading-place: the start Jellyfin reports after a Stop for the load it ended: at the place the page has, the stop before it with no position', others(late) === `start ${AT_PAGE}` && placeKept(late), `${others(late)} ${late.told()}`);
-    check('loading-place: ...off: with no position (NaN, sent as none: Jellyfin\'s own), after a stop at 0:00', others(lateOff) === 'start NaN' && lateOff.stopped() === '0', `${others(lateOff)} ${lateOff.told()}`);
+    for (const t of [late, lateOff]) { await t.pm.stop(); await followed(); await t.begin(); }
+    check('loading-place: a file failing to load: the start and progress reported before its stop at the place the page has, the stop with no position, counted once', meanwhile(failed).join() === `start ${AT_PAGE},progress ${AT_PAGE},progress ${AT_PAGE}` && placeKept(failed), `${meanwhile(failed).join()} ${failed.told()}`);
+    check('loading-place: ...off: each at 0:00, which the server keeps', meanwhile(off).join() === 'start 0,progress 0,progress 0' && off.stopped() === '0', `${meanwhile(off).join()} ${off.told()}`);
+    check('loading-place: the start Jellyfin reports after a Stop for the load it ended: at the place the page has, the stop before it with no position', meanwhile(late).join() === `start ${AT_PAGE}` && placeKept(late), `${meanwhile(late).join()} ${late.told()}`);
+    check('loading-place: ...off: with no position (NaN, sent as none: Jellyfin\'s own), after a stop at 0:00', meanwhile(lateOff).join() === 'start NaN' && lateOff.stopped() === '0', `${meanwhile(lateOff).join()} ${lateOff.told()}`);
 });
 test('loading-place', async check => {
     // Players the page had before the fixes have their play wrapped at their first start only: the video player's
