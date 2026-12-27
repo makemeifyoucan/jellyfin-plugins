@@ -517,10 +517,10 @@ function stopWords(s) {
 
 // Rule 1, where the players are asked (onPlayAsked): whether play n (0: one with no number, a queue's by item's entry)
 // goes no further. A queue's after a Stop in a gap of another plugin's player is left to that player (nextPlay holds it
-// if it comes in one of Jellyfin's).
+// if it comes in one of Jellyfin's), but for one that would stop something picked since.
 function askedAfterStop(n, item) {
     var s = stoppedBefore(n || pressOf(item.PlaylistItemId));
-    if (!s || (!n && s.other) || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
+    if (!s || (!n && s.other && !s.picked) || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
         return false;
     }
     if (!n && heldGap && heldGap.item === item.Id) {

@@ -1733,6 +1733,37 @@ test('next-stop', async check => {
     check('next-stop: two books in another plugin\'s player, Stop before the players are asked for the second: handed to that player, nothing counted or judged', t.played().join() === 'book1,book2' && !appliedCount(t.w, 'next-stop') && !checksOf(t) && quiet(t), t.played().join() + ' ' + t.detail());
 });
 test('next-stop', async check => {
+    // A book in another plugin's player, then a song or a book: Stop once that one is asked for, before the players are,
+    // and a song picked, which plays by the time they are. It plays on: the older one is refused there.
+    const run = async next => {
+        const t = await firstStop('f=next-stop', BESIDE_BOOKS);
+        t.pm.hold('user');
+        await playFirst(t, ['book1', next].map(songItem));
+        t.pm.hold('precheck');
+        t.media.finish(t.element()); await until(() => t.pm.held('user'), 30000); await followed();
+        t.pm.release('user'); await until(() => t.pm.held('precheck'), 30000);
+        t.pm.stop(); await followed();
+        t.pm.unhold('precheck');
+        t.pm.play({ items: [songItem('song9')] }).catch(() => {}); await until(() => t.startedItems() === 'book1,song9', 30000); await followed();
+        t.pm.release('precheck'); await followed(); await t.arriveAll(); await wait(1000);
+        return t.startedItems() === 'book1,song9' && t.plays() && quiet(t) ? '' : `${next}: ${t.detail()}`;
+    };
+    const wrong = (await Promise.all(['song2', 'book2'].map(run))).filter(Boolean);
+    check('next-stop: a book in another plugin\'s player, Stop before the players are asked for the next item, then a pick: it plays on', !wrong.length, wrong.join(' | '));
+});
+test('next-stop', async check => {
+    // The first item picked, gone back to and stopped at once, then added to the queue behind something else: as that
+    // ends, Jellyfin asks the players about it for no play (3584) before it asks for the next one. Not refused there: it plays.
+    const t = await firstStop('f=next-stop', { registered: true }), { pm } = t, song1 = songItem('song1');
+    await playFirst(t, [song1, songItem('song2')]);
+    pm.nextTrack(); await until(() => t.startedItems() === 'song1,song2', 30000); await followed();
+    pm.previousTrack(); pm.stop(); await wait(1500);
+    pm.play({ items: [songItem('song3')] }).catch(() => {}); await until(() => t.startedItems() === 'song1,song2,song3', 30000); await followed();
+    pm.queue({ items: [song1] }); await followed();
+    t.media.finish(t.element()); await wait(1500); await t.arriveAll();
+    check('next-stop: a stopped Previous\'s item added to the queue later: it plays as the one before it ends', t.startedItems() === 'song1,song2,song3,song1' && t.plays() && appliedCount(t.w, 'next-stop') === 1 && quiet(t), t.detail());
+});
+test('next-stop', async check => {
     // An item stopped as it is fetched with nothing playing, then a list picked, and Next: that item's play, coming once
     // the list's song has stopped for the next one, isn't what stopped that song. Refused, with the list's queue kept:
     // before the next one reaches its player, once a film has (it loads: no gap is open), or with the same item next.

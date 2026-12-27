@@ -301,7 +301,8 @@ if (on['skipped-load'] || on['next-stop']) {
             };
         });
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
-            askedAhead = (info && info.nextItem && info.nextItem.item && info.nextItem.item.playOptions) || null;
+            var next = info && info.nextItem;
+            askedAhead = (next && (next.item || next).playOptions) || null; // the item, or its queue entry (nextOf)
             Promise.resolve().then(function () { askedAhead = null; });
         });
     });
