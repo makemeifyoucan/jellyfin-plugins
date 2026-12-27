@@ -493,7 +493,8 @@
 
         // How a stream's start went, for DogEar (hub.started), once its play() has settled: 'started' (it plays),
         // 'refused' (it waits for a tap, see "a book started without a tap"), 'interrupted' (paused, stopped or replaced
-        // first) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
+        // first), 'passed over' (for a newer pick still on its way to another player, see losesLate: nothing plays here
+        // any more) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
         // settled, when it started into a sound path Android kept asleep through every wake (see "the sound path's
         // sleep"): silent, stuck. With the start its stream belongs to (its number), so DogEar can tell an older one's from its
         // own start's (jellyfin-web stops the old stream as it changes items, which interrupts a start still pending).
@@ -502,12 +503,6 @@
 
         function tellStart(streamInfo, outcome, start) {
             tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, start: start });
-        }
-
-        // A Stop or another start ended this one as it loaded: the answer play() gives jellyfin-web.
-        function interrupted(streamInfo, start) {
-            tellStart(streamInfo, 'interrupted', start);
-            return unanswered(streamInfo);
         }
 
         // ---- speed and volume
@@ -820,13 +815,11 @@
                 landed(seek, startTicks / TICKS_PER_MS);
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
-                if (losesLate(streamInfo) || emptied(streamInfo)) {
-                    return interrupted(streamInfo, start);
-                }
+                var over = losesLate(streamInfo, start);
                 started();
-                return tellStart(streamInfo, 'started', start);
+                return over || (emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start));
             }, function (e) {
-                return losesLate(streamInfo) ? interrupted(streamInfo, start) : startFailed(streamInfo, start, e, started);
+                return losesLate(streamInfo, start) || startFailed(streamInfo, start, e, started);
             });
         };
 
@@ -1878,19 +1871,23 @@
             return true;
         }
 
-        // A start's file is ready, or failed: whether it loses to a pick made as it loaded, still under way and going to
-        // another player. With no player current that pick stopped nothing, so it would play beside this file. With this
+        // A start's file is ready, or failed: the answer its play() gives jellyfin-web if it loses to a pick made as it
+        // loaded, still under way and going to another player, or null. With no player current that pick stopped nothing, so it would play beside this file. With this
         // player current its stop ends the file; and a play that comes here (a start of DogEar's, a book) replaces the
-        // file as it comes, which plays until then. Limit: a book named by its id counts as going to another player.
-        function losesLate(streamInfo) {
+        // file as it comes, which plays until then. Limits: until jellyfin-web has the items of a pick
+        // named by an id, nothing tells what it is, so a book's, an e-book's or a photo's counts too; and a pick that comes
+        // to nothing leaves nothing playing (as in loses).
+        function losesLate(streamInfo, start) {
             var late = opts === streamInfo && !streamChange(streamInfo) && watchedPm._currentPlayer !== self && starts.some(function (s) {
                 return underWay(s) && s.n > playHere.n && !s.start && !shown(s.options) && !self.canPlayItem(s.first);
             });
-            if (late) {
-                endLoad('a newer start since');
-                leftEmpty(streamInfo);
+            if (!late) {
+                return null;
             }
-            return late;
+            endLoad('a newer start since');
+            leftEmpty(streamInfo);
+            tellStart(streamInfo, 'passed over', start);
+            return unanswered(streamInfo);
         }
 
         // ---- a start given up on

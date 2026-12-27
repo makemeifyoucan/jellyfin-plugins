@@ -6279,7 +6279,7 @@ run(async () => {
         how === 'plays' ? t.media.metadata(t.el(), 1200) : t.media.fail(t.el(), 4);
         await turns(20);
         const given = t.hub.item() === null && t.el().paused && t.el().getAttribute('src') === null && who(t) === null
-            && told.join() === 'b2 interrupted' && logged(t, 'a newer start since: not played').length === 1;
+            && told.join() === 'b2 passed over' && logged(t, 'a newer start since: not played').length === 1;
         g.release();
         await songPlay;
         t.clock(2000);
