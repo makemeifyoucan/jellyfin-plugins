@@ -9,11 +9,15 @@
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
         /* The look every plugin's pages share (README, Settings pages): Jellyfin's own dashboard's. */
-        #HomeLoadProbePage .sectionTitleContainer { margin: 0; }
+        /* Jellyfin's page text is its secondary colour: titles, labels and values take the primary one. */
+        #HomeLoadProbePage .sectionTitle,
+        #HomeLoadProbePage .hlpBlock h4,
+        #HomeLoadProbePage .emby-checkbox-label,
+        #HomeLoadProbePage .detailTableBodyCell { color: var(--jf-palette-text-primary, #ffffff); }
         #HomeLoadProbePage .hlpHead { gap: .5em 1em; flex-wrap: wrap; margin: 0 0 .75em; min-height: 2.6em; }
         #HomeLoadProbePage .hlpHead > .sectionTitle { flex-grow: 1; margin: 0; }
-        #HomeLoadProbePage h2.sectionTitle { margin: 0; font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
-        #HomeLoadProbePage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage h2.sectionTitle { font-weight: 400; }
+        #HomeLoadProbePage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; }
         #HomeLoadProbePage .hlpHead > h3.sectionTitle { margin: 0; }
         #HomeLoadProbePage .hlpHead .raised { margin: 0; padding: .6em 1em; }
         #HomeLoadProbePage .hlpHead .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
@@ -29,7 +33,7 @@
         #HomeLoadProbePage .hlpNothing { opacity: .7; }
         #HomeLoadProbePage form { max-width: none; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description, which starts under the label. */
-        #HomeLoadProbePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
         #HomeLoadProbePage .checkboxFieldDescription { padding-left: 2.6em; }
         #HomeLoadProbePage .hlpItem { padding: 0 0 1em; margin: 0 0 1em; border-bottom: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
         #HomeLoadProbePage .hlpItem:last-child { padding: 0; margin: 0; border: 0; }
@@ -44,12 +48,12 @@
         /* The results: a heading and its table, one below the other. */
         #HomeLoadProbePage .hlpBlock { margin-bottom: 1.25em; }
         #HomeLoadProbePage .hlpBlock:empty { display: none; }
-        #HomeLoadProbePage .hlpBlock h4 { margin: 0 0 .5em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage .hlpBlock h4 { margin: 0 0 .5em; font-weight: 600; }
         #HomeLoadProbePage .hlpNote { margin-top: .6em; }
         #HomeLoadProbePage .hlpTable { overflow-x: auto; }
         #HomeLoadProbePage .hlpTable table { width: 100%; font-variant-numeric: tabular-nums; }
         #HomeLoadProbePage .hlpTable .detailTableHeaderCell { padding: .2em .8em .6em 0; font-size: .92em; font-weight: 400; text-align: left; vertical-align: bottom; }
-        #HomeLoadProbePage .hlpTable .detailTableBodyCell { padding: .5em .8em .5em 0; vertical-align: middle; text-align: left; color: var(--jf-palette-text-primary, #ffffff); }
+        #HomeLoadProbePage .hlpTable .detailTableBodyCell { padding: .5em .8em .5em 0; vertical-align: middle; text-align: left; }
         #HomeLoadProbePage .hlpTable .detailTableBodyCell:last-child { padding-right: 0; }
         #HomeLoadProbePage .hlpTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
         #HomeLoadProbePage .hlpLabel { display: none; }
