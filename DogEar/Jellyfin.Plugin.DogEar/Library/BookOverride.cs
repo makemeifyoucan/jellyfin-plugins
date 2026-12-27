@@ -51,12 +51,19 @@ public sealed class BookOverride
     public string? Asin { get; set; }
 
     /// <summary>
-    /// Gets or sets the file name of the copy kept of an uploaded cover, in the plugin's covers folder
+    /// Gets or sets the file name of the copy kept of an uploaded cover (or of one from an address, when it was owed to the
+    /// item: <see cref="Owed"/>), in the plugin's covers folder
     /// (<see cref="BookOverrides.CoverCopy"/> finds it). Records of 0.11.0.0 and earlier have its whole path there.
     /// </summary>
     public string? CoverFile { get; set; }
 
     public string? CoverUrl { get; set; }
+
+    /// <summary>
+    /// Gets or sets an id of the cover, another each time one is set or taken away: the same address set again looks the
+    /// same in <see cref="CoverUrl"/>, and can give another image. Null for a cover set in 0.11.0.0 or earlier.
+    /// </summary>
+    public Guid? CoverId { get; set; }
 
     /// <summary>Gets whether the book has a cover of its own (uploaded, or picked from a URL).</summary>
     [JsonIgnore]
@@ -64,23 +71,25 @@ public sealed class BookOverride
 
     /// <summary>
     /// Gets or sets since when (UTC) the edit and the cover are owed to the book's item in Jellyfin: Jellyfin has made
-    /// the item again (a rename, a move, a convert), and they have still to be put on the new one
-    /// (BookService.ReapplyAsync, which says for how long it is tried). Null: nothing is owed.
+    /// the item again (a rename, a move, a convert), and they have still to be put on the new one, or they were saved
+    /// while Jellyfin may still save an older copy of the item over them (BookService.OverwriteMayCome), and are put on it
+    /// again after that (BookService.ReapplyAsync, which says for how long it is tried). Null: nothing is owed.
     /// </summary>
     public DateTime? PutBackSince { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether the edit is on the item already, and only the cover is still owed
-    /// (<see cref="PutBackSince"/>): its address didn't answer, and the edit didn't wait for it.
+    /// Gets or sets what of the record is owed to the item (<see cref="PutBackSince"/>). Not always all of it: the edit
+    /// doesn't wait for a cover whose address doesn't answer, and of a save during a scan only what was saved is owed, as
+    /// the item can have another cover or description since, set in Jellyfin's own pages, and the record's would go over it.
     /// </summary>
-    public bool EditPutBack { get; set; }
+    public RecordParts Owed { get; set; }
 
     /// <summary>
     /// Gets a value indicating whether the edit is still owed to the item: until it is there, the book's page and dialog
     /// show it from here (BookOverrides.ItemEdit).
     /// </summary>
     [JsonIgnore]
-    public bool EditOwed => HasItemEdits && PutBackSince is not null && !EditPutBack;
+    public bool EditOwed => HasItemEdits && Owed.HasFlag(RecordParts.Edit);
 
     /// <summary>
     /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
@@ -88,8 +97,25 @@ public sealed class BookOverride
     /// </summary>
     public void ItemMadeAgain()
     {
-        PutBackSince = HasItemEdits || HasOwnCover ? DateTime.UtcNow : null;
-        EditPutBack = false;
+        NothingOwed();
+        if (HasItemEdits || HasOwnCover)
+        {
+            Owe(RecordParts.Edit | RecordParts.Cover);
+        }
+    }
+
+    /// <summary>Notes that this is owed to the item, with what is owed already.</summary>
+    public void Owe(RecordParts part)
+    {
+        Owed |= part;
+        PutBackSince = DateTime.UtcNow; // a new mark each time: a put-back under way clears only the one it read
+    }
+
+    /// <summary>Notes that the item has all of the record.</summary>
+    public void NothingOwed()
+    {
+        Owed = RecordParts.None;
+        PutBackSince = null;
     }
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
@@ -126,6 +152,19 @@ public sealed class BookOverride
         c.Chapters = Chapters?.Copy();
         return c;
     }
+}
+
+/// <summary>The parts of a book's record that can be owed to its item (<see cref="BookOverride.Owed"/>).</summary>
+[Flags]
+public enum RecordParts
+{
+    None = 0,
+
+    /// <summary>The edit of its details.</summary>
+    Edit = 1,
+
+    /// <summary>The cover, uploaded or from an address.</summary>
+    Cover = 2
 }
 
 /// <summary>An admin's chapters for a book, by file index.</summary>

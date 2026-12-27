@@ -693,6 +693,11 @@ public sealed class RenameTracker : IHostedService
         {
             try
             {
+                if (_stopped)
+                {
+                    return; // the index told of its rebuild just before the stop
+                }
+
                 await MigrateAsync().ConfigureAwait(false);
                 // Five more tries of what failed; a pass that something waits in isn't one of them.
                 var tries = 5;

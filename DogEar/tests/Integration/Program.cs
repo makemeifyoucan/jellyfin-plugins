@@ -58,7 +58,12 @@ MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47,
 var fileAsText = "name=cover.png&lastModified=1765630000000&size=70&type=image%2Fpng"u8.ToArray();
 // An item Jellyfin has read: its scan has refreshed it, as it does each item it makes (an edit put back waits for that).
 DateTime readByJellyfin = DateTime.UtcNow.AddHours(-1);
-var scanRunning = false; // Jellyfin's library scan is under way (ILibraryManager.IsScanRunning)
+// Jellyfin's library scan is under way: it reads the library, the folder above every library noted as being refreshed
+// (IProviderManager.GetRefreshProgress), and then runs its post-scan tasks (scanTasks), DogEar's metadata run among them.
+var scanRunning = false;
+var scanTasks = false;
+var scanRoot = new Folder { Id = Guid.NewGuid(), Path = "/root", Name = "root" };
+Guid? refreshing = null;  // the folder Jellyfin refreshes, with all in it, outside a scan (IProviderManager.GetRefreshProgress)
 AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
 {
     Id = Guid.NewGuid(), Path = path, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, IsInMixedFolder = mixed,
@@ -223,10 +228,11 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "FindByPath" => FindByPath((string)a![0]!),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ItemReadHook(g) => null,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ++itemReads > 0 && g == failRead => throw new InvalidOperationException("database is locked"),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g && g == scanRoot.Id => scanRoot,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && inMemory.TryGetValue(g, out var kept) => kept,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
-    "get_IsScanRunning" => scanRunning,
+    "get_IsScanRunning" => scanRunning || scanTasks,
     "GetUserRootFolder" => userRoot,
     "GetPeople" when a!.Length == 1 && a[0] is BaseItem { Id: var peopled } && peopled == failPeopleOf => throw new InvalidOperationException("database is locked"),
     "GetPeople" when a!.Length == 1 && a[0] is BaseItem withPeople && keepPeople.Contains(withPeople.Id) => peopleOf[withPeople.Id].ToList(),
@@ -358,6 +364,7 @@ async Task JellyfinSavesAddress(BaseItem item, string url, CancellationToken ct)
 
 var providers = Fake<IProviderManager>.Create((m, a) =>
 {
+    if (m.Name == "GetRefreshProgress") { return refreshing == (Guid)a![0]! || (scanRunning && scanRoot.Id == (Guid)a[0]!) ? 0.0 : null; }
     if (m.Name != "SaveImage") { return Common(m, a); }
     savedImages.Add(a![1]?.ToString() ?? "stream");
     lastImageType = a[2] as string;
@@ -2135,12 +2142,18 @@ Check("a cover upload: the edit keeps its copy's file name, not where the data f
 // The record as 0.11.0.0 wrote it, on a server whose data folder was elsewhere then.
 void KeptElsewhere(string folder) { var o = overrides.Get(NewDir)!; o.CoverFile = folder + keptName; overrides.Set(NewDir, o); }
 var elsewhere = new[] { "/var/lib/jellyfin/plugins/configurations/Audiobooks/covers/", @"C:\ProgramData\Jellyfin\Server\plugins\configurations\Audiobooks\covers\" };
+// A book's record, all of it owed to its item, as a rename leaves it.
+BookOverride AllOwed(string key)
+{
+    overrides.Update(key, o => { o!.ItemMadeAgain(); return o; }); // ! : each book asked for here has a record
+    return overrides.Get(key)!;
+}
 var putBack = new List<string>();
 foreach (var folder in elsewhere)
 {
     KeptElsewhere(folder);
     var streams = savedImages.Count(x => x.Contains("Stream"));
-    await svc.ReapplyAsync(renamed, overrides.Get(NewDir)!); // as a rename does
+    await svc.ReapplyAsync(renamed, AllOwed(NewDir));
     putBack.Add($"{savedImages.Count(x => x.Contains("Stream")) - streams} {lastImageType} {overrides.Get(NewDir)!.CoverFile == folder + keptName}");
 }
 
@@ -4069,7 +4082,7 @@ index.Invalidate();
 Check("index: asked again, it rebuilds", index.GetBooks().Count == kept.Count && audioItemLists == listsBefore + 2, $"{audioItemLists - listsBefore} attempts");
 
 // ---------- listening to a finished multi-file book again
-var againFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Ann Leckie/Ancillary Justice", Name = "Ancillary Justice" };
+var againFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Ann Leckie/Ancillary Justice", Name = "Ancillary Justice", DateLastRefreshed = readByJellyfin };
 var againFiles = Enumerable.Range(1, 3).Select(n => { var x = Ab($"{Root}/Ann Leckie/Ancillary Justice/0{n} Part {n}.mp3", 30, name: "Part " + n); x.Size = 33_000_000 + n; return x; }).ToList();
 folders.Add(againFolder);
 allItems.AddRange(againFiles);
@@ -5642,7 +5655,7 @@ void FilesOnDisk(string dir, params long[] sizes)
 {
     for (var i = 0; i < sizes.Length; i++) { using var f = File.Create(Path.Combine(dir, $"0{i + 1}.mp3")); f.SetLength(sizes[i]); }
 }
-Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path), DateLastRefreshed = readByJellyfin };
+Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), ParentId = scanRoot.Id, Path = path, Name = Path.GetFileName(path), DateLastRefreshed = readByJellyfin };
 AudioBook UpPart(string dir, string name, long size)
 {
     var part = Ab($"{dir}/{name}", 10, name: Path.GetFileNameWithoutExtension(name));
@@ -5847,6 +5860,12 @@ void OwedRename(string dir)
     allItems.AddRange(owedParts);
     index.Invalidate();
 }
+void OwedForAWeek()
+{
+    var o = overrides.Get(owedDir)!; // ! : moved there by the pass
+    o.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
+    overrides.Set(owedDir, o);
+}
 int OwedCovers() => savedImages.Count(x => x.Contains("Stream"));
 string OwedState() => $"[{owedFolder.Overview}] [{string.Join(",", owedFolder.Genres)}] cover {owedFolder.HasImage(ImageType.Primary, 0)} owed {overrides.Get(owedDir)?.PutBackSince is not null}";
 const string OwedBack = "[Kept.] [Kept genre] cover True owed False", OwedLeft = "[] [] cover False owed True";
@@ -5887,6 +5906,7 @@ var owedAsFailed = OwedState();
 failItemSaveOf = null;
 for (var i = 0; i < 150 && OwedState() != OwedBack; i++) { await Task.Delay(20); }
 await owedStarted.StopAsync(default);
+await owedStarted.MigrateAsync(); // after a pass of its own still under way, which would try beside the next check's
 RenameTracker.RetryAfter = owedRetry;
 Check("a renamed book's edit and cover that Jellyfin didn't save: the pass is made again by itself, and puts them back", owedAsFailed == OwedLeft && OwedState() == OwedBack, $"{owedAsFailed} | {OwedState()}");
 
@@ -5894,9 +5914,7 @@ Check("a renamed book's edit and cover that Jellyfin didn't save: the pass is ma
 OwedRename($"{Root}/Owed Author/Owed (3)");
 failItemSaveOf = owedFolder.Id;
 await renames.MigrateAsync();
-var owedOld = overrides.Get(owedDir)!; // ! : moved there by the pass
-owedOld.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
-overrides.Set(owedDir, owedOld);
+OwedForAWeek();
 failedItemSaves = 0;
 await renames.MigrateAsync();
 await renames.MigrateAsync();
@@ -5915,7 +5933,7 @@ imageHosts.Hanging = OwedHost;
 var owedAskedBefore = OwedAsked();
 owedSaves = SavesOf(owedFolder.Id);
 var owedPeople = PeopleSavesOf(owedFolder.Id);
-string OwedTries() => $"{OwedState()} asked {OwedAsked() - owedAskedBefore} saves {SavesOf(owedFolder.Id) - owedSaves} edit written {PeopleSavesOf(owedFolder.Id) - owedPeople} noted {overrides.Get(owedDir)?.EditPutBack}";
+string OwedTries() => $"{OwedState()} asked {OwedAsked() - owedAskedBefore} saves {SavesOf(owedFolder.Id) - owedSaves} edit written {PeopleSavesOf(owedFolder.Id) - owedPeople} noted {overrides.Get(owedDir)?.Owed == RecordParts.Cover}";
 await renames.MigrateAsync();
 var owedDown = OwedTries();
 await renames.MigrateAsync();
@@ -5933,15 +5951,13 @@ Check("a renamed book whose cover's address doesn't answer: the edit is put back
 OwedRename($"{Root}/Owed Author/Owed (4) gone");
 imageHosts.Hanging = OwedHost;
 await renames.MigrateAsync();
-var owedGone = overrides.Get(owedDir)!; // ! : moved there by the pass
-owedGone.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
-overrides.Set(owedDir, owedGone);
+OwedForAWeek();
 Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 await renames.MigrateAsync();
 imageHosts.Hanging = null;
 Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 Check("a renamed book whose cover's address is gone for good: the edit is on its item, and after a week the cover is given up",
-    OwedState() == "[Kept.] [Kept genre] cover False owed False" && overrides.Get(owedDir) is { EditPutBack: false, CoverUrl: OwedUrl }, OwedState());
+    OwedState() == "[Kept.] [Kept genre] cover False owed False" && overrides.Get(owedDir) is { Owed: RecordParts.None, CoverUrl: OwedUrl }, OwedState());
 // An address that answers that it has no image isn't asked again: the edit goes on the item without it.
 OwedRename($"{Root}/Owed Author/Owed (5)");
 imageHosts.Missing = OwedHost;
@@ -6114,7 +6130,7 @@ imageHosts.Hanging = OwedHost;
 OwedRename($"{Root}/Owed Author/Owed (8)");
 await madeTracker.MigrateAsync();
 const string OwedCover = "[Kept.] [Kept genre] cover False owed True";
-var madeCoverOwed = $"{OwedState()} {overrides.Get(owedDir)?.EditPutBack}";
+var madeCoverOwed = $"{OwedState()} {overrides.Get(owedDir)?.Owed == RecordParts.Cover}";
 OwedMadeAgain();
 OwedFilesMade();
 owedFolder.DateLastRefreshed = DateTime.UtcNow;
@@ -6140,6 +6156,297 @@ index.Invalidate();
 await madeTracker.MigrateAsync();
 Check("a book with no edit and no cover kept, its item made again: nothing is owed or written", overrides.Get(owedDir) is not { PutBackSince: not null } && SavesOf(owedFolder.Id) == owedSaves);
 await madeTracker.StopAsync(default);
+
+// ---------- an edit or a cover saved while Jellyfin's scan runs (dogear-bug-edit-during-scan)
+// Jellyfin saves each item it refreshes as it had loaded it, over what was saved since. Seen live on 12.4: details edited
+// in the dialog during a scan were gone after it, for a new book and, with a cover uploaded too, for ones Jellyfin had
+// had for long.
+// The item as Jellyfin loaded it, and Jellyfin's save of that over the item as it is now.
+BaseItem midLoaded = owedFolder;
+void MidLoad() => midLoaded = Stored.Read(owedFolder);
+void MidOverwrite()
+{
+    Stored.Write(midLoaded, owedFolder);
+    owedFolder.DateLastRefreshed = DateTime.UtcNow;
+    index.Invalidate();
+}
+
+EditRequest MidEdit(string overview) => new() { Title = "Owed", Author = "Owed Author", Overview = overview, Genres = new[] { "Kept genre" } };
+string MidOwed() => overrides.Get(owedDir) is { PutBackSince: not null } o ? $"{o.Owed}" : "nothing";
+var midTracker = Tracker();
+await midTracker.MigrateAsync();
+await svc.EditAsync(OwedBook(), MidEdit("Before."), default);
+Check("an edit saved while no scan runs: nothing is owed", owedFolder.Overview == "Before." && MidOwed() == "nothing", $"{OwedState()} {MidOwed()}");
+
+scanRunning = true;
+MidLoad();
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+var midSaved = $"{owedFolder.Overview} owed {MidOwed()}";
+MidOverwrite();
+owedSaves = SavesOf(owedFolder.Id);
+await midTracker.MigrateAsync();
+var midWaits = $"{owedFolder.Overview} page {svc.ToDetail(OwedBook(), user).Overview} dialog {svc.GetEditInfo(OwedBook()).Overview} saves {SavesOf(owedFolder.Id) - owedSaves}";
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("a book Jellyfin has had for long, edited during its scan, whose save of the item as it was undoes it: the pages show the edit, and it is put on the item again after the scan",
+    midSaved == "Kept. owed Edit" && midWaits == "Before. page Kept. dialog Kept. saves 0" && owedFolder.Overview == "Kept." && owedFolder.LockedFields.Contains(MetadataField.Overview) && MidOwed() == "nothing",
+    $"{midSaved} | {midWaits} | {OwedState()} {MidOwed()}");
+
+// Only what was saved goes on again: a description, or a cover, changed in Jellyfin's own pages since the record's isn't undone.
+owedFolder.Overview = "Jellyfin's own.";
+scanRunning = true;
+MidLoad();
+await svc.SaveCoverAsync(OwedBook(), Png(23), default);
+midSaved = MidOwed();
+MidOverwrite();
+scanRunning = false;
+var midCovers = OwedCovers();
+await midTracker.MigrateAsync();
+Check("a cover uploaded during a scan: put on the item again after it, and an earlier edit isn't put over what Jellyfin's own editor has saved since",
+    midSaved == "Cover" && OwedCovers() == midCovers + 1 && owedFolder.HasImage(ImageType.Primary, 0) && owedFolder.Overview == "Jellyfin's own." && MidOwed() == "nothing", $"{midSaved} | {OwedState()} covers {OwedCovers() - midCovers}");
+scanRunning = true;
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+scanRunning = false;
+midCovers = OwedCovers();
+await midTracker.MigrateAsync();
+Check("an edit saved during a scan: the cover uploaded before it isn't written again", OwedCovers() == midCovers && MidOwed() == "nothing", $"covers {OwedCovers() - midCovers} {MidOwed()}");
+scanRunning = true;
+MidLoad();
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+await svc.EditAsync(OwedBook(), MidEdit("Both."), default);
+midSaved = MidOwed();
+midLoaded.ImageInfos = Array.Empty<ItemImageInfo>();
+MidOverwrite();
+scanRunning = false;
+imageHosts.Missing = OwedHost; // the address can give another image by then, or none
+var midAsked = OwedAsked();
+await midTracker.MigrateAsync();
+Check("a cover given by address and an edit, both saved during a scan: both are put on the item again, the cover as it was saved, its address not asked again",
+    midSaved == "Edit, Cover" && owedFolder.Overview == "Both." && owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked && MidOwed() == "nothing", $"{midSaved} | {OwedState()} asked {OwedAsked() - midAsked}");
+imageHosts.Missing = null;
+// The copy kept of it lost later (only overrides.json restored from a backup): the address is all there is.
+File.Delete(CoverAt(overrides.Get(owedDir)?.CoverFile)!); // ! : kept above
+OwedRename($"{Root}/Owed Author/Owed (13)");
+midAsked = OwedAsked();
+await midTracker.MigrateAsync();
+Check("a renamed book's cover given by address during a scan, the copy kept of it gone: put back from its address",
+    owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked + 1 && MidOwed() == "nothing", $"{OwedState()} asked {OwedAsked() - midAsked}");
+// The cover set again from the same address while the pass downloads it: the admin's save is the last.
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+OwedRename($"{Root}/Owed Author/Owed (14)");
+var midImages = savedImages.Count;
+var midGate = imageHosts.Hold();
+var midDownloading = midTracker.MigrateAsync();
+await Task.WhenAny(imageHosts.Waiting.Task, midDownloading);
+imageHosts.Gate = null;
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+midGate.SetResult();
+await midDownloading;
+Check("a cover set again from the same address while a renamed book's is downloaded from it: the older download isn't written over it",
+    savedImages.Count == midImages + 1 && MidOwed() == "nothing", $"{savedImages.Count - midImages} {OwedState()}");
+imageHosts.Image = new byte[] { 0, 0, 0, 0x1C, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66 }; // an AVIF one, which DogEar keeps no copy of
+scanRunning = true;
+MidLoad();
+midLoaded.ImageInfos = Array.Empty<ItemImageInfo>();
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+MidOverwrite();
+scanRunning = false;
+midAsked = OwedAsked();
+await midTracker.MigrateAsync();
+Check("a cover given by address during a scan, of a kind DogEar keeps no copy of: its address is asked again",
+    owedFolder.HasImage(ImageType.Primary, 0) && OwedAsked() == midAsked + 1 && MidOwed() == "nothing", $"{OwedState()} asked {OwedAsked() - midAsked}");
+// The same address set again while the pass downloads it, a scan having started: owed again, and still not the older one.
+OwedRename($"{Root}/Owed Author/Owed (15)");
+midImages = savedImages.Count;
+midGate = imageHosts.Hold();
+midDownloading = midTracker.MigrateAsync();
+await Task.WhenAny(imageHosts.Waiting.Task, midDownloading);
+imageHosts.Gate = null;
+scanRunning = true;
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default);
+midGate.SetResult();
+await midDownloading;
+scanRunning = false;
+var midWritten = savedImages.Count - midImages;
+await midTracker.MigrateAsync();
+Check("a cover set again from the same address during a scan, while a renamed book's is downloaded from it: the older download isn't written over it, and the cover is put on again after the scan",
+    midWritten == 1 && savedImages.Count == midImages + 2 && MidOwed() == "nothing", $"{midWritten} {savedImages.Count - midImages} {OwedState()}");
+// An edit saved in a scan that starts and ends while the cover is downloaded: the cover is put on all the same, and what is
+// owed since is left for a pass that has to come.
+AllOwed(owedDir);
+owedFolder.ImageInfos = Array.Empty<ItemImageInfo>();
+midImages = savedImages.Count;
+midGate = imageHosts.Hold();
+var midReapply = svc.ReapplyAsync(OwedBook(), overrides.Get(owedDir)!); // ! : just marked
+await Task.WhenAny(imageHosts.Waiting.Task, midReapply);
+imageHosts.Gate = null;
+scanRunning = true;
+await svc.EditAsync(OwedBook(), MidEdit("During."), default);
+scanRunning = false;
+midGate.SetResult();
+var midDone = await midReapply;
+Check("an edit saved during a scan, while a renamed book's cover is downloaded: the cover is put on, and the edit, still owed, waits for another pass",
+    !midDone && savedImages.Count == midImages + 1 && owedFolder.HasImage(ImageType.Primary, 0) && MidOwed().Contains("Edit"), $"{midDone} {savedImages.Count - midImages} {MidOwed()} {OwedState()}");
+await midTracker.MigrateAsync();
+// A cover set in 0.11.0.0 (no id), replaced by an Identify's while it is downloaded, and the book then edited: a new record,
+// with no cover and no id either.
+overrides.Set(owedDir, new BookOverride { CoverUrl = OwedUrl });
+AllOwed(owedDir);
+midImages = savedImages.Count;
+midGate = imageHosts.Hold();
+midReapply = svc.ReapplyAsync(OwedBook(), overrides.Get(owedDir)!); // ! : just marked
+await Task.WhenAny(imageHosts.Waiting.Task, midReapply);
+imageHosts.Gate = null;
+overrides.Set(owedDir, new BookOverride()); // an empty record goes
+await svc.EditAsync(OwedBook(), MidEdit("Both."), default); // the tests below expect this one
+midGate.SetResult();
+await midReapply;
+Check("a cover of 0.11.0.0 replaced by an Identify's while a renamed book's is downloaded, and the book edited then: the old one isn't put over the match's",
+    savedImages.Count == midImages && owedFolder.Overview == "Both." && MidOwed() == "nothing", $"{savedImages.Count - midImages} {MidOwed()} {OwedState()}");
+await svc.SaveCoverFromUrlAsync(OwedBook(), OwedUrl, default); // and a cover
+imageHosts.Image = ImageHosts.Jpeg;
+
+// A folder above the book refreshed outside a scan (Jellyfin's real-time monitoring, or "Refresh metadata" there).
+var midAuthor = FolderAt(Path.GetDirectoryName(owedDir)!); // ! : under the library's root
+folders.Add(midAuthor);
+owedFolder.ParentId = midAuthor.Id;
+index.Invalidate();
+refreshing = midAuthor.Id;
+MidLoad();
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+MidOverwrite();
+await midTracker.MigrateAsync();
+var midRefreshed = owedFolder.Overview;
+refreshing = null;
+await midTracker.MigrateAsync();
+Check("a book edited while Jellyfin refreshes its author's folder outside a scan: the edit is put on it again once that is done",
+    midRefreshed == "Both." && owedFolder.Overview == "Kept." && MidOwed() == "nothing", $"{midRefreshed} | {OwedState()}");
+folders.Remove(midAuthor);
+owedFolder.ParentId = scanRoot.Id;
+
+// A scan that starts while the edit is being saved, and one that starts while it is put on the item again.
+async Task ScanStartsDuring(Func<Task> write)
+{
+    var people = HoldPeople(owedFolder.Id);
+    var writing = write();
+    await Task.WhenAny(people.Reached.Task, writing); // a pass that puts nothing back ends without it
+    scanRunning = true;
+    people.Gate.SetResult();
+    await writing;
+}
+
+MidLoad();
+await ScanStartsDuring(() => svc.EditAsync(OwedBook(), MidEdit("Late."), default));
+midSaved = MidOwed();
+MidOverwrite();
+scanRunning = false;
+await ScanStartsDuring(() => midTracker.MigrateAsync());
+var midAgain = MidOwed();
+MidOverwrite();
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("a scan that starts while an edit is saved, or while it is put on the item again: the edit is still owed, and is on the item in the end",
+    midSaved == "Edit" && midAgain == "Edit" && owedFolder.Overview == "Late." && MidOwed() == "nothing", $"{midSaved} | {midAgain} | {OwedState()} {MidOwed()}");
+
+// The scan's own tasks after it has read the library, DogEar's metadata run among them, can take hours: nothing is
+// overwritten then, and a renamed book's edit waited all that time, its item bare to the metadata run.
+scanTasks = true;
+await svc.EditAsync(OwedBook(), MidEdit("Tasks."), default);
+midSaved = MidOwed();
+OwedRename($"{Root}/Owed Author/Owed (10)");
+await midTracker.MigrateAsync();
+Check("the scan's own tasks after it has read the library: an edit saved then isn't owed, and a renamed book's is put back without waiting for them",
+    midSaved == "nothing" && owedFolder.Overview == "Tasks." && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+scanTasks = false;
+
+// A renamed book's cover whose address doesn't answer: the edit is put on the item alone, and is still owed when a scan
+// starts meanwhile.
+imageHosts.Hanging = OwedHost;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+await svc.EditAsync(OwedBook(), MidEdit("Asked."), default);
+OwedRename($"{Root}/Owed Author/Owed (11)");
+MidLoad();
+await ScanStartsDuring(() => midTracker.MigrateAsync()); // the edit alone is written once the address has failed
+midSaved = $"{owedFolder.Overview} {MidOwed()}";
+MidOverwrite();
+scanRunning = false;
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+await midTracker.MigrateAsync();
+Check("a scan that starts while a renamed book's edit is put on without its cover, whose address gave no answer: the edit is still owed with the cover, and is on the item in the end",
+    midSaved == "Asked. Edit, Cover" && owedFolder.Overview == "Asked." && owedFolder.HasImage(ImageType.Primary, 0) && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+// The same in the try that is the last, after a week.
+OwedRename($"{Root}/Owed Author/Owed (12)");
+MidLoad();
+failItemSaveOf = owedFolder.Id;
+await midTracker.MigrateAsync();
+OwedForAWeek();
+await ScanStartsDuring(() => midTracker.MigrateAsync());
+midSaved = MidOwed();
+scanRunning = false;
+failItemSaveOf = null;
+await midTracker.MigrateAsync();
+Check("a try after a week that fails while a scan runs isn't the last", midSaved == "Edit, Cover" && owedFolder.Overview == "Asked." && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+
+// With "Use online titles" on, a book shows its item's name: a title edited back to the folder's, undone by the scan.
+var midBack = MidEdit("Titled.");
+midBack.Title = OwedBook().FolderTitle;
+await svc.EditAsync(OwedBook(), midBack, default); // the record keeps no title
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = true;
+owedFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL1W");
+owedFolder.Name = "Online Name";
+index.Invalidate();
+scanRunning = true;
+MidLoad();
+var midTitle = OwedBook().Title;
+await svc.EditAsync(OwedBook(), midBack, default);
+var midNamed = owedFolder.Name;
+MidOverwrite();
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("a title edited back to the folder's during a scan, with online titles on: the folder's is put on the item again, not the online one",
+    midTitle == "Online Name" && midNamed == midBack.Title && owedFolder.Name == midBack.Title && owedFolder.Overview == "Titled.", $"{midTitle} | {midNamed} | {owedFolder.Name} {OwedState()}");
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
+owedFolder.RemoveProviderId(ProviderKeys.Match);
+index.Invalidate();
+
+// Jellyfin can't say whether a folder above the book is being refreshed (its database busy): the save stands, its copy
+// is kept, and it is owed until Jellyfin can.
+folders.Add(midAuthor);
+owedFolder.ParentId = midAuthor.Id; // Jellyfin's own save of an item reads the folder right above it
+index.Invalidate();
+var midRepresentative = OwedBook();
+failRead = scanRoot.Id;
+var midUploaded = "saved";
+try { await svc.SaveCoverAsync(midRepresentative, Png(24), default); }
+catch (InvalidOperationException) { midUploaded = "failed"; }
+
+failRead = null;
+midSaved = MidOwed();
+await midTracker.MigrateAsync();
+Check("a cover uploaded while Jellyfin can't say what it refreshes: saved, its copy kept, and put on the item again once it can",
+    midUploaded == "saved" && midSaved == "Cover" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && MidOwed() == "nothing", $"{midUploaded} | {midSaved} | {MidOwed()}");
+folders.Remove(midAuthor);
+owedFolder.ParentId = scanRoot.Id;
+
+// A book Jellyfin has just made and not read yet, outside any scan it tells of.
+owedFolder.DateLastRefreshed = default;
+index.Invalidate();
+MidLoad();
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
+await midTracker.MigrateAsync();
+midSaved = MidOwed();
+MidOverwrite();
+await midTracker.MigrateAsync();
+Check("a book edited before Jellyfin has read it: the edit is put on it again once it has", midSaved == "Edit" && owedFolder.Overview == "Kept." && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+// A match picked during the same scan forgets the edit: it isn't put back over the match.
+scanRunning = true;
+await svc.EditAsync(OwedBook(), MidEdit("Forgotten."), default);
+svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
+owedFolder.Overview = "The match's.";
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("an edit saved during a scan, then a match picked: the edit isn't put back over it", owedFolder.Overview == "The match's." && MidOwed() == "nothing", OwedState());
 allItems.RemoveAll(i => owedParts.Contains(i));
 folders.Remove(owedFolder);
 index.Invalidate();
@@ -6206,7 +6513,7 @@ imageHosts.Hanging = null;
 Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 var owedOneRecord = overrides.Get(Path.GetDirectoryName(owedOne.Path)!);
 Check("a book whose edit has just been put on its item, the cover still owed: its page and dialog show the edit",
-    owedOneRecord is { EditPutBack: true, EditOwed: false } && owedOne.Overview == "Kept." && owedOnePut == owedOneOnItem, $"{owedOneRecord?.EditPutBack} {owedOne.Overview} | {owedOnePut}");
+    owedOneRecord is { Owed: RecordParts.Cover, EditOwed: false } && owedOne.Overview == "Kept." && owedOnePut == owedOneOnItem, $"{owedOneRecord?.Owed} {owedOne.Overview} | {owedOnePut}");
 // An edit that emptied the narrators the file's tags give, owed: the page doesn't show the tags' again.
 await svc.EditAsync(index.GetBook(owedOne.Id)!, new EditRequest { Title = "Owed One", Author = "Owed Author", Overview = "Kept.", Narrators = Array.Empty<string>() }, default);
 allItems.Remove(owedOne);
@@ -7631,7 +7938,7 @@ Check("an edit sent while Identify writes its match: written after it, and kept 
 // An edit put back after a rename (the record as the rename read it) while Identify writes a match: asked again in its
 // write, the edit Identify forgot isn't put back over the match.
 await svc.EditAsync(index.GetBook(relisten.Id)!, new EditRequest { Title = "Ancillary Justice", Author = "Ann Leckie", Overview = "Edited before the rename." }, default);
-var renameRead = overrides.Get(relisten.Key)!;
+var renameRead = AllOwed(relisten.Key);
 var reapplyTurn = await DuringIdentify(() => svc.ReapplyAsync(index.GetBook(relisten.Id)!, renameRead));
 Check("an edit put back after a rename while Identify writes a match: the edit Identify forgot isn't put back over it",
     reapplyTurn && renameRead.HasItemEdits && againFolder.Overview is null && !againFolder.LockedFields.Contains(MetadataField.Overview) && overrides.Get(relisten.Key) is { HasItemEdits: false },
@@ -7643,7 +7950,7 @@ const string KeptAddress = "https://example.org/kept.jpg";
 overrides.Set(relisten.Key, new BookOverride { CoverUrl = KeptAddress });
 var (keptImages, keptRequests) = (savedImages.Count, imageHosts.Requested.Count);
 var keptGate = imageHosts.Hold();
-var keptReapply = svc.ReapplyAsync(index.GetBook(relisten.Id)!, overrides.Get(relisten.Key)!);
+var keptReapply = svc.ReapplyAsync(index.GetBook(relisten.Id)!, AllOwed(relisten.Key));
 await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
 imageHosts.Gate = null; // Identify's own cover isn't held
 ResponseCache.Clear();
@@ -9645,7 +9952,7 @@ Check("edit cut off at the people: the item saved whole, its fields locked, and 
     cutEdit && cutFile.LockedFields.Contains(MetadataField.Cast) && index.GetBook(cutBook.Id)?.Series == "Xenogenesis", $"{cutEdit} {string.Join(",", cutFile.LockedFields)} {index.GetBook(cutBook.Id)?.Series}");
 // ReapplyAsync takes no token, so no cut-off can reach it: CutOff only tells that Jellyfin saved the people (they cut
 // the request off) and then the item
-var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, overrides.Get(cutBook.Key)!));
+var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, AllOwed(cutBook.Key)));
 Check("an edit put back after a rename: Jellyfin saves its people, then the item", cutReapply);
 var cutCover = await CutOff(ct => svc.SaveCoverAsync(cutBook, Png(1, 2, 3), ct));
 Check("cover upload cut off once Jellyfin has the image: the item saved, the cover kept with the book", cutCover && File.Exists(CoverAt(overrides.Get(cutBook.Key)?.CoverFile)), $"{cutCover} {overrides.Get(cutBook.Key)?.CoverFile}");
@@ -9913,7 +10220,7 @@ using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().
         var putBack = "put back";
         try
         {
-            await svc.ReapplyAsync(cutBook, new BookOverride { CoverUrl = "https://example.org/reapply-down.jpg" });
+            await svc.ReapplyAsync(cutBook, new BookOverride { CoverUrl = "https://example.org/reapply-down.jpg", PutBackSince = DateTime.UtcNow, Owed = RecordParts.Cover });
         }
         catch (TaskCanceledException)
         {
@@ -12377,6 +12684,8 @@ public sealed class ImageHosts
     public List<(string Url, double Seconds)> TimedOut { get; } = new();
     public string? Hanging { get; set; }
     public string? Missing { get; set; } // answers 404
+    public static readonly byte[] Jpeg = { 0xFF, 0xD8, 0xFF, 0xE0 };
+    public byte[] Image { get; set; } = Jpeg; // what each address gives, as an image/jpeg
     public TaskCompletionSource? Gate { get; set; }
     public TaskCompletionSource Waiting { get; private set; } = new();
     public TaskCompletionSource Hold()
@@ -12429,7 +12738,7 @@ public sealed class ImageHosts
                 await gate.Task.WaitAsync(cancellationToken);
             }
 
-            var image = request.RequestUri.Host == Huge ? new byte[(16 * 1024 * 1024) + 1] : new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 };
+            var image = request.RequestUri.Host == Huge ? new byte[(16 * 1024 * 1024) + 1] : hosts.Image;
             return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new System.Net.Http.ByteArrayContent(image) { Headers = { ContentType = new("image/jpeg") } }
