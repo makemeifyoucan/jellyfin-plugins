@@ -402,12 +402,38 @@
 
         // The stream playing broke off (cut short, or failed), told to jellyfin-web next: noted, for a retry that never
         // comes (awaitOrRetryStream). jellyfin-web counts its two retries in the stream's URL (onPlaybackError,
-        // playbackmanager.js 12.4 lines 3508-3513), so a long file's third break would end the book, hours after the
-        // first: one that played a minute first counts from none again.
+        // playbackmanager.js 12.4 lines 3507-3512), so a long file's third break would end the book, hours after the
+        // first: one that played a minute first counts from none again (uncounted).
         function broke() {
             var at = placeMs();
             brokenOff = { at: hub.clock(), stream: opts };
-            if (errorsLive && opts.url && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
+            if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
+                uncounted();
+            }
+        }
+
+        // A new stream whose start failed (name: its play()'s error) with no failure to answer jellyfin-web with:
+        // - an empty retry: the file's end;
+        // - any other new stream of a file that has played here (heard): the connection's doing, whatever the element
+        //   calls it. Chromium reports a stream cut off or refused as it starts as not supported (seen live). Answered,
+        //   jellyfin-web would retry at once, twice, and then stop the book (`playbackmanager.js` 12.4 lines 1817 and
+        //   3512-3529). So it is a break (the element's error has noted it, or will: onError), for a Play to ask again.
+        function endedOrBroke(streamInfo, name) {
+            var end = emptyRetry(name);
+            if (!end && (!heard || !streamChange(streamInfo) || name === 'mediadecodeerror')) {
+                return false;
+            }
+            self.isChangingStream = false; // or jellyfin-web lets the stop go unheard
+            if (end) {
+                ended();
+            } else {
+                log('new stream failed as it started', name);
+            }
+            return true;
+        }
+
+        function uncounted() {
+            if (opts.url) {
                 opts.url = opts.url.replace(/([?&])Allow(Video|Audio)StreamCopy=false/gi, '$1');
             }
         }
@@ -836,10 +862,8 @@
             }
             if (held) {
                 failStart = null;
-                if (emptyRetry(name)) {
-                    self.isChangingStream = false; // or jellyfin-web lets the stop go unheard
-                    ended();
-                    return new Promise(noop); // an answer would report on this file, over by now
+                if (endedOrBroke(streamInfo, name)) {
+                    return new Promise(noop); // an answer would report on a file over by now, or stop the book
                 }
             }
             tellStart(streamInfo, 'failed', start);
@@ -961,7 +985,8 @@
         // At a stream's end or failure, whether a new one is due: for a seek, a change of stream (endAfterChange) or one
         // that broke off. Only the last can be left with nothing to end the wait: 15 s after it, or after the place picked
         // since, Play reports the error again, which asks for the stream there again. One pressed sooner does then,
-        // unless a Pause, a Stop or a new stream came meanwhile.
+        // unless a Pause, a Stop or a new stream came meanwhile. It doesn't count as one of jellyfin-web's two retries
+        // (broke): those are for a file the device can't play, and a Play is the listener's.
         function awaitOrRetryStream() {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {
@@ -971,6 +996,7 @@
             if (wait <= 0) {
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
+                uncounted();
                 fail('NETWORK_ERROR');
             } else if (!cut.play) {
                 cut.play = setTimeout(function () {

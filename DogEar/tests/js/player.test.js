@@ -1705,7 +1705,8 @@ run(async () => {
     }
     {
         // Cut in a short file's second half, and the retry's stream breaks off before it plays: no empty stream, so not the
-        // file's end but jellyfin-web's to retry again.
+        // file's end. Nor is jellyfin-web answered: it would retry at once, twice, and then stop the book (seen live). It
+        // is a break, and Play 15 s on asks for the stream again.
         const A = book('a1', 5), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [A, B] });
@@ -1714,15 +1715,23 @@ run(async () => {
         t.media.advance(el, 0.5);
         t.media.advance(el, 189.5);
         let broke = 0;
-        t.media.playRejects = () => (broke++ ? null : 'NetworkError');
+        t.media.fails = () => (broke++ ? 0 : 2); // a browser that calls it a network error
         t.media.finish(el);
         await turns();
-        check('cut short, the retry\'s stream broken off before it plays: no end of the file, retried again from there', broke === 2 && t.rec.ended.length === 0
-            && t.hub.item() === A && t.hub.position() === 190 * S && t.player.paused() === false, { broke, ended: t.rec.ended, pos: t.hub.position() });
+        check('cut short, the retry\'s stream broken off before it plays: no end of the file, and jellyfin-web isn\'t told, which would retry at once', broke === 1
+            && t.rec.ended.length === 0 && t.pm.errors.length === 1 && t.hub.item() === A && t.hub.position() === 190 * S && t.hub.brokeOff() === true
+            && t.player.isChangingStream === false, { broke, ended: t.rec.ended, errors: t.pm.errors.length, pos: t.hub.position(), brokeOff: t.hub.brokeOff() });
+        t.clock(16000);
+        t.pm.unpause();
+        await turns();
+        check('cut short, the retry\'s stream broken off before it plays: Play 15 s on asks again, and it plays from there', broke === 2 && t.pm.errors.length === 2
+            && t.rec.ended.length === 0 && t.hub.item() === A && t.hub.position() === 190 * S && t.player.paused() === false, { broke, errors: t.pm.errors, pos: t.hub.position() });
         done(t, 'cut short, a retry broken off');
     }
     {
-        // Cut far from the end, and the retry fails: jellyfin-web's to retry again, no end of the file.
+        // Cut far from the end, and every new stream fails as it starts, as Chromium reports one cut off or refused there
+        // (not supported): no end of the file, the book isn't stopped, and each ask made later (a Play here) is retried:
+        // jellyfin-web's two retries, counted in the stream's address, are not used up by a lost connection.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [A, B] });
@@ -1733,8 +1742,45 @@ run(async () => {
         t.media.playRejects = 'NotSupportedError';
         t.media.finish(el);
         await turns();
-        check('cut short, the retry fails: no end of the file', t.rec.ended.length === 0 && t.pm.errors.length === 3 && t.pm.errors[1].retried === true, { ended: t.rec.ended, errors: t.pm.errors });
+        check('cut short, the retry fails as it starts: no end of the file, jellyfin-web isn\'t told, and the book isn\'t stopped', t.rec.ended.length === 0
+            && t.pm.errors.length === 1 && t.pm.errors[0].retried === true && t.hub.item() === A && reportsOf(t, 'stopped').length === 0 && t.pm.messages.length === 0,
+        { ended: t.rec.ended, errors: t.pm.errors, messages: t.pm.messages });
+        for (let i = 0; i < 4; i++) {
+            t.clock(16000);
+            t.pm.unpause();
+            await turns();
+        }
+        check('cut short, every new stream fails as it starts: each Play 15 s on is retried, none of jellyfin-web\'s two used up', t.pm.errors.length === 5
+            && t.pm.errors.every(e => e.retried === true) && t.hub.item() === A && reportsOf(t, 'stopped').length === 0 && t.rec.ended.length === 0, { errors: t.pm.errors });
+        t.media.playRejects = null;
+        t.clock(16000);
+        t.pm.unpause();
+        await turns();
+        check('cut short, every new stream fails as it starts: it plays from 20:00 once one comes', t.player.paused() === false && t.hub.position() === 20 * MIN
+            && t.hub.brokeOff() === false && t.rec.ended.length === 0, { pos: t.hub.position(), paused: t.player.paused() });
         done(t, 'cut short, a failed retry');
+    }
+    {
+        // A new stream that fails to decode as it starts is the file's matter, not the connection's: jellyfin-web is told,
+        // as ever. So is a first stream's failure, of a file that never played here.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 1199.5);
+        t.media.playRejects = 'MediaDecodeError';
+        t.media.finish(el);
+        await turns();
+        check('cut short, the retry fails to decode as it starts: jellyfin-web is told, as ever', t.pm.errors.length === 3 && t.pm.errors[1].retried === true, t.pm.errors);
+        done(t, 'cut short, a retry that fails to decode');
+        const u = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        u.media.playRejects = 'NotSupportedError';
+        await u.pm.play({ items: [A] }).catch(() => {});
+        await turns();
+        check('a first stream that fails as it starts, of a file never heard here: jellyfin-web is told', u.pm.errors.length >= 1, { errors: u.pm.errors });
+        done(u, 'a first stream fails');
     }
     {
         // Stopped after a cut and started again there: a new start, no retry of the old stream, so another cut is retried
