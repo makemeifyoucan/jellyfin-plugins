@@ -4638,6 +4638,24 @@ Raise("PlaybackStopped", Stop(againFiles[0], 3, playSessionId: "b"));
 Raise("PlaybackProgress", Prog(againFiles[0], 2.5, playSessionId: "b")); // sent before the Stop, handled after it
 Check("stopped play: its id changed as it played, its late report still isn't the place", PlaceOfFirst() == TimeSpan.FromMinutes(3).Ticks, PlaceOfFirst()?.ToString());
 
+// Play session ids of any length (dogear-bug-play-session-id-any-length): what the monitor keeps of them is short
+// (KeptId), and it still tells two apart that differ only in their last character.
+string LongId(char last) => new string('i', 10_000) + last;
+Started(againFiles[0], playId: LongId('a'));
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: LongId('a')));
+Raise("PlaybackProgress", Prog(againFiles[0], 2, playSessionId: LongId('b')));
+var keptOfReports = LongIdTests.LongestKept(monitor);
+Raise("PlaybackStopped", Stop(againFiles[0], 3, playSessionId: LongId('b')));
+var keptOfStop = LongIdTests.LongestKept(monitor);
+Raise("PlaybackProgress", Prog(againFiles[0], 2.5, playSessionId: LongId('b'))); // sent before the Stop, handled after it
+var lateLong = PlaceOfFirst();
+Raise("PlaybackProgress", Prog(againFiles[0], 2.6, playSessionId: LongId('c')));
+Check("long play session ids: a late report is told by its Stop's id, and one with another id is the place",
+    lateLong == TimeSpan.FromMinutes(3).Ticks && PlaceOfFirst() == TimeSpan.FromMinutes(2.6).Ticks, $"{lateLong} {PlaceOfFirst()}");
+Check("long play session ids: the monitor keeps no long text of a start, a report or a Stop", keptOfReports is > 0 and < 100 && keptOfStop is > 0 and < 100, $"{keptOfReports} {keptOfStop}");
+
 // ...a play that goes on right after Jellyfin's idle Stop (within LateStopWindow) and goes back: its reports and Stop
 // are the place (the idle Stop guards nothing: no report sent before it comes after it, 5 minutes on).
 Started(againFiles[0], playId: "p");
@@ -12526,6 +12544,7 @@ Check("settings page's status: admins only; names the settings file that can't b
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 Arrivals.UnitTests(Check);
 await LateStopTests.Run(Check);
+LongIdTests.Run(Check);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");

@@ -1,7 +1,7 @@
 // ================================================================ movie-posters (jellyfin-web #8485)
 'use strict';
 const {
-    animationStart, appliedCount, appliedDetails, backToSorted, checks, checksOf, fixStyles, jellyfinQueries, libraryPage, modeOf,
+    animateShown, appliedCount, appliedDetails, backToSorted, checks, checksOf, fixStyles, jellyfinQueries, libraryPage, modeOf,
     queryHook, renderReact, setup, test, viewDefaults, wait
 } = require('../shared');
 
@@ -40,13 +40,6 @@ const moviesPage = async (fixes, opts = {}) => {
         render();
     }
     const grid = doc.querySelector('.itemsContainer');
-    const animate = card => {
-        const rules = [...fixStyles(doc).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)];
-        const rule = rules.find(r => card.matches(r[1]));
-        if (rule) {
-            animationStart(w, card, rule[2]);
-        }
-    };
     const draw = async (shape, ratios, o = {}) => {
         const items = ratios.map((r, i) => ({ Id: 'm' + (i + 1), Type: 'Movie', PrimaryImageAspectRatio: r || undefined }));
         if (hook && !o.noAnswer) {
@@ -54,7 +47,7 @@ const moviesPage = async (fixes, opts = {}) => {
         }
         grid.innerHTML = items.map(it => '<div class="card ' + shape + 'Card card-hoverable card-withuserdata" data-id="' + it.Id + '" data-type="' + (o.type || 'Movie') + '">' +
             '<div class="cardBox cardBox-bottompadded"><div class="cardScalable"><div class="cardPadder cardPadder-' + shape + '"></div></div></div></div>').join('');
-        grid.querySelectorAll('.card').forEach(animate);
+        grid.querySelectorAll('.card').forEach(card => animateShown(w, card));
         await wait(5);
     };
     const go = (id = null, type = undefined, image = undefined) => {
@@ -64,7 +57,7 @@ const moviesPage = async (fixes, opts = {}) => {
     const html = () => doc.documentElement.classList;
     const padding = () => w.getComputedStyle(grid.querySelector('.cardPadder')).paddingBottom;
     const count = () => appliedCount(w, 'movie-posters');
-    return Object.assign(s, { client, grid, animate, draw, go, html, padding, count });
+    return Object.assign(s, { client, grid, draw, go, html, padding, count });
 };
 test('movie-posters', async check => {
     const m = await moviesPage(['movie-posters']);
