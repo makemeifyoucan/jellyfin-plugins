@@ -271,7 +271,8 @@ from `tools/checks.js` (`const { check, run } = require('../../../tools/checks')
 ... })`): each FAIL detail on its line, a stray promise rejection or a run that stops early as a FAIL naming where
 (`onPass`, `onRejection` and `pageErrors`, which counts a rejection as the open page's error, are in its header). A
 suite that runs git, or a script that does, calls `onlyScratchGit(scratch)` first (`tools/scratch-git.js`): run from a
-git hook, it would otherwise act on the real repository. A suite of a script that plays media can take the browser's
+git hook, it would otherwise act on the real repository. A suite of a script that takes the build lock holds and waits
+for a scratch one with `tools/hold-lock.js`. A suite of a script that plays media can take the browser's
 media elements and jellyfin-web 12.4's playbackManager from `tools/fake-jellyfin.js` (its header says how), with a list
 of players (`options.players`, another device's among them; with it, the queue, the tracks and quality of a stream, and
 the plugins asked before a play are 12.4's too), named gates that hold a server round trip (`options.hold`,

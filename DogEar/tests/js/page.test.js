@@ -338,4 +338,37 @@ run(async () => {
         check('health: a failed check says so', /Could not check the library/.test(box.textContent), box.textContent);
         s.w.close();
     }
+    {
+        // A picked library Jellyfin no longer has (dogear-bug-library-renamed-settings): with no row for it, saving any
+        // setting stored no pick, which means every Books library.
+        const s = await open();
+        s.config = Object.assign({}, CONFIG, {
+            LibraryIds: ['dddd-4444', 'AAAA-1111', 'eeee5555', 'dddd4444', 'cccc3333'],
+            KnownLibraries: [{ Id: 'DDDD-4444', Name: 'Old <name>', Folders: ['/books'], Gone: true }, { Id: 'aaaa1111', Name: 'Audiobooks', Folders: ['/a'] }]
+        });
+        await s.show();
+        const libs = s.q('abLibraries');
+        const gone = libs.querySelector('[data-id="dddd4444"]'), unknown = libs.querySelector('[data-id="eeee5555"]');
+        check('page: a picked library that is gone has a ticked row of its own, once, under its last name, escaped',
+            libs.querySelectorAll('.abLib').length === 5 && libs.querySelectorAll('[data-id="dddd4444"]').length === 1 && gone.checked &&
+            gone.closest('label').innerHTML.includes('Old &lt;name&gt;'), libs.innerHTML);
+        check('page: the row says the library wasn\'t found, in the theme\'s error colour',
+            /Library Not Found: did you rename\/delete it\?/.test(gone.closest('label').querySelector('.abLibState.abError').textContent) &&
+            /\.abError \{ color: var\(--jf-palette-error-light, #f44336\); \}/.test(HTML) &&
+            !/Not Found/.test(libs.querySelector('[data-id="aaaa1111"]').closest('label').textContent), gone.closest('label').textContent);
+        check('page: a gone pick with no name on record still has its row', unknown && unknown.checked && /^A library\s/.test(unknown.closest('label').textContent.trim() + ' '),
+            unknown && unknown.closest('label').textContent);
+        const retyped = libs.querySelector('[data-id="cccc3333"]');
+        check('page: a pick Jellyfin has under another kind of library (its name taken by a new one) has the "not found" row too',
+            retyped && retyped.checked && /Library Not Found/.test(retyped.closest('label').textContent), libs.innerHTML);
+        s.q('SkipBackSeconds').value = '20';
+        await s.save();
+        check('save: another setting saved keeps the gone picks', s.saved.length === 1 && s.saved[0].SkipBackSeconds === 20 &&
+            s.saved[0].LibraryIds.join() === 'aaaa1111,dddd4444,eeee5555,cccc3333', s.saved[0] && s.saved[0].LibraryIds.join());
+        s.config = s.saved[0]; // the server has what was saved
+        gone.checked = false;
+        await s.save();
+        check('save: a gone library unticked is no longer picked', s.saved.length === 2 && s.saved[1].LibraryIds.join() === 'aaaa1111,eeee5555,cccc3333', s.saved[1] && s.saved[1].LibraryIds.join());
+        s.w.close();
+    }
 });

@@ -48,7 +48,8 @@ object? Common(MethodInfo m, object?[]? a)
 const string Root = "/media/Audiobooks";
 var libId = Guid.NewGuid();
 var listedLibId = libId; // the id Jellyfin lists the library under: a new one once it is renamed
-var collection = new CollectionFolder { Id = libId, Name = "Audiobooks", Path = "/config/root/default/Audiobooks" };
+// With its folder's id, as Jellyfin has every library past its first refresh (LibraryRenameTests.cs has one before it).
+var collection = new CollectionFolder { Id = libId, Name = "Audiobooks", Path = "/config/root/default/Audiobooks", PhysicalFolderIds = new[] { Guid.NewGuid() } };
 // An uploaded cover: a PNG's signature, then the bytes given (a cover is kept only when it starts as an image does).
 MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(rest).ToArray());
 // What jellyfin-web's ApiClient sends for a File given as a request's data: its properties as text, under the image type
@@ -7241,7 +7242,7 @@ index.Invalidate();
 
 // The library renamed in Jellyfin: a new library to it, with a new id, its books' items as they were.
 var idBefore = listedLibId;
-listedLibId = Guid.NewGuid();
+collection.Id = listedLibId = Guid.NewGuid();
 Raise("ItemRemoved", new ItemChangeEventArgs { Item = new CollectionFolder { Id = idBefore, Path = "/config/root/default/Audiobooks" } });
 BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
 await Task.Delay(200); // past the interval: the next read rebuilds, if it is told to
@@ -7249,7 +7250,7 @@ SpinWait.SpinUntil(() => index.GetBooks().All(b => b.LibraryId == listedLibId), 
 BookIndex.MinRebuildInterval = rebuildInterval;
 var listedUnder = index.GetBooks().Select(b => b.LibraryId).Distinct().ToList();
 Check("the library renamed in Jellyfin: its books are listed under its new id", listedUnder is [var under] && under == listedLibId, $"{string.Join(",", listedUnder)}");
-listedLibId = idBefore;
+collection.Id = listedLibId = idBefore;
 allItems.RemoveAll(i => i == silver || upMoved.Contains(i));
 folders.Remove(upNewFolder);
 overrides.Set(upNewDir, new BookOverride());
@@ -8542,6 +8543,8 @@ await Task.WhenAll(addingAgain, waiting);
 Check("recently added: a pass that waits for another works on the settings as they are when it starts (switched off meanwhile: taken out again)",
     !midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Length == 0, string.Join(",", midConfig.LatestItemsExcludes));
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
+await LibraryRenameTests.Run(Check, dogEarPlugin, overrides);
+LibraryFollowTests.Run(Check, dogEarPlugin);
 
 // ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)
 // Each in a data folder of its own. A file held open with FileShare.None, as another process holding it or a stalled
