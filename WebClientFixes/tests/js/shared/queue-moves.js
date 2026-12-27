@@ -213,10 +213,10 @@ async function introTwice(fixes) {
     return t;
 }
 
-// A play of items held before playbackManager asks its players about the first of them.
-async function heldBeforeAsked(t, items = [t.item]) {
+// A play of items (more: the rest of its options) held before playbackManager asks its players about the first of them.
+async function heldBeforeAsked(t, items = [t.item], more) {
     t.pm.hold('precheck');
-    t.pm.play({ items }).catch(() => {});
+    t.pm.play(Object.assign({ items }, more)).catch(() => {});
     await until(() => t.pm.held('precheck') > 0, 30000);
 }
 
