@@ -69,6 +69,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether deleting a video leaves the other videos and photos in its folder and the folders below, instead of deleting that folder with all it holds (jellyfin #18919), and deleting any item leaves the files whose names only begin with its own.</summary>
     public bool FixDeleteFolder { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Jellyfin keeps its transcodes in a folder of its own where the one picked for them holds other files, instead of deleting those (jellyfin #19012).</summary>
+    public bool FixTranscodeFolder { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
