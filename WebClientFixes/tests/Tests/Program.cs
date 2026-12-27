@@ -1745,7 +1745,6 @@ tfOptions = new() { TranscodingTempPath = tfPicked };
 TfConvert();
 Check("transcode-folder: a setting that can't be written still keeps the media", tfOptions.TranscodingTempPath == TranscodeFolder.Own(tfPicked) && TfKept(), TfLeft(tfPicked));
 tfSaveFails = false;
-tfSaved = 0;
 var tfCounted = TfStepped();
 tfPicked = TfFolder("no folder", ".jellyfin"); // a file where the folder would go
 var tfNew = Path.Combine(Path.GetTempPath(), "jellyfin-transcodes-");
@@ -1762,8 +1761,9 @@ using (var tfServer = TfServer())
         tfOptions = new() { TranscodingTempPath = tfPicked };
         tfSaved = 0;
         deletes();
-        Check($"transcode-folder: its own folder can't be made: the one picked is left alone, a new one is used, not saved but where it was being ({name})", TfLeft(tfPicked) == ".jellyfin" && tfOptions.TranscodingTempPath.StartsWith(tfNew, StringComparison.Ordinal) && tfSaved == saves && TfStepped() == ++tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
-        if (tfOptions.TranscodingTempPath.StartsWith(tfNew, StringComparison.Ordinal))
+        var isNew = tfOptions.TranscodingTempPath.StartsWith(tfNew, StringComparison.Ordinal);
+        Check($"transcode-folder: its own folder can't be made: the one picked is left alone, a new one is used, not saved but where it was being ({name})", TfLeft(tfPicked) == ".jellyfin" && isNew && tfSaved == saves && TfStepped() == ++tfCounted, $"{tfOptions.TranscodingTempPath} {TfLeft(tfPicked)} {tfSaved}");
+        if (isNew)
         {
             Directory.Delete(tfOptions.TranscodingTempPath, true);
         }
