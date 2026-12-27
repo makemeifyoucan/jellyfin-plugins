@@ -123,7 +123,9 @@ test('next-up-list', async check => {
     await first.press('btnPreviousPage');
     s.server.down = false;
     await first.refresh();
-    check('next-up-list: a page that never came (a lost connection): asked again, the page Jellyfin went to', first.shown === '1,2' && first.paging === '1-2 of 5', first.shown);
+    check('next-up-list: a page that never came (a lost connection): the list fetched again keeps to the page shown', first.shown === '3,4' && first.paging === '3-4 of 5', first.shown);
+    await first.press('btnPreviousPage');
+    check('next-up-list: ...and the button pressed again goes there', first.shown === '1,2', first.shown);
     await first.press('btnNextPage');
     s.server.lose();
     await first.press('btnPlay');
@@ -198,6 +200,16 @@ test('next-up-list', async check => {
     lost.free();
     await lost.list.press('btnPreviousPage');
     check('next-up-list: the last page gone, the page before it lost with the connection: Previous still goes one page back', lost.list.shown === '3,4', lost.list.shown);
+    const press = await shrunk();
+    press.free();
+    await press.list.press('btnPreviousPage');
+    const { s: gone, list: back } = press, sends = gone.w.fetch;
+    gone.w.fetch = url => (/StartIndex=4/.test(url) ? sends(url) : Promise.reject(new TypeError('Failed to fetch')));
+    back.page.querySelector('.btnNextPage').disabled = false; // drawn while there were five
+    await back.press('btnNextPage');
+    press.free();
+    await back.press('btnPreviousPage');
+    check('next-up-list: ...as Next was pressed for it: Previous goes back from the page still shown', back.shown === '1,2', back.shown);
     const twice = await shrunk();
     twice.list.refresh();
     twice.list.refresh();

@@ -10,9 +10,10 @@
 // got no answer again with the address it had. The place itself is Jellyfin's own (query.StartIndex, 448), out of
 // reach, but it only moves by the Limit as those buttons are pressed, and the call is made within the press (461-479,
 // refreshItems, fetchData): so it is kept here too, on the list's page, which Jellyfin keeps with its own place for
-// Back. Play all's call, within its press too, asks from the first item, as Jellyfin does (762). A list grown shorter
-// than its page's start (the last show on it watched) would come back empty, and with no more than one page left without
-// a button: it is asked for once more, from the last page there is.
+// Back; a page that never comes leaves it at the page shown. Play all's call, within its press too, asks from the
+// first item, as Jellyfin does (762). A list grown shorter than its page's start (the last show on it watched) would
+// come back empty, and with no more than one page left without a button: it is asked for once more, from the last page
+// there is.
 // Checking: one look settles it. A call without a start or a total is the bug (and repaired), one with both is
 // Jellyfin's fix (fixed). Watching (off): the list is left as it is until the bug is seen.
 
@@ -34,21 +35,15 @@ function nextUpPressed(e) {
     }
 }
 
-// Where the list's call starts: the place kept on its page, moved by the press the call is made in.
-function nextUpStart(limit) {
-    var press = nextUpPress, start = nextUpPage.__wcfNextUp || 0;
-    nextUpPress = null; // one call a press: the list may be fetched again by itself before the press's timer
-    if (press === 'play') {
-        return 0;
-    }
-    if (press) {
-        start = nextUpPage.__wcfNextUp = Math.max(0, press === 'next' ? start + limit : start - limit);
-    }
-    return start;
+// The place of the list on its page: shown, where the answer last drawn starts; wanted, where the next call does (a
+// press moves it, ahead of the answer); presses, how many moved it.
+function nextUpPlace() {
+    return nextUpPage.__wcfNextUp || (nextUpPage.__wcfNextUp = { shown: 0, wanted: 0, presses: 0 });
 }
 
-// The options the list's call should have had, or nothing for a call that is right, or not the list's.
-function nextUpOptions(options) {
+// A call of the API client's made by the list's page without a start or a total: the list's place, moved by the press the
+// call is made in, or 'play' for Play all's. Nothing for any other call.
+function nextUpAsking(options) {
     if (!nextUpPage || !options) {
         return;
     }
@@ -56,32 +51,56 @@ function nextUpOptions(options) {
     if (hasStart && hasTotal) {
         fixed('next-up-list', 'Jellyfin asks for the page and the total of the full Next Up list');
     } else if (!hasStart && !hasTotal && bug('next-up-list', 'the full Next Up list asked for without a start or a total')) {
-        var from = nextUpStart(options.Limit || 0);
-        applied('next-up-list', 'asked for the full Next Up list from item ' + (from + 1) + ', with its total');
-        return copyOf(options, { StartIndex: from, EnableTotalRecordCount: true });
+        var press = nextUpPress, place = nextUpPlace(), limit = options.Limit || 0;
+        nextUpPress = null; // one call a press: the list may be fetched again by itself before the press's timer
+        if (press === 'play') {
+            return press;
+        }
+        if (press) {
+            place.presses++;
+            place.wanted = Math.max(0, press === 'next' ? place.wanted + limit : place.wanted - limit);
+        }
+        return place;
     }
+}
+
+// The list's answer from its place, ask(start) making the call. Once it is in, or lost, the place is the page shown,
+// unless a button was pressed since.
+function nextUpAnswer(place, limit, ask) {
+    var from = place.wanted, presses = place.presses;
+    var settle = function () {
+        if (place.presses === presses) {
+            place.wanted = place.shown;
+        }
+    };
+    return ask(from).then(function (answer) {
+        if (!from || answer.Items.length) {
+            return answer;
+        }
+        from = Math.min(place.wanted, Math.max(0, Math.ceil(answer.TotalRecordCount / limit) - 1) * limit);
+        return ask(from);
+    }).then(function (answer) {
+        place.shown = from;
+        settle();
+        return answer;
+    }, function (e) {
+        settle();
+        throw e;
+    });
 }
 
 // ApiClient.getNextUpEpisodes.
 function nextUpCall(method) {
     return function (options) {
-        var client = this, page = nextUpPage, asked = attempt('the full Next Up list', nextUpOptions, [options]);
-        if (!asked) {
+        var client = this, place = attempt('the full Next Up list', nextUpAsking, [options]);
+        if (!place) {
             return method.apply(client, arguments);
         }
-        return method.call(client, asked).then(function (answer) {
-            if (!asked.StartIndex || answer.Items.length) {
-                return answer;
-            }
-            // From the page the list is on by now, if a button was pressed since; kept there once it has come.
-            var was = page.__wcfNextUp, to = Math.min(was, Math.max(0, Math.ceil(answer.TotalRecordCount / asked.Limit) - 1) * asked.Limit);
-            return method.call(client, copyOf(asked, { StartIndex: to })).then(function (again) {
-                if (page.__wcfNextUp === was) {
-                    page.__wcfNextUp = to;
-                }
-                return again;
-            });
-        });
+        var ask = function (from) {
+            applied('next-up-list', 'asked for the full Next Up list from item ' + (from + 1) + ', with its total');
+            return method.call(client, copyOf(options, { StartIndex: from, EnableTotalRecordCount: true }));
+        };
+        return place === 'play' ? ask(0) : nextUpAnswer(place, options.Limit, ask);
     };
 }
 
