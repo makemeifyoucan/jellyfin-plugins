@@ -17,6 +17,8 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// in this plugin get audiobook behaviour instead. Server side, that means keeping them out of Jellyfin's own
 /// "Recently Added" home rows for every user, using the same per-user setting as Settings › Home › "Exclude from latest".
 /// Only ids this plugin added are ever removed again: when the setting changes, and when the plugin is uninstalled.
+/// Each pass first has the settings follow the libraries Jellyfin has now (<see cref="LibraryFollow"/>): a renamed
+/// library has a new id.
 /// </summary>
 public sealed class LibraryIntegration : IHostedService
 {
@@ -38,6 +40,13 @@ public sealed class LibraryIntegration : IHostedService
     private readonly object _retryLock = new();
     private Timer? _retry;
     private volatile bool _stopped;
+
+    // 1 while a pass a library's change asked for hasn't begun: the changes that come until then (a rename raises
+    // several) are that pass's.
+    private int _changePass;
+
+    // What the books were last listed by (ListAgain); null before the first pass.
+    private volatile Listing? _listedBy;
 
     public LibraryIntegration(IUserManager users, BookIndex index, ILogger<LibraryIntegration> logger)
     {
@@ -65,6 +74,7 @@ public sealed class LibraryIntegration : IHostedService
         }
 
         Plugin.Uninstalling += OnUninstalling;
+        _index.LibrariesChanged += OnLibrariesChanged;
         Storage.DataHold.Ended += OnHoldEnded;
 
         _ = ApplyLoggedAsync(StartDelay, cancellationToken);
@@ -79,6 +89,7 @@ public sealed class LibraryIntegration : IHostedService
         }
 
         Plugin.Uninstalling -= OnUninstalling;
+        _index.LibrariesChanged -= OnLibrariesChanged;
         Storage.DataHold.Ended -= OnHoldEnded;
         lock (_retryLock)
         {
@@ -95,12 +106,73 @@ public sealed class LibraryIntegration : IHostedService
     /// stands aside (a new user's, say): it would save its own settings, as they were when it started, over the file.
     /// Nor on the defaults the plugin runs on while its settings file couldn't be read (Plugin.SettingsUnread): they
     /// would keep every Books library out of every user's Recently Added. Nor while DogEar holds its work
-    /// (Storage.DataHold): the hold's end runs it.
+    /// (Storage.DataHold): the hold's end runs it. The settings first follow the libraries there are, in the pass's
+    /// own turn.
     /// </summary>
     public Task ApplyAsync() =>
         Plugin.Instance is { } plugin && !Plugin.StandsAside && !plugin.SettingsUnread && !Storage.DataHold.Held
-            ? ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: false)
+            ? ApplyAsync(() => Followed(plugin), plugin.SaveExcludedForUsers, removeAll: false)
             : Task.CompletedTask;
+
+    // The settings, once they follow the libraries Jellyfin has now; null while the list can't be read. The pass then
+    // changes nothing and runs again later: on settings that don't follow, it would take a renamed library's old id
+    // off the record, and the new id, which Jellyfin put in the users' lists itself, would never get on it.
+    private PluginConfiguration? Followed(Plugin plugin)
+    {
+        IReadOnlyList<KnownLibrary> now;
+        IReadOnlySet<Guid> others;
+        try
+        {
+            (now, others) = _index.LibrariesNow();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings and Recently Added's exclusions stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
+            RetryLater();
+            return null;
+        }
+
+        _listedBy ??= Listing.By(plugin.Configuration); // the first pass: nothing has changed yet
+        try
+        {
+            if (plugin.FollowLibraries(now, others))
+            {
+                _logger.LogInformation("DogEar: its settings follow Jellyfin's libraries, which changed ({Libraries})", string.Join(", ", now.Select(n => n.Name)));
+            }
+        }
+        catch (Exception)
+        {
+            RetryLater(); // followed, not saved: the next pass saves
+            throw;
+        }
+        finally
+        {
+            ListAgain(plugin.Configuration);
+        }
+
+        return plugin.Configuration;
+    }
+
+    // Has the books listed again when the picks the plugin holds, or the libraries it knows, aren't those they were last
+    // listed by, however they changed: followed to a new id, or by a save, also one that failed (the plugin holds its
+    // settings all the same). The library's own event has them listed again too, but only once
+    // BookIndex.MinRebuildInterval has passed.
+    private void ListAgain(PluginConfiguration config)
+    {
+        var listing = Listing.By(config);
+        if (_listedBy is not { } last || !last.Picks.SequenceEqual(listing.Picks) || !ReferenceEquals(last.Known, listing.Known))
+        {
+            _listedBy = listing;
+            _index.Invalidate();
+        }
+    }
+
+    // The picked libraries and the libraries on record. The record is compared by reference: LibraryFollow gives the
+    // settings a new one only when it changed, and a save keeps the one there is (Plugin.UpdateConfiguration).
+    private sealed record Listing(Guid[] Picks, KnownLibrary[] Known)
+    {
+        public static Listing By(PluginConfiguration config) => new(config.LibraryIds ?? Array.Empty<Guid>(), config.KnownLibraries ?? Array.Empty<KnownLibrary>());
+    }
 
     /// <summary>
     /// Takes the plugin's additions out of every user's list again (the plugin is being uninstalled). Their record is in
@@ -137,7 +209,7 @@ public sealed class LibraryIntegration : IHostedService
     /// changed meanwhile); <paramref name="save"/> puts the new record on the settings as they are when it ends, which
     /// may have been changed while it ran (tests pass their own).
     /// </summary>
-    public async Task ApplyAsync(Func<PluginConfiguration> settings, Action<UserExclusions[]> save, bool removeAll)
+    public async Task ApplyAsync(Func<PluginConfiguration?> settings, Action<UserExclusions[]> save, bool removeAll)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -147,12 +219,20 @@ public sealed class LibraryIntegration : IHostedService
                 return; // a pass that waited on the gate during the uninstall, or came after it, adds nothing
             }
 
-            var config = settings();
+            if (settings() is not { } config)
+            {
+                return; // no settings to go by for now (Followed)
+            }
+
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
                 .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
             var next = new Dictionary<Guid, HashSet<Guid>>(); // the present users' additions; users that are gone drop out
             var wanted = new HashSet<Guid>();
+
+            // Libraries Jellyfin doesn't have for now that the settings still mean (LibraryFollow): what the plugin added
+            // for one stays, in the lists and on record, so that it can follow the library once it is back.
+            var missing = new HashSet<Guid>();
             if (!removeAll && config.HideNativeRecentlyAdded)
             {
                 // An empty list would take every exclusion out: leave them, and the record, as they are.
@@ -164,13 +244,14 @@ public sealed class LibraryIntegration : IHostedService
                 }
 
                 wanted = libraries.Select(l => l.Id).ToHashSet();
+                missing = (config.KnownLibraries ?? Array.Empty<KnownLibrary>()).Where(k => k is { Gone: true }).Select(k => k.Id).ToHashSet();
             }
 
             foreach (var user in _users.GetUsers())
             {
                 try
                 {
-                    var added = await ApplyToAsync(user, record.TryGetValue(user.Id, out var known) ? known : new HashSet<Guid>(), wanted).ConfigureAwait(false);
+                    var added = await ApplyToAsync(user, record.TryGetValue(user.Id, out var known) ? known : new HashSet<Guid>(), wanted, missing).ConfigureAwait(false);
                     if (added.Count > 0)
                     {
                         next[user.Id] = added;
@@ -210,8 +291,8 @@ public sealed class LibraryIntegration : IHostedService
     }
 
     // Brings one user's exclusions in line with the libraries wanted, and returns what of them the plugin added, from
-    // what it had added before (known).
-    private async Task<HashSet<Guid>> ApplyToAsync(User user, HashSet<Guid> known, HashSet<Guid> wanted)
+    // what it had added before (known). What it added for a library that is missing stays.
+    private async Task<HashSet<Guid>> ApplyToAsync(User user, HashSet<Guid> known, HashSet<Guid> wanted, HashSet<Guid> missing)
     {
         var userConfig = _users.GetUserDto(user).Configuration;
         var excludes = (userConfig.LatestItemsExcludes ?? Array.Empty<Guid>()).ToHashSet();
@@ -221,7 +302,7 @@ public sealed class LibraryIntegration : IHostedService
 
         // Take out only what the plugin added and no longer wants; a library the user excluded themselves was never the
         // plugin's to add, so it is never recorded and never removed.
-        foreach (var id in added.Where(id => !wanted.Contains(id)).ToList())
+        foreach (var id in added.Where(id => !wanted.Contains(id) && !missing.Contains(id)).ToList())
         {
             changed |= excludes.Remove(id);
             added.Remove(id);
@@ -252,11 +333,25 @@ public sealed class LibraryIntegration : IHostedService
 
     private void OnConfigurationChanged(object? sender, BasePluginConfiguration e)
     {
-        _index.Invalidate();
+        _listedBy = e is PluginConfiguration config ? Listing.By(config) : null;
+        _index.Invalidate(); // whatever changed: other settings shape the books too
         _ = ApplyLoggedAsync();
     }
 
     private void OnHoldEnded() => _ = ApplyLoggedAsync();
+
+    // Raised on Jellyfin's thread, inside its change to the library: the pass runs on another.
+    private void OnLibrariesChanged(object? sender, EventArgs e)
+    {
+        if (Interlocked.Exchange(ref _changePass, 1) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                Volatile.Write(ref _changePass, 0); // a change from here on may come after this pass read the libraries
+                return ApplyLoggedAsync();
+            });
+        }
+    }
 
     // A pass nothing waits for: its failure is logged here. None once the start it waits after is given up, or the plugin
     // stopped meanwhile: a Restart runs the next server in the same process (Jellyfin.Server/Program.cs v12.4 lines

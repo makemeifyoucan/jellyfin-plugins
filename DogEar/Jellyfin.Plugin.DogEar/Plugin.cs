@@ -77,6 +77,10 @@ public partial class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDi
     // none writes over another half-way, and the file ends with the settings the plugin has.
     private readonly object _saveLock = new();
 
+    // Whether the settings were changed to follow Jellyfin's libraries and their save failed (FollowLibraries; under
+    // _saveLock).
+    private bool _followUnsaved;
+
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
     private int _copy;
 
