@@ -329,6 +329,12 @@ test('filtered-play', async check => {
     const unaired = numbered(120, Id => ({ Id, Type: 'Episode', MediaType: 'Video', LocationType: Id === 'f7' ? 'FileSystem' : 'Virtual' })), soon = await libraryView(unaired, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true } });
     await soon.press('Shuffle');
     check('filtered play: Shuffle leaves out episodes with no file', ids(soon.last()) === 'f7', soon.last().items.length);
+    const half = numbered(520, Id => ({ Id, Type: 'Episode', MediaType: 'Video', LocationType: +Id.slice(1) % 2 ? 'FileSystem' : 'Virtual' })), filed = half.filter(i => i.LocationType !== 'Virtual');
+    const unpaged = await libraryView(half, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true }, size: 520 });
+    await unpaged.press('Play All');
+    check('...Play All too, in the page\'s order, where the page is of more than 300', ids(unpaged.last()) === everyId(filed), unpaged.last().items.length + ' ' + ids(unpaged.last()).slice(0, 40));
+    await unpaged.press('Shuffle');
+    check('...and Shuffle there', sorted(unpaged.last().items) === sorted(filed), unpaged.last().items.length);
     const photo = Id => ({ Id, Type: 'Photo', MediaType: 'Photo' }), photos = await libraryView(numbered(100).concat(photo('p'), film('z')), { type: 'folders' });
     await photos.press('Play All');
     check('filtered play: photos on a later page are left out', ids(photos.last()) === everyId(numbered(100)) + ',z', ids(photos.last()).slice(-20));

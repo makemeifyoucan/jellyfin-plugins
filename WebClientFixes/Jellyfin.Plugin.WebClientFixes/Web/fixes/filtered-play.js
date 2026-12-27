@@ -126,6 +126,11 @@ function collection(item) {
     return item.Type === 'BoxSet';
 }
 
+// Whether an item can be in the queue: no photo, nor an episode with no file (missing, or not aired yet).
+function queueable(item) {
+    return !photo(item) && item.LocationType !== 'Virtual';
+}
+
 // The library view (libraryView) a list play was handed the list of. Null for any other play, for those left alone, and
 // where the page has all there is and only what is in its shows or albums to ask for (of films grouped into
 // collections, there are the films to ask for: ungrouped).
@@ -152,10 +157,9 @@ function ungrouped(view, here) {
     return !view.settings.Alphabet || !here;
 }
 
-// The view's items, photos and those with no file (a missing episode) left out: the page's own request (useFetchItems.ts
-// v12.4 296-353), the filters and the order as the button handed them over, with what play asks for
-// (playbackmanager.js 152). In the view's order they are those from the page shown on; by Random, any of the view's.
-// here: whether it plays on this device.
+// The view's items that can be queued: the page's own request (useFetchItems.ts v12.4 296-353), the filters and the
+// order as the button handed them over, with what play asks for (playbackmanager.js 152). In the view's order they are
+// those from the page shown on; by Random, any of the view's. here: whether it plays on this device.
 function askView(options, view, limit, here) {
     var q = options.queryOptions, letter = view.settings.Alphabet;
     var query = copyOf(q, {
@@ -187,7 +191,7 @@ function askView(options, view, limit, here) {
     // ApiClient.getItems without a user asks at the page's address; it drops what is null or undefined and puts commas
     // in a list.
     return window.ApiClient.getItems(null, query).then(function (result) {
-        return result.Items.filter(function (i) { return !photo(i) && i.LocationType !== 'Virtual'; });
+        return result.Items.filter(queueable);
     });
 }
 
@@ -235,7 +239,9 @@ function wholeView(pm, options, view, shuffle, here) {
         if (shown.length <= limit) {
             return found;
         }
-        var rest = shuffle && ungrouped(view, here) ? shown.filter(function (i) { return !collection(i); }) : shown;
+        var rest = shown.filter(function (i) {
+            return queueable(i) && !(shuffle && ungrouped(view, here) && collection(i));
+        });
         return joined(found, shuffle ? shuffled(rest) : rest).slice(0, shown.length);
     }).catch(function () { return shown; });
 }
