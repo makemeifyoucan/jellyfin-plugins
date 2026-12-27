@@ -287,9 +287,9 @@ jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
 ## Settings pages
 
 Every plugin's settings page (`Configuration/configPage.html`) follows one design, that of Jellyfin 12's own dashboard,
-so the plugins look like each other and like Jellyfin. Copy from the page nearest to yours: Web Client Fixes' for a long
-list of switches, Home Load Probe's for a short form with results, Server Control Interface's for a page of live state.
-DogEar's page still has the earlier look, so don't copy from it (`all-task-beautify-settings-pages` in Plugin TODOs).
+so the plugins look like each other and like Jellyfin. Copy from the page nearest to yours: Web Client Fixes' for a
+long list of switches, DogEar's for a long form, Home Load Probe's for a short form with results, Server Control
+Interface's for a page of live state.
 
 - **Jellyfin's classes first.** The title is `h2.sectionTitle` in a `sectionTitleContainer flex align-items-center`,
   each part's `h3.sectionTitle`, in such a row too when it has buttons. Jellyfin keeps a `form` to 54em
@@ -318,15 +318,16 @@ DogEar's page still has the earlier look, so don't copy from it (`all-task-beaut
   `var(--jf-palette-divider, rgba(255, 255, 255, .12))`. Never hand-pick a colour, so every Jellyfin theme applies.
   Layout goes in one `<style>` at the top of the page, scoped under the page's id (`#MyPluginPage .myGap { … }`), not
   in `style=""` attributes.
-- **Settings first, then results.** Read-only parts (status, library health, measurements) come after the settings, each
-  with its action button beside its heading: below them, or beside them from 75em wide when both are short enough to be
-  seen together. A result that belongs to one switch sits beside that switch
-  instead (*A long list of switches*, below).
-- **Fields.** A number's field is short (8em to 16em), not as wide as the page.
-- **Save stays in view** on a form many screens long (Web Client Fixes'): `position: sticky` at the bottom, on the
-  page's ground (`--jf-palette-background-default`). That takes three things (copy them from that page): the page's
-  `div[data-role=content]` is `overflow: visible`, since Jellyfin hides its overflow from 50em wide, which stops a
-  sticky part; Save sits above the now-playing bar while one shows; and `scroll-padding-bottom` on `html` keeps what
+- **Settings first, then results.** Read-only parts (status, library health, measurements) come after the settings,
+  each with its action button beside its heading: below them, or beside them from 75em wide when both are short enough
+  to be seen together. A long form of parts stands in two columns there (DogEar's); a long list of switches stays in
+  one. A result that belongs to one switch sits beside that switch instead (*A long list of switches*, below).
+- **Fields.** A field that belongs to a switch is right under it, from its label's indent (DogEar's *Smart rewind* and
+  *Rewind on resume*). A number's field is short (8em to 16em), not as wide as the page.
+- **Save stays in view** on a form many screens long (Web Client Fixes', DogEar's): `position: sticky` at the bottom,
+  on the page's ground (`--jf-palette-background-default`). That takes three things (copy them from either page): the
+  page's `div[data-role=content]` is `overflow: visible`, since Jellyfin hides its overflow from 50em wide, which stops
+  a sticky part; Save sits above the now-playing bar while one shows; and `scroll-padding-bottom` on `html` keeps what
   the Tab key reaches clear of both. Jellyfin keeps a page it left in the document, only hidden, so that rule is
   `html:has(#MyPluginPage:not(.hide)) { … }`. It reads the now-playing bar's height from a variable, which is set on
   `html` for that reason. These two are the only rules not scoped under the page's id.

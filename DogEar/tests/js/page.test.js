@@ -133,7 +133,13 @@ run(async () => {
         const again = s.q('ShowListenAgainShelf').closest('.checkboxContainer-withDescription');
         check('page: the Listen Again switch, with its sentence, under the home rows', again && /Listen Again/.test(again.textContent) &&
             again.querySelector('.fieldDescription.checkboxFieldDescription') && again.closest('.abGroup').querySelector('h3').textContent === 'Web and Android app' &&
-            again.previousElementSibling.contains(s.q('ShowNewInSeriesShelf')) && again.previousElementSibling.previousElementSibling.contains(s.q('ShowNextInSeries')));
+            again.closest('.abItem').previousElementSibling.contains(s.q('ShowNewInSeriesShelf')) && again.closest('.abItem').previousElementSibling.previousElementSibling.contains(s.q('ShowNextInSeries')));
+        check('page: every switch and field is in a panel', [...s.q('AudiobooksConfigForm').querySelectorAll('input, select')].every(x => x.closest('.paperList.abPanel')));
+        const UNDER = { SmartRewind: 'ResumeRewindSeconds', SkipCredits: 'CreditsPattern', AutoPlayNextInSeries: 'AutoPlayCountdownSeconds' };
+        check('page: a field that belongs to a switch is right under it', Object.keys(UNDER).every(k => {
+            const next = s.q(k).closest('.checkboxContainer').nextElementSibling;
+            return next && next.contains(s.q(UNDER[k]));
+        }));
         s.q('SkipCredits').checked = true;
         s.q('ShowListenAgainShelf').checked = true;
         s.q('ShowNewInSeriesShelf').checked = false;
