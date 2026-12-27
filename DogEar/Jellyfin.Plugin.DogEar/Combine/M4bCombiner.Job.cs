@@ -9,6 +9,7 @@ using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
+using BaseItem = MediaBrowser.Controller.Entities.BaseItem;
 
 namespace Jellyfin.Plugin.DogEar.Combine;
 
@@ -291,7 +292,7 @@ public sealed partial class M4bCombiner
             var folder = book.FolderPath!; // ! : CannotConvert refuses a book without its own folder
             var name = FfTools.SafeFileName(book.Title);
             var final = FreeName(folder, name, "combined", format.Extension, claimed);
-            outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Tags(book, format, null)));
+            outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Tags(book, format, null, book.Files)));
             return outputs;
         }
 
@@ -308,7 +309,7 @@ public sealed partial class M4bCombiner
             var final = FreeName(dir, stem, format.Name, format.Extension, claimed);
             var own = chapters.Where(c => c.FileIndex == i).ToList();
             var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
-            var tags = Tags(book, format, title);
+            var tags = Tags(book, format, title, new[] { book.Files[i] });
             if (probes.Any(p => p.Codec == format.Codec))
             {
                 // Beside a file left as it is, its own numbers, or none: the tags can be what orders the book, once every
@@ -430,27 +431,40 @@ public sealed partial class M4bCombiner
         return list;
     }
 
+    // Between a tag's several values. Jellyfin takes a tag apart at this character alone, and trims each (AudioFileProber.cs
+    // v12.4 lines 33, 272 and 414): with ", " or "; " two genres came back as one of a new name. ffmpeg can't write a tag as
+    // several. The space is for other players, which show the character as nothing.
+    private const string BetweenValues = "\u001F ";
+
     // The book's tags; title is the book's, or a file's own when the book keeps its files. MP3's ID3 tags have no
-    // place for the m4b ones that mark an audiobook and its series.
-    private Dictionary<string, string?> Tags(Book book, AudioFormat format, string? fileTitle)
+    // place for the m4b ones that mark an audiobook and its series. The description and genres are the ones the book's page
+    // shows (BookService.OverviewOf); where files give them, only sources do, the files the new one is made from.
+    private Dictionary<string, string?> Tags(Book book, AudioFormat format, string? fileTitle, IReadOnlyList<BaseItem> sources)
     {
-        var rep = book.Representative;
+        var overview = _books.OverviewOf(book, sources);
         var tags = new Dictionary<string, string?>
         {
             ["title"] = fileTitle ?? book.Title,
             ["album"] = book.Title,
             ["artist"] = book.Author,
             ["album_artist"] = book.Author,
-            ["composer"] = string.Join(", ", _books.NarratorsOf(book)),
-            ["genre"] = string.Join("; ", rep.Genres ?? Array.Empty<string>()),
+            ["composer"] = string.Join(BetweenValues, _books.NarratorsOf(book)),
+            ["genre"] = string.Join(BetweenValues, _books.GenresOf(book, sources)),
             ["date"] = book.Year?.ToString(CultureInfo.InvariantCulture),
-            ["comment"] = rep.Overview
+            ["comment"] = overview
         };
         if (format.Mp4)
         {
             tags["show"] = book.Series;
             tags["episode_id"] = book.SeriesIndex?.ToString(CultureInfo.InvariantCulture);
             tags["media_type"] = "2";
+        }
+        else
+        {
+            // ffmpeg writes an MP3's comment as a frame of its own naming (TXXX), which Jellyfin doesn't read
+            // (AudioFileProber.cs v12.4 line 412 takes ATL's Description, else its Comment: TIT3 and COMM). It writes TIT3
+            // as given, and no COMM. The comment stays for what reads files with ffprobe.
+            tags["TIT3"] = overview;
         }
 
         return tags;
