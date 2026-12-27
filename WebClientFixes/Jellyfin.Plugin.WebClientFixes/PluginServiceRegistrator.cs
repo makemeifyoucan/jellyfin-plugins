@@ -36,9 +36,11 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // delete-folder: on the two actions apps delete with.
         serviceCollection.AddSingleton<DeleteFolderFilter>();
         serviceCollection.Configure<MvcOptions>(DeleteFolderFilter.Register);
-        // unflagged-sound: on GetPostedPlaybackInfo alone.
+        // unflagged-sound: on the two actions that ask how to play a video, and between Jellyfin's MediaInfoHelper and its
+        // media sources.
         serviceCollection.AddSingleton<UnflaggedSoundFilter>();
         serviceCollection.Configure<MvcOptions>(UnflaggedSoundFilter.Register);
+        UnflaggedSources.Register(serviceCollection);
         // remote-sessions: before Jellyfin's own listener of the Sessions messages.
         RemoteSessions.Register(serviceCollection);
         // late-stop: one instance (it follows what each session plays), among Jellyfin's start, report and stop
