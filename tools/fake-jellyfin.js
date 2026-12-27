@@ -241,12 +241,13 @@
  * (above).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
  * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), failedPlays (plays whose promise chain
- * failed inside playInternal, swallowed: {itemId, error}), failedChanges (with a list, changes of stream whose promise
+ * failed inside playInternal, swallowed: {itemId, error}), failedChanges (a stopActiveEncodings that failed, and with a list changes of stream whose promise
  * chain failed, as when a stop overtakes one: {error}), streamInfos (every one given to
  * player.play), changes (changeStream with params or a new stream: {ticks, params, streamInfo}), nativeSeeks, errors
  * ({type, retried, ticks}), messages (error messages shown), playbackInfos (server answers), profiles, percentSeeks and
  * msSeeks (calls to seekPercent and seekMs: the now-playing bar's slider, the media session's seekto, the Android app's
- * notification; each goes on to seek, unless it names another player or nothing plays).
+ * notification; each goes on to seek, unless it names another player or nothing plays), encodingStops (the session ids
+ * the server was asked to stop converting, one for each stopActiveEncodings that reached it).
  *
  * Gates: seven of the server round trips have a name, so that a test can hold one and let it go in its own order:
  * items (pm.play, where 12.4 asks the server before the start: a play by ids, and some of the items given, which
@@ -254,16 +255,27 @@
  * runInterceptors and detectBitrate, 2400 and 2407), playbackInfo (the user, the source item and the PlaybackInfo before player.play, 2683
  * and 2738), user (getCurrentUser before nextTrack at an end, 3597, in both players' paths), changeInfo (a change of
  * stream's PlaybackInfo, 1757), stopEncoding (stopActiveEncodings before its new source, 1791; the call after it,
- * 1794, which 12.4 doesn't wait for, has no name) and bitrate (setMaxStreamingBitrate's test of the connection for Auto). pm.hold, pm.unhold, pm.release and pm.held: section "gates". A
+ * 1794, which 12.4 doesn't wait for, isn't held) and bitrate (setMaxStreamingBitrate's test of the connection for Auto). pm.hold, pm.unhold, pm.release and pm.held: section "gates". A
  * round trip whose gate isn't held runs as before, on a timer of options.delay.
  *
  * makeDeps(window, pm, extra): events, loading, appSettings (get/set over a Map of strings; extra.settings),
  * playbackManager, globalize, appHost (supports(f) from extra.features, getDeviceProfile() resolving extra.profile, the
- * same object each time, or extra.profile(item, options)), and stubs for the rest.
+ * same object each time, or extra.profile(item, options)), ServerConnections (below), and stubs for the rest.
+ *
+ * ServerConnections and the ApiClient: one of each page's, made with the first of makeDeps and makePlaybackManager.
+ * getApiClient(a server's id, or an item) gives that server's client, one for each, all of one class; window.ApiClient
+ * is srv1's, unless the suite has set one of its own by then, which stays and which a change of stream doesn't use. A
+ * change of stream asks getApiClient(its item's ServerId) and calls that client's stopActiveEncodings(id) before the new
+ * source and after it, so a script may wrap it on a client or on their prototype: what it answers itself isn't in
+ * encodingStops, and waits at no gate. The first of the two failing leaves the change undone, as in 12.4.
+ * Not modelled: the client's other methods.
  */
 
 const { makePlayQueueManager, markEntries, entryMarker } = require('./fake-jellyfin-queue');
 const { addStreamMethods, names, takesAny } = require('./fake-jellyfin-streams');
+
+// The server the page is signed in to: the one the suites' items name.
+const SERVER_ID = 'srv1';
 
 const EMPTY = 0, IDLE = 1, LOADING = 2, NO_SOURCE = 3;
 
@@ -764,6 +776,42 @@ function makeAppSettings(settings) {
     };
 }
 
+// jellyfin-web's ServerConnections, one per page (connectionManager.js and ServerConnections.js, 12.4), as far as a
+// change of stream uses it: an ApiClient for each server asked for, all of one class, as jellyfin-apiclient 1.11.0's.
+// stopEncoding is the server's answer to stopActiveEncodings, set by the page's playbackManager (the last one made).
+const pageConnections = new WeakMap();
+function connectionsOf(window) {
+    if (pageConnections.has(window)) {
+        return pageConnections.get(window);
+    }
+    const clients = new Map();
+    class ApiClient {
+        constructor(serverId) { this.id = serverId; }
+        serverId() { return this.id; }
+        stopActiveEncodings(playSessionId) { return connections.stopEncoding(playSessionId); } // apiClient.js 2043-2059
+    }
+    const connections = {
+        stopEncoding: () => window.Promise.resolve(),
+        // connectionManager.js 763-779: by a server's id, or an item's
+        getApiClient(item) {
+            if (!item) {
+                throw new Error('item or serverId cannot be null');
+            }
+            const id = item.ServerId || item;
+            if (!clients.has(id)) {
+                clients.set(id, new ApiClient(id));
+            }
+            return clients.get(id);
+        },
+        currentApiClient: () => connections.getApiClient(SERVER_ID)
+    };
+    pageConnections.set(window, connections);
+    if (!window.ApiClient) {
+        window.ApiClient = connections.currentApiClient();
+    }
+    return connections;
+}
+
 function makeDeps(window, pm, extra) {
     extra = extra || {};
     const features = new Set(extra.features || []);
@@ -787,7 +835,7 @@ function makeDeps(window, pm, extra) {
         toast: noop,
         confirm: () => Promise.resolve(),
         dashboard: {},
-        ServerConnections: { getApiClient: () => null, currentApiClient: () => null }
+        ServerConnections: connectionsOf(window)
     };
     return deps;
 }
@@ -814,6 +862,7 @@ function getMediaError(e) {
 function makePlaybackManager(window, player, options) {
     options = options || {};
     const Events = eventsOf(window);
+    const connections = connectionsOf(window);
     const base = 'http://srv/', serverUrl = path => base + path.replace(/^\//, '');
     // A server round trip, on a timer of options.delay; a named one waits instead while its gate is held (Gates, below).
     // fails: a failed step is modelled (pm.release(name, error)), where 12.4 handles the failure
@@ -844,7 +893,8 @@ function makePlaybackManager(window, player, options) {
     const pm = {
         _playNextAfterEnded: true, // 729
         player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
-        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, failedPlays: [], failedChanges: []
+        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, failedPlays: [], failedChanges: [],
+        encodingStops: []
     };
     // The players whose progress timer runs (the header's pm.progress()); not read without a list.
     const ticking = new Set();
@@ -1233,14 +1283,15 @@ function makePlaybackManager(window, player, options) {
     }
     // A player's streamInfo, by key.
     const held = (p, key) => (p.streamInfo ? p.streamInfo[key] : null);
-    // What the manager reads of a player besides the player's own answers: from its player data without a list; with
-    // one, through the manager's methods (the header's table).
+    // What the manager reads of a player: what the player tells itself, when it can (its own currentItem,
+    // currentMediaSource, playMethod or playSessionId: 734-784), else its player data; with a list, through the
+    // manager's methods (the header's table), which ask the same.
     const dataOf = listed ? {
         item: p => pm.currentItem(p), source: p => pm.currentMediaSource(p), rate: p => pm.getPlaybackRate(p),
         ranges: p => pm.getBufferedRanges(p), method: p => pm.playMethod(p), session: p => pm.playSessionId(p)
     } : {
-        item: p => held(p, 'item'), source: p => held(p, 'mediaSource'), method: p => held(p, 'playMethod'),
-        session: p => held(p, 'playSessionId'),
+        item: ofPlayer('currentItem', 'item'), source: ofPlayer('currentMediaSource', 'mediaSource'), method: ofPlayer('playMethod', 'playMethod'),
+        session: ofPlayer('playSessionId', 'playSessionId'),
         rate: p => (p.getPlaybackRate ? p.getPlaybackRate() : null), ranges: p => (p.getBufferedRanges ? p.getBufferedRanges() : [])
     };
     // getPlayerState (2181-2244): for the item and the media source given, else the player's. One the manager keeps no
@@ -1288,7 +1339,7 @@ function makePlaybackManager(window, player, options) {
     const attachedOr = p => (listed ? p : player);
     // The manager's own read of a player's state. With a list it goes through the manager, as 12.4's does
     // (self.getPlayerState: 3388, 3544, 3615, 3777), so a wrapper on pm.getPlayerState sees it.
-    const stateOf = (p, item, source) => (listed ? pm.getPlayerState(p, item, source) : getPlayerState(p));
+    const stateOf = (p, item, source) => (listed ? pm.getPlayerState(p, item, source) : getPlayerState(p, item, source));
     // reportPlayback (79-104). With a list, a start's report, a stop's and those of the three playlist events carry the
     // queue (addPlaylistToPlaybackReport, 106-129): the manager's, as only what it plays itself is reported.
     function report(kind, state, { event = null, via = null } = {}) {
@@ -1690,10 +1741,12 @@ function makePlaybackManager(window, player, options) {
         const record = { ticks, params, streamInfo: null };
         pm.changes.push(record);
         const item = dataOf.item(p); // self.currentItem, 1725
-        const playSessionId = dataOf.session(p); // 1722
+        const playSessionId = dataOf.session(p); // 1723
         let mediaSourceId = p.streamInfo.mediaSource ? p.streamInfo.mediaSource.Id : null; // currentMediaSource.Id (1756)
         let asked = {};
+        let apiClient = null;
         const changed = p.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(profile => {
+            apiClient = connections.getApiClient(item.ServerId); // 1735
             if (listed) { // read as the profile comes, not at the call (1731-1756)
                 asked = tracksAsked(p, params);
                 mediaSourceId = pm.currentMediaSource(p).Id;
@@ -1721,9 +1774,20 @@ function makePlaybackManager(window, player, options) {
             }
             p.isChangingStream = true;
             const set = () => setSrcIntoPlayer(attachedOr(p), streamInfo);
-            if (p.streamInfo && playSessionId) {
-                // stopActiveEncodings before (12.4 waits for it) and after (12.4 doesn't: no gate)
-                later(undefined, 'stopEncoding').then(() => set().then(later, later));
+            if (p.streamInfo && playSessionId) { // 1790-1797: the old stream's conversion stopped before, which 12.4 waits for, and after
+                const request = { id: playSessionId };
+                coming.push(request);
+                const answered = () => { coming = coming.filter(r => r !== request); };
+                const after = () => apiClient.stopActiveEncodings(playSessionId);
+                // A request that fails is a rejection nobody hears in 12.4; when the first one does, the change is never
+                // made. A play() that throws isn't one: it stays unhandled, for the suite to hear.
+                apiClient.stopActiveEncodings(playSessionId).then(() => {
+                    answered();
+                    set().then(after, after).catch(failedChange);
+                }, e => {
+                    answered();
+                    failedChange(e);
+                });
             } else {
                 set();
             }
@@ -1732,6 +1796,16 @@ function makePlaybackManager(window, player, options) {
             changed.catch(failedChange);
         }
     }
+    // The server's end of stopActiveEncodings: the id it was asked for, and its answer. The request a change waits for
+    // waits at the gate stopEncoding, also when a script's wrapper passes it on late; the one after it doesn't. coming:
+    // the first requests that haven't reached the server.
+    let coming = [];
+    connections.stopEncoding = id => {
+        pm.encodingStops.push(id);
+        const first = coming.find(r => r.id === id);
+        coming = coming.filter(r => r !== first);
+        return later(undefined, first ? 'stopEncoding' : undefined);
+    };
     const failedChange = e => { pm.failedChanges.push({ error: String((e && e.message) || e) }); };
     // What a change of stream asks for (1731-1743): the tracks and the bitrate it is given, else the player's.
     function tracksAsked(p, params) {

@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, until, loseFocus } = require('./pages');
+const { pageChecks, wait, until, loseFocus, mark } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/updatesPage.html'), 'utf8');
 const { check, run, pageWindow, start } = pageChecks();
@@ -78,7 +78,9 @@ run(async () => {
         check('an update: its version, repository and day', /1\.2\.0\.0/.test(beta.cells[2].textContent) && /From Mine, .*2026/.test(beta.cells[2].textContent) && !!beta.cells[2].querySelector('.sciDot'), beta.cells[2].textContent);
         check('an update: each version\'s changes under What\'s new, as text', /What's new1\.2\.0\.0<img src=x> new1\.1\.0\.0It doesn't say\./.test(beta.cells[2].textContent) && !doc.querySelector('img'), beta.cells[2].textContent);
         check('a plugin\'s name opens Jellyfin\'s page for it', beta.querySelector('a').getAttribute('href') === '#/dashboard/plugins/b2?name=Beta%20%3Cb%3E');
-        check('a plugin Jellyfin updates by itself says so, with an update or without', /updates this plugin by itself/.test(row('Theta').textContent) && /Up to date.*updates this plugin by itself/.test(row('Alpha').textContent) && !/updates this plugin by itself/.test(row('Delta').textContent));
+        check('a plugin Jellyfin updates by itself says so, with an update or without', /Automatic$/.test(row('Theta').cells[2].textContent) && /Up to date · Automatic$/.test(row('Alpha').cells[2].textContent) && !/Automatic/.test(row('Delta').textContent));
+        check('...and what that means, once, under the table', (text('sciPlugins').match(/Automatic: Jellyfin's Update Plugins task updates the plugin by itself\./g) || []).length === 1);
+        check('verdict: the updates\' icon', mark(doc) === 'system_update_alt sciNews', mark(doc));
         check('a plugin turned off says so', /Turned off/.test(row('Delta').cells[1].textContent));
         check('up to date, in no repository, and a version for a newer Jellyfin', /Up to date/.test(row('Alpha').textContent) && /In none of your repositories/.test(row('Epsilon').textContent) &&
             /4\.0\.0\.0 needs Jellyfin 13\.0\.0\.0 or later/.test(row('Zeta').textContent) && !/Up to date/.test(row('Zeta').textContent));
@@ -88,8 +90,9 @@ run(async () => {
         check('Jellyfin: up to date, with its release notes, no word on updating', /12\.4\.0/.test(text('sciJellyfin')) && doc.querySelector('#sciJellyfin a').getAttribute('href') === newest.NotesUrl && !/Docker/.test(text('sciJellyfin')));
         check('phone labels on the table', beta.querySelectorAll('.sciLabel').length === 2);
         doc.querySelector('#sciCheck').click();
+        check('Check again: the last verdict\'s icon goes while checking', text('sciVerdict') === 'Checking…' && mark(doc) === 'hourglass_empty', mark(doc));
         await wait(20);
-        check('Check again: everything up to date, no restart line', text('sciVerdict') === 'Everything is up to date' && doc.querySelector('#sciWaiting').classList.contains('hide') && !doc.querySelector('#sciFindings li'));
+        check('Check again: everything up to date, no restart line', text('sciVerdict') === 'Everything is up to date' && mark(doc) === 'check_circle sciGood' && doc.querySelector('#sciWaiting').classList.contains('hide') && !doc.querySelector('#sciFindings li'));
         check('no errors, spinner gone', shown.loading === 0 && errors.length === 0, errors.join(' | '));
         close();
     }
@@ -171,14 +174,15 @@ run(async () => {
     }
     {
         const report = Object.assign({}, base, { NewestServer: Object.assign({}, newest, { Version: '13.0', Newer: true, Major: true }), Unread: [{ Name: 'Gone', Url: 'https://gone/m.json' }], Plugins: [plugin('e5', 'Epsilon', { Listed: false })] });
-        const { text, errors, close } = await open(report);
+        const { doc, text, errors, close } = await open(report);
         check('a newer Jellyfin counts and is a finding', text('sciVerdict') === '1 update available' && /Jellyfin 13\.0 is out: this server runs 12\.4\.0/.test(text('sciFindings')));
         check('a major version: how to update, and to check the plugins first', /pull the new image/.test(text('sciJellyfin')) && /new major version/.test(text('sciJellyfin')));
+        check('findings: each with the warning icon', [...doc.querySelectorAll('#sciFindings li')].every(li => li.firstChild.className === 'material-icons warning sciIcon sciWarn'), doc.querySelector('#sciFindings').innerHTML);
         check('a repository that couldn\'t be read is named, and a plugin it may list isn\'t said to be in none', /"Gone" couldn't be read, or lists no plugins.*https:\/\/gone\/m\.json/.test(text('sciFindings')) && /Not found in the repositories that could be read/.test(text('sciPlugins')), text('sciPlugins'));
         check('no errors with those', errors.length === 0, errors.join(' | '));
         close();
         const blind = await open(Object.assign({}, base, { NewestServer: null, Plugins: null }));
-        check('not everything read: not said to be up to date', blind.text('sciVerdict') === 'No updates found, but not everything could be checked' && /Unknown/.test(blind.text('sciJellyfin')) && /Check again/.test(blind.text('sciFindings')) && blind.text('sciPlugins') === 'Unknown.', blind.text('sciFindings'));
+        check('not everything read: not said to be up to date', blind.text('sciVerdict') === 'No updates found, but not everything could be checked' && mark(blind.doc) === 'warning sciWarn' && /Unknown/.test(blind.text('sciJellyfin')) && /Check again/.test(blind.text('sciFindings')) && blind.text('sciPlugins') === 'Unknown.', blind.text('sciFindings'));
         blind.close();
         const off = await open(Object.assign({}, base, { Repositories: 0, Plugins: [plugin('e5', 'Epsilon', { Listed: false })] }));
         check('no repository turned on: said, not said to be up to date', /No plugin repository is turned on/.test(off.text('sciFindings')) && !/up to date/.test(off.text('sciVerdict')), off.text('sciVerdict'));
@@ -189,7 +193,7 @@ run(async () => {
         const beside = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Held: '2.5.0.0', AutoUpdate: true, Beside: [{ Name: 'Alpha', Version: '3.0.0.0', Status: 'Malfunctioned' }, { Name: 'Alpha', Version: '2.0.0.0', Status: 'Disabled' }] })] }));
         const cells = beside.row('Alpha').cells;
         check('newer versions installed beside the one that runs: failed, or turned off, and not said to be up to date', /3\.0\.0\.0 is installed too, but failed to load\..*2\.0\.0\.0 is installed too, but turned off\./.test(cells[1].textContent) &&
-            /Nothing newer than 3\.0\.0\.0\s*2\.5\.0\.0 isn't offered: a newer version, 3\.0\.0\.0, is installed\.\s*Jellyfin's Update Plugins task updates this plugin by itself\.$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
+            /Nothing newer than 3\.0\.0\.0 · Automatic\s*2\.5\.0\.0 isn't offered: a newer version, 3\.0\.0\.0, is installed\.$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
         beside.close();
         const back = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Waiting: true, Running: '2.0.0.0', Beside: [{ Name: 'Alpha', Version: '2.0.0.0', Status: 'Superseded' }] }),
             plugin('b2', 'Both', { Version: '2.0.0.0', Running: '1.0.0.0' })] }));
@@ -197,7 +201,7 @@ run(async () => {
         check('the older copy that runs for one start beside the newer is said to', /2\.0\.0\.01\.0\.0\.0 runs now\./.test(back.row('Both').cells[1].textContent), back.row('Both').textContent);
         back.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
-        check('no plugins', none.text('sciPlugins') === 'No plugins installed.');
+        check('no plugins', none.text('sciPlugins') === 'No plugins installed.', none.text('sciPlugins'));
         none.close();
         for (const odd of [new Error('500'), null, 'x']) {
             const page = await open(odd);
