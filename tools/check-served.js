@@ -211,18 +211,18 @@ function declared(pattern) {
 }
 
 // Names declared twice in one function, or at the script's top: a finding at each declaration after the first, which it
-// names. A function in a block isn't counted: strict code keeps it to the block, and a second one there doesn't parse.
-// src: whole()'s.
+// names. A function in a block (an if's, say) counts as the function's own: code that isn't strict puts it there. Strict
+// code keeps it to the block, where a name of its own costs nothing. src: whole()'s.
 function declaredTwice(src, ast) {
     const lineOf = lineFinder(src.text);
     const found = [];
     const checkScope = scope => {
         const names = (scope.params || []).flatMap(declared);
         const inner = [];
-        const visit = (node, parent) => {
+        const visit = node => {
             if (/Function/.test(node.type) || node.type === 'StaticBlock') {
                 inner.push(node);
-                if (node.type === 'FunctionDeclaration' && (parent === scope || parent === scope.body)) {
+                if (node.type === 'FunctionDeclaration') {
                     names.push(node.id);
                 }
                 return;
@@ -230,9 +230,9 @@ function declaredTwice(src, ast) {
             if (node.type === 'VariableDeclaration' && node.kind === 'var') {
                 names.push(...node.declarations.flatMap(d => declared(d.id)));
             }
-            children(node).forEach(child => visit(child, node));
+            children(node).forEach(visit);
         };
-        children(scope).forEach(child => visit(child, scope));
+        children(scope).forEach(visit);
         const first = new Map(); // name -> its first declaration
         for (const id of names) {
             const before = first.get(id.name);

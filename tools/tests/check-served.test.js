@@ -285,9 +285,11 @@ for (const [what, src, twice] of [
     ['two loops of one function', 'for (var i in a) b();\nfor (var i of a) b();\n', ['2 i']],
     ['in a function a parameter\'s default holds', 'function a(b = function () {\n    var f;\n    var f;\n}) {}\n', ['3 f']],
     ['a class\'s methods and static blocks', 'class A {\n    static { var f; }\n    static {\n        var f;\n        var f;\n    }\n    f() { var f; }\n    g() { var f; }\n}\n', ['5 f']],
+    ['a function and one in a block, which code that isn\'t strict puts in the function too', 'function f() {}\nif (a) {\n    function f() {}\n}\n', ['3 f']],
+    ['functions in two blocks', '\'use strict\';\nif (a) { function f() {} }\nelse { function f() {} }\n', ['3 f']],
     ['a name like toString', 'var toString;\n', []],
-    ['none: let in two blocks, functions in two blocks, two catches, a named function\'s own name',
-        '\'use strict\';\nif (a) { let f; function g() {} } else { let f; function g() {} }\n'
+    ['none: let in two blocks, two catches, a named function\'s own name',
+        '\'use strict\';\nif (a) { let f; } else { let f; }\n'
         + 'try { a(); } catch (e) { b(); }\ntry { a(); } catch (e) { b(); }\nvar h = function h() { var h; };\n', []],
 ]) {
     r = run({ [A]: src });
