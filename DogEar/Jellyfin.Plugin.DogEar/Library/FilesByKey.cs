@@ -18,10 +18,12 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 /// <param name="files">Every file of the index, by its item.</param>
 /// <param name="lastKeys">The files as the last whole pass saw them, by item (<see cref="Remember"/>).</param>
+/// <param name="readAt">When the files were read from the index, or just before.</param>
 /// <param name="reading">The books waited for since an earlier pass, and their files' sizes then, on disk and in Jellyfin.</param>
 internal sealed class FilesByKey(
     Dictionary<Guid, (Book Book, int Index)> files,
     IReadOnlyDictionary<Guid, FilesByKey.Seen> lastKeys,
+    DateTime readAt,
     Dictionary<Guid, (DateTime Since, string Sizes)> reading)
 {
     private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _now = new();
@@ -108,7 +110,7 @@ internal sealed class FilesByKey(
     {
         for (var i = 0; i < book.Files.Count; i++)
         {
-            if (Last(book.Files[i].Id) is var (was, _, _, _, seenAt, _) && was.Size != book.KeyAt(i)?.Size && (InBook(was, book) ?? Elsewhere(was, book)) is not null)
+            if (Last(book.Files[i].Id) is { Key: var was, SeenAt: var seenAt } && was.Size != book.KeyAt(i)?.Size && (InBook(was, book) ?? Elsewhere(was, book)) is not null)
             {
                 yield return (i, was, seenAt);
             }
@@ -141,9 +143,8 @@ internal sealed class FilesByKey(
         return _firstPass ? DateTime.MinValue : DateTime.UtcNow;
     }
 
-    // The new keys, for the next pass, as read at this time. Not of a book being read: that pass has then the same changes
-    // to tell.
-    public void Remember(Dictionary<Guid, Seen> keys, DateTime readAt)
+    // The new keys, for the next pass. Not of a book being read: that pass has then the same changes to tell.
+    public void Remember(Dictionary<Guid, Seen> keys)
     {
         // One not in the index now is not listed: only the last pass's files tell what changed. A book being read keeps
         // those too.
@@ -163,11 +164,9 @@ internal sealed class FilesByKey(
         foreach (var (id, key) in _now.Values.SelectMany(f => f))
         {
             var (book, index) = files[id];
-            var length = book.Files[index].RunTimeTicks;
-            var same = keys.TryGetValue(id, out var last) && last.Listed && last.Key == key && last.Length == length && last.Book == book.Id;
             if (!SeenBeingRead(book))
             {
-                keys[id] = same ? last! with { SeenAt = readAt } : new Seen(key, book.Id, length, Since(id, key.Size), readAt); // ! : same has one
+                keys[id] = new Seen(key, book.Id, book.Files[index].RunTimeTicks, Since(id, key.Size), readAt);
             }
         }
     }

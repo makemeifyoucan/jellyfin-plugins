@@ -471,48 +471,30 @@ public sealed partial class PlaybackMonitor
         public DateTime Heard { get; init; } = At;
     }
 
-    // A device's play session id from a start or report, when it has one and it changed (_playIds). Under _lateStop.
+    // A device's play session id from a start or report, when it has one and it is new (_playIds). Under _lateStop.
     private void NotePlayId((Guid User, string Session) key, string? id)
     {
-        if (string.IsNullOrEmpty(id))
-        {
-            return;
-        }
-
         var ids = _playIds.TryGet(key, out var known) ? known : [];
-        var page = PageOf(id);
-        var before = ids.FirstOrDefault(p => p.Page == page);
-        if (before?.Latest != id)
+        if (!string.IsNullOrEmpty(id) && !ids.Contains(id))
         {
-            _playIds.Set(key, ids.Where(p => p != before).Prepend(new PlayIds(page, id, before?.Latest)).Take(PagesKept).ToList());
+            _playIds.Set(key, ids.Prepend(id).Take(PlayIdsKept).ToList());
         }
     }
 
-    // The latest play session id of one of a device's pages (null: of the plays that name none), and the one before it
-    // (_playIds). Before: those the play before a start with this id can have, each page's latest, unless that is the
-    // start's own (its first report came first), then the one before it. All of them, as nothing says which page a
-    // transcode's start is in.
-    private sealed record PlayIds(string? Page, string Latest, string? Previous)
-    {
-        public static HashSet<string> Before(IEnumerable<PlayIds> ids, string? start) =>
-            ids.Select(p => p.Latest == start ? p.Previous : p.Latest).OfType<string>().ToHashSet(StringComparer.Ordinal);
-    }
-
-    // A "Play from beginning" carried out: the play session ids the device's play before it can have carried last
-    // (from PlayIds.Before, never the start's own: none when not seen), and the ids the new play has carried
-    // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
+    // A "Play from beginning" carried out: the play session ids of the device's plays before it (_before, from
+    // _playIds, never the start's own: none when none was seen), and the ids the new play has carried (_new: its
+    // start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
     // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
-    // 252-255). A Stop is the play before's when it carries one of the first, and may be, with none known, when it carries an
-    // id the new play never did (kept only then). Used under _lateStop.
+    // 252-255). A Stop is the play before's when it carries one of _before; with none known, it may be when it carries
+    // an id not in _new (filled only then). Used under _lateStop.
     private sealed class StartOver
     {
+        private readonly HashSet<string> _before;
         private readonly HashSet<string> _new = new(StringComparer.Ordinal);
 
-        private readonly HashSet<string> _before;
-
-        public StartOver(HashSet<string> before, string? start)
+        public StartOver(IEnumerable<string> before, string? start)
         {
-            _before = before;
+            _before = before.Where(id => id != start).ToHashSet(StringComparer.Ordinal);
             Carried(start);
         }
 
@@ -532,13 +514,8 @@ public sealed partial class PlaybackMonitor
         // and Jellyfin's copy of them cleared (PutBackJellyfinCopy), for 30 s.
         public bool ReportOfPlayBefore(string id)
         {
-            if (BeforeKnown)
-            {
-                return _before.Contains(id);
-            }
-
             Carried(id);
-            return false;
+            return _before.Contains(id);
         }
 
         public bool OfPlayBefore(string? id) => !string.IsNullOrEmpty(id) && (BeforeKnown ? _before.Contains(id) : !_new.Contains(id));

@@ -4323,18 +4323,18 @@ Check("start over: the new play's report before its start: the play before's lat
     !lateAfterEarlyReport && store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(30).Ticks,
     $"{lateAfterEarlyReport} {store.Get(user.Id, againFiles[0].Id)?.P}");
 
-// Another tab of that browser has a book open, played directly or left paused, and reports it under its own page's id: the
-// play before in this tab is still known, whether the new play's first report or its start comes first.
-foreach (var early in new[] { false, true })
+// Another tab of that browser has a book open, played directly or transcoded, and reports it under its own id: the play
+// before in this tab is still known, whether the new play's first report or its start comes first.
+foreach (var (early, otherId) in new[] { (false, "dogear-othertab-1"), (true, "dogear-othertab-1"), (false, "another-transcode") })
 {
     svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
-    Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: $"old-beside-{early}"));
+    Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: $"old-beside-{early}-{otherId}"));
     svc.AwaitStartOver(relisten, user, "dev1");
-    if (early) { Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: $"new-beside-{early}")); }
-    Raise("PlaybackProgress", Prog(phm, 1, paused: true, playSessionId: "dogear-othertab-1"));
-    Started(againFiles[0], playId: $"new-beside-{early}");
-    Raise("PlaybackStopped", StopOf(againFiles[1], (10 * 60) + 4, $"old-beside-{early}")); // heard on for 4 s since its last report
-    Check($"start over: beside another tab's book, {(early ? "the new play's report first" : "its start first")}: the play before's late Stop isn't the place",
+    if (early) { Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: $"new-beside-{early}-{otherId}")); }
+    Raise("PlaybackProgress", Prog(phm, 1, paused: true, playSessionId: otherId));
+    Started(againFiles[0], playId: $"new-beside-{early}-{otherId}");
+    Raise("PlaybackStopped", StopOf(againFiles[1], (10 * 60) + 4, $"old-beside-{early}-{otherId}")); // heard on for 4 s since its last report
+    Check($"start over: beside another tab's book ({otherId}), {(early ? "the new play's report first" : "its start first")}: the play before's late Stop isn't the place",
         !svc.GetResume(relisten, user).IsStarted, $"{svc.GetResume(relisten, user).FileIndex}");
 }
 
@@ -6008,10 +6008,10 @@ Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 var owedCoverAlone = overrides.Get(owedDir)?.Owed;
 var owedGate = imageHosts.Hold();
 var owedPass = Task.Run(() => renames.MigrateAsync());
-await imageHosts.Waiting.Task;
+await Task.WhenAny(imageHosts.Waiting.Task, owedPass);
 failItemSaveOf = owedFolder.Id;
 var owedRefused = false;
-try { await svc.EditAsync(OwedBook(), new EditRequest { Title = "Owed", Author = "Owed Author", Overview = "Edited meanwhile.", Genres = new[] { "Kept genre" } }, default); }
+try { await svc.EditAsync(OwedBook(), MidEdit("Edited meanwhile."), default); }
 catch (Exception) { owedRefused = true; }
 failItemSaveOf = null;
 imageHosts.Gate = null;
@@ -6020,7 +6020,7 @@ await owedPass;
 await renames.MigrateAsync();
 Check("an edit saved as the book's cover is put back, and that Jellyfin couldn't take: put on the item too",
     owedCoverAlone == RecordParts.Cover && owedRefused && OwedState() == "[Edited meanwhile.] [Kept genre] cover True owed False", $"{owedCoverAlone} {owedRefused} {OwedState()}");
-await svc.EditAsync(OwedBook(), new EditRequest { Title = "Owed", Author = "Owed Author", Overview = "Kept.", Genres = new[] { "Kept genre" } }, default);
+await svc.EditAsync(OwedBook(), MidEdit("Kept."), default);
 // A match picked meanwhile forgets the edit and brings its own cover: nothing of the record's is owed any more.
 OwedRename($"{Root}/Owed Author/Owed (6)");
 failItemSaveOf = owedFolder.Id;

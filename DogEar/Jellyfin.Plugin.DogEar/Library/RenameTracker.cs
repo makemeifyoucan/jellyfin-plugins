@@ -214,7 +214,7 @@ public sealed class RenameTracker : IHostedService
                 }
             }
 
-            var keyed = new FilesByKey(files, _lastKeys, _reading);
+            var keyed = new FilesByKey(files, _lastKeys, readAt, _reading);
             foreach (var b in books)
             {
                 keyed.Add(b);
@@ -233,7 +233,7 @@ public sealed class RenameTracker : IHostedService
             TakeOverJellyfins(books, keyed);
             var moved = MovePositions(files, keyed); // before RefreshKeys: by the keys the places were stored with
             RefreshKeys(byId, byPath, files, keyed, Now);
-            keyed.Remember(_editKeys, readAt);
+            keyed.Remember(_editKeys);
             moved += MoveBookmarks(byId, files, keyed);
 
             // A book still in the index keeps its id, so MoveBookmarks leaves its bookmarks alone; but they are placed by
@@ -250,7 +250,7 @@ public sealed class RenameTracker : IHostedService
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
             {
-                keyed.Remember(_lastKeys, readAt); // last: a pass that fails is made again, and tells the same changes
+                keyed.Remember(_lastKeys); // last: a pass that fails is made again, and tells the same changes
             }
 
             if (moved > 0)

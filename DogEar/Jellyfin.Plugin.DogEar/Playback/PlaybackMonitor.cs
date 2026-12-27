@@ -51,6 +51,9 @@ public sealed partial class PlaybackMonitor : IHostedService
     // How many pages' last places are kept for a file played on a device (_lastPlaces): each load of a page is a new one.
     private const int PagesKept = 8;
 
+    // How many play session ids are kept for a device (_playIds): its tabs' plays, and the streams of a transcode's seeks.
+    private const int PlayIdsKept = 8;
+
     // The longest page a play session id names (PageOf): the player's are 14 characters, or fewer.
     private const int PageLongest = 32;
 
@@ -66,13 +69,13 @@ public sealed partial class PlaybackMonitor : IHostedService
     // the book there drops it. Changed under _lateStop.
     private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
 
-    // The latest play session id each device's book plays carried, and the one before it, by user and session (whatever
-    // book it was), of each page that names itself (PageOf) and of the rest together: another tab's book, left paused,
-    // goes on reporting under its own id. From starts and reports that have one: the play before a "Play from beginning"
-    // (StartOver), so kept whether or not one is under way. The one before it is that play's when the new play's first
-    // report came before its start's event (a start is raised on the thread pool, a report at once: SessionManager.cs
-    // v12.4 lines 826-834, 961). Written only when it changes; older than 12 h counts as not known.
-    private readonly ExpiringCache<(Guid User, string Session), IReadOnlyList<PlayIds>> _playIds = new(TimeSpan.FromHours(12), 1000);
+    // The play session ids each device's book plays carried last (PlayIdsKept of them, the latest first), by user and session
+    // (whatever book it was), from starts and reports that have one: the plays before a "Play from beginning" (StartOver),
+    // so kept whether or not one is under way. More than one: tabs of one browser are one session, and a book open in another
+    // one goes on reporting; and the new play's first report can come before its start's event (a start is raised on the
+    // thread pool, a report at once: SessionManager.cs v12.4 lines 826-834, 961). Written only when one is new; older than
+    // 12 h counts as not known.
+    private readonly ExpiringCache<(Guid User, string Session), IReadOnlyList<string>> _playIds = new(TimeSpan.FromHours(12), 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
     // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
@@ -213,10 +216,9 @@ public sealed partial class PlaybackMonitor : IHostedService
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
-                var before = _playIds.TryGet((u.Id, e.Session.Id), out var ids) ? PlayIds.Before(ids, playId) : [];
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, playId));
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
 
                 NotePlayId((u.Id, e.Session.Id), playId);
