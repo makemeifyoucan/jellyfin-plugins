@@ -49,8 +49,8 @@ for its window's `Date.now` and the timers of a second or more.
     (`scheduleWake`);
   - its settings' retry (`settingsFailed`): a page that never got them follows no book;
   - its one wait of a book's end at its skipped end credits (`queueBackOrStop`, 20 s at most);
-  - its asking for a book whose stream broke off (`lostSoon`, every 15 s, for 5 minutes at most): a locked phone's
-    book comes back by itself;
+  - its asking for a book whose stream broke off (`lostSoon`, every 15 s while the break's record stands): a locked
+    phone's book comes back by itself;
   - `player.js`'s `watchSleep` (Android's sleeping sound path): don't change it without a device.
 
   Short waits that follow a press or a player's event (a start's timeout, say) run there as well. Nothing else runs on
@@ -116,13 +116,13 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   or more first asks the server whether its place moved elsewhere (another device, another tab of this one, a change by
   hand), and goes there if so. One rule, `waiting()`, says whether a held Play still counts: add no flags beside it.
   The page compares no places itself: a device that played on with no network is ahead of the server.
-- ***A stream that broke off*** (`audiobooks.js`; `player.js`'s `hub.lost`, `hub.askAgain`, `endedOrBroke`): the page
-  asks, not the player. Every 15 s and at the browser's `online`, for 5 minutes, it asks the server whether the book
-  moved elsewhere, and only "not moved" has the player report the break to jellyfin-web, which then loads the stream
-  again. One record (`lost`) and one rule, `reconnecting()`, say whether the break still counts: add no flags beside
-  it. Meanwhile the book shows as playing, with a message at the first try and one at giving up (the user's
-  decision, 2026-12-27), and a Pause then pauses for real. A change's stream that fails as it starts is never answered to
-  jellyfin-web: it would try twice more at once and stop the book (playbackmanager.js v12.4 lines 1817 and 3529).
+- ***A stream that broke off*** (`audiobooks.js`, the section of that name; `player.js`'s `hub.lost`, `hub.askAgain`,
+  `endedOrBroke`, `failBreak`): the page asks, not the player: whether the book moved elsewhere, and only "not moved"
+  has the player report the break to jellyfin-web again. One record (`lost`) and one rule, `reconnecting()`, say
+  whether the break still counts: add no flags beside it. The record says what is shown and asked; what the stream
+  does is the player's to say (`hub.brokeOff`). The book shows as playing meanwhile, with a message at the first try
+  and one at giving up (the user's decision, 2026-12-27). The player keeps from jellyfin-web what it would answer by
+  stopping the book. Two probes pin both sides ("random runs" in `player.test.js` and `audiobooks.test.js`).
 - **A seek or a speed from Jellyfin's controls that comes before the book's file** is let go: keeping it for later, or
   blocking the controls, was turned down (dogear-limit-start-on-its-way, case 13). A further Next or Previous is kept
   (`audiobooks.js`, *a Next or Previous while the last one's file comes*). What DogEar's own controls do then is another
