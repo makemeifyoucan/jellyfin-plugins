@@ -154,6 +154,21 @@ for (const [what, x, a, b, found] of [
 function X2(after = '') {
     return `(function () {\n    // @include x/a.js\n    // @include x/b.js\n${after}})();\n`;
 }
+// Parts share the function they are in, so a name two of them declare is one: the browser takes the later function for
+// both. (What isn't in parts is check-served.test.js's.)
+for (const [what, x, a, b, found] of [
+    ['a function of each', X2(), 'function f() {}\n', '// why\nfunction f(n) {}\n', ['x/b.js:2: "f"', 'x/a.js:1']],
+    ['a function and a var, in a block of the other', X2(), 'function f() {}\n', 'if (g) {\n    var f = 1;\n}\n', ['x/b.js:2: "f"', 'x/a.js:1']],
+    ['a var of each', X2(), 'var a, f;\n', 'var f;\n', ['x/b.js:1: "f"', 'x/a.js:1']],
+    ['the script\'s own, after its parts', X2('    var f;\n'), '/* A map,\n   over lines. */\nfunction f() {}\n', '', ['x.js:4: "f"', 'x/a.js:3']],
+    ['none: names inside functions of their own', X2(), 'function a() { var f; }\n', 'function b(f) {}\nvar f;\n', null],
+]) {
+    const { folder } = plugin(x, { 'a.js': a, 'b.js': b });
+    const r = node('check-served.js', folder);
+    const web = `${path.basename(folder)}/Jellyfin.Plugin.P/Web/`;
+    check(`check-served: a name two parts declare: ${what}`, found ? r.status === 1 && r.lines.length === 2 && r.lines[0]
+        === `${web}${found[0]} is declared a second time in one function, first at ${web}${found[1]}: rename one` : r.status === 0, r);
+}
 {
     // A part is held to the rules on its own: whole statements, functions, stretches, and a map past 500 lines.
     const half = plugin(X, { 'a.js': 'function a(n) {\n', 'shared/b.js': 'return n;\n}\nvar b = 1;\n' });

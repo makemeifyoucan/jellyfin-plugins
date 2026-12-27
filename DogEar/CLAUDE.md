@@ -123,6 +123,12 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   does is the player's to say (`hub.brokeOff`). The book shows as playing meanwhile, with a message at the first try
   and one at giving up (the user's decision, 2026-12-27). The player keeps from jellyfin-web what it would answer by
   stopping the book. Two probes pin both sides ("random runs" in `player.test.js` and `audiobooks.test.js`).
+- **A device heard again after its reports stopped coming** (`PlaybackMonitor.Outdated`): where it stands is the book's
+  place when no other play changed the book since it was last heard (it is ahead of the server). After another device
+  played on, it isn't. What the device tells after that counts again (played on there, or a place picked): "last
+  heard" is its last report, taken or not. A device heard all along is never held back so: holding back every report
+  that follows another device's change broke two devices that play at once. The limits are in
+  dogear-limit-back-from-no-network.
 - **A seek or a speed from Jellyfin's controls that comes before the book's file** is let go: keeping it for later, or
   blocking the controls, was turned down (dogear-limit-start-on-its-way, case 13). A further Next or Previous is kept
   (`audiobooks.js`, *a Next or Previous while the last one's file comes*). What DogEar's own controls do then is another
