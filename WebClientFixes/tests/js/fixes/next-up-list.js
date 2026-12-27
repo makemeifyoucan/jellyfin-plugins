@@ -8,7 +8,7 @@ const HASH = '#/list?type=nextup&serverId=s';
 // open(): the page shown anew, as a list of its own; back(list): one kept, shown again. A list: shown (the items),
 // paging (its text), press(button), refresh() (as after a video), played (what Play all played). asked: every address.
 async function nextUp(fixes, { shows = 5, limit = 2, fixed, hash = HASH } = {}) {
-    const asked = [], server = { hold: null, down: false };
+    const asked = [], server = { hold: null, down: false, shows };
     // jellyfin-apiclient 1.11.0: getNextUpEpisodes (1653), and fetchWithFailover (273), which sends a request that got no
     // answer once more, with the address it had, when the server is back (server.back(), after server.lose()).
     class Client {
@@ -35,10 +35,10 @@ async function nextUp(fixes, { shows = 5, limit = 2, fixed, hash = HASH } = {}) 
             w.ApiClient = Object.assign(new Client(), w.ApiClient);
             w.fetch = async url => {
                 asked.push(String(url));
-                const q = new URL(url).searchParams, all = Array.from({ length: shows }, (_, i) => i + 1), from = +q.get('StartIndex') || 0;
+                const q = new URL(url).searchParams, all = Array.from({ length: server.shows }, (_, i) => i + 1), from = +q.get('StartIndex') || 0;
                 await server.hold;
                 if (server.down) { throw new TypeError('Failed to fetch'); }
-                return { status: 200, json: async () => ({ Items: all.slice(from, q.get('Limit') ? from + +q.get('Limit') : undefined), StartIndex: from, TotalRecordCount: q.get('EnableTotalRecordCount') === 'false' ? 0 : shows }) };
+                return { status: 200, json: async () => ({ Items: all.slice(from, q.get('Limit') ? from + +q.get('Limit') : undefined), StartIndex: from, TotalRecordCount: q.get('EnableTotalRecordCount') === 'false' ? 0 : server.shows }) };
             };
         }
     });
@@ -157,6 +157,29 @@ test('next-up-list', async check => {
     check('next-up-list: all on one page: counted right, no buttons', one.paging === '1-2 of 2' && !one.page.querySelector('.btnNextPage'), one.paging);
     const whole = await (await nextUp(['next-up-list'], { limit: 0 })).open();
     check('next-up-list: no page size: the whole list, counted right', whole.shown === '1,2,3,4,5' && whole.paging === '1-5 of 5', whole.paging);
+});
+test('next-up-list', async check => {
+    const s = await nextUp(['next-up-list']), list = await s.open();
+    // A refresh due as the button is pressed: its timer, older, runs ahead of any the press sets.
+    const pressAsRefreshed = async name => {
+        list.page.querySelector('.' + name).firstChild.dispatchEvent(new s.w.MouseEvent('click', { bubbles: true }));
+        list.refresh();
+        await wait(20);
+    };
+    await pressAsRefreshed('btnNextPage');
+    check('next-up-list: the list fetched again by itself just as Next is pressed: one page on', list.shown === '3,4', list.shown);
+    await pressAsRefreshed('btnPlay');
+    check('next-up-list: ...as Play all is pressed: the page shown', list.shown === '3,4' && list.played === '1,2,3,4,5', list.shown);
+    await list.press('btnNextPage');
+    s.server.shows = 4;
+    await list.refresh();
+    check('next-up-list: the last page gone (its show watched): the page before it', list.shown === '3,4' && list.paging === '3-4 of 4', list.shown + ' ' + list.paging);
+    await list.press('btnPreviousPage');
+    check('next-up-list: ...and Previous goes back from there', list.shown === '1,2', list.shown);
+    await list.press('btnNextPage');
+    s.server.shows = 0;
+    await list.refresh();
+    check('next-up-list: every show gone: an empty list, asked for no more than twice', list.shown === '' && list.paging === '0-0 of 0' && s.asked.slice(-2).map(u => +/StartIndex=(\d+)/.exec(u)[1]).join() === '2,0', s.asked.slice(-2).join());
 });
 test('next-up-list', async check => {
     for (const hash of ['#/tv?topParentId=1', '#/list?type=Series&serverId=s', '#/home']) {
