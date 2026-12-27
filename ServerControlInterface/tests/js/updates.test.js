@@ -90,6 +90,7 @@ run(async () => {
         check('Jellyfin: up to date, with its release notes, no word on updating', /12\.4\.0/.test(text('sciJellyfin')) && doc.querySelector('#sciJellyfin a').getAttribute('href') === newest.NotesUrl && !/Docker/.test(text('sciJellyfin')));
         check('phone labels on the table', beta.querySelectorAll('.sciLabel').length === 2);
         doc.querySelector('#sciCheck').click();
+        check('Check again: the last verdict\'s icon goes while checking', text('sciVerdict') === 'Checking…' && mark(doc) === 'hourglass_empty', mark(doc));
         await wait(20);
         check('Check again: everything up to date, no restart line', text('sciVerdict') === 'Everything is up to date' && mark(doc) === 'check_circle sciGood' && doc.querySelector('#sciWaiting').classList.contains('hide') && !doc.querySelector('#sciFindings li'));
         check('no errors, spinner gone', shown.loading === 0 && errors.length === 0, errors.join(' | '));

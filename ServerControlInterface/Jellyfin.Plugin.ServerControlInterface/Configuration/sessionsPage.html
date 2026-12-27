@@ -15,7 +15,7 @@
         #SciSessionsPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
         #SciSessionsPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
         #SciSessionsPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
-        #SciSessionsPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
+        #SciSessionsPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; overflow-wrap: break-word; }
         #SciSessionsPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciSessionsPage .sciPanel p { margin: 0 0 .4em; }
         #SciSessionsPage .sciPanel p:last-child { margin-bottom: 0; }
@@ -31,6 +31,8 @@
         #SciSessionsPage .sciPanel .raised { margin: 0; padding: .6em 1em; }
         #SciSessionsPage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
         #SciSessionsPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        /* Jellyfin takes every button's outline and gives only the raised ones a look of their own with the focus. */
+        #SciSessionsPage .sciPanel .button-flat:focus { background: var(--jf-palette-secondary-main, #00a4dc); }
         #SciSessionsPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
         #SciSessionsPage form .sciButtons { margin-top: .8em; }
         /* Jellyfin's checkbox label is one line high: let a long one wrap. Its description starts below its words. */
@@ -49,6 +51,7 @@
         #SciSessionsPage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
         #SciSessionsPage .sciFindings li:first-child { margin-top: .9em; }
         #SciSessionsPage .sciFindings li:last-child { padding-bottom: 0; }
+        #SciSessionsPage .sciFindings li > :last-child { min-width: 0; overflow-wrap: anywhere; }
         #SciSessionsPage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
         /* A share of something, under or over its words (they say the same). */
         #SciSessionsPage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }

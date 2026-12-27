@@ -15,7 +15,7 @@
         #SciLogPage h2.sectionTitle { font-weight: 400; color: var(--jf-palette-text-primary, #ffffff); }
         #SciLogPage h3.sectionTitle { margin: 0 0 .6em; font-size: 1.17em; font-weight: 600; color: var(--jf-palette-text-primary, #ffffff); }
         #SciLogPage .sciIntro { max-width: 62em; margin: 0 0 1.75em; }
-        #SciLogPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; }
+        #SciLogPage .sciPanel { margin: 0; padding: 1em var(--sciGap); box-sizing: border-box; overflow-wrap: break-word; }
         #SciLogPage .sciGroup { margin: 0 0 2em; min-width: 0; }
         #SciLogPage .sciPanel p { margin: 0 0 .4em; }
         #SciLogPage .sciPanel p:last-child { margin-bottom: 0; }
@@ -31,6 +31,8 @@
         #SciLogPage .sciPanel .raised { margin: 0; padding: .6em 1em; }
         #SciLogPage .sciPanel .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
         #SciLogPage .sciPanel .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        /* Jellyfin takes every button's outline and gives only the raised ones a look of their own with the focus. */
+        #SciLogPage .sciPanel .button-flat:focus { background: var(--jf-palette-secondary-main, #00a4dc); }
         #SciLogPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; align-items: center; }
         #SciLogPage form .sciButtons { margin-top: .8em; }
         /* Jellyfin's checkbox label is one line high: let a long one wrap. Its description starts below its words. */
@@ -49,6 +51,7 @@
         #SciLogPage .sciFindings li { display: flex; gap: .8em; align-items: flex-start; padding: .7em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
         #SciLogPage .sciFindings li:first-child { margin-top: .9em; }
         #SciLogPage .sciFindings li:last-child { padding-bottom: 0; }
+        #SciLogPage .sciFindings li > :last-child { min-width: 0; overflow-wrap: anywhere; }
         #SciLogPage .sciFindings .sciIcon { width: 1.571em; text-align: center; }
         /* A share of something, under or over its words (they say the same). */
         #SciLogPage .sciBar { height: 4px; border-radius: 2px; overflow: hidden; margin: .45em 0; background: var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
@@ -113,7 +116,8 @@
         #SciLogPage .sciDetail pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; margin: .4em 0 0; padding: .8em 1em; border-radius: 4px;
             background: var(--jf-palette-background-default, #101010); color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }
         #SciLogPage .sciNew { box-shadow: inset 3px 0 var(--jf-palette-primary-main, #00a4dc); }
-        #SciLogPage .sciNew > td:first-child { padding-left: .8em; }
+        @media all and (min-width: 40.01em) { #SciLogPage .sciNew > td:first-child { padding-left: .8em; } }
+        @media all and (max-width: 40em) { #SciLogPage .sciTable tbody tr.sciNew { padding-left: .8em; } }
         #SciLogPage .sciMore { margin: 1em 0 2em; }
     </style>
     <div data-role="content">
