@@ -38,8 +38,9 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// (MediaInfoHelper.cs 218-223), and the tracks of a .strm film or a channel aren't known that early.
 /// Left as they are, silent rather than not at all: a user not allowed to have both sound and picture converted, an app that
 /// takes no converted video, or not as that source needs it, an opened stream whose provider says it can't be converted, and
-/// an app that names another of the video's tracks than the server's pick, without its version. An app that takes converted video but asks for none (enableTranscoding) isn't known to when it opens
-/// a channel in a request of its own (LiveStreams/Open has no such word), and is offered it.
+/// an app that names another of the video's tracks than the server's pick, without its version. One case is converted
+/// though the app asked for none (enableTranscoding): a channel it opens in a request of its own, as LiveStreams/Open has
+/// no such word.
 /// Not checked after an upgrade: the request looks the same on a Jellyfin that fixed it. Stepped in counts the videos
 /// converted for their sound alone.
 /// </summary>
