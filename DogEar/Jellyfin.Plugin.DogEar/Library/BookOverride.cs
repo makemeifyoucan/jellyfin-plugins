@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
@@ -31,7 +32,17 @@ public sealed class BookOverride
 
     public string? Overview { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the edit emptied the description the book's files give: a book of several
+    /// files shows its first file's where its own item has none (BookService.OverviewOf). Not in records of 0.11.0.0
+    /// and earlier, whose dialog showed that description as empty: theirs still shows.
+    /// </summary>
+    public bool OverviewEmptied { get; set; }
+
     public string[]? Genres { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the edit emptied the genres the book's files give, as <see cref="OverviewEmptied"/>.</summary>
+    public bool GenresEmptied { get; set; }
 
     public string[]? Narrators { get; set; }
 
@@ -39,7 +50,10 @@ public sealed class BookOverride
 
     public string? Asin { get; set; }
 
-    /// <summary>Gets or sets a copy of an uploaded cover in the plugin's data folder.</summary>
+    /// <summary>
+    /// Gets or sets the file name of the copy kept of an uploaded cover, in the plugin's covers folder
+    /// (<see cref="BookOverrides.CoverCopy"/> finds it). Records of 0.11.0.0 and earlier have its whole path there.
+    /// </summary>
     public string? CoverFile { get; set; }
 
     public string? CoverUrl { get; set; }
@@ -47,6 +61,36 @@ public sealed class BookOverride
     /// <summary>Gets whether the book has a cover of its own (uploaded, or picked from a URL).</summary>
     [JsonIgnore]
     public bool HasOwnCover => CoverFile is not null || CoverUrl is not null;
+
+    /// <summary>
+    /// Gets or sets since when (UTC) the edit and the cover are owed to the book's item in Jellyfin: Jellyfin has made
+    /// the item again (a rename, a move, a convert), and they have still to be put on the new one
+    /// (BookService.ReapplyAsync, which says for how long it is tried). Null: nothing is owed.
+    /// </summary>
+    public DateTime? PutBackSince { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the edit is on the item already, and only the cover is still owed
+    /// (<see cref="PutBackSince"/>): its address didn't answer, and the edit didn't wait for it.
+    /// </summary>
+    public bool EditPutBack { get; set; }
+
+    /// <summary>
+    /// Gets a value indicating whether the edit is still owed to the item: until it is there, the book's page and dialog
+    /// show it from here (BookOverrides.ItemEdit).
+    /// </summary>
+    [JsonIgnore]
+    public bool EditOwed => HasItemEdits && PutBackSince is not null && !EditPutBack;
+
+    /// <summary>
+    /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
+    /// details, a cover of its own) is owed to the new one from now on. Nothing, when it carried none.
+    /// </summary>
+    public void ItemMadeAgain()
+    {
+        PutBackSince = HasItemEdits || HasOwnCover ? DateTime.UtcNow : null;
+        EditPutBack = false;
+    }
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
     public long? FirstFileSize { get; set; }
