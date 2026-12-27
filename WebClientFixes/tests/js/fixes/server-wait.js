@@ -1,6 +1,9 @@
 // ================================================================== server-wait
 'use strict';
-const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, shiftClock, songItem, test, THEME_PLAY, until, viewEvent, wait } = require('../shared');
+const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, shiftClock, songItem, test, THEME_PLAY, transcoded, until, viewEvent, wait } = require('../shared');
+
+// The server's answer to a fetch: a status, or 0 for none.
+const fetched = status => (status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch')));
 
 // hls.js's segment loader as 1.6.16 has it (src/utils/xhr-loader.ts), its requests answered by answer(url): a status.
 // Its fragment loader hands it a policy with the retries taken out (loader/fragment-loader.ts).
@@ -105,7 +108,7 @@ async function playing(answers, opts = {}) {
                 asked.push(Object.assign({ url }, init));
                 const status = answers.length > 1 ? answers.shift() : answers[0];
                 if (status === 'silence') { return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('AbortError')))); }
-                return status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch'));
+                return fetched(status);
             };
         }
     });
@@ -300,16 +303,15 @@ test('server-wait', async check => {
 
 // A film converted on the fly (or opts.live, a channel) at 1:00, whose stream the server refuses for good, as jellyfin-web
 // has it then: hls.js ended, its element empty, and nobody told (bindEventsToHlsPlayer, 275-292). opts.between(t): what
-// happens meanwhile. opts.sooner(t): before the refusal.
+// happens meanwhile.
 async function refused(opts = {}) {
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
         hls: true,
-        profile: { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] },
         before: win => { win.Dashboard = { alert() {} }; }
     });
     const hls = hlsWith(() => 404);
     t.w.Hls = hls.Hls;
-    t.pm.play({ items: [Object.assign(filmItem('film1'), { Container: 'mkv' })] });
+    t.pm.play({ items: [transcoded('film1')] });
     await t.started(0);
     const el = t.lastElement(), player = t.video, config = Object.assign({}, hls.Hls.DefaultConfig);
     t.media.advance(el, 60);
@@ -320,7 +322,6 @@ async function refused(opts = {}) {
         loader.load({ url: SEGMENT }, { loadPolicy: { errorRetry: null } }, { onSuccess() {}, onError: () => mine.destroy() });
     };
     if (opts.live) { Object.assign(player.streamInfo, { liveStreamId: 'live1', url: player.streamInfo.url + '&LiveStreamId=live1&AllowVideoStreamCopy=false&TranscodeReasons=ContainerNotSupported' }); }
-    if (opts.sooner) { opts.sooner(t); }
     const stream = player.streamInfo;
     refuse();
     await wait(2002); // asked for twice, two seconds apart
@@ -376,8 +377,8 @@ async function queue(items, opts = {}) {
             win.Dashboard = { alert: text => notes.push(text) };
             win.fetch = url => {
                 asked.push(/Items\/([^/?]+)$/.exec(url)[1]);
-                const status = typeof server.status === 'function' ? server.status() : server.status;
-                return status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch'));
+                const { status } = server;
+                return fetched(status);
             };
         }
     });
@@ -438,7 +439,7 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // The phone's signal is back: no two seconds' wait.
-    const t = await waiting(songs(), {}, 5000), asked = t.asked.length;
+    const t = await waiting(songs()), asked = t.asked.length;
     t.server.status = 200;
     t.w.dispatchEvent(new t.w.Event('online'));
     await wait(50);
@@ -454,17 +455,17 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // Pressed again, and gone back, while it waits.
-    const next = await waiting(songs(), {}, 5000), asked = next.asked.length;
+    const next = await waiting(songs()), asked = next.asked.length;
     next.next();
     await wait(50);
     check('next: pressed again while it waits: asked for at once, the same one', next.asked.length === asked + 1 && next.asked[asked] === 'song2', next.detail());
     await next.back();
     check('next: pressed again while it waits: that one plays', next.starts.join() === 'song1,song2' && !next.said(), next.detail());
 
-    for (const [name, items, move, played] of [
-        ['Previous', songs(), t => t.pm.previousTrack(t.pm.getCurrentPlayer()), 'song2'],
-        ['Previous, an episode', shows(), t => t.pm.previousTrack(t.pm.getCurrentPlayer()), 'show2'],
-        ['another entry of the queue', songs(), t => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer()), 'song1']
+    for (const [name, items, move] of [
+        ['Previous', songs(), t => t.pm.previousTrack(t.pm.getCurrentPlayer())],
+        ['Previous, an episode', shows(), t => t.pm.previousTrack(t.pm.getCurrentPlayer())],
+        ['another entry of the queue', songs(), t => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer())]
     ]) {
         const t = await queue(items);
         t.next();
@@ -476,8 +477,7 @@ test('server-wait', async check => {
         await wait(5000);
         const still = !t.said() && t.starts.length === 2;
         await t.back();
-        const expected = name.startsWith('Previous') ? items[0].Id : played;
-        check('next: ' + name + ' while it waits: that one waits in its place, and plays', still && t.starts[2] === expected && t.starts.length === 3 && !t.said(), t.detail());
+        check('next: ' + name + ' while it waits: that one waits in its place, and plays', still && t.starts[2] === items[0].Id && t.starts.length === 3 && !t.said(), t.detail());
     }
 });
 test('server-wait', async check => {

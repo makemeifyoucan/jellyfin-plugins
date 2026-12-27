@@ -225,8 +225,8 @@ function afterMethod(obj, name, mark, after, what) {
 }
 
 // Steps into obj[name], a method: before(self, args) runs first, whose failure the caller never sees, then the method
-// as asked, whose answer is the call's. what: as afterMethod's. Whether obj has that method.
-function beforeMethod(obj, name, before, what) {
+// as asked, whose answer is the call's. what: as afterMethod's. first: as chainMethod's. Whether obj has that method.
+function beforeMethod(obj, name, before, what, first) {
     return chainMethod(obj, name, function (method) {
         return function () {
             try { // as afterMethod's
@@ -236,7 +236,7 @@ function beforeMethod(obj, name, before, what) {
             }
             return method.apply(this, arguments);
         };
-    });
+    }, null, first);
 }
 
 // Puts answer(self, value) in place of the getter of proto's property name, value being what that getter gives.

@@ -36,7 +36,6 @@
 var ASK_EVERY = 2000;
 var NO_ANSWER_AFTER = 10000; // a request on a connection that died can hang for minutes; hls.js's own limit, too
 var passingOn = false; // an element's error handed on to jellyfin-web
-var errorHeardOf = null; // the last stream whose player told playbackManager of an error
 var stoodStillAt = 0; // when playback last stood still for the server
 var ANOTHER_BREAK = 90000; // so long after that, it is another time (a hidden page's timers run once a minute)
 
@@ -44,6 +43,11 @@ var ANOTHER_BREAK = 90000; // so long after that, it is another time (a hidden p
 // 501 refuse the request itself.
 function serverIsAway(status) {
     return !status || status > 501;
+}
+
+// A request's status, once it has one: 0 for no answer.
+function answerStatus(request) {
+    return request.then(function (response) { return response.status; }, function () { return 0; });
 }
 
 // The current player, if it is one of jellyfin-web's own and its stream has started: one still loading is Jellyfin's to
@@ -128,7 +132,7 @@ var REFUSAL_SETTLES = 100; // jellyfin-web has ended hls.js by then, and the ele
 function reportRefusal(player, hls) {
     var stream = player.streamInfo, el = loadElement(player), place = el ? el.currentTime : 0;
     setTimeout(function () {
-        if (player.streamInfo !== stream || player.isChangingStream || player._hlsPlayer !== hls || hls.media || errorHeardOf === stream) {
+        if (player.streamInfo !== stream || player.isChangingStream || player._hlsPlayer !== hls || hls.media || stream.__wcfErrorHeard) {
             return;
         }
         if (stream.liveStreamId) {
@@ -199,16 +203,12 @@ function askForStream(wait) {
     var limit = setTimeout(function () {
         giveUp.abort();
     }, NO_ANSWER_AFTER);
-    window.fetch(wait.el.src, {
+    answerStatus(window.fetch(wait.el.src, {
         method: 'HEAD',
         cache: 'no-store', // the browser may have the file, and answer for the server
         credentials: wait.el.crossOrigin === 'use-credentials' ? 'include' : 'same-origin', // as the element's requests
         signal: giveUp.signal
-    }).then(function (response) {
-        return response.status;
-    }, function () {
-        return 0;
-    }).then(function (status) {
+    })).then(function (status) {
         clearTimeout(limit);
         if (stillWaits(wait)) {
             streamAnswered(wait, status);
@@ -290,24 +290,25 @@ var nextMove = null; // the last of those moves: { item, player, at, asked, over
 function queueMoves(pm, name, args) {
     var named = name === 'setCurrentPlaylistItem' ? 1 : 0, was = nextMove;
     var player = args[named] || currentPlayer(pm) || (was && was.player);
-    var item = queueItemAsked(pm, name, args[0]), changed = null;
-    if (!item || pm.syncPlayEnabled || (player && !queuedPlayer(player))) {
+    if (pm.syncPlayEnabled || (player && !queuedPlayer(player))) {
         return null;
     }
-    if (was && was.ask) {
-        if (name === 'nextTrack') {
-            was.ask();
-            return true;
-        }
-        was.end();
-        letPlayerGo(pm, was.player);
-        changed = Array.prototype.slice.call(args);
-        changed[named] = player; // previousTrack reads the player it goes on from (3247)
+    var item = queueItemAsked(pm, name, args[0]), waited = !!was && !!was.end;
+    if (!item) {
+        return null;
+    }
+    if (waited && name === 'nextTrack') {
+        was.ask();
+        return true;
+    }
+    if (waited) {
+        replaceMove(pm, was);
     } else if (was && was.asked && !was.over) {
         return null;
     }
     nextMove = { item: item, player: player, at: Date.now() };
-    return changed;
+    // previousTrack reads the player it goes on from (3247)
+    return waited ? (named ? [args[0], player] : [player]) : null;
 }
 
 // The player left current with nothing loaded, as nextTrack's own stop left it: no longer current. The video player's
@@ -323,11 +324,18 @@ function letPlayerGo(pm, player) {
 
 // A Stop, or something else picked: the last move's request is not to be answered with a failure any more.
 function endMoveWait(move) {
-    if (move) {
-        move.over = true;
-        if (move.end) {
-            move.end();
-        }
+    move.over = true;
+    if (move.end) {
+        move.end();
+    }
+}
+
+// Something else goes on in the move's place.
+function replaceMove(pm, move) {
+    var waited = !!move.end;
+    endMoveWait(move);
+    if (waited) {
+        letPlayerGo(pm, move.player);
     }
 }
 
@@ -339,15 +347,15 @@ function playsBeside(options) {
 
 // Whether url asks for item, or for one of its versions, itself.
 function asksForItem(url, item) {
-    var path = url.split('?')[0], ids = [item].concat(item.MediaSources || []).map(function (i) { return i.Id; });
-    return ids.some(function (id) { return !!id && path.slice(-id.length - 7) === '/Items/' + id; });
+    var asked = /\/Items\/([^/?]+)(\?|$)/.exec(url);
+    return !!asked && [item].concat(item.MediaSources || []).some(function (i) { return idOf(i.Id) === idOf(asked[1]); });
 }
 
 // At each fetch (onFetchResult): the last move's request, answered once the server has answered it.
 function holdNextItem(input, init, result, send) {
     var move = nextMove;
-    if (!move || move.asked || typeof input !== 'string' || !asksForItem(input, move.item) || fetchMethod(input, init) !== 'GET' ||
-        Date.now() - move.at > MOVE_ASKS_WITHIN) {
+    if (!move || move.asked || Date.now() - move.at > MOVE_ASKS_WITHIN || typeof input !== 'string' ||
+        fetchMethod(input, init) !== 'GET' || !asksForItem(input, move.item)) {
         return undefined;
     }
     move.asked = true;
@@ -357,13 +365,12 @@ function holdNextItem(input, init, result, send) {
 }
 
 function waitForItem(move, first, send, resolve) {
-    var last = first, since = 0, tries = 0, timer = null, limit = null, refused = null;
+    var last = first, since = 0, tries = 1, timer = null, limit = null;
     // answer: what jellyfin-web gets, or nothing, ever
     var end = function (answer) {
         clearTimeout(timer);
         clearTimeout(limit);
         window.removeEventListener('online', ask);
-        move.ask = move.end = null;
         last = null;
         if (nextMove === move) {
             nextMove = null;
@@ -376,55 +383,58 @@ function waitForItem(move, first, send, resolve) {
     };
     var ask = function () {
         clearTimeout(timer);
+        tries++;
         listen(last = send());
     };
-    var giveUp = function () {
-        end(refused);
-    };
-    var refusedAgain = function () {
-        tries++;
-        if (!since) {
-            since = Date.now();
-            limit = setTimeout(giveUp, NEXT_WAITS_FOR);
-            window.addEventListener('online', ask);
-            move.ask = ask;
-            move.end = end;
-        } else {
-            standsStill();
-            if (tries === 2 && move.item.MediaType === 'Audio') {
-                hideSpinner(); // the pages are the user's meanwhile
-            }
-        }
-        timer = setTimeout(ask, ASK_EVERY);
+    var startWait = function () {
+        since = Date.now();
+        limit = setTimeout(end, NEXT_WAITS_FOR, first);
+        window.addEventListener('online', ask);
+        move.ask = ask;
+        move.end = end;
     };
     var listen = function (asked) {
-        asked.then(function (response) {
-            return response.status;
-        }, function () {
-            return 0;
-        }).then(function (status) {
+        answerStatus(asked).then(function (status) {
             if (asked !== last) {
                 return; // asked again since, or over
             }
             var away = serverIsAway(status);
-            if (away) {
-                refused = asked;
-            }
             if (away && move.over) {
                 end();
             } else if (since && Date.now() - since > NEXT_WAITS_FOR) {
-                giveUp();
-            } else if (away) {
-                refusedAgain();
-            } else {
+                end(first);
+            } else if (!away) {
                 if (since) {
-                    applied('server-wait', 'waited for the server to answer with the next item, asked ' + (tries + 1) + ' times');
+                    applied('server-wait', 'waited for the server to answer with the next item, asked ' + tries + ' times');
                 }
                 end(asked);
+            } else {
+                if (!since) {
+                    startWait();
+                } else {
+                    standsStill();
+                    if (tries === 2 && move.item.MediaType === 'Audio') {
+                        hideSpinner();
+                    }
+                }
+                timer = setTimeout(ask, ASK_EVERY);
             }
         });
     };
     listen(first);
+}
+
+// A play as a move is under way, or waits: the play's answer where it goes no further.
+function playedMeanwhile(pm, options) {
+    var move = nextMove;
+    if (!move || pm.syncPlayEnabled || playsBeside(options)) {
+        return null;
+    }
+    if (!themePlay(options)) {
+        replaceMove(pm, move);
+        return null;
+    }
+    return move.end ? Promise.reject(new Error('the queue waits for the server')) : null; // a page opened as it came back
 }
 
 function hookNextItem(pm) {
@@ -436,27 +446,14 @@ function hookNextItem(pm) {
             };
         }, null, true);
     });
-    chainMethod(pm, 'stop', function (stop) {
-        return function (player) {
-            if (nextMove && (!player || player === currentPlayer(pm) || player === nextMove.player)) {
-                endMoveWait(nextMove);
-            }
-            return stop.apply(this, arguments);
-        };
-    }, null, true);
+    beforeMethod(pm, 'stop', function (self, args) {
+        if (nextMove && (!args[0] || args[0] === currentPlayer(pm) || args[0] === nextMove.player)) {
+            endMoveWait(nextMove);
+        }
+    }, 'playbackManager.stop', true);
     chainMethod(pm, 'play', function (play) {
         return function (options) {
-            var move = nextMove, waited = !!move && !!move.end;
-            if (waited && themePlay(options)) {
-                return Promise.reject(new Error('the queue waits for the server')); // a page opened as it came back
-            }
-            if (move && !pm.syncPlayEnabled && !themePlay(options) && !playsBeside(options)) {
-                endMoveWait(move);
-                if (waited) {
-                    letPlayerGo(pm, move.player);
-                }
-            }
-            return play.apply(this, arguments);
+            return attempt('playbackManager.play', playedMeanwhile, [pm, options]) || play.apply(this, arguments);
         };
     }, null, true);
     ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
@@ -489,7 +486,9 @@ FIXES['server-wait'] = function () {
         });
     });
     onTrigger('error', function (player, args, dispatch) {
-        errorHeardOf = (player && player.streamInfo) || null;
+        if (player && player.streamInfo) {
+            player.streamInfo.__wcfErrorHeard = true; // for reportRefusal
+        }
         return dispatch();
     });
     document.addEventListener('error', onMediaError, true); // media errors don't bubble; this runs before the element's
