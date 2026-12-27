@@ -178,11 +178,11 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
 - As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
-  evidence for a patch, a rewrite, or leaving the code as it is. One job at a time; while you wait on other work, you
-  may research the next one.
+  evidence for a patch, a rewrite, or leaving the code as it is. One job at a time. While you
+  wait on other work, you may research the next ones too, one after another.
 - Don't stop at one example when several together would fix more bugs, leave fewer limits or add something handy:
-  combine them. Then refine with your own ideas where needed. New functionality is still planned and agreed as a feature
-  is.
+  combine them. Then refine with your own ideas where needed. What ends the bug or one of its limits is part of the fix,
+  even when another item holds it. Any other new functionality is planned and agreed as a feature is.
 - Link in the job's item (with no item, in the commit message) the examples that counted, with what each shows, or say
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
@@ -190,8 +190,8 @@ changes):
 - A rewrite rests on what the code or the player really reports, or on what was seen live, never on a guess.
 - A rewrite of more than the function or section with the problem is planned and agreed as a feature is. For a bug,
   the fix's steps still apply.
-- When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a project,
-  the coordinator) what and why, and go on with what you can reach.
+- When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
+  project, the coordinator) what and why, and go on with what you can reach.
 
 **A fix:**
 1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed.
