@@ -80,7 +80,7 @@ public sealed partial class BookService
             // still leaves the edit recorded. A request cut off before its write starts saves nothing (ItemWrites).
             await SaveOrOweAsync(book, RecordParts.Edit, async item =>
             {
-                await ApplyItemEditsAsync(item, book, book.FolderTitle, RecordEdit(book, req)).ConfigureAwait(false);
+                await ApplyItemEditsAsync(item, book, RecordEdit(book, req)).ConfigureAwait(false);
                 await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
         }
@@ -169,7 +169,7 @@ public sealed partial class BookService
                 return false;
             }
         }
-        catch (Exception ex) when (o.PutBackSince is { } since && DateTime.UtcNow - since >= PutBackFor)
+        catch (Exception ex) when (o.PutBackSince is { } since && DateTime.UtcNow - since >= PutBackFor && !Waits())
         {
             _logger.LogWarning(ex, "DogEar: the edits of '{Title}' couldn't be put back on its item in Jellyfin since {Since:u}: it stops trying", book.Title, since);
         }
@@ -188,22 +188,37 @@ public sealed partial class BookService
     // Jellyfin has had for long is no safer: edited in the dialog during a scan and given a cover, its edit was gone after
     // it (dogear-bug-edit-during-scan): Jellyfin refreshes a folder whose date has changed (BaseItem.cs line 1754), as a
     // cover saved in it, or a file added, changes it. So may one come:
-    // - for as long as a library scan runs;
-    // - while Jellyfin refreshes a folder above the item outside one (its real-time monitoring, or "Refresh metadata"),
-    //   which it notes from before it loads what is in the folder until all of it is refreshed (Folder.cs lines 377-397);
+    // - while Jellyfin refreshes a folder above the item, which it notes from before it loads what is in the folder until
+    //   all of it is refreshed (Folder.cs lines 372-397): the folder above every library while a scan reads them
+    //   (LibraryManager.cs line 1499), another one for its real-time monitoring or "Refresh metadata". Not for as long
+    //   as the scan runs (IsScanRunning): that includes its tasks afterwards, DogEar's own metadata run among them, which
+    //   can take hours and overwrite nothing;
     // - until an item just made has been refreshed once, but only for as long as a book's files are waited for
     //   (RenameTracker.ReadWithin): a refresh that failed leaves the date unset (line 221) until the next scan.
     // Not told: a refresh of the book's own item alone, which Jellyfin doesn't note (ProviderManager.cs line 1165 on). It
     // is over in moments, but for a book of one file whose details are looked up online.
-    private bool OverwriteMayCome(BaseItem item, DateTime since) =>
-        _library.IsScanRunning
-        || (item.DateLastRefreshed == DateTime.MinValue && DateTime.UtcNow - since < RenameTracker.ReadWithin)
-        || item.GetParents().Any(p => _providers.GetRefreshProgress(p.Id) is not null);
+    // Jellyfin's database busy (a folder above is read from it): one may, and the next pass asks again. A save that has
+    // gone through doesn't fail for it.
+    private bool OverwriteMayCome(BaseItem item, DateTime since)
+    {
+        try
+        {
+            return (item.DateLastRefreshed == DateTime.MinValue && DateTime.UtcNow - since < RenameTracker.ReadWithin)
+                || item.GetParents().Any(p => _providers.GetRefreshProgress(p.Id) is not null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't ask Jellyfin whether it is refreshing the folders above '{Name}': what is saved on it is put on it again in a minute", item.Name);
+            return true;
+        }
+    }
 
     // Runs an admin's save on the item (the edit or a cover, with its record) in one write (ItemWrites). When
     // Jellyfin may save an older copy of the item over it, it is owed to the item too, and RenameTracker's pass puts it
     // on again once that is over; the book's pages show the edit from its record until then. Asked before the save and
     // after it: a scan can end or start meanwhile.
+    // Limit (dogear-limit-edits-put-back): what Jellyfin's own editor saves on the same part before that is over is
+    // replaced by it. Nothing on the item says whether the older copy or the admin has changed it.
     private Task SaveOrOweAsync(Book book, RecordParts part, Func<BaseItem, Task> save, CancellationToken ct = default) =>
         ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
@@ -286,7 +301,11 @@ public sealed partial class BookService
             {
                 // No answer: the edit alone, noted as on the item, and the failure goes to the caller.
                 await WriteBackAsync(book, o, true, null, null).ConfigureAwait(false);
-                UpdateOwed(book, o, now => now.Owed &= ~RecordParts.Edit);
+                if (!OverwriteMayCome(book.Representative, o.PutBackSince ?? DateTime.UtcNow)) // a scan can have started
+                {
+                    UpdateOwed(book, o, now => now.Owed &= ~RecordParts.Edit);
+                }
+
                 throw;
             }
         }
@@ -305,7 +324,7 @@ public sealed partial class BookService
             ItemUpdateType? reason = null;
             if (editOwed && now is { HasItemEdits: true })
             {
-                await ApplyItemEditsAsync(item, book, book.Title, now).ConfigureAwait(false);
+                await ApplyItemEditsAsync(item, book, now).ConfigureAwait(false);
                 reason = ItemUpdateType.MetadataEdit;
             }
 
@@ -337,11 +356,12 @@ public sealed partial class BookService
     // item changed in memory only and nothing locked.
     // The author and the series the edit keeps only where they differ from the folders' (Edited) are written as the book
     // shows them: the folders' (or the files' tags') when not kept, so the item keeps them. A title it doesn't keep is
-    // unedited: left alone, the item, and Jellyfin's own pages, would go on showing one an edit has emptied.
+    // the folder's: left alone, the item, and Jellyfin's own pages, would go on showing one an edit has emptied. Not the
+    // title the book shows, which with online titles on is the item's own, the one an edit has taken back.
     // The caller saves the item, as Jellyfin's own item edit does after it (the put-back with a cover on it too).
-    private async Task ApplyItemEditsAsync(BaseItem item, Book book, string unedited, BookOverride o)
+    private async Task ApplyItemEditsAsync(BaseItem item, Book book, BookOverride o)
     {
-        var title = o.Title ?? unedited;
+        var title = o.Title ?? book.FolderTitle;
         var author = string.IsNullOrWhiteSpace(o.Author) ? book.FolderAuthor : o.Author;
         var series = o.Series ?? book.FolderSeries;
         var locked = new HashSet<MetadataField>(item.LockedFields ?? Array.Empty<MetadataField>());

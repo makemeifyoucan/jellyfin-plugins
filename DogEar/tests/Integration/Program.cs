@@ -57,7 +57,11 @@ MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47,
 var fileAsText = "name=cover.png&lastModified=1765630000000&size=70&type=image%2Fpng"u8.ToArray();
 // An item Jellyfin has read: its scan has refreshed it, as it does each item it makes (an edit put back waits for that).
 DateTime readByJellyfin = DateTime.UtcNow.AddHours(-1);
-var scanRunning = false; // Jellyfin's library scan is under way (ILibraryManager.IsScanRunning)
+// Jellyfin's library scan is under way: it reads the library, the folder above every library noted as being refreshed
+// (IProviderManager.GetRefreshProgress), and then runs its post-scan tasks (scanTasks), DogEar's metadata run among them.
+var scanRunning = false;
+var scanTasks = false;
+var scanRoot = new Folder { Id = Guid.NewGuid(), Path = "/root", Name = "root" };
 Guid? refreshing = null;  // the folder Jellyfin refreshes, with all in it, outside a scan (IProviderManager.GetRefreshProgress)
 AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
 {
@@ -223,10 +227,11 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "FindByPath" => FindByPath((string)a![0]!),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ItemReadHook(g) => null,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ++itemReads > 0 && g == failRead => throw new InvalidOperationException("database is locked"),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g && g == scanRoot.Id => scanRoot,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && inMemory.TryGetValue(g, out var kept) => kept,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
-    "get_IsScanRunning" => scanRunning,
+    "get_IsScanRunning" => scanRunning || scanTasks,
     "GetUserRootFolder" => userRoot,
     "GetPeople" when a!.Length == 1 && a[0] is BaseItem { Id: var peopled } && peopled == failPeopleOf => throw new InvalidOperationException("database is locked"),
     "GetPeople" when a!.Length == 1 && a[0] is BaseItem withPeople && keepPeople.Contains(withPeople.Id) => peopleOf[withPeople.Id].ToList(),
@@ -358,7 +363,7 @@ async Task JellyfinSavesAddress(BaseItem item, string url, CancellationToken ct)
 
 var providers = Fake<IProviderManager>.Create((m, a) =>
 {
-    if (m.Name == "GetRefreshProgress") { return refreshing == (Guid)a![0]! ? 0.0 : null; }
+    if (m.Name == "GetRefreshProgress") { return refreshing == (Guid)a![0]! || (scanRunning && scanRoot.Id == (Guid)a[0]!) ? 0.0 : null; }
     if (m.Name != "SaveImage") { return Common(m, a); }
     savedImages.Add(a![1]?.ToString() ?? "stream");
     lastImageType = a[2] as string;
@@ -5595,7 +5600,7 @@ void FilesOnDisk(string dir, params long[] sizes)
 {
     for (var i = 0; i < sizes.Length; i++) { using var f = File.Create(Path.Combine(dir, $"0{i + 1}.mp3")); f.SetLength(sizes[i]); }
 }
-Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), Path = path, Name = Path.GetFileName(path), DateLastRefreshed = readByJellyfin };
+Folder FolderAt(string path) => new() { Id = Guid.NewGuid(), ParentId = scanRoot.Id, Path = path, Name = Path.GetFileName(path), DateLastRefreshed = readByJellyfin };
 AudioBook UpPart(string dir, string name, long size)
 {
     var part = Ab($"{dir}/{name}", 10, name: Path.GetFileNameWithoutExtension(name));
@@ -6176,7 +6181,7 @@ await midTracker.MigrateAsync();
 Check("a book edited while Jellyfin refreshes its author's folder outside a scan: the edit is put on it again once that is done",
     midRefreshed == "Both." && owedFolder.Overview == "Kept." && MidOwed() == "nothing", $"{midRefreshed} | {OwedState()}");
 folders.Remove(midAuthor);
-owedFolder.ParentId = Guid.Empty;
+owedFolder.ParentId = scanRoot.Id;
 
 // A scan that starts while the edit is being saved, and one that starts while it is put on the item again.
 var midPeople = HoldPeople(owedFolder.Id);
@@ -6201,6 +6206,99 @@ scanRunning = false;
 await midTracker.MigrateAsync();
 Check("a scan that starts while an edit is saved, or while it is put on the item again: the edit is still owed, and is on the item in the end",
     midSaved == "Edit" && midAgain == "Edit" && owedFolder.Overview == "Late." && MidOwed() == "nothing", $"{midSaved} | {midAgain} | {OwedState()} {MidOwed()}");
+
+// The scan's own tasks after it has read the library, DogEar's metadata run among them, can take hours: nothing is
+// overwritten then, and a renamed book's edit waited all that time, its item bare to the metadata run.
+scanTasks = true;
+await svc.EditAsync(OwedBook(), MidEdit("Tasks."), default);
+midSaved = MidOwed();
+OwedRename($"{Root}/Owed Author/Owed (10)");
+await midTracker.MigrateAsync();
+Check("the scan's own tasks after it has read the library: an edit saved then isn't owed, and a renamed book's is put back without waiting for them",
+    midSaved == "nothing" && owedFolder.Overview == "Tasks." && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+scanTasks = false;
+
+// A renamed book's cover whose address doesn't answer: the edit is put on the item alone, and is still owed when a scan
+// starts meanwhile.
+imageHosts.Hanging = OwedHost;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+await svc.EditAsync(OwedBook(), MidEdit("Asked."), default);
+OwedRename($"{Root}/Owed Author/Owed (11)");
+MidLoad();
+midPeople = HoldPeople(owedFolder.Id); // the edit alone is written once the address has failed
+midPutBack = midTracker.MigrateAsync();
+await midPeople.Reached.Task;
+scanRunning = true;
+midPeople.Gate.SetResult();
+await midPutBack;
+midSaved = $"{owedFolder.Overview} {MidOwed()}";
+MidOverwrite();
+scanRunning = false;
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+await midTracker.MigrateAsync();
+Check("a scan that starts while a renamed book's edit is put on without its cover, whose address gave no answer: the edit is still owed with the cover, and is on the item in the end",
+    midSaved == "Asked. Edit, Cover" && owedFolder.Overview == "Asked." && owedFolder.HasImage(ImageType.Primary, 0) && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+// The same in the try that is the last, after a week.
+OwedRename($"{Root}/Owed Author/Owed (12)");
+MidLoad();
+failItemSaveOf = owedFolder.Id;
+await midTracker.MigrateAsync();
+var midAged = overrides.Get(owedDir)!; // ! : moved there by the pass
+midAged.PutBackSince = DateTime.UtcNow - BookService.PutBackFor - TimeSpan.FromMinutes(1);
+overrides.Set(owedDir, midAged);
+midPeople = HoldPeople(owedFolder.Id);
+midPutBack = midTracker.MigrateAsync();
+await midPeople.Reached.Task;
+scanRunning = true;
+midPeople.Gate.SetResult();
+await midPutBack;
+midSaved = MidOwed();
+scanRunning = false;
+failItemSaveOf = null;
+await midTracker.MigrateAsync();
+Check("a try after a week that fails while a scan runs isn't the last", midSaved == "Edit, Cover" && owedFolder.Overview == "Asked." && MidOwed() == "nothing", $"{midSaved} | {OwedState()}");
+
+// With "Use online titles" on, a book shows its item's name: a title edited back to the folder's, undone by the scan.
+var midBack = MidEdit("Titled.");
+midBack.Title = OwedBook().FolderTitle;
+await svc.EditAsync(OwedBook(), midBack, default); // the record keeps no title
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = true;
+owedFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL1W");
+owedFolder.Name = "Online Name";
+index.Invalidate();
+scanRunning = true;
+MidLoad();
+var midTitle = OwedBook().Title;
+await svc.EditAsync(OwedBook(), midBack, default);
+var midNamed = owedFolder.Name;
+MidOverwrite();
+scanRunning = false;
+await midTracker.MigrateAsync();
+Check("a title edited back to the folder's during a scan, with online titles on: the folder's is put on the item again, not the online one",
+    midTitle == "Online Name" && midNamed == midBack.Title && owedFolder.Name == midBack.Title && owedFolder.Overview == "Titled.", $"{midTitle} | {midNamed} | {owedFolder.Name} {OwedState()}");
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
+owedFolder.RemoveProviderId(ProviderKeys.Match);
+index.Invalidate();
+
+// Jellyfin can't say whether a folder above the book is being refreshed (its database busy): the save stands, its copy
+// is kept, and it is owed until Jellyfin can.
+folders.Add(midAuthor);
+owedFolder.ParentId = midAuthor.Id; // Jellyfin's own save of an item reads the folder right above it
+index.Invalidate();
+var midRepresentative = OwedBook();
+failRead = scanRoot.Id;
+var midUploaded = "saved";
+try { await svc.SaveCoverAsync(midRepresentative, Png(24), default); }
+catch (InvalidOperationException) { midUploaded = "failed"; }
+
+failRead = null;
+midSaved = MidOwed();
+await midTracker.MigrateAsync();
+Check("a cover uploaded while Jellyfin can't say what it refreshes: saved, its copy kept, and put on the item again once it can",
+    midUploaded == "saved" && midSaved == "Cover" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && MidOwed() == "nothing", $"{midUploaded} | {midSaved} | {MidOwed()}");
+folders.Remove(midAuthor);
+owedFolder.ParentId = scanRoot.Id;
 
 // A book Jellyfin has just made and not read yet, outside any scan it tells of.
 owedFolder.DateLastRefreshed = default;
