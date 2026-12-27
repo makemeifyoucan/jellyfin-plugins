@@ -162,9 +162,9 @@ test('next-up-list', async check => {
     const s = await nextUp(['next-up-list']), list = await s.open();
     // A refresh due as the button is pressed: its timer, older, runs ahead of any the press sets.
     const pressAsRefreshed = async name => {
-        list.page.querySelector('.' + name).firstChild.dispatchEvent(new s.w.MouseEvent('click', { bubbles: true }));
+        const pressed = list.press(name);
         list.refresh();
-        await wait(20);
+        await pressed;
     };
     await pressAsRefreshed('btnNextPage');
     check('next-up-list: the list fetched again by itself just as Next is pressed: one page on', list.shown === '3,4', list.shown);
