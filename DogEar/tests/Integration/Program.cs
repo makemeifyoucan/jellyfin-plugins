@@ -5208,6 +5208,80 @@ stoppedNow += TimeSpan.FromMinutes(11);
 BackAt(1, 7.5, paused: false);
 Check("cut off twice: nothing changed elsewhere the second time, so where it stands is the place", PlaceNow() == "1 7.5", PlaceNow());
 
+// A probe of Outdated, where two review rounds each found an error: random plays of one file on two devices, each heard
+// at times and cut off at times, paused or playing, standing still or moved, the last event a Stop. After every event
+// the book's place is checked against the rule as it is said, kept here by the order of the events alone: a report or
+// a Stop isn't the place when the other device's play changed the book
+// - since this play's last recorded place, where it only repeats its place;
+// - since this play was last heard, where it is at another place and said it plays then, over 30 s ago.
+// Returns what went wrong first, or null.
+async Task<string?> RandomPlays(int seed)
+{
+    var random = new Random(seed);
+    var devices = new[] { (On: session, PlayId: "tab"), (On: phone, PlayId: "alive") };
+    svc.ResetProgress(relisten, user);
+    foreach (var device in devices)
+    {
+        Started(againFiles[1], device.On, device.PlayId, minutes: 0);
+    }
+
+    await Task.Delay(100);
+    // By device: the events its place was last recorded at, it was last heard at, and its play last changed the book at;
+    // when it was last heard, and whether it said it plays then; its place.
+    int[] recorded = { 0, 0 }, heard = { 0, 0 }, changed = { 0, 0 };
+    DateTime[] heardAt = { stoppedNow, stoppedNow };
+    bool[] playing = { true, true };
+    double?[] place = { null, null };
+    double? book = null;
+    var next = 6.0;
+    var trace = new List<string>();
+    const int Events = 12;
+    for (var n = 1; n <= Events; n++)
+    {
+        var d = random.Next(2);
+        var gap = random.Next(3) == 0 ? 45 : 10;
+        var repeats = place[d] is not null && random.Next(3) == 0;
+        var at = repeats ? place[d]!.Value : next += 0.1;
+        var paused = random.Next(3) == 0;
+        stoppedNow += TimeSpan.FromSeconds(gap);
+        var unheard = playing[d] && stoppedNow - heardAt[d] > TimeSpan.FromSeconds(30);
+        if (!((repeats || unheard) && changed[1 - d] > (repeats ? recorded[d] : heard[d])))
+        {
+            changed[d] = book == at ? changed[d] : n;
+            (book, recorded[d]) = (at, n);
+        }
+
+        (heard[d], heardAt[d], playing[d], place[d]) = (n, stoppedNow, !paused, at);
+        JellyfinSaves(againFiles[1], at);
+        if (n == Events)
+        {
+            Raise("PlaybackStopped", Stop(againFiles[1], at, on: devices[d].On, playSessionId: devices[d].PlayId));
+        }
+        else
+        {
+            Raise("PlaybackProgress", Prog(againFiles[1], at, paused, devices[d].PlayId, devices[d].On));
+        }
+
+        trace.Add($"{devices[d].PlayId} +{gap}s {(n == Events ? "stops" : paused ? "paused" : "plays")} at {at:0.0}");
+        var now = svc.GetResume(relisten, user);
+        var want = book is double minutes ? TimeSpan.FromMinutes(minutes).Ticks : -1;
+        if ((now.IsStarted ? now.PositionTicks : -1) != want)
+        {
+            return $"run {seed}: {string.Join("; ", trace)}: the place is {PlaceNow()}, not {book:0.0}";
+        }
+    }
+
+    return null;
+}
+
+string? wrongPlay = null;
+for (var seed = 1; seed <= 60 && wrongPlay is null; seed++)
+{
+    wrongPlay = await RandomPlays(seed);
+}
+
+Check("60 random plays of a file on two devices, each cut off at times: every report and Stop is the place, or isn't, as the rule says", wrongPlay is null, wrongPlay);
+
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
 await ReportedAfterMarkPlayed();
