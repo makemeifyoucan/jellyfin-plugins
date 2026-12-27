@@ -85,13 +85,32 @@ public sealed partial class BookIndex : IDisposable
     public IReadOnlyList<(Guid Id, string Name, string[] Locations)> GetLibraries() => CurrentLibraries().List;
 
     /// <summary>
-    /// Every Books library Jellyfin has now, picked in the settings or not, read anew (it touches every library's
-    /// options file). Throws when Jellyfin can't list them.
+    /// Jellyfin's libraries as they are now, read anew (it lists every library's folder): every Books library, picked in
+    /// the settings or not, and the ids of the libraries of every other kind. Throws when Jellyfin can't list them.
     /// </summary>
-    public IReadOnlyList<KnownLibrary> AllBooksLibraries() => _libraryManager.GetVirtualFolders()
-        .Where(v => v.CollectionType == CollectionTypeOptions.books && Guid.TryParse(v.ItemId, out _))
-        .Select(v => new KnownLibrary { Id = Guid.Parse(v.ItemId), Name = v.Name ?? string.Empty, Folders = v.Locations ?? Array.Empty<string>() })
-        .ToList();
+    public (IReadOnlyList<KnownLibrary> Books, IReadOnlySet<Guid> Others) LibrariesNow()
+    {
+        var books = new List<KnownLibrary>();
+        var others = new HashSet<Guid>();
+        foreach (var v in _libraryManager.GetVirtualFolders())
+        {
+            if (!Guid.TryParse(v.ItemId, out var id))
+            {
+                continue;
+            }
+
+            if (v.CollectionType == CollectionTypeOptions.books)
+            {
+                books.Add(new KnownLibrary { Id = id, Name = v.Name ?? string.Empty, Folders = v.Locations ?? Array.Empty<string>() });
+            }
+            else
+            {
+                others.Add(id);
+            }
+        }
+
+        return (books, others);
+    }
 
     /// <summary>
     /// As <see cref="GetLibraries"/>, saying when the list couldn't be read with none read before (R4): an empty list
@@ -377,7 +396,7 @@ public sealed partial class BookIndex : IDisposable
         var list = new List<(Guid, string, string[])>();
         try
         {
-            list.AddRange(AllBooksLibraries().Where(l => wanted.Length == 0 || wanted.Contains(l.Id)).Select(l => (l.Id, l.Name, l.Folders)));
+            list.AddRange(LibrariesNow().Books.Where(l => wanted.Length == 0 || wanted.Contains(l.Id)).Select(l => (l.Id, l.Name, l.Folders)));
         }
         catch (Exception ex)
         {

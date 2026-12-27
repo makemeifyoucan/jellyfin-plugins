@@ -16,7 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class LibraryRenameTests
 {
-    private sealed record Lib(Guid Id, string Name, string Folder);
+    private sealed record Lib(Guid Id, string Name, string Folder, CollectionTypeOptions Type = CollectionTypeOptions.books);
 
     private static Lib New(string name, string folder) => new(Guid.NewGuid(), name, folder);
 
@@ -24,6 +24,7 @@ static class LibraryRenameTests
     {
         var before = Page(plugin, _ => { });
         var listed = new List<Lib>();
+        var failReads = 0; // how many of the next reads of the library list fail
         var handlers = new Dictionary<string, Delegate>();
         ILibraryManager library = null!; // ! : set on the next line, before anything raises an event
         library = Fake<ILibraryManager>.Create((m, a) =>
@@ -36,7 +37,8 @@ static class LibraryRenameTests
 
             return m.Name switch
             {
-                "GetVirtualFolders" => listed.Select(l => new VirtualFolderInfo { Name = l.Name, ItemId = l.Id.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { l.Folder } }).ToList(),
+                "GetVirtualFolders" when failReads > 0 && failReads-- > 0 => throw new IOException("a library's folder went as it was listed"),
+                "GetVirtualFolders" => listed.Select(l => new VirtualFolderInfo { Name = l.Name, ItemId = l.Id.ToString("N"), CollectionType = l.Type, Locations = new[] { l.Folder } }).ToList(),
                 "GetItemList" => new List<BaseItem>(),
                 _ => Fakes.Nothing(m, a)
             };
@@ -145,6 +147,48 @@ static class LibraryRenameTests
             await Save(c => c.HideNativeRecentlyAdded = false);
             check("renamed library, none picked: the record follows it, so \"hide Recently Added\" off takes every exclusion out",
                 Hidden().Length == 0 && Recorded().Length == 0 && Picks().Length == 0, $"{Names(Hidden())} | {Names(Recorded())}");
+
+            // ---- removed, and another kind of library made under its name: Jellyfin gives it the same id
+            await Save(c => c.HideNativeRecentlyAdded = true);
+            listed[listed.IndexOf(made2)] = made2 with { Folder = "/lib/songs", Type = CollectionTypeOptions.music };
+            Changed(made2);
+            await pass.ApplyAsync();
+            check("removed library, its name taken by a music library (the same id): that one isn't left out of Recently Added",
+                Only(Hidden(), beta, twin) && Only(Recorded(), beta, twin), $"{Names(Hidden())} | {Names(Recorded())}");
+
+            // ---- renamed, and the library list can't be read as the pass looks for it
+            await Save(c => c.LibraryIds = new[] { beta.Id });
+            var beta2 = New("Beta two", beta.Folder);
+            listed[listed.IndexOf(beta)] = beta2;
+            home = new UserConfiguration { LatestItemsExcludes = new[] { beta2.Id } };
+            index.Invalidate(); // as the library's event does: the list is read again
+            failReads = 1;
+            await pass.ApplyAsync();
+            await pass.ApplyAsync(); // in the plugin, the retry
+            check("renamed library, the list unreadable at the pass's first look: the record still follows it",
+                failReads == 0 && Only(Picks(), beta2) && Only(Hidden(), beta2) && Only(Recorded(), beta2), $"{failReads} | {Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+
+            // ---- renamed, and the settings can't be saved as they follow it
+            await Save(c => c.LibraryIds = new[] { beta2.Id });
+            var beta3 = New("Beta three", beta.Folder);
+            listed[listed.IndexOf(beta2)] = beta3;
+            var copy = plugin.ConfigurationFilePath + ".saving";
+            Directory.CreateDirectory(copy); // in the way of the save's first write
+            var threw = false;
+            try
+            {
+                await pass.ApplyAsync();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                threw = true;
+            }
+
+            Directory.Delete(copy);
+            await pass.ApplyAsync();
+            check("renamed library, the settings unsaved as they follow it: its books are DogEar's, and the next pass saves the settings",
+                threw && Only(InDogEar(), beta3) && File.ReadAllText(plugin.ConfigurationFilePath).Contains(beta3.Id.ToString(), StringComparison.OrdinalIgnoreCase),
+                $"{threw} | {Names(InDogEar())} | {Names(Picks())}");
         }
         finally
         {

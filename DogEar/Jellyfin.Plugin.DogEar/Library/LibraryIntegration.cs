@@ -111,26 +111,39 @@ public sealed class LibraryIntegration : IHostedService
             ? ApplyAsync(() => Followed(plugin), plugin.SaveExcludedForUsers, removeAll: false)
             : Task.CompletedTask;
 
-    // The settings, once they follow the libraries Jellyfin has now. While the list can't be read they stay as they
-    // are, and the pass runs again later.
-    private PluginConfiguration Followed(Plugin plugin)
+    // The settings, once they follow the libraries Jellyfin has now; null while the list can't be read. The pass then
+    // changes nothing and runs again later: on settings that don't follow, it would take a renamed library's old id
+    // off the record, and the new id, which Jellyfin put in the users' lists itself, would never get on it.
+    private PluginConfiguration? Followed(Plugin plugin)
     {
         IReadOnlyList<KnownLibrary> now;
+        IReadOnlySet<Guid> others;
         try
         {
-            now = _index.AllBooksLibraries();
+            (now, others) = _index.LibrariesNow();
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar couldn't read Jellyfin's library list to see whether a library was renamed");
+            _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings and Recently Added's exclusions stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
             RetryLater();
-            return plugin.Configuration;
+            return null;
         }
 
-        if (plugin.FollowLibraries(now))
+        try
         {
-            _logger.LogInformation("DogEar: its settings follow Jellyfin's libraries, which changed ({Libraries})", string.Join(", ", now.Select(n => n.Name)));
-            _index.Invalidate(); // the books are listed under the libraries picked now
+            if (plugin.FollowLibraries(now, others))
+            {
+                _logger.LogInformation("DogEar: its settings follow Jellyfin's libraries, which changed ({Libraries})", string.Join(", ", now.Select(n => n.Name)));
+                _index.Invalidate(); // the books are listed under the libraries picked now
+            }
+        }
+        catch (Exception)
+        {
+            // Followed, not saved: the plugin holds the settings all the same, so the books are listed by them, and
+            // the next pass saves them.
+            _index.Invalidate();
+            RetryLater();
+            throw;
         }
 
         return plugin.Configuration;
@@ -171,7 +184,7 @@ public sealed class LibraryIntegration : IHostedService
     /// changed meanwhile); <paramref name="save"/> puts the new record on the settings as they are when it ends, which
     /// may have been changed while it ran (tests pass their own).
     /// </summary>
-    public async Task ApplyAsync(Func<PluginConfiguration> settings, Action<UserExclusions[]> save, bool removeAll)
+    public async Task ApplyAsync(Func<PluginConfiguration?> settings, Action<UserExclusions[]> save, bool removeAll)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -181,7 +194,11 @@ public sealed class LibraryIntegration : IHostedService
                 return; // a pass that waited on the gate during the uninstall, or came after it, adds nothing
             }
 
-            var config = settings();
+            if (settings() is not { } config)
+            {
+                return; // no settings to go by for now (Followed)
+            }
+
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
                 .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());

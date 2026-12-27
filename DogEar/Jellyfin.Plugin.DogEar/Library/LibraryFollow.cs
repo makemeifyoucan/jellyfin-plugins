@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Xml;
 using Jellyfin.Plugin.DogEar.Configuration;
 
 namespace Jellyfin.Plugin.DogEar.Library;
@@ -23,8 +24,9 @@ public static class LibraryFollow
     /// </summary>
     /// <param name="config">The settings.</param>
     /// <param name="now">Every Books library Jellyfin has.</param>
+    /// <param name="others">The ids of Jellyfin's libraries of every other kind.</param>
     /// <returns>Whether the settings changed.</returns>
-    public static bool Follow(PluginConfiguration config, IReadOnlyList<KnownLibrary> now)
+    public static bool Follow(PluginConfiguration config, IReadOnlyList<KnownLibrary> now, IReadOnlySet<Guid> others)
     {
         // A settings file changed by hand can leave a list out, or name a library twice.
         var known = (config.KnownLibraries ?? Array.Empty<KnownLibrary>()).Where(k => k is not null).DistinctBy(k => k.Id)
@@ -34,7 +36,10 @@ public static class LibraryFollow
         var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
             .Select(r => new UserExclusions { UserId = r.UserId, LibraryIds = r.LibraryIds ?? Array.Empty<Guid>() })
             .ToArray();
-        var there = now.Select(n => n.Id).ToHashSet();
+
+        // A library removed, and one of another kind made under its name, have one id: that id isn't gone, and isn't
+        // the library on record, which is forgotten (what the plugin added for it is then taken out).
+        var there = now.Select(n => n.Id).Concat(others).ToHashSet();
         var moved = Moved(known, now, there);
 
         var changed = false;
@@ -60,11 +65,13 @@ public static class LibraryFollow
             changed = true;
         }
 
-        // The record for the next time: every library there is, then the gone ones still meant. A gone library stays
+        // The record for the next time: every library there is, then the gone ones still meant. A library whose name or
+        // folder the settings file can't hold is left out (and so can't be followed). A gone library stays
         // while it is picked, or, with every Books library picked (none named), while the plugin's exclusion of it is
         // on record: a library removed and added again has a time between the two, and one forgotten then couldn't
         // be followed. An unpicked one is dropped, and with it what Recently Added's pass keeps for it.
         var next = now
+            .Where(n => Storable(n.Name) && (n.Folders ?? Array.Empty<string>()).All(Storable))
             .Select(n => new KnownLibrary { Id = n.Id, Name = n.Name ?? string.Empty, Folders = n.Folders ?? Array.Empty<string>() })
             .Concat(known
                 .Where(k => !there.Contains(k.Id) && !moved.ContainsKey(k.Id)
@@ -95,6 +102,27 @@ public static class LibraryFollow
             .GroupBy(m => m.Same[0].Id)
             .Where(g => g.Count() == 1)
             .ToDictionary(g => g.Single().Gone, g => g.Key);
+    }
+
+    // Whether the settings file gives a name or a folder back as it was written. XML has no place for most control
+    // characters: the file's writer writes one all the same, and the file can't be read again, which costs every
+    // setting. A carriage return is read back as a line feed.
+    private static bool Storable(string? text)
+    {
+        if (text is null || text.Contains('\r', StringComparison.Ordinal))
+        {
+            return text is null;
+        }
+
+        try
+        {
+            XmlConvert.VerifyXmlChars(text);
+            return true;
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
     }
 
     private static bool SameFolders(string[]? a, string[]? b) =>
