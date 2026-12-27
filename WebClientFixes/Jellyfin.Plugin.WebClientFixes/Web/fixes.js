@@ -140,6 +140,7 @@
     // @include fixes/server-name.js
     // @include fixes/ui-language.js
     // @include fixes/movie-posters.js
+    // @include fixes/episode-poster.js
     // @include fixes/cast-repair.js
     // @include fixes/parental-refusal.js
     // @include fixes/keep-sign-in.js

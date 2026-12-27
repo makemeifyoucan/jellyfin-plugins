@@ -943,6 +943,16 @@
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8485" target="_blank" rel="noopener">jellyfin-web #8485</a>.</div>
                                 </details>
                             </div>
+                            <div class="wcfFix" data-fix="episode-poster">
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixEpisodePoster"><span>Next Up and Continue Watching: an icon instead of the show's picture</span></label></div>
+                                <div class="wcfResult"></div>
+                                <details class="fieldDescription wcfAbout">
+                                    <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
+                                    <div>In Next Up and Continue Watching, an episode without a picture of its own shows only a grey icon, though its show has a poster.</div>
+                                    <div>On wide cards, Jellyfin leaves the show's poster out for episodes and looks for a wide picture instead; when the show has none, or you chose to see the episodes' own pictures there, the card stays empty. The fix shows the show's wide picture if there is one, else its poster, with the top and bottom cut off to fill the card. The same on a show's page and in Favorites. Every web client. Jellyfin issue:
+                                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8784" target="_blank" rel="noopener">jellyfin-web #8784</a>.</div>
+                                </details>
+                            </div>
                             <div class="wcfFix" data-fix="cast-repair">
                                 <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixCastRepair"><span>Chromecast can't be picked again after Disconnect (Chrome, Edge and the Android app)</span></label></div>
                                 <div class="wcfResult"></div>
