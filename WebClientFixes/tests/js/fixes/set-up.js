@@ -177,7 +177,7 @@ test('set-up', async check => {
     // list, and is added to it on purpose. A function jellyfin-web calls often runs through one link at most. Every
     // fix on, in the Android app, in Chrome on a computer and in Jellyfin Desktop (each has fixes of its own),
     // playbackManager found and a video player started; not listed: what a fix wraps on objects that come later
-    // (the query cache, the SDK, the cast and audio players, a plugin), or on a player only at a reload or a move.
+    // (the query cache, the API client, the SDK, the cast and audio players, a plugin), or on a player only at a reload or a move.
     // The count of wraps is of the script's wrappers stacked together: one put on another script's wrapper counts
     // from 1 (the count isn't a mark, so that wrapper doesn't carry it).
     const all = SCRIPT_FIXES;

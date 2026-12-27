@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
@@ -42,6 +43,10 @@ public sealed class BookMetadataService
     }
 
     public AudibleSource Audible { get; }
+
+    /// <summary>The settings a search's outcome depends on, as text: the sources, the region and the threshold.</summary>
+    public static string SearchSettings => string.Join(',', Plugin.Config.MetadataSources ?? Array.Empty<string>()) + ";" + Regions.Code + ";"
+        + Plugin.Config.MatchThreshold.ToString(CultureInfo.InvariantCulture);
 
     private IEnumerable<IBookMetadataSource> Enabled =>
         (Plugin.Config.MetadataSources ?? Array.Empty<string>())

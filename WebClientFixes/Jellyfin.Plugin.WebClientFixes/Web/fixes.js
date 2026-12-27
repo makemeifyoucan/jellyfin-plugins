@@ -107,6 +107,7 @@
     // @include fixes/dashboard-live.js
     // @include fixes/library-options.js
     // @include fixes/home-rows.js
+    // @include fixes/next-up-list.js
     // @include fixes/landing-tab.js
     // @include fixes/book-reader.js
     // @include fixes/list-pick.js
