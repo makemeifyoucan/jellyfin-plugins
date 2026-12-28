@@ -44,6 +44,7 @@ static class PluginScriptsTests
                 Get(Script, ("Sec-Fetch-Dest", "script")), Get("/JellyfinEnhanced/looks", ("Sec-Fetch-Dest", "style")),
                 Get("/JellyfinEnhanced/looks", ("Accept", "text/css,*/*;q=0.1")), Get(Script, OverHttp), Get(Script, OverHttp[0], ("User-Agent", "JellyfinMediaPlayer 1.12.0 (linux-x86_64 6.1)")),
                 Get(Script, OverHttp[0], ("User-Agent", "a-jellyfin-shell/1.0")),
+                Get(Script, ("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01"), ("X-Requested-With", "XMLHttpRequest"), ("Sec-Fetch-Dest", "empty")), // jQuery's getScript
                 Get(Script, [.. OverHttp, ("X-Requested-With", "org.jellyfin.mobile")]), // an Android web view puts the app's name there
             };
             var refused = new[]

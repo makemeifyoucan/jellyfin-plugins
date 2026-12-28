@@ -73,21 +73,25 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     private static bool IsPlugins(Endpoint endpoint) => endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } action
         && (!Jellyfins.Contains(action.ControllerTypeInfo.Assembly.GetName().Name) || action.ActionName == "GetDashboardConfigurationPage");
 
-    // By its ending, by what the browser says it is for (W3C Fetch Metadata, over https), or by a style's Accept.
+    // By its ending, by what the browser says it is for (W3C Fetch Metadata, over https or to localhost), or by its Accept: the
+    // browser's for a style, jQuery's for a script (getScript).
     private static bool IsScriptOrStyle(HttpRequest request) => HasEnding(request.Path.Value) || HasEnding(request.Query["name"])
         || request.Headers["Sec-Fetch-Dest"].ToString() is "script" or "style"
-        || request.Headers.Accept.ToString().StartsWith("text/css", StringComparison.OrdinalIgnoreCase);
+        || request.Headers.Accept.ToString().StartsWith("text/css", StringComparison.OrdinalIgnoreCase)
+        || request.Headers.Accept.ToString().StartsWith("text/javascript", StringComparison.OrdinalIgnoreCase);
 
     // Over http, a script's Accept says that anything will do, and nothing names the page (12.4's index.html 14 has the browser
-    // leave that out). A page's own request (fetch) that carries no sign-in looks the same, and can wait as well, but for
+    // leave that out). A page's own request (fetch, XMLHttpRequest) that carries no sign-in looks the same, and can wait as well, but for
     // Server Control Interface's, which asks how the start goes. A page that keeps asking can so fill a browser's six
     // connections to the server, and its other requests wait too until Jellyfin is ready. There is no limit on how many wait:
     // one refused scripts, where several come from one route, or from devices behind one address. A player asks for a range.
+    // jQuery says that it asks, of the page's own server (an Android web view can put its app's name there). Its get() would
+    // run a script it is sent, but getScript is its way to load one, and says so.
     private static bool MightBeScript(HttpRequest request) => request.Headers.Accept.ToString() == "*/*"
         && MightBeBrowser(request.Headers.UserAgent.ToString())
         && !request.Headers.ContainsKey("Sec-Fetch-Dest")
         && !request.Headers.ContainsKey("Range")
-        && request.Headers["X-Requested-With"] != "XMLHttpRequest" // jQuery's; an Android web view can have its app's name there
+        && request.Headers["X-Requested-With"] != "XMLHttpRequest" // jQuery's, below
         && !SignIns.Any(request.Headers.ContainsKey)
         && !request.Path.StartsWithSegments("/ServerControlInterface");
 
