@@ -797,7 +797,7 @@ static class Services
         check("api: a restart asked of another start than this one isn't made or planned (412)", refused.All(c => c == 412) && restart.Plan is null, string.Join(", ", refused));
         check("api: ...and one asked of this start is", serverApi.Restart(new RestartRequest { Mode = "idle", BootId = restart.BootId }) is OkObjectResult && restart.Plan is not null, null);
         serverApi.Restart(new RestartRequest { Mode = "idle" });
-        check("api: ...and without an id, whichever there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
+        check("api: cancelled without an id, whichever plan there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
     }
 
     // Four streams as Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): a video converted, a video with only its
