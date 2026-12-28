@@ -90,12 +90,6 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return result;
         }
 
-        if (key is not null)
-        {
-            // Before the lookup: Jellyfin saves the ids chosen in its Identify whatever comes of it.
-            _index.ForgetReplacedPick(key, info.Path, info.ProviderIds?.GetValueOrDefault(ProviderKeys.Match));
-        }
-
         var settings = BookMetadataService.SearchSettings;
         // A stored match that couldn't be asked throws, on to Jellyfin: it then keeps what the item has, and tries again at
         // its next refresh, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines

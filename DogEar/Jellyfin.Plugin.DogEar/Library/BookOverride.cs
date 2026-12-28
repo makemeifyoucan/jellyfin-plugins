@@ -59,15 +59,6 @@ public sealed class BookOverride
     public PickedMatch? Match { get; set; }
 
     /// <summary>
-    /// Gets or sets when (UTC) a match picked in Identify started this record: the book may have an earlier one, left at the
-    /// path it had (<see cref="Joined"/>). Null for one that anything else started.
-    /// </summary>
-    public DateTime? StartedByPick { get; set; }
-
-    /// <summary>Gets or sets when (UTC) an admin last changed anything of the record. Null when that was in 0.12.0.0 or earlier.</summary>
-    public DateTime? ChangedAt { get; set; }
-
-    /// <summary>
     /// Gets or sets the file name of the copy kept of an uploaded cover (or of one from an address, when it was owed to the
     /// item: <see cref="Owed"/>), in the plugin's covers folder
     /// (<see cref="BookOverrides.CoverCopy"/> finds it). Records of 0.11.0.0 and earlier have its whole path there.
@@ -155,7 +146,6 @@ public sealed class BookOverride
     public void Pick(PickedMatch match, bool owed)
     {
         Match = match;
-        ChangedAt = DateTime.UtcNow;
         HasItemEdits = false;
         Overview = null;
         OverviewEmptied = false;
@@ -180,58 +170,6 @@ public sealed class BookOverride
         PutBackSince = Owed == RecordParts.None ? null : DateTime.UtcNow; // a new mark, as Owe makes
     }
 
-    /// <summary>
-    /// The one record of a book that has two, as what an admin changed at its new path started another before the first had
-    /// followed it there: the one changed last, with what it would have had, had the first followed at once. Null when they
-    /// stay apart: one is of a file the book hasn't, or it can't be told that both are the book's own (another copy's, an
-    /// edit that started a record over an edit).
-    /// </summary>
-    /// <param name="a">One of them.</param>
-    /// <param name="b">The other.</param>
-    /// <param name="book">The book where it is now.</param>
-    public static BookOverride? Joined(BookOverride a, BookOverride b, Book book)
-    {
-        var (newer, older) = Nullable.Compare(a.ChangedAt, b.ChangedAt) > 0 ? (a, b) : (b, a);
-        if (newer.ChangedAt is null || !new[] { a, b }.All(o => o.FirstFile is { } first && book.Has(first)))
-        {
-            return null;
-        }
-
-        // A pick alone always joins what was changed after it; anything more, only a match picked after it.
-        if (!(older.Match is not null && older.NothingButMatch)
-            && (newer.Match is null || newer.StartedByPick is not { } picked || older.ChangedAt > picked))
-        {
-            return null;
-        }
-
-        newer = newer.Copy();
-        newer.TakeOver(older);
-        return newer;
-    }
-
-    // Whether the record has nothing but, perhaps, a picked match.
-    private bool NothingButMatch => !HasLayout && !HasItemEdits && !HasOwnCover && Chapters is not { IsEmpty: false };
-
-    private bool HasLayout => Title is not null || Author is not null || Series is not null || SeriesIndex is not null || Year is not null;
-
-    // Fills in what this leaves of the book's earlier record.
-    private void TakeOver(BookOverride before)
-    {
-        Match ??= before.Match;
-
-        // One of these set, or an edit since the pick, says what they all are, by what it leaves out too (BookService.Edited).
-        if (!HasItemEdits && !HasLayout)
-        {
-            (Title, Author, Series, SeriesIndex, Year) = (before.Title, before.Author, before.Series, before.SeriesIndex, before.Year);
-        }
-
-        Chapters ??= before.Chapters;
-        if (!HasOwnCover && Match?.CoverUrl is null && before.HasOwnCover)
-        {
-            (CoverFile, CoverUrl, CoverId) = (before.CoverFile, before.CoverUrl, before.CoverId);
-        }
-    }
-
     /// <summary>Notes that this is owed to the item, with what is owed already.</summary>
     public void Owe(RecordParts part)
     {
@@ -248,7 +186,8 @@ public sealed class BookOverride
 
     /// <summary>Gets a value indicating whether the record says nothing of the book.</summary>
     [JsonIgnore]
-    public bool IsEmpty => Match is null && NothingButMatch;
+    public bool IsEmpty => Title is null && Author is null && Series is null && SeriesIndex is null && Year is null
+        && !HasItemEdits && !HasOwnCover && Match is null && Chapters is not { IsEmpty: false };
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
     public long? FirstFileSize { get; set; }
@@ -353,9 +292,6 @@ public sealed class PickedMatch
         Asin = c.Asin,
         Isbn = c.Isbn
     };
-
-    /// <summary>Whether an item with this id (<see cref="ProviderKeys.Match"/>) has this match.</summary>
-    public bool IsId(string? matchId) => string.Equals(matchId, Source + ":" + Id, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The match as Identify had it, to be written as Identify writes one.</summary>
     public BookCandidate ToCandidate() => new()

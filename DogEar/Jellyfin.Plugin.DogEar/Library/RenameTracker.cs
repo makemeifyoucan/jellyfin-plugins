@@ -592,9 +592,7 @@ public sealed class RenameTracker : IHostedService
     private int MoveOverrides(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
-
-        // The one changed last first: of two left behind by one book, the older joins it.
-        foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)).OrderByDescending(kv => kv.Value.ChangedAt))
+        foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
         {
             if (o.FirstFile is not { } first || keyed.FindGone(first) is not Guid fileId)
             {
@@ -602,27 +600,18 @@ public sealed class RenameTracker : IHostedService
             }
 
             var target = files[fileId].Book;
-            if (!_overrides.MayRekey(path, target))
+            if (_overrides.Get(target.Key) is not null)
             {
                 continue; // the new location already has its own edits
             }
 
-            // On Windows a name that changed only its case is still there under the old one.
-            if (!string.Equals(path, target.Key, StringComparison.OrdinalIgnoreCase) && StillThere(path, first, target))
+            if (!HasLeft(path, first, target))
             {
                 continue;
             }
 
-            // Where its match, edit and cover are owed to Jellyfin's new item.
-            if (_overrides.Rekey(path, target, out var unusedCover))
-            {
-                moved++;
-            }
-
-            if (unusedCover is not null)
-            {
-                _books.DeleteCoverCopy(unusedCover);
-            }
+            _overrides.Rekey(path, target.Key); // where its match, edit and cover are owed to Jellyfin's new item
+            moved++;
         }
 
         return moved;
@@ -677,6 +666,11 @@ public sealed class RenameTracker : IHostedService
 
         return left;
     }
+
+    // Whether the book of a record at `path` has left it for `to`. On Windows a name that changed only its case is still there
+    // under the old one.
+    internal static bool HasLeft(string path, FileKey first, Book to) =>
+        string.Equals(path, to.Key, StringComparison.OrdinalIgnoreCase) || !StillThere(path, first, to);
 
     // Whether a book is still at its old path, though not in the index (its library left out in the settings): its file is,
     // not just a folder left behind with something else in it, the book it moved to (`to`) included.

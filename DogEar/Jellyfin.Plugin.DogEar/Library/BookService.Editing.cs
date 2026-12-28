@@ -102,8 +102,39 @@ public sealed partial class BookService
         // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
         // renders that, and a combine writes it to the tag.
         var overview = Metadata.TextMatch.FromPlainText(req.Overview, OverviewOf(book));
+        BringRecord(book); // after the read above: the dialog showed the item without it
+
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
         return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview))!; // never null: Edited returns it
+    }
+
+    // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
+    // the change starts here would keep that one from following (RenameTracker.MoveOverrides), its title, chapters, cover
+    // and match with it. Only the one record that is surely this book's: of a file as long as one of this book's and
+    // of no other book's, that is gone from where it was. While Jellyfin still lists the book there, its library's folder has to
+    // be there too: a drive that is away has its files still, and this book may be a copy of that one.
+    private void BringRecord(Book book)
+    {
+        if (_overrides.Get(book.Key) is not null)
+        {
+            return;
+        }
+
+        var books = _index.GetBooks();
+        var left = _overrides.All()
+            .Where(kv => kv.Value.FirstFile is { } first && Holds(book, first)
+                && !books.Any(b => b.Key != book.Key && b.Key != kv.Key && Holds(b, first))
+                && RenameTracker.HasLeft(kv.Key, first, book)
+                && (books.All(b => b.Key != kv.Key) || LibraryThere(kv.Key)))
+            .ToList();
+        if (left is [var (path, _)])
+        {
+            _overrides.Rekey(path, book.Key);
+        }
+
+        static bool Holds(Book b, FileKey file) => b.Keys.Any(k => k?.Size == file.Size);
+        bool LibraryThere(string at) => _index.GetLibraries().SelectMany(l => l.Locations)
+            .Any(l => PathUtil.IsUnder(at, l) && System.IO.Directory.Exists(l) && System.IO.Directory.EnumerateFileSystemEntries(l).Any());
     }
 
     private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview)
@@ -126,7 +157,6 @@ public sealed partial class BookService
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
-        o.ChangedAt = DateTime.UtcNow;
         if (o.PutBackSince is not null)
         {
             // Another edit: owed with the cover, if that still is, should Jellyfin not save this one. Under a mark of its
@@ -469,10 +499,11 @@ public sealed partial class BookService
     /// <summary>Keeps a match picked in Identify in the book's record (<see cref="BookOverride.Pick"/>).</summary>
     public void RecordPick(Book book, Metadata.BookCandidate c, bool coverSaved, bool owed)
     {
+        BringRecord(book);
         string? copy = null;
         _overrides.Update(book.Key, o =>
         {
-            o ??= new BookOverride { StartedByPick = DateTime.UtcNow };
+            o ??= new BookOverride();
             copy = coverSaved ? o.CoverFile : null; // the match's cover replaced it: the copy would only take up space
             o.Pick(PickedMatch.Of(c, coverSaved), owed);
             o.TieTo(book.KeyAt(0), replace: true);
@@ -517,6 +548,7 @@ public sealed partial class BookService
             return "Each file keeps at least one chapter.";
         }
 
+        BringRecord(book);
         var record = _overrides.Get(book.Key); // first: a change to the record from here on is seen at the save
         var read = (Chapters: System.Text.Json.JsonSerializer.Serialize(record?.Chapters), record?.FirstFile); // before the edit changes them
         var current = GetChapters(book, out var embedded, out var unread);
@@ -631,7 +663,6 @@ public sealed partial class BookService
 
                 o ??= new BookOverride();
                 o.Chapters = edit;
-                o.ChangedAt = DateTime.UtcNow;
                 o.TieTo(book.KeyAt(0));
                 return o;
             });
@@ -815,6 +846,7 @@ public sealed partial class BookService
 
     private void RememberCover(Book book, string? file, string? url)
     {
+        BringRecord(book);
         string? replaced = null;
         _overrides.Update(book.Key, o =>
         {
@@ -823,7 +855,6 @@ public sealed partial class BookService
             o.CoverFile = file;
             o.CoverUrl = url;
             o.CoverId = Guid.NewGuid();
-            o.ChangedAt = DateTime.UtcNow;
             o.Owed &= ~RecordParts.Cover; // the item has it
             o.TieTo(book.KeyAt(0));
             return o;

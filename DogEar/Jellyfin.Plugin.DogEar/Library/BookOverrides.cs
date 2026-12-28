@@ -213,44 +213,20 @@ public sealed class BookOverrides : IDisposable
     /// Moves an override to a new book path (after the folder was renamed or moved), where its match, edit and cover are
     /// owed to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the
     /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
-    /// keeps them, and the moved ones stay where they were (false), unless the two are one (<see cref="BookOverride.Joined"/>).
+    /// keeps them, and the moved ones stay where they were.
     /// </summary>
-    /// <param name="from">The path the book had.</param>
-    /// <param name="to">The book where it is now.</param>
-    /// <param name="unusedCover">The cover's copy that no record keeps any more, or null.</param>
-    public bool Rekey(string from, Book to, out string? unusedCover)
+    public void Rekey(string from, string to)
     {
         lock (_lock)
         {
-            unusedCover = null;
-            if (Moved(from, to) is not { } o)
+            if (!_items.ContainsKey(to) && _items.Remove(from, out var o))
             {
-                return false;
+                o.ItemMadeAgain();
+                _items[to] = o;
+                Save();
             }
-
-            unusedCover = new[] { from, to.Key }.Select(at => _items.GetValueOrDefault(at)?.CoverFile).FirstOrDefault(cover => cover != o.CoverFile);
-            o.ItemMadeAgain();
-            _items.Remove(from);
-            _items[to.Key] = o;
-            Save();
-            return true;
         }
     }
-
-    /// <summary>Whether <see cref="Rekey"/> would move them.</summary>
-    public bool MayRekey(string from, Book to)
-    {
-        lock (_lock)
-        {
-            return Moved(from, to) is not null;
-        }
-    }
-
-    // Under the lock. What the book has once the record at its old path has followed it; null when it can't.
-    private BookOverride? Moved(string from, Book to) =>
-        !_items.TryGetValue(from, out var o) ? null
-            : _items.TryGetValue(to.Key, out var there) ? BookOverride.Joined(o, there, to)
-            : o;
 
     /// <summary>
     /// Notes, in one save, that Jellyfin has made the items of these books again, where they were
@@ -298,18 +274,6 @@ public sealed class BookOverrides : IDisposable
             return match;
         }
     }
-
-    /// <summary>Forgets a match picked in Identify, unless another has been since, or it is owed to the item.</summary>
-    public void ForgetPick(string key, PickedMatch match) => Update(key, o =>
-    {
-        if (o is null || o.OwedMatch is not null || o.Match != match)
-        {
-            return null;
-        }
-
-        o.Match = null;
-        return o;
-    });
 
     /// <summary>Copies of the records with something owed to their books' items (<see cref="BookOverride.PutBackSince"/>), by book path.</summary>
     public List<KeyValuePair<string, BookOverride>> Owed()
