@@ -31,7 +31,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 ///    of another item ends it, and after a report of another item from the app it is never put back. One of
 ///    Jellyfin's own ticks for another item makes it forget what it remembered, until the next report of the item.
 ///    When the session shows nothing by then, a Stop handled since Jellyfin showed the item cleared it. Unless the
-///    item's own or more than one was heard, what the Start's event holds of the item is remembered, for 2.
+///    item's own was heard, what the Start's event holds of the item is remembered, for 2.
 /// 2. At a Stop of another item, one that names a play session (Jellyfin's idle check names none), after which the
 ///    session shows nothing, it puts back what it remembered: the item, its play state and its playlist id. When
 ///    that Stop's event came before the Start's, the Start's does it.
@@ -153,14 +153,13 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         else
         {
             // Cleared since Jellyfin showed it for this Start: by a late Stop, whose own event puts it back, or this one
-            // does when that came first; or by the item's own Stop, and then it stays so. It does after two Stops too: one
-            // of them can be its own. Of two Starts handled at once, the last one heard is taken for the one that plays:
-            // nothing Jellyfin keeps tells which it showed last.
-            var stop = followed.LastStop is { } last && last.AtUtc >= session.LastPlaybackCheckIn ? last : null;
-            if (stop is null || (stop.Alone && !play.IsOf(stop)))
+            // does when that came first; or by the item's own Stop, and then it stays so. Of two Starts handled at once,
+            // the last one heard is taken for the one that plays: nothing Jellyfin keeps tells which it showed last.
+            var since = followed.StopsSince(session.LastPlaybackCheckIn);
+            if (!since.Exists(play.IsOf))
             {
                 play.RememberStart(start);
-                PutBack(play, session, stop, mode);
+                PutBack(play, session, since.Find(stop => stop.Named), mode);
             }
         }
     }
@@ -193,8 +192,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     private void Stopped(SessionInfo session, PlaybackStopEventArgs stopped, string? playId, FixMode mode)
     {
         var followed = _sessions.GetOrCreateValue(session);
-        var alone = !(followed.LastStop?.AtUtc >= session.LastPlaybackCheckIn);
-        var stop = followed.LastStop = new Stop(stopped.Item?.Id, playId, DateTime.UtcNow, alone);
+        var stop = new Stop(stopped.Item?.Id, playId, DateTime.UtcNow);
+        followed.Hear(stop);
         if (followed.Play is not { } play)
         {
             if (stop.Named)
@@ -292,25 +291,36 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         session.PlayState = new PlayerStateInfo();
     }
 
-    // A Stop, as its event told it, and when it did. PlayId: as kept (KeptId). Alone: the first one heard since the session's
-    // last Start or report of its app.
-    private sealed record Stop(Guid? Item, string? PlayId, DateTime AtUtc, bool Alone)
+    // A Stop, as its event told it, and when it did. PlayId: as kept (KeptId).
+    private sealed record Stop(Guid? Item, string? PlayId, DateTime AtUtc)
     {
         // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and neither does
         // jellyfin-web for an item played directly.
         public bool Named => !string.IsNullOrEmpty(PlayId);
     }
 
-    // A session's play, if one is followed, its last Stop, and the Stops kept for their own Starts (few: each lasts
-    // KeepStopFor, and past MaxStops the oldest goes).
+    // A session's play, if one is followed, the last Stops heard, and the Stops kept for their own Starts, each for
+    // KeepStopFor. Of either, past MaxStops the oldest goes.
     private sealed class Followed
     {
         private const int MaxStops = 16;
         private readonly List<(Stop Stop, long At)> _stops = new();
+        private readonly List<Stop> _heard = new();
 
         public Play? Play { get; set; }
 
-        public Stop? LastStop { get; set; }
+        // checkIn: when Jellyfin last had a Start or a report of the session's app (LastPlaybackCheckIn).
+        public List<Stop> StopsSince(DateTime checkIn) => _heard.FindAll(stop => stop.AtUtc >= checkIn);
+
+        public void Hear(Stop stop)
+        {
+            if (_heard.Count == MaxStops)
+            {
+                _heard.RemoveAt(0);
+            }
+
+            _heard.Add(stop);
+        }
 
         public void KeepStop(Stop stop, TimeSpan keepFor)
         {

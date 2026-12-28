@@ -182,6 +182,9 @@ static class LateStopTests
 
         Back("when it is a third item, whose Start wasn't done yet", "third", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeListeners: () => s.Stop(First, "a")); });
 
+        Back("when two items' late Stops came before its Start was done", "next", s => { s.Start(First, "a"); s.Start(Third, "s"); s.Start(Next, "b", beforeListeners: () => { s.Stop(First, "a"); s.Stop(Third, "s"); }); });
+        Back("when Jellyfin's idle check stopped the item before too, after its late Stop", "next", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Stop(First, "a"); s.Stop(First, null); }); });
+
         // Two Starts handled at once, both cleared by the late Stop before the listeners heard of either.
         foreach (var (then, what) in new[] { (Third, "another item's"), (Next, "the same item's, sent twice") })
         {
