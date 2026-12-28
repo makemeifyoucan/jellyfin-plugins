@@ -559,10 +559,15 @@
                     return;
                 }
                 if (window.confirm('Restart Jellyfin now?')) {
-                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' }).then(function () {
+                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: status ? status.BootId : undefined }), contentType: 'application/json' }).then(function () {
                         q('sciCancel').classList.add('hide');
                         q('sciPlan').innerHTML = '<p><span class="sciDot"></span>Restarting now.</p>';
                     }, function (r) {
+                        if (r && r.status === 412) { // asked of the start the page showed
+                            Dashboard.alert('Jellyfin has already restarted since this page was opened, so it wasn\'t restarted again.');
+                            refresh();
+                            return;
+                        }
                         // 409: a restart already under way, or Jellyfin shutting down. No status, or a proxy's: no answer came, perhaps as it went.
                         Dashboard.alert(!(r && r.status) || r.status > 500 ? 'The server didn\'t answer: it may be restarting. If it isn\'t, try again.'
                             : r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
@@ -571,14 +576,16 @@
             });
 
             // An action: busy until the state is drawn again, done or failed, through the page script. A failure is said by
-            // that state, as the answer may have been lost with the change made: isSo() then holds, and nothing is said.
-            // So with Cancel's 404: no plan left to cancel, or a proxy's.
+            // that state, as the answer may have been lost with the change made: isSo() then holds, and nothing is said. A 409 is
+            // said as it is: Jellyfin is restarting or stopping, so a plan is gone but not cancelled.
             function act(request, isSo, failed) {
                 Dashboard.showLoadingMsg();
-                ApiClient.ajax(request).then(function () { return true; }, function () { return false; }).then(function (done) {
+                ApiClient.ajax(request).then(function () { return null; }, function (r) { return r || {}; }).then(function (failure) {
                     refresh(true).then(function () {
                         Dashboard.hideLoadingMsg();
-                        if (!done && !(status && isSo())) {
+                        if (failure && failure.status === 409) {
+                            Dashboard.alert('Jellyfin is already restarting or shutting down.');
+                        } else if (failure && !(status && isSo())) {
                             Dashboard.alert(status ? failed : 'The server doesn\'t answer, so it isn\'t known whether that was done. Refresh shows it once it does.');
                         }
                     });
@@ -600,9 +607,9 @@
             });
 
             q('sciCancel').addEventListener('click', function () {
-                var missed = !!(status && status.Plan && status.Plan.Missed);
-                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart' + (missed ? '?missed=true' : '')) }, function () { return !status.Plan || (missed && !status.Plan.Missed); },
-                    missed ? 'The missed restart wasn\'t dismissed. Try again.' : 'The scheduled restart wasn\'t cancelled. Try again.');
+                var plan = status.Plan; // the one shown (without one, the button is hidden): another planned since stays, and is then shown
+                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart?plan=' + plan.Id) }, function () { return !status.Plan || status.Plan.Id !== plan.Id; },
+                    plan.Missed ? 'The missed restart wasn\'t dismissed. Try again.' : 'The scheduled restart wasn\'t cancelled. Try again.');
             });
         })();
     </script>

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -22,12 +23,14 @@ public sealed class SettingsBackupsController : ControllerBase
 {
     private readonly SettingsBackupService _backups;
     private readonly SettingsPutBackService _putBack;
+    private readonly RestartService _restart;
     private readonly ILogger<SettingsBackupsController> _logger;
 
-    public SettingsBackupsController(SettingsBackupService backups, SettingsPutBackService putBack, ILogger<SettingsBackupsController> logger)
+    public SettingsBackupsController(SettingsBackupService backups, SettingsPutBackService putBack, RestartService restart, ILogger<SettingsBackupsController> logger)
     {
         _backups = backups;
         _putBack = putBack;
+        _restart = restart;
         _logger = logger;
     }
 
@@ -36,7 +39,9 @@ public sealed class SettingsBackupsController : ControllerBase
     public ActionResult<SettingsBackupsReport> List()
     {
         Response.Headers.CacheControl = "no-store";
-        return _backups.Report();
+        var report = _backups.Report();
+        report.BootId = _restart.BootId;
+        return report;
     }
 
     /// <summary>Copies the settings now, also when nothing changed, and answers with the copies.</summary>

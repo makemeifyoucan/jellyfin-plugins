@@ -42,7 +42,8 @@
  *   - a scheduled restart, maintenance mode and the health alerts: their card on the dashboard's pages, and sci-status.
  * - the dialog: the Restart dialog, and its shut-down form.
  *   - what it shows: what is happening on the server, the choices and what each would do, what follows a shutdown.
- *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
+ *   - opening it, choosing: the keyboard, a held request cancelled.
+ *   - sending: a held request let go, or the plugin's own, and the server's answer.
  * - the sidebar: this plugin's pages beneath Dashboard, on the dashboard's pages.
  * - start: who is signed in (again on each page and sign-in), picking up a restart in progress, waiting for jellyfin-web.
  */
@@ -72,7 +73,7 @@
         server: (param('s') || '').toLowerCase() // this server's id
     };
     // Timings, in milliseconds; tests shorten them.
-    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000, quietLook: 1000 };
+    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000, quietLook: 1000, readFirst: 1000 };
     for (var timing in window.SCI_TEST_TIMING) {
         T[timing] = window.SCI_TEST_TIMING[timing];
     }
@@ -1651,18 +1652,20 @@
         }
     }
 
-    // Cancels the planned restart. Fails when it may still come. A 404 is the plugin's (no plan left to cancel) or a proxy's:
-    // the plan itself says which, or the plugin being gone, and its plans with it. Dismissing a missed one leaves another
-    // planned since.
-    function cancelPlan(missed) {
-        return api('ServerControlInterface/Restart' + (missed ? '?missed=true' : ''), { method: 'DELETE' }).then(function (r) {
-            return r.ok ? null : r.status !== 404 ? { Plan: true } : loadStatus().catch(function () {
-                return look().then(function (answer) {
-                    return { Plan: !(answer && answer.without) };
-                });
-            });
-        }).then(function (now) {
-            if (now && now.Plan) {
+    // Cancels, or dismisses, the planned restart with this id, never another planned since. Fails when it may still come: the
+    // plugin has no 404 for it (gone already is as good), so that is a proxy's, or the plugin is gone and its plans with it.
+    // Too late (409: Jellyfin restarts or stops, the plan's own restart perhaps) it is gone as well: Jellyfin says which in a
+    // moment (watchSocket), or the connection goes, and the restart card follows that. With that card off, a toast says it.
+    function cancelPlan(id) {
+        return api('ServerControlInterface/Restart?plan=' + id, { method: 'DELETE' }).then(function (r) {
+            if (r.status === 409 && !OPT.card && window.Dashboard && Dashboard.alert) {
+                Dashboard.alert('Jellyfin is already restarting or shutting down.');
+            }
+            return r.ok || r.status === 409 || (r.status === 404 && look().then(function (answer) {
+                return answer && answer.without;
+            }));
+        }).then(function (gone) {
+            if (!gone) {
                 throw new Error();
             }
         });
@@ -1704,16 +1707,18 @@
             }
         } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
-            var missed = what === 'dropMissed'; // as the card said: the status may hold another plan by now
-            cancelPlan(missed).then(function () {
+            var id = b.getAttribute('data-plan'); // the plan this card shows: the status may hold another by now
+            cancelPlan(id).then(function () {
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
-                amendStatus('Plan', null);
+                if (status && status.Plan && status.Plan.Id === id) { // not one a look has shown meanwhile
+                    amendStatus('Plan', null);
+                }
                 renderPlan();
                 keepFocus(b);
                 loadStatus().catch(function () { /* the next look */ });
-            }).catch(failed('Didn\'t ' + (missed ? 'dismiss' : 'cancel') + '. Try again'));
+            }).catch(failed('Didn\'t ' + (what === 'dropMissed' ? 'dismiss' : 'cancel') + '. Try again'));
         } else if (what === 'planNow') {
             tryOpenDialog('now');
         } else if (what === 'alertsOpen') {
@@ -1722,7 +1727,7 @@
             var p = prefs();
             p.alertsSeen = p.alertsSeen || {};
             alertsShown.forEach(function (k) { // those shown, even if another tab's Dismiss moved others up meanwhile
-                p.alertsSeen[k] = Date.now();
+                p.alertsSeen[seenKey(k)] = Date.now();
             });
             savePrefs(p);
             renderPlan();
@@ -1765,6 +1770,12 @@
         }
     }
 
+    // The name an alert is dismissed under: this server's own, as another at the same address (another base URL) shares the
+    // device's storage and can have the same alert.
+    function seenKey(k) {
+        return OPT.server + '|' + k;
+    }
+
     // The health alerts not dismissed on this device, but not on the health page, which shows them.
     function alertsToShow() {
         var all = status && status.Alerts;
@@ -1773,7 +1784,7 @@
         }
         var seen = prefs().alertsSeen || {};
         return all.filter(function (a) {
-            return !seen[a.Key];
+            return !seen[seenKey(a.Key)];
         });
     }
 
@@ -1791,10 +1802,11 @@
         Object.keys(seen).forEach(function (k) {
             if (now - seen[k] > T.forgetAfter) {
                 delete seen[k]; // not seen here for a day: maybe gone and back meanwhile
-            } else if (all.some(function (a) {
-                return a.Key === k;
-            })) {
-                seen[k] = now;
+            }
+        });
+        all.forEach(function (a) {
+            if (seen[seenKey(a.Key)]) { // not a.Key alone, as up to 0.6.0.0: which server's isn't known, so it is told again
+                seen[seenKey(a.Key)] = now;
             }
         });
         savePrefs(p);
@@ -1849,7 +1861,7 @@
             html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>' + (missed ? 'Scheduled restart missed' : 'Restart scheduled') + '</b></div>' +
                 '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
                 (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '.' + (missed ? '' : ' The server keeps it; this page can close.') + '</p>' : '') + '</div>' +
-                '<div class="sciActions"><button type="button" class="sciButton" data-sci="' + (missed ? 'dropMissed">Dismiss' : 'cancelPlan">Cancel restart') + '</button>' +
+                '<div class="sciActions"><button type="button" class="sciButton" data-plan="' + esc(plan.Id) + '" data-sci="' + (missed ? 'dropMissed">Dismiss' : 'cancelPlan">Cancel restart') + '</button>' +
                 '<button type="button" class="sciButton" data-sci="planNow">' + (missed ? 'Restart…' : 'Restart now…') + '</button></div>';
         }
         var el = cardEl();
@@ -2021,7 +2033,7 @@
         });
         d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
         var go = d.part.go;
-        go.disabled = !d.mode || d.busy;
+        go.disabled = !d.mode || d.busy || !!d.looking || !d.asks;
         d.part.cancel.disabled = !!d.busy;
         go.textContent = !d.mode ? 'Pick when'
             : d.mode === 'now' ? (watching ? 'Restart now, interrupting ' + plural(watching, 'stream', 'streams') : 'Restart now')
@@ -2030,18 +2042,26 @@
                         : 'Restart at ' + timeOfDay(when);
     }
 
-    // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
+    // What is happening on the server, once it answers, and Now chosen if nothing is yet: watched or not, as most streams
+    // go on by themselves after a restart. Only then (or once it can't be asked), so nobody presses it before seeing who is
+    // watching.
     function fillDialog(d) {
         var look = loadStatus();
         var mine = d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
         var stale = function () {
             return dialog !== d || mine !== d.asked; // closed, or asked again since
         };
+        var ready = function () {
+            d.mode = d.mode || 'now';
+            updateDialog(d);
+            giveFocus(d.part.go, d.focused);
+        };
         look.then(function (s) {
             if (stale()) {
                 return;
             }
             d.status = s; // a later look may have failed, leaving the shared one older
+            d.asks = asksOf(s.BootId, s.Plan);
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
             if (d.kind === 'shutdown') {
                 d.part.next.textContent = nextWords(s);
@@ -2054,24 +2074,24 @@
             if (!d.wrote) {
                 d.part.message.value = s.ViewerMessage || '';
             }
-            // Nobody watching: now is the sensible default. Someone watching: a warning first.
-            if (!d.mode) {
-                d.mode = (s.Streams || []).length ? 'countdown' : 'now';
-            }
-            updateDialog(d);
+            ready();
         }, function (e) {
             if (stale()) {
                 return;
             }
+            d.asks = d.asks || {};
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
-            if (!d.mode && d.kind !== 'shutdown') {
-                d.mode = 'now';
-            }
-            updateDialog(d);
+            ready();
         });
     }
 
-    // -------------------------------- opening it, choosing, sending
+    // What a restart is asked of, sent with it: the start and the plan it was shown (Replaces: '' for no plan). No other
+    // start is restarted, and no other plan replaced.
+    function asksOf(boot, plan) {
+        return { BootId: boot || undefined, Replaces: plan ? plan.Id : '' };
+    }
+
+    // -------------------------------- opening it, choosing
 
     // kind: 'restart' (the Restart dialog, the default) or 'shutdown' (its shut-down form).
     function openDialog(held, preset, kind) {
@@ -2094,6 +2114,10 @@
             held: held,
             kind: kind,
             mode: preset || null,
+            // At first of what the page knows, should the dialog's own look fail (bootNow: a quick check may have told of a
+            // newer start than the status). Refused as old, it is null, and nothing can be sent, until the server is read
+            // again, or couldn't be: then empty, and nothing is compared.
+            asks: asksOf(bootNow, status && status.Plan),
             returnFocus: document.activeElement,
             onKey: function (e) {
                 onDialogKey(d, e);
@@ -2246,39 +2270,41 @@
 
     function onDialogInput(d, e) {
         if (e.target === d.part.minutes) {
-            d.mode = 'countdown';
             d.typed = true; // kept when the settings' minutes arrive
+            pickMode(d, 'countdown');
         } else if (e.target === d.part.time) {
-            d.mode = 'at';
+            pickMode(d, 'at');
         } else if (e.target === d.part.message) {
             d.wrote = true; // as it was left, empty too
+            updateDialog(d);
         }
-        updateDialog(d);
     }
 
     function pickMode(d, mode) {
+        if (mode !== d.mode) {
+            d.looking = null; // a Now not sent yet (sendHeld) isn't any more
+        }
         d.mode = mode;
         updateDialog(d);
     }
+
+    // -------------------------------- sending
 
     // A held request of Jellyfin's own (a restart now, or a shutdown) goes as it was, its asker unnamed as for its own
     // button; otherwise the plugin's endpoint, which notes who asked.
     function sendDialog(d) {
         var shutdown = d.kind === 'shutdown';
-        if (!(d.mode || shutdown) || d.busy) {
+        if (d.part.go.disabled) {
             return;
         }
         var at = d.at; // before updateDialog, which moves a time just passed to tomorrow
         keepNotifyChoice(d);
         d.focused = d.part.go === document.activeElement;
+        if (d.held && (shutdown || d.mode === 'now')) {
+            return shutdown ? letGo(d) : sendHeld(d);
+        }
         d.busy = true;
         updateDialog(d);
-        if (d.held && (shutdown || d.mode === 'now')) {
-            // Let it go, so its caller sees it succeed.
-            closeDialog(false);
-            d.held.proceed();
-            return;
-        }
         if (shutdown) {
             api('ServerControlInterface/Shutdown', { method: 'POST' }).then(json).then(function () {
                 if (dialog === d) {
@@ -2288,7 +2314,7 @@
             }, sendFailed(d, 'Shut down'));
             return;
         }
-        var body = { Mode: d.mode };
+        var body = { Mode: d.mode, BootId: d.asks.BootId, Replaces: d.asks.Replaces };
         if (d.wrote || d.status) {
             body.Message = d.part.message.value; // else the settings' message isn't in the box yet: the server puts it
         }
@@ -2318,15 +2344,41 @@
         }, sendFailed(d, 'Restart'));
     }
 
+    // So its caller sees it succeed.
+    function letGo(d) {
+        closeDialog(false);
+        d.held.proceed();
+    }
+
+    // A restart now of Jellyfin's own: its endpoint takes one of any start, so the server is asked first which it runs. Held
+    // back only when that is known to be another: any other answer says nothing of it (a slow server, a proxy), and a server
+    // still starting refuses the request itself. Nothing is sent meanwhile, so the dialog can still be closed, or another
+    // choice picked.
+    function sendHeld(d) {
+        var mine = d.looking = {};
+        var boot = d.asks.BootId; // as it was pressed: the dialog's own look may bring a newer one meanwhile
+        updateDialog(d);
+        look().then(function (answer) {
+            if (dialog !== d || d.looking !== mine) {
+                return;
+            }
+            d.looking = null;
+            if (answer && answer.without) {
+                pluginGone(d, 'Restart');
+            } else if (boot && answer && answer.bootId && answer.bootId !== boot) {
+                refusedAsOld(d);
+            } else {
+                letGo(d);
+            }
+        });
+    }
+
     // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
     function sendFailed(d, verb) {
         // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
-        // the same. What it says now is asked for, and shown above (a restart scheduled after all, say).
+        // the same (a restart scheduled after all, say).
         var noAnswer = function () {
-            dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
-            if (dialog === d) {
-                fillDialog(d);
-            }
+            failLooking(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
         };
         return function (e) {
             var code = e && e.status;
@@ -2336,15 +2388,45 @@
                         noAnswer();
                         return;
                     }
-                    OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
-                    dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+                    pluginGone(d, verb);
                 });
             } else if (!code || code > 500) {
                 noAnswer();
+            } else if (code === 412) {
+                refusedAsOld(d);
             } else {
                 dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }
         };
+    }
+
+    // What it shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
+    // another administrator's plan. Asked once more it is sent, whether or not the server can be read by then.
+    function refusedAsOld(d) {
+        d.asks = null;
+        // Nor is anything sent for a second, however soon the server is read: a double click would answer words not read yet.
+        var mine = d.looking = {};
+        setTimeout(function () {
+            if (d.looking === mine) {
+                d.looking = null;
+                updateDialog(d);
+                giveFocus(d.part.go, d.focused);
+            }
+        }, T.readFirst);
+        failLooking(d, 'Jellyfin has restarted, or another restart was scheduled, since this opened, so nothing was done. See above what it says now, and send it again if you still want to.');
+    }
+
+    // What the server says now is asked for, and shown above the words.
+    function failLooking(d, words) {
+        dialogFail(d, words);
+        if (dialog === d) {
+            fillDialog(d);
+        }
+    }
+
+    function pluginGone(d, verb) {
+        OPT.replace = false; // Jellyfin's own button and requests are its own again
+        dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
     }
 
     function keepNotifyChoice(d) {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 
@@ -8,6 +9,9 @@ public sealed class SettingsBackupsReport
 {
     /// <summary>Gets or sets the folder on the server the copies are in.</summary>
     public string Folder { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the start the server runs (<see cref="RestartService.BootId"/>), for the page's Restart….</summary>
+    public string BootId { get; set; } = string.Empty;
 
     /// <summary>Gets or sets how large a copy to upload can be, in bytes.</summary>
     public int MaxUpload { get; set; } = SettingsBackupUpload.MaxZip;

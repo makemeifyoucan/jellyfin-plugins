@@ -630,6 +630,10 @@ Check("alerts: nothing to keep before the first check", HealthService.Publish(no
 var kept = HealthService.Publish(nowFound, lastAlerts, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
 var keptAgain = HealthService.Publish(nowFound, new List<AlertLine> { kept }, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
 Check("alerts: what is kept says it is from an earlier check, once", kept.Text == "disk (From an earlier check.)" && keptAgain.Text == kept.Text, keptAgain.Text);
+var unreadReport = new HealthReport { FfmpegPath = "/ffmpeg", UnreadTasks = { new() { Name = "Scan" }, new() { Name = "Clean", FailingSinceUtc = new DateTime(1) } } };
+var unreadFound = HealthService.Findings(unreadReport, [], false);
+Check("health: a task whose last result couldn't be read is said, an alert only when it was failing, and then the same one",
+    unreadFound is [{ Level: Level.Warning, Key: null } unreadLine, { Key: "task:Clean:1" }] && unreadLine.Text.Contains("Scan", StringComparison.Ordinal));
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 

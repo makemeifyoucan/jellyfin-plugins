@@ -7,6 +7,7 @@ using System.Security.Claims;
 using System.Text;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
@@ -399,6 +400,7 @@ static class Backups
         download?.FileStream.Dispose();
         check("backup api: a copy downloads as its zip", download is { ContentType: "application/zip" } && download.FileDownloadName == id + ".zip" && bytes is [(byte)'P', (byte)'K'], download?.FileDownloadName);
         check("backup api: deleted, then not found", api.Delete(id) is NoContentResult && api.Delete(id) is NotFoundResult && api.Download(id) is NotFoundResult && api.List().Value?.Copies.Count == 0, null);
+        check("backup api: the list names the start it is from", api.List().Value is { BootId.Length: 32 }, api.List().Value?.BootId);
         Directory.Delete(Path.Combine(root, "config"), true);
         Directory.Delete(Path.Combine(root, "root"), true);
         Directory.Delete(Path.Combine(root, "plugins"), true);
@@ -467,6 +469,7 @@ static class Backups
             var lifetime = Fake<IHostApplicationLifetime>.Of((m, _) => m.Name == "get_ApplicationStopping" ? _stopping.Token : m.Name == "get_ApplicationStopped" ? _stopped.Token : null);
             PutBack = new SettingsPutBackService(TwoCopies.PathsIn(root), host, plugins, Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null), new Lines<SettingsPutBackService>(Lines, l => OnLine?.Invoke(l)));
             Backups = new SettingsBackupService(TwoCopies.PathsIn(root), host, plugins, PutBack, lifetime, new Lines<SettingsBackupService>(Lines));
+            Restart = Services.Restart(TwoCopies.PathsIn(root), plugins, false);
         }
 
         public List<string> Lines { get; } = new();
@@ -489,11 +492,13 @@ static class Backups
 
         public SettingsBackupService Backups { get; }
 
+        public RestartService Restart { get; }
+
         /// <summary>The page's endpoints, asked by an administrator.</summary>
         public SettingsBackupsController Api(out DefaultHttpContext http)
         {
             http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "Admin")], "test")) };
-            return new SettingsBackupsController(Backups, PutBack, NullLogger<SettingsBackupsController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
+            return new SettingsBackupsController(Backups, PutBack, Restart, NullLogger<SettingsBackupsController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
         }
 
         /// <summary>Stops as Jellyfin's host does; before the services have stopped, <paramref name="between"/>.</summary>
