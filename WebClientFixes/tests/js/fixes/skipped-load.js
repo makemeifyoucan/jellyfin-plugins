@@ -519,6 +519,12 @@ test('skipped-load', async check => {
     const before = change.ends(), handed = change.handed();
     await change.answerChange(); await until(() => change.handed() > handed, 9000); await wait(1500);
     check('skipped-load: ...its new quality\'s stream, asked for before, coming after: not closed a second time', before === 'report 0,encoding 2,close 0' && change.ends().split('close').length === 2 && !change.failed(), before + ' ' + change.detail());
+    // Asked for once the channel was dropped: the server opens the stream anew, under the same id.
+    const anew = await skips('f=skipped-load', { live: 'audio', shared: true });
+    await anew.pick(song1); await until(() => anew.now() === 'song1', 9000); await followed();
+    await anew.pickHeld('head', song2); await anew.pickHeld('file', film1); await anew.head(); await wait(500);
+    newQuality(anew); await until(() => /3/.test(anew.ends()), 9000).catch(() => {}); await wait(500);
+    check('skipped-load: ...asked for after, an M3U channel\'s: opened again under the same id, and closed again', anew.ends() === 'report 0,encoding 2,close 0,encoding 3,close 0' && !anew.failed(), anew.detail());
 });
 test('skipped-load', async check => {
     // Left alone: a SyncPlay group; another plugin's player.
@@ -960,6 +966,25 @@ test('skipped-load', async check => {
         await until(() => t.now() === 'film1', 9000); await followed(); await wait(1500);
         check(`skipped-load: a radio channel whose file comes as its player fades out for a film (${fixes}): its stream closed once`, loading === 1 && t.ends() === 'report 1,encoding 2,close 2' && !t.failed(), `${loading} ${t.detail()}`);
     }
+    // A channel another device watches too (an M3U one: one id), picked over a film, then another film as it loads, its
+    // play answering after: Jellyfin has that late start (next-stop lets it), and a Stop then doesn't close it again.
+    const late = await skips('f=next-stop', { live: true, shared: true });
+    await late.pick(film2); await until(() => late.now() === 'film2', 9000); await followed();
+    await late.pickHeld('file', station); await until(() => late.loading().length, 9000);
+    late.pm.hold('playbackInfo'); await late.ask(filmItem('film3')); await wait(1500);
+    const starts = late.startedItems(), ends = late.ends();
+    await late.pm.stop(); await wait(1500);
+    check('skipped-load: a channel closed as another item was picked, reported started late: a Stop doesn\'t close it again', /film1$/.test(starts) && ends === 'report 0,encoding 2,close 0' && late.ends() === ends && !late.failed(), `${starts} ${ends} ${late.detail()}`);
+    // Left as Jellyfin has it: the fixes watching only, and another plugin's player.
+    const watched = await skips('f=&w=next-stop', { live: true });
+    await watched.pick(film2); await until(() => watched.now() === 'film2', 9000); await followed();
+    await watched.pickHeld('file', station); await until(() => watched.loading().length, 9000);
+    await watched.pm.stop(watched.pm.getCurrentPlayer()); await wait(1500);
+    check('skipped-load: a channel stopped as it loads, the fixes only watching: Jellyfin\'s report names it, and nothing else is sent', watched.ends() === 'report 1,report 2' && !watched.failed(), watched.detail());
+    const { others } = await (async () => { const t = await besideBooks('f=skipped-load,next-stop'); const player = t.pm.getPlayers().find(p => p.id === 'dogearplayer'); return { others: Object.assign(t, { other: player, ends: liveChannels(t, [player]).ends }) }; })();
+    await bookLoads(others); others.pm._currentPlayer = others.other;
+    const read = others.pm.getPlayerState(others.other).PlayState.LiveStreamId;
+    check('skipped-load: another plugin\'s player loading a channel: its state left as it is', read === 'live1' && !others.failed(), String(read));
     // The page closed as a channel picked over a film loads: jellyfin-web reports the stop in that event (its
     // onAppClose), and no answer comes to anything sent then. The stream is closed all the same.
     const gone = await skips('f=skipped-load', { live: true });

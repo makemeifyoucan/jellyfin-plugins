@@ -212,6 +212,7 @@ function holdPlace(player, stream) {
         started: false,
         ended: false,
         liveStreamId: null,
+        lastMediaInfoQuery: NaN, // none, to Jellyfin too (3789); tells a change asked for from now on (noteStreams)
         mediaSource: copyOf(stream.mediaSource, { LiveStreamId: null })
     });
 }

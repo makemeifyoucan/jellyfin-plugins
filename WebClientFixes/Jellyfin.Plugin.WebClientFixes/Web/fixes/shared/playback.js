@@ -278,12 +278,17 @@ function onPlayerState(fn) {
     playerStateFns.push(fn);
 }
 
-// A channel stopped before its start was reported: that stop's report doesn't name its stream, which the server may or
-// may not close for it (closeLive); the fix closes it then (reported). Noted on the state: by the playbackstop, the
-// stream may have started, or given way to a copy that holds its place.
+// A report of Jellyfin's names a channel's stream only while the closing of it is the server's: not before its start is
+// reported (that very report does), as a stop then may or may not close it (closeLive), and not once it is closed (a load
+// ended by a pick can start late), as it would be closed again. Left out of a stop's, it is the fix's to close (reported):
+// noted on the state, as by the playbackstop it may have started, or given way to a copy that holds its place.
 function unnameLive(state, player, named) {
-    var stream = !named && player && player.streamInfo;
-    if (liveStream(stream) && !liveStarted(stream) && state && state.PlayState) {
+    var stream = player && player.streamInfo;
+    if (!liveStream(stream) || !state || !state.PlayState || !jellyfinPlayer(player) ||
+        !(repairing('skipped-load') || repairing('next-stop'))) {
+        return;
+    }
+    if (opening(stream).closed || !(named || liveStarted(stream))) {
         state.PlayState.LiveStreamId = null;
         state.__wcfUnnamed = stream;
     }
@@ -303,7 +308,9 @@ function reported(info) {
 
 // Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
 // just before its play (1806, 2768), and none just before a playbackstop naming a next item (3627). A channel loaded
-// again (a new quality) has the stream the server opened for it at first (1720; MediaInfoHelper.cs v12.4 138-145).
+// again (a new quality) has the stream the server opened for it at first (1720; MediaInfoHelper.cs v12.4 138-145), but
+// where that was asked for on a copy that holds its place, which has none to name: another, though of the same id for an
+// M3U channel's. That copy's lastMediaInfoQuery, NaN, tells: the new stream is given it (1721, 1765).
 function noteStreams(player) {
     var stream = player.streamInfo;
     Object.defineProperty(player, 'streamInfo', {
@@ -312,7 +319,7 @@ function noteStreams(player) {
         get: function () { return stream; },
         set: function (next) {
             var live = isReload(next) && liveStream(next) && stream && opening(stream);
-            if (live && live.id === next.liveStreamId) {
+            if (live && live.id === next.liveStreamId && next.lastMediaInfoQuery === next.lastMediaInfoQuery) {
                 live.started = liveStarted(stream);
                 next.__wcfLive = live;
             }

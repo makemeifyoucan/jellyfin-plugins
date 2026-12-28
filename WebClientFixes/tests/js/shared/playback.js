@@ -117,7 +117,7 @@ function liveChannels(t, players, { shared } = {}) {
             Object.defineProperty(player, 'streamInfo', { configurable: true, enumerable: true, get: given.get, set(s) {
                 const had = given.get.call(this);
                 const id = asked ? asked.id : had && had.liveStreamId;
-                if (s && s.resetSubtitleOffset === false) { asked = null; if (id) { live(s, id); } }
+                if (s && s.resetSubtitleOffset === false) { if (id || shared) { live(s, id); } if (asked) { s.lastMediaInfoQuery = asked.query; } asked = null; }
                 given.set.call(this, s);
             } });
         }
@@ -128,7 +128,7 @@ function liveChannels(t, players, { shared } = {}) {
     });
     pm.setMaxStreamingBitrate = function () {
         const now = pm.getCurrentPlayer();
-        asked = now && now.streamInfo ? { id: now.streamInfo.liveStreamId } : null;
+        asked = now && now.streamInfo ? { id: now.streamInfo.liveStreamId, query: now.streamInfo.lastMediaInfoQuery } : null;
         return change.apply(this, arguments);
     };
     pm.getPlayerState = function () {
