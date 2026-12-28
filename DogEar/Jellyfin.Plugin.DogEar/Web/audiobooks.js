@@ -95,8 +95,10 @@
         creditsRest: null,     // {book, at}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
-        resolveFailed: null    // {id, at, detail}: the playing file whose book couldn't be loaded (retryResolve), and a
+        resolveFailed: null,   // {id, at, detail}: the playing file whose book couldn't be loaded (retryResolve), and a
                                // newer answer for that book (loadDetail)
+        ratePick: null,        // {id, rate}: a speed picked for the file playing while its book isn't known (onRateChosen)
+        bedtimeOwed: false     // played on while its book isn't known: bedtime's timer starts once it is (bedtimeSleep)
     };
     var resolveCache = {};     // itemId -> bookId | false
     var detailCache = {};      // bookId -> {t, detail}
@@ -821,9 +823,12 @@
         pauseAsTapped();
 
         var id = playingId();
-        if (state.resolving === id || !fileFound(id) || !state.detail) {
+        if ((state.resolving === id && fileIndexOf(id) < 0) || !fileFound(id) || !state.detail) {
             lookUnknown(a);
             return;
+        }
+        if (state.resolving === id) {
+            state.resolving = null; // a start of DogEar's in this file has shown its book meanwhile
         }
 
         if (!state.playing) {
@@ -851,9 +856,12 @@
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
         }
         setPaused(a.paused && !reconnecting()); // see "a stream that broke off"
+        if (state.bedtimeOwed && !state.paused) {
+            bedtimeSleep();
+        }
         askOwed();
         restSeen(a.paused);
-        checkSleep(state.paused);
+        checkSleep();
         checkCreditsAndUpNext();
         render();
     }
@@ -903,7 +911,7 @@
         playedOut = null;
         state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
         if (fileIndexOf(id) < 0) {
-            resolveNewFile(id, again && failed.detail, true, again);
+            resolveNewFile(id, again && failed.detail, true);
             return false;
         }
         if (fileIndexOf(was) < 0) {
@@ -992,42 +1000,57 @@
         endAgain(g.book);
     }
 
-    // ---- a file whose book isn't known
-
-    // A look at a file whose book isn't known: being looked up (resolveNewFile), to be asked for again (retryResolve), or of
-    // none. Only the player's own word counts: the details here can still be the last book's. A sleep timer in minutes runs
-    // on, but for a start of DogEar's on its way, whose book it then pauses. A pause is noted, a Play not: bedtime's timer
-    // starts with the book, once it is known (setPaused).
-    function lookUnknown(a) {
-        if (!planPending()) {
-            var paused = a.paused && !reconnecting();
-            if (paused) {
-                setPaused(true);
-                pauseSleep(); // paused again before the book was known: no change to setPaused
-            } else {
-                resumeSleep();
+    // Paused or playing (look, keepPause): the sleep timer stands still while paused, and bedtime's starts on play.
+    function setPaused(paused) {
+        var was = state.paused;
+        state.paused = paused;
+        if (!was && paused) {
+            pauseSleep();
+            if (state.goingOn) {
+                state.goingOn.paused = true; // in the wait for the next book: that one's too (bookEnded)
             }
-            if (sleep && sleep.mode === 'time') {
-                checkSleep(paused);
-            }
-        }
-        if (state.detail) {
-            render();
+        } else if (was && !paused) {
+            resumeSleep();
+            bedtimeSleep();
         }
     }
 
-    // A different book (or a file of no book DogEar knows) started (look): the last book's speed and voice boost stay
-    // until this one's are known (applySavedSound), plain if it turns out to be none.
+    // ---- a file whose book isn't known
+
+    // A look at a file whose book isn't known: being looked up (resolveNewFile), to be asked for again (retryResolve), or of
+    // none. A sleep timer in minutes runs on, but for a start of DogEar's on its way, whose book it then pauses (as a Pause
+    // pressed meanwhile does: holdPause).
+    function lookUnknown(a) {
+        if (planPending()) {
+            holdPause(a);
+            render();
+            return;
+        }
+        setPaused(a.paused && !reconnecting());
+        if (sleep && sleep.mode === 'time') {
+            checkSleep();
+        }
+    }
+
+    // A different book (or a file of no book DogEar knows) started (look). The last book is let go of at once, so that
+    // nothing pressed meanwhile acts on it: Now Playing is Jellyfin's own page until this one's book is known. Not a book
+    // that a start of DogEar's on its way has shown: that one plays. The last book's speed and voice boost stay until this
+    // one's are known (applySavedSound), plain if it turns out to be none (noBook).
     // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
     // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
-    // again: after a look-up that failed: the last book's sound is gone, and a speed picked since stays.
     // Its answer acts only while its look-up is the last one, with no other file followed since (look; a Stop since is
     // no other file): a slow one (a weak network) for a file that another has replaced changes nothing. Its book is
     // shown only while the file is still the one followed too (followed; not after a Stop).
-    function resolveNewFile(id, known, came, again) {
+    function resolveNewFile(id, known, came) {
         state.playing = false;
         state.pickedBook = null;
         state.resolving = id;
+        hideUpNext();
+        if (!(planPending() && state.planned.placed)) {
+            render(); // the last book's page, open, shows it playing no more
+            state.detail = null;
+        }
+        render();
         var pending = detailPending, cache = resolveCache; // the user's (forgetUser), as loadDetail's; a scan's (forgetUnknown)
         function mine() {
             return state.resolving === id && pending === detailPending;
@@ -1035,24 +1058,13 @@
         function followed() {
             return mine() && state.itemId === id;
         }
-        // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
-        // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
-        var plan = state.planned;
         resolveItem(id).then(function (bookId) {
             if (!mine()) {
                 return; // nor its book's details asked for
             }
             if (!bookId) {
                 var unknown = bookId === null || cache !== resolveCache; // no answer, or one from before a scan's end
-                if (state.planned === plan) {
-                    state.detail = null;
-                    if (!again) {
-                        plainSound();
-                    }
-                    if (!unknown) {
-                        clearSleep(); // a book's timer, not this one's; kept while it isn't known (retryResolve)
-                    }
-                }
+                noBook(unknown);
                 if (unknown) {
                     retryResolve(id);
                 }
@@ -1070,6 +1082,10 @@
                     if (came) {
                         endAgain(d);
                     }
+                    if (rateHere()) {
+                        keepSpeed(d, rateHere());
+                        state.ratePick = null;
+                    }
                     applySavedSound();
                 }
             });
@@ -1077,36 +1093,35 @@
             if (!mine()) {
                 return;
             }
-            if (state.planned === plan) {
-                state.detail = null;
-            }
-            if (!notFound(err)) {
+            if (notFound(err)) {
+                noBook(false);
+            } else {
                 retryResolve(id);
             }
         }).then(function () {
             if (mine()) {
                 state.resolving = null;
                 tick(); // show the real position straight away
-                if (!state.detail) {
-                    render(); // look draws only a book's: a file of no book lets go of the last book's open player and bar
-                }
             }
         });
     }
 
-    // Paused or playing (look, keepPause): the sleep timer stands still while paused, and bedtime's starts on play.
-    function setPaused(paused) {
-        var was = state.paused;
-        state.paused = paused;
-        if (!was && paused) {
-            pauseSleep();
-            if (state.goingOn) {
-                state.goingOn.paused = true; // in the wait for the next book: that one's too (bookEnded)
-            }
-        } else if (was && !paused) {
-            resumeSleep();
-            bedtimeSleep();
+    // The file playing is no book's (unknown: or its look-up failed): the last book's sound goes, and its sleep timer, kept
+    // while the file isn't known, or for a start of DogEar's on its way. Not when such a start has shown its book.
+    function noBook(unknown) {
+        if (state.detail) {
+            return;
         }
+        plainSound();
+        if (!unknown && !planPending()) {
+            clearSleep();
+        }
+    }
+
+    // The speed picked in Jellyfin's own controls for the file playing before its book was known (onRateChosen).
+    function rateHere() {
+        var pick = state.ratePick;
+        return pick && pick.id === state.itemId ? pick.rate : 0;
     }
 
     // ---- a change on its way: a start playBook planned, or Jellyfin changing items
@@ -1685,6 +1700,7 @@
         state.playing = false;
         state.paused = true;
         state.planned.pause = null;
+        state.bedtimeOwed = false;
         skipTried = null; // its start overtaken: not failed
         hideUpNext();
         // Only a book played to its very end goes on to the next one. Stopped just short of it (a Stop in its last seconds,
@@ -3601,12 +3617,12 @@
         return !!(cfg && cfg.EnableVoiceBoost && hub.boostAvailable());
     }
 
-    // A file of no book DogEar knows: plain speed and sound.
+    // A file of no book DogEar knows: plain sound and speed, or the one picked for it.
     function plainSound() {
         if (hub.boostOn()) {
             hub.boost(false);
         }
-        hub.setRate(1);
+        hub.setRate(rateHere() || 1);
     }
 
     function boostOn() {
@@ -3712,8 +3728,10 @@
 
     // Jellyfin's own speed controls (its menu, the speed keys, a remote's command), through the player: kept as DogEar's own.
     function onRateChosen(r) {
-        var d = state.detail;
-        if (d && !state.resolving && fileIndexOf(playingId()) >= 0 && Math.abs(((d.Settings || {}).Speed || 0) - r) > 0.001) {
+        var d = state.detail, id = playingId();
+        if (fileIndexOf(id) < 0) {
+            state.ratePick = id && { id: id, rate: r }; // kept for its book, should it turn out to have one (resolveNewFile)
+        } else if (Math.abs(((d.Settings || {}).Speed || 0) - r) > 0.001) {
             keepSpeed(d, r);
         }
         tickSoon();
@@ -3770,6 +3788,7 @@
         } else {
             clearSleep();
             sleep = timerFor(option, bedtime);
+            state.bedtimeOwed = false;
         }
         toast(option === 'off' ? 'Sleep timer off'
             : (bedtime ? 'Bedtime: p' : 'P') + (option === 'chapter' ? 'ausing at the end of this chapter' : 'ausing in ' + option + ' minutes'));
@@ -3923,6 +3942,7 @@
     }
 
     function bedtimeSleep() {
+        state.bedtimeOwed = !state.detail; // a file whose book isn't known yet: once it is (look)
         if (!sleep && state.detail && lastSleep() && bedtimeHour() != null && inBedtime(bedtimeHour())) {
             setSleep(lastSleep(), 'bedtime');
         }
@@ -3962,8 +3982,7 @@
         return Math.floor(left / 60000) + ':' + String(Math.floor((left % 60000) / 1000)).padStart(2, '0');
     }
 
-    // paused: whether the sound is, as look sees it.
-    function checkSleep(paused) {
+    function checkSleep() {
         updateShake();
         if (!sleep) {
             return;
@@ -3971,13 +3990,13 @@
         // Paused past a break: over. "End of chapter" was the end of a chapter of the book it was set on.
         if ((sleep.mode === 'time' && sleep.pausedAt && Date.now() - sleep.pausedAt > SLEEP_BREAK_MS) || (sleep.mode === 'chapter' && sleep.book !== state.detail.Book.Id)) {
             clearSleep();
-            if (!paused) {
+            if (!state.paused) {
                 bedtimeSleep(); // the book playing on from another's end is a start too
             }
             render();
             return;
         }
-        if (paused) {
+        if (state.paused) {
             return;
         }
         if (!audioEl()) {
@@ -8696,8 +8715,7 @@
         var left = !(total > 0) ? '' : Math.round(100 * pos / total) + '% · ' + human((total - pos) / r) + ' left' + (Math.abs(r - 1) > 0.01 ? ' at ' + r + '×' : '');
         setText(parts.left, left);
         renderBookBar(parts.bookBar, list.length > 1 && total > 0 ? Math.min(100, Math.round(1000 * pos / total) / 10) : null, left);
-        // The file's book being looked up (lookUnknown): the player's own word.
-        var playing = state.resolving && state.resolving === playingId() ? !pausedNow() : state.playing && !state.paused;
+        var playing = state.playing && !state.paused;
         var iconClass = 'material-icons ' + (playing ? 'pause_circle_filled' : 'play_circle_filled');
         if (parts.playIcon.className !== iconClass) {
             parts.playIcon.className = iconClass;

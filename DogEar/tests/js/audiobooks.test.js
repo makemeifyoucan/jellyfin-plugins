@@ -14961,29 +14961,21 @@ run(async () => {
             await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
             await wait(1300);
             await openQueue(t.w);
-            const icon = () => t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className, before = icon();
+            const player = () => !!t.doc.querySelector('.abp-page.abp-player:not(.hide), .abp-player [data-act="play"]'), before = player();
             interceptGet(t, /Resolve\//, go => wait(120000).then(go));
             await setSleep(t.doc, '15');
             await wait(14 * 60000);
             const b = await addAudio(t.w, MULTI_IDS[0], 10);
             await wait(5000);
-            const during = icon();
-            check('... another book from Jellyfin\'s queue, being looked up: the button stays Pause', before === during && !b.paused, { before, during });
+            const during = player(), calls = t.calls.length;
+            t.w.__dogearPlayer.skipAsked(1);
+            await wait(100);
+            check('... another book from Jellyfin\'s queue, being looked up: the last one\'s player goes, and its skips aren\'t the new file\'s', before && !during && !b.paused && b.currentTime < 30 && t.calls.length === calls,
+                { before, during, at: b.currentTime });
             await wait(70000);
             check('... a sleep timer in minutes ends then: it pauses it', b.paused, { paused: b.paused });
-            check('... and the button shows Play, the timer gone', icon() !== before && sleepLabelOf(t) === '', { icon: icon(), timer: sleepLabelOf(t) });
-            t.pm.unpause();
-            await wait(500);
-            const again = icon();
-            t.pm.pause();
-            await wait(500);
-            check('... Play, then Pause: the button follows', again === before && icon() !== before, { again, paused: icon() });
-            t.pm.unpause();
-            await wait(500);
-            await setSleep(t.doc, '30');
-            await wait(100);
-            check('... a sleep timer picked then: the button stays Pause', icon() === before, icon());
             await wait(60000); // the look-up's answer
+            check('... its book known: DogEar\'s player is back, with that book', player() && t.doc.querySelector('.abp-player .abp-title').textContent === 'The Final Empire', player());
             t.w.close();
         }
         {
@@ -15016,6 +15008,87 @@ run(async () => {
             subs.forEach(s => s.types.includes('LibraryChanged') && s.fn({}, { MessageType: 'LibraryChanged' }));
             await wait(12000);
             check('a file of no book at a speed of the listener\'s, a library scan over with no signal: it keeps the speed', a.playbackRate === 1.5, a.playbackRate);
+            t.w.close();
+        }
+        {
+            // A Pause as a book picked in DogEar is on its way over a file being looked up: that book comes paused, and its
+            // sleep timer stands still.
+            const slow = p => wait(4000).then(() => p), t = await signal({ 'Audiobooks/Books/book2': multi, __play: slow });
+            await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            const end = interceptGet(t, /Resolve\//, go => wait(20000).then(go));
+            await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(2000);
+            t.pm.pause(); // and Play again: the timer goes on
+            await wait(1000);
+            t.pm.unpause();
+            await wait(1000);
+            await t.go(BOOK1);
+            t.page().querySelector('[data-act="resume"], [data-act="play"]').click();
+            await wait(1500);
+            t.pm.pause();
+            await wait(20000);
+            end();
+            const paused = t.player.paused(), item = playingItem(t);
+            await openQueue(t.w);
+            const left = sleepLabelOf(t);
+            await wait(60000);
+            check('Pause as a book picked is on its way over a file being looked up: it comes paused, its sleep timer standing still', paused && item === 'aaaa1111aaaa1111aaaa1111aaaa1111' && /^14:/.test(left) && sleepLabelOf(t) === left,
+                { paused, item, left, later: sleepLabelOf(t) });
+            t.w.close();
+        }
+        {
+            // A chapter picked in the file that plays, whose own look-up is stuck: the book is followed all the same.
+            const t = await signal({ 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { Speed: 1.25 } }) });
+            interceptGet(t, /Resolve\//, go => wait(120000).then(go));
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(2000);
+            await t.go(BOOK1);
+            t.page().querySelector('.abp-chapters [data-chapter="1"]').click();
+            await wait(6000);
+            await openQueue(t.w);
+            const shown = !!t.doc.querySelector('.abp-player .abp-title');
+            check('a chapter picked in a file whose look-up is stuck: DogEar follows the book', shown && t.hub.element().playbackRate === 1.25, { shown, rate: t.hub.element().playbackRate });
+            await wait(120000);
+            t.w.close();
+        }
+        for (const [what, none] of [['of no book', true], ['of a book', false]]) {
+            // A speed picked in Jellyfin's own controls while the file's book is looked up.
+            const t = await signal({ 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { Speed: 1.25 } }) });
+            interceptGet(t, /Resolve\//, go => wait(3000).then(() => (none ? Promise.reject({ status: 404 }) : go())));
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1000);
+            t.pm.setPlaybackRate(1.75);
+            await wait(5000);
+            const saved = t.calls.filter(c => /book1\/Settings/.test(c.path)).map(c => c.body && c.body.Speed).join();
+            check(`a speed picked while a file ${what} is looked up: it stays${none ? '' : ', and is the book\'s'}`, a.playbackRate === 1.75 && saved === (none ? '' : '1.75'), { rate: a.playbackRate, saved });
+            t.w.close();
+        }
+        {
+            // A file DogEar knew as a book's, whose details are gone (404).
+            const t = await signal({ 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { Speed: 1.5 } }), 'Audiobooks/Books/book2': multi });
+            await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            interceptGet(t, /Books\/book2$/, () => Promise.reject({ status: 404 }));
+            const b = await addAudio(t.w, MULTI_IDS[1], 0);
+            await wait(2000);
+            const rate = b.playbackRate;
+            check('another file whose book is gone: plain speed', rate === 1, rate);
+            t.w.close();
+        }
+        {
+            // "Up next" counting down as a file of no book is played instead.
+            const t = await signal(CRED_ROUTES), a = await addAudio(t.w, CRED, 28 * 60 - 6);
+            await wait(1300);
+            const up = !!upNextShown(t.doc);
+            interceptGet(t, /Resolve\//, () => Promise.reject({ status: 404 }));
+            await addAudio(t.w, 'dddd9999dddd9999dddd9999dddd9999', 0);
+            await wait(2000);
+            check('up next counting down, a file of no book played instead: it goes', up && !upNextShown(t.doc), { up, now: !!upNextShown(t.doc) });
             t.w.close();
         }
         {
@@ -16545,8 +16618,9 @@ run(async () => {
         t.w.close();
     }
     {
-        // Book 1 ends into book 2's first file, queued after it, and DogEar's player looks up that file's book (its
-        // details held): Stop on the player page still stops it (found: Stop sent nothing, book 1 shown as stopped).
+        // Book 1 ends into book 2's first file, queued after it, and DogEar looks up that file's book (its details held):
+        // book 1's player is gone, so that Stop is Jellyfin's own page's, which stops what plays (found, with book 1's
+        // still there: Stop sent nothing, book 1 shown as stopped).
         const t = await setup('#/home');
         const a = await addAudio(t.w, A1, 30 * 60 - 20);
         await wait(1300);
@@ -16557,11 +16631,11 @@ run(async () => {
         await playToEnd(t.w, a);
         await waitFor(() => playingItem(t) === MULTI_IDS[0], 4000);
         await wait(500);
-        const stops = t.pm.stopCalls;
-        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        const own = t.doc.querySelector('.abp-player [data-act="stop"]');
+        t.pm.stop();
         await wait(1500);
-        check('a book ending into another book\'s file whose details are being looked up: Stop stops it', t.pm.stopCalls > stops && !t.hub.item(),
-            { stops: t.pm.stopCalls - stops, item: playingItem(t) });
+        check('a book ending into another book\'s file whose details are being looked up: the last book\'s player is gone, and Stop stops the file', !own && !t.hub.item(),
+            { own: !!own, item: playingItem(t) });
         t.w.close();
     }
     {
