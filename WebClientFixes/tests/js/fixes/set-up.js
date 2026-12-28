@@ -209,6 +209,7 @@ test('set-up', async check => {
             win.fetch = () => Promise.resolve({ ok: true, status: 200 });
             if (app) {
                 win.NativeShell = shell;
+                win.NavigationHelper.goBack = () => {};
                 // Chrome on Android's link speed, which bitrate-cap's hooks wait for
                 win.NetworkInformation = class NetworkInformation { get downlinkMax() { return 100; } };
             }
@@ -225,7 +226,7 @@ test('set-up', async check => {
         events.trigger({}, 'registered', [video]);
         events.trigger(pm, 'playbackstart', [video]);
         await wait(20);
-        return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['playQueueManager', pm._playQueueManager], ['NativeShell', shell], ['player', video], ['playerClass', playerClass]])
+        return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['playQueueManager', pm._playQueueManager], ['NativeShell', shell], ['NavigationHelper', w.NavigationHelper || {}], ['player', video], ['playerClass', playerClass]])
             .flatMap(([label, obj]) => wrapsOf(label, obj));
     };
     const pages = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
@@ -240,7 +241,7 @@ test('set-up', async check => {
     const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:3,playbackManager.pause:1,playbackManager.unpause:1,playQueueManager.setPlaylist:2,playQueueManager.queue:1,playQueueManager.queueNext:1';
     check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
         'Storage.setItem:1,Events.trigger:1,playbackManager.play:10,playbackManager.getPlayerState:1,playbackManager.stop:4,playbackManager.playPause:1,playbackManager.nextTrack:5,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextItem:1,playbackManager.previousTrack:3', pmStreams,
-        'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
+        'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1,NavigationHelper.goBack:1', player].join(), android);
     const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, chromiumPlayer].join();
     check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:9,playbackManager.getPlayerState:1,playbackManager.stop:4,playbackManager.playPause:1,playbackManager.nextTrack:5,playbackManager.seek:1,playbackManager.nextItem:1,playbackManager.previousTrack:3'), chrome);
     check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:9,playbackManager.getPlayerState:1,playbackManager.stop:4,playbackManager.playPause:1,playbackManager.nextTrack:6,playbackManager.seek:1,playbackManager.nextItem:1,playbackManager.previousTrack:4'), desktop);
