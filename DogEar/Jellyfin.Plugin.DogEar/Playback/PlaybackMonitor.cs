@@ -318,7 +318,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
-        var playedElsewhere = PlayedElsewhereSince(e, user, ref book);
+        var playedElsewhere = PlayedElsewhereSince(e, user, ref book, last);
         var page = PageOf(e.PlaySessionId);
         DateTime? playing = e.IsPaused ? null : ListeningClock();
         if (session is not null && last is { } before)

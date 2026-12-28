@@ -277,12 +277,13 @@ public sealed partial class PlaybackMonitor
     // Whether a Stop isn't the place, nor its file's end (Outdated), a change by hand counting too where it only repeats
     // its play's last place. Jellyfin's idle check raises such a Stop 5-10 min after an app died (SessionManager.cs v12.4
     // lines 639-662), and an app that sat paused sends one as it closes.
-    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: true);
+    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) =>
+        Outdated(e, user, ref book, LastPlaceOrStanding(e, user, ref book), byHand: true);
 
     // Whether a report isn't the place (Outdated). Unlike a Stop, one that repeats its play's last place still undoes a
     // change made by hand: Mark played on a book open here is undone by its next reports (the user's decision,
     // dogear-limit-mark-played-playing-undone).
-    private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: false);
+    private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book, LastPlace? known) => Outdated(e, user, ref book, known, byHand: false);
 
     // Whether what a report or a Stop tells was heard before the book was changed, as far as anyone knows, so that it isn't
     // the place:
@@ -307,9 +308,10 @@ public sealed partial class PlaybackMonitor
     // heard again standing still; a place picked there, paused, before the server heard of the play again, which the
     // next reports only repeat; and a client that reports less often than UnheardAfter (Jellyfin sets no interval),
     // which isn't the place while another device plays at once.
-    private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
+    // known: what LastPlaceOrStanding says of the play.
+    private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, LastPlace? known, bool byHand)
     {
-        if (e.Session is not { } session || LastPlaceOrStanding(e, user, ref book) is not { } last)
+        if (e.Session is not { } session || known is not { } last)
         {
             return false;
         }

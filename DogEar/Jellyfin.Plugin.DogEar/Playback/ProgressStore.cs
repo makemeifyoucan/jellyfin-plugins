@@ -93,12 +93,12 @@ public sealed class ProgressStore : IDisposable
                 return; // a paused player keeps reporting the same position; nothing to save
             }
 
-            var p = old?.Copy() ?? new TrackedPosition();
+            var p = old?.Copy() ?? NewPlace(userId, itemId);
             p.P = positionTicks;
             p.F = finished;
             p.T = heardUtc ?? DateTime.UtcNow;
             p.Follow(key);
-            var change = ChangeOf(userId, itemId) ?? new PlaceChange();
+            var change = p.C ?? new PlaceChange();
             p.C = playedOn is null ? change with { H = p.T } : change with { D = playedOn, A = p.T, G = page };
             Put(userId, itemId, p);
             MarkDirty();
@@ -143,8 +143,7 @@ public sealed class ProgressStore : IDisposable
         device = KeptId.Of(device);
         lock (_lock)
         {
-            return itemIds.Select(id => ChangeOf(userId, id))
-                .Select(c => c?.PlayedBy(device, page) == true ? c.A : default).DefaultIfEmpty().Max();
+            return itemIds.Select(id => ChangeOf(userId, id) is { } c && c.PlayedBy(device, page) ? c.A : default).DefaultIfEmpty().Max();
         }
     }
 
@@ -176,12 +175,11 @@ public sealed class ProgressStore : IDisposable
         {
             var u = GetOrCreate(userId);
             u.Items.TryGetValue(itemId, out var old);
-            var p = old?.Copy() ?? new TrackedPosition();
+            var p = old?.Copy() ?? NewPlace(userId, itemId);
             p.P = 0;
             p.F = false;
             p.T = heardUtc;
             p.Follow(key);
-            p.C = ChangeOf(userId, itemId);
             Put(userId, itemId, p);
             MarkDirty();
         }
@@ -610,6 +608,9 @@ public sealed class ProgressStore : IDisposable
     // What last changed a file's place, or cleared it. Under _lock.
     private PlaceChange? ChangeOf(Guid userId, Guid itemId) =>
         _users.TryGetValue(userId, out var u) && u.Items.TryGetValue(itemId, out var p) ? p.C : _cleared.GetValueOrDefault((userId, itemId));
+
+    // The place of a file with none, which can have been cleared. Under _lock.
+    private TrackedPosition NewPlace(Guid userId, Guid itemId) => new() { C = _cleared.GetValueOrDefault((userId, itemId)) };
 
     // Gives a file its place, which is no longer cleared. Under _lock.
     private void Put(Guid userId, Guid itemId, TrackedPosition place)
