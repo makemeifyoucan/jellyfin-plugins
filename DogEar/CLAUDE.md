@@ -114,12 +114,14 @@ comments at the names.
   the server.
 - ***A stream that broke off*** (`audiobooks.js`, the section of that name; `player.js`'s *a file's end, a stop, an
   error*, `hub.lost`, `hub.askAgain`):
-  - DogEar's page, not the player, asks the server whether the book moved elsewhere. Only "not moved" has the player try
-    again (`hub.askAgain`).
+  - DogEar's page, not the player, asks the server whether the book moved elsewhere. Only "not moved" has the page ask
+    the player for the stream again (`hub.askAgain`).
   - The record (`lost`) says what is shown and asked; what the stream does is the player's to say (`hub.brokeOff`).
-  - The book shows as playing meanwhile, with a message at the second try and one at giving up (the user's decision).
-  - A try again reports the break to jellyfin-web, which asks for a new stream. The player keeps from it what it would
-    answer by stopping the book: a file's end too, until DogEar's server has answered (`ended`, `broke`).
+  - The book shows as playing meanwhile, with a message at the second look (the first, at a file's end) and one at
+    giving up (the user's decision).
+  - The player reports the break to jellyfin-web, which asks for a new stream: at once, and at each `hub.askAgain`. It
+    keeps from jellyfin-web what that would answer by stopping the book: a file's end too, until DogEar's server has
+    answered (`ended`, `broke`).
   - A direct play's break isn't reported: the player loads the same address again itself. `loadAgain`'s comment says
     when, and when jellyfin-web's conversion gets its turn. Never at once at every break: a connection that drops again
     and again would have it load without end.

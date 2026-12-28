@@ -1,7 +1,7 @@
 # Web Client Fixes, DogEar and the players
 
 Both plugins work around Jellyfin's players on the same page. Read this before you touch a player, or a function named
-below, in either plugin.
+below, in any plugin.
 
 - Web Client Fixes acts only on Jellyfin's own players; DogEar only on its own. Acting on a player is calling it,
   changing its state or its media element, or changing how it plays.

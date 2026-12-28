@@ -157,8 +157,8 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
 - As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
-  evidence for a patch, a rewrite, or leaving the code as it is. One job at a time; while you wait on other work, you
-  may go on to the next ones, by the same rules.
+  evidence for a patch, a rewrite, or leaving the code as it is. Research one job at a time; while you wait on other
+  work, you may go on to the next ones, by the same rules.
 - Combine several examples when together they would fix more bugs, leave fewer limits or add something handy, then
   refine with your own ideas where needed. What ends the bug or one of its limits is part of the fix, even when another
   item holds it. Any other new functionality is planned and agreed as a feature is.
@@ -166,8 +166,8 @@ changes):
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
   is of the plugin's own code (a fix still touches as little of Jellyfin as it can), and rests on what the code or the
-  player really reports, or on what was seen live, never on a guess. One of more than the function or section with the
-  problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
+  player really reports, or on what was seen live, never on a guess. A rewrite of more than the function or section with
+  the problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
 - When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
   project, the coordinator) what and why, and go on with what you can reach.
 
@@ -248,11 +248,11 @@ changes):
   `../jellyfin/`, and the Jellyfin 12.4 server in `/tmp/jellyfin-live`. Its network allows GitHub and Jellyfin's
   download mirrors. In the Default environment these are missing: tell the user.
 - An older container can hold other versions of Jellyfin's source. When a copy's `describe` names another tag than it
-  should, or none, clone it again, from the repository's root:
-  `rm -rf ../jellyfin/<dir> && git -c advice.detachedHead=false clone -q --depth 1 --branch <tag>
-  https://github.com/jellyfin/<repository> ../jellyfin/<dir>`. `jellyfin-web` and `jellyfin-server` (whose repository is
-  `jellyfin`) belong at `v12.4`, `jellyfin-android` at the highest `vX.Y.Z` tag
-  (`git ls-remote --tags --refs https://github.com/jellyfin/jellyfin-android 'v*'`).
+  should, or none, clone it again, from the repository's root: `rm -rf ../jellyfin/<dir> && git -c
+  advice.detachedHead=false clone -q --depth 1 --branch <tag> https://github.com/jellyfin/<repository>
+  ../jellyfin/<dir>`. `jellyfin-web` and `jellyfin-server` belong at `v12.4` (`jellyfin-server`'s repository is
+  `jellyfin`, the others' have the folder's name), `jellyfin-android` at the highest `vX.Y.Z` tag (`git ls-remote --tags
+  --refs https://github.com/jellyfin/jellyfin-android 'v*'`).
 - Tests and live checks run on the current stable Jellyfin. When a new one ships, moving everything to it is an
   `all-` item. It changes each `12.4` in this file (not the NuGet packages' 12.0.0, the oldest Jellyfin the plugins
   support), and `V` (now `12.4`) in the environment's setup script, which only the user can change (the environment's

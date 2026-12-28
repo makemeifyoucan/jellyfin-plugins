@@ -44,7 +44,8 @@ over 2,000 lines gets its own run, and the round is every lane's run; a fix roun
 - Class each: an error (a bug, or a statement that is wrong), a gap (something the change should say, decide or test and
   doesn't) or a nit (neither). Name the classes in the round's commit message, or, with no commit, in the item or the
   report to the user.
-- Confirm each error and gap as step 2 says, and fix it yourself, nits included. Name any that proved wrong.
+- Confirm each error and gap as step 2 of a batch's review says, and fix it yourself, nits included. Name any that
+  proved wrong.
 - One that isn't yours to fix (`CLAUDE.md` *One plugin per conversation*) goes in an item in Plugin TODOs. It then
   counts as a nit, and while that item is open, later rounds don't file or count it again.
 - One that needs the user's decision is put to the user, and the next round waits for the answer. The change made on the
