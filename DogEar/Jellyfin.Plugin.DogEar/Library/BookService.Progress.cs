@@ -170,14 +170,12 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Whether a book is part-way, by a play or a place set, which DogEar records. Not one whose Mark unplayed couldn't
-    /// clear all of Jellyfin's copies (<see cref="ResetProgress"/>), which has no record left: it can be tried again.
+    /// Whether a book isn't finished, or not any more. Not one whose place was cleared here and has none since, though
+    /// Jellyfin has a copy left: a Mark unplayed that couldn't clear them all (<see cref="ResetProgress"/>) can be tried
+    /// again.
     /// </summary>
     public bool StartedAgain(Book book, User user)
-    {
-        var inputs = FileInputs(book, user);
-        return !ResumeCalculator.Calculate(inputs).IsFinished && inputs.Exists(i => i.TrackedPositionTicks is not null);
-    }
+        => !GetResume(book, user).IsFinished && !book.Files.All(f => _store.Cleared(user.Id, f.Id));
 
     /// <summary>Clears the book's progress.</summary>
     /// <returns>

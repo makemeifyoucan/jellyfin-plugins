@@ -526,8 +526,8 @@
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
     // What is known of each setting, the book's own (Speed, Boost) by book: {served: the server's last value, asked: when
-    // that was asked for, pick: the last one made here}. A pick: {name, value, made, at: when the server took it (Infinity:
-    // not yet; 0: refused), failed: no answer, was: what the server can have without it}. Times are turns, a count of
+    // that was asked for, pick: the last one made here}. A pick: {value, made, at: when the server took it (Infinity: not
+    // yet), failed: it didn't, was: what the server can have without it}. Times are turns, a count of
     // these events, which a clock set back doesn't disturb. This user's (forgetUser).
     var settingsKnown = {}, settingsTurn = 0;
     var SETTINGS = ['Speed', 'DefaultSpeed', 'Boost', 'SleepTimer', 'BedtimeHour'];
@@ -560,44 +560,27 @@
     // Changed here: shown at once, and sent.
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
-        sendPicks(d, Object.keys(changes).map(function (name) { return settingPicked(d, name, changes[name]); }));
-    }
-
-    function settingPicked(d, name, value) {
-        var k = settingKnown(d, name), before = k.pick, was = [k.served];
-        if (before && !(before.at < k.asked)) {
-            was = was.concat(before.was, settingKept(before.value)); // on its way, or taken since that answer
-        }
-        return (k.pick = { name: name, value: value, made: ++settingsTurn, at: settingsTurn, failed: false, was: was });
-    }
-
-    function sendPicks(d, made) {
-        var changes = {};
-        made.forEach(function (pick) {
-            changes[pick.name] = pick.value;
-            pick.at = Infinity;
-            pick.failed = false;
-        });
+        var picks = Object.keys(changes).map(function (name) { return settingPicked(d, name, changes[name]); });
+        picks.forEach(function (pick) { pick.at = Infinity; });
         api.post('Books/' + d.Book.Id + '/Settings', null, changes).then(function () {
-            made.forEach(function (pick) { pick.at = ++settingsTurn; });
-        }, function (err) {
-            var refused = !!err && err.status >= 400 && err.status < 500;
-            made.forEach(function (pick) {
-                if (refused) {
-                    pick.at = 0;
-                } else {
-                    pick.failed = true;
-                }
-            });
+            picks.forEach(function (pick) { pick.at = ++settingsTurn; });
+        }, function () {
+            picks.forEach(function (pick) { pick.failed = true; });
             diag('settings not saved', changes);
         });
     }
 
-    // A book's details have come, with the settings as the server has them. A pick whose save failed goes to the server
-    // again, which answers now, unless another device has changed that setting since: the server has a value it can't have
-    // without that.
+    function settingPicked(d, name, value) {
+        var k = settingKnown(d, name), before = k.pick, was = [k.served];
+        if (before && before.at >= k.asked) {
+            was = was.concat(before.was, settingKept(before.value)); // on its way, or taken since that answer
+        }
+        return (k.pick = { value: value, made: ++settingsTurn, at: settingsTurn, failed: false, was: was });
+    }
+
+    // A book's details have come, with the settings as the server has them. A pick whose save failed holds here until
+    // another device changes that setting: the server has a value it can't have without that.
     function settingsArrived(d, asked) {
-        var again = [];
         SETTINGS.forEach(function (name) {
             var k = settingKnown(d, name), pick = k.pick;
             if (!d.Settings || asked < k.asked) {
@@ -605,17 +588,10 @@
             }
             k.asked = asked;
             k.served = settingKept(d.Settings[name]);
-            if (pick && pick.failed && asked > pick.made) {
-                if (pick.was.indexOf(k.served) < 0) {
-                    k.pick = null;
-                } else {
-                    again.push(pick);
-                }
+            if (pick && pick.failed && asked > pick.made && pick.was.indexOf(k.served) < 0) {
+                k.pick = null;
             }
         });
-        if (again.length) {
-            sendPicks(d, again);
-        }
         d.Settings = settingsNow(d);
     }
 
@@ -845,6 +821,9 @@
             if (!state.detail && sleep && sleep.mode === 'time') {
                 setPaused(a.paused && !reconnecting());
                 checkSleep(); // minutes end without knowing the book
+                if (!sleep) {
+                    state.paused = true; // as before its start, for bedtime's timer once the book is known (setPaused)
+                }
             }
             return;
         }

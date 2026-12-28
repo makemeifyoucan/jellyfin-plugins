@@ -5262,14 +5262,14 @@ run(async () => {
             check('a speed picked here while such a Play is on its way stays', t.now.rate === 1.25 && t.now.playing, t.now);
             t.w.close();
         }
-        {
-            // A speed picked here whose save got no answer: the server's details, which come with the Play, don't know it.
-            const t = await paused(YES, { audio: true, routes: { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: {} }) } }), end = intercept(t, /\/Settings$/, OFFLINE);
+        for (const [how, save] of [['no answer', OFFLINE], ['a proxy\'s 404', () => Promise.reject({ status: 404 })]]) {
+            // A speed picked here whose save failed: the server's details, which come with the Play, don't know it.
+            const t = await paused(YES, { audio: true, routes: { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: {} }) } }), end = intercept(t, /\/Settings$/, save);
             t.pm.setPlaybackRate(1.5);
             await wait(100);
             t.pm.unpause();
             await wait(3500);
-            check('a speed picked here whose save failed, then a start in the same file: it stays', t.plays() === 1 && t.a.playbackRate === 1.5 && !t.player.paused(), { plays: t.plays(), rate: t.a.playbackRate });
+            check(`a speed picked here whose save failed (${how}), then a start in the same file: it stays`, t.plays() === 1 && t.a.playbackRate === 1.5 && !t.player.paused(), { plays: t.plays(), rate: t.a.playbackRate });
             // Another book, which has no speed of its own, then this one again.
             const rate = async file => {
                 const a = await addAudio(t.w, file, 100);
@@ -5279,14 +5279,6 @@ run(async () => {
             const other = await rate('aaaa1111aaaa1111aaaa1111aaaa1111'), back = await rate(MULTI_IDS[1]);
             check('...as the last one picked for any book, and for this one after another', other.playing && other.rate === 1.5 && back.playing && back.rate === 1.5, { other, back });
             end();
-            await wait(31000);
-            t.pm.pause();
-            await wait(31000);
-            t.calls.length = 0;
-            t.pm.unpause();
-            await wait(3500);
-            const again = posted(t.calls, 'Audiobooks/Books/book2/Settings').map(c => c.body);
-            check('...sent to the server again, once, as it answers', again.length === 1 && again[0].Speed === 1.5 && t.a.playbackRate === 1.5, { again, rate: t.a.playbackRate });
             await wait(31000);
             t.pm.pause();
             t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { Speed: 1.25 } });
@@ -14784,6 +14776,30 @@ run(async () => {
             const before = !a.paused;
             await wait(90000);
             check('a sleep timer set, another user signed in, their book not known for want of a signal: it pauses the book at its end', before && a.paused, { before, paused: a.paused });
+            t.w.close();
+        }
+        {
+            // ... over by the time the book is played again (paused past a break): bedtime's starts all the same, once the
+            // book is known.
+            const t = await signal();
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await openQueue(t.w);
+            await setSleep(t.doc, '30');
+            t.pm.pause();
+            await wait(1000);
+            t.fail = ANY;
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(1000);
+            setClockBack(t.w, -16 * 60000); // the phone asleep meanwhile
+            t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { SleepTimer: '15', BedtimeHour: new Date().getHours() } });
+            t.pm.unpause();
+            await wait(3000);
+            t.fail = null;
+            await wait(8000);
+            const plays = !a.paused;
+            await wait(15 * 60000);
+            check('a sleep timer over, the book played on before it was known: bedtime starts one', plays && a.paused, { plays, paused: a.paused });
             t.w.close();
         }
         for (const early of [false, true]) {

@@ -305,7 +305,7 @@ Books and progress:
 - `GET Stats?timeZone&offset`: the user's listening stats, counted in the IANA time zone given, or else the UTC offset in minutes (east positive).
 - `POST Books/{id}/Position {BookPositionTicks}`: listened up to here, without playing. 503 when Jellyfin couldn't take back a later file's played mark.
 - `POST Books/{id}/Finished?played`. `played=true` means the player reached the end, so it counts as a listen.
-- `DELETE Books/{id}/Progress?ifFinished=` (`ifFinished=true`: only a book still finished).
+- `DELETE Books/{id}/Progress?ifFinished=` (`ifFinished=true`: not a book started again since).
 - `POST Books/{id}/Bookmarks` (at most 1,000 per book: 409 when full), `DELETE Books/{id}/Bookmarks/{bookmarkId}`.
 - `POST Books/{id}/Settings {Speed, DefaultSpeed, Boost, SleepTimer, BedtimeHour}`. Each is optional. Speeds are 0.25–4. `SleepTimer` is minutes up to 720, or `chapter`. `BedtimeHour` is 0–23, or -1 for off. The last two are the user's, for every book.
 
