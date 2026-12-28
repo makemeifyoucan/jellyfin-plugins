@@ -27,7 +27,8 @@ namespace Jellyfin.Plugin.DogEar.Web;
 /// </para>
 /// <para>
 /// The styles don't wait: a browser paints nothing, the logo neither, before a stylesheet the page links is answered.
-/// They need nothing of Jellyfin's, so they are sent from here as ClientController sends them.
+/// They need nothing of Jellyfin's, so they are sent from here as ClientController sends them, but ahead of Jellyfin's
+/// remote access rules (UseIPBasedAccessValidation), as its own web files always are (Startup.cs lines 214 and 238).
 /// </para>
 /// </summary>
 public sealed class ClientFilesAtStart : IStartupFilter
