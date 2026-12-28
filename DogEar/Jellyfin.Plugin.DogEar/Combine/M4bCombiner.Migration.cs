@@ -568,7 +568,8 @@ public sealed partial class M4bCombiner
 
     // What the book shows where its record names none, as the record is now: its own item's, else its files' (as
     // BookService.OverviewOf and NarratorsOf have it). Not the item's when another match has been picked since it was noted: a
-    // pick takes them off it.
+    // pick takes them off it. The files' description and genres count whatever match the files have, unlike their narrators:
+    // the page shows them so before (OverviewOf), and an edition's are nearly always the book's too.
     private static void KeepShown(BookOverride o, PendingMigration m)
     {
         var match = m.Match.GetValueOrDefault(ProviderKeys.Match);

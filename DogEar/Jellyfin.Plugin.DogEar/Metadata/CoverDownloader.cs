@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
@@ -99,23 +100,46 @@ public sealed class CoverDownloader
             mimeType = BookService.MimeFor(kind);
         }
 
-        // Jellyfin measures a file, and reads one as an SVG by its name alone. The temporary folder can be missing (a cache
-        // cleared at a restart), and .NET doesn't make it, except on Windows.
-        var file = Path.Combine(Directory.CreateDirectory(Path.GetTempPath()).FullName, "dogear-cover-" + Guid.NewGuid().ToString("N") + MimeTypes.ToExtension(mimeType));
+        return await IsPictureAsync(image, MimeTypes.ToExtension(mimeType), ct).ConfigureAwait(false) ? (image, mimeType)
+            : throw new HttpRequestException("its answer isn't a picture Jellyfin can read", null, HttpStatusCode.NotFound);
+    }
+
+    // IsPicture of a downloaded image: Jellyfin measures a file, and reads one as an SVG by its name alone. A temporary folder
+    // that is full, say, doesn't tell what the image is: that fails as a request without an answer does, to be tried again.
+    private async Task<bool> IsPictureAsync(byte[] image, string? extension, CancellationToken ct)
+    {
+        string? file = null;
         try
         {
+            // The folder can be missing (a cache cleared at a restart), and .NET doesn't make it, except on Windows.
+            file = Path.Combine(Directory.CreateDirectory(Path.GetTempPath()).FullName, "dogear-cover-" + Guid.NewGuid().ToString("N") + extension);
             await File.WriteAllBytesAsync(file, image, ct).ConfigureAwait(false);
-            return IsPicture(file) ? (image, mimeType) : throw new HttpRequestException("its answer isn't a picture Jellyfin can read", null, HttpStatusCode.NotFound);
+            return IsPicture(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new HttpRequestException("the server couldn't use its temporary folder to look at it", ex);
         }
         finally
         {
-            File.Delete(file);
+            try
+            {
+                if (file is not null)
+                {
+                    File.Delete(file);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // left there: it is temporary
+            }
         }
     }
 
     /// <summary>
     /// Whether the file is a picture that can be shown: one Jellyfin can measure (`SkiaEncoder.cs` v12.4 line 179, which reads
-    /// its first part alone, so a picture cut short is one still), or an AVIF, which it can't and sends to browsers as it is.
+    /// its first part alone, so a picture cut short is one still), or one it can't and sends to browsers as it is: an AVIF, or
+    /// an SVG with a link in it or a style Skia can't read (lines 189-212).
     /// </summary>
     /// <exception cref="IOException">The file couldn't be read, which doesn't say what it is; so for an <see cref="UnauthorizedAccessException"/>.</exception>
     public bool IsPicture(string file)
@@ -135,7 +159,10 @@ public sealed class CoverDownloader
 
         try
         {
-            return _images.GetImageDimensions(file) is { Width: > 0, Height: > 0 };
+            if (_images.GetImageDimensions(file) is { Width: > 0, Height: > 0 })
+            {
+                return true;
+            }
         }
         catch (NotImplementedException)
         {
@@ -143,7 +170,29 @@ public sealed class CoverDownloader
         }
         catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException))
         {
-            return false; // text named .svg, say
+            // Skia couldn't make anything of it
+        }
+
+        return IsSvg(file);
+    }
+
+    // Read up to its first element, with the limits Jellyfin's own reading of one has (`SvgSecurityValidator.cs` v12.4 line 27).
+    private static bool IsSvg(string file)
+    {
+        if (!Path.GetExtension(file.AsSpan()).Equals(".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            return false; // sent to browsers as another type
+        }
+
+        try
+        {
+            using var input = File.OpenRead(file);
+            using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse, XmlResolver = null, MaxCharactersFromEntities = 1024 * 1024 });
+            return reader.MoveToContent() == XmlNodeType.Element && reader is { LocalName: "svg", NamespaceURI: "http://www.w3.org/2000/svg" };
+        }
+        catch (XmlException)
+        {
+            return false;
         }
     }
 

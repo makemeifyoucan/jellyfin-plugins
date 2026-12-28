@@ -3921,6 +3921,8 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
 
     BookOverride Edit011() => new() { HasItemEdits = true, Genres = [], Narrators = [] }; // its dialog showed the files' as none
     ToldIs("a picked match without any: its files'", await Voiced("Told Picked", (b, row) => { PickTold(b, row, "B0FIRST001"); FileSays(b); }), "[From the file.] [Fantasy]");
+    ToldIs("...whose files got another match by themselves: theirs still, as the page shows them",
+        await Voiced("Told Files' Own", (b, row) => { PickTold(b, row, "B0FIRST001"); FileSays(b); Matched((BaseItem)listRows.WithId(b.Files[0].Id)!, "B0OTHER001"); }), "[From the file.] [Fantasy]"); // ! : listed
     ToldIs("a picked match without genres: its own description, and its files' genres",
         await Voiced("Told Half", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's."); FileSays(b); }), "[The match's.] [Fantasy]");
     ToldIs("a picked match with both: its own", await Voiced("Told Whole", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's.", ["Epic"]); FileSays(b); }), "[The match's.] [Epic]");
@@ -8726,6 +8728,14 @@ await renames.MigrateAsync();
 measureFails = null;
 Check("...whose copy couldn't be read at first: it stays the book's cover",
     savedImages.Count == pickImages + 1 && lastImageType == "image/png" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && PickAsked("B0PICK0001") == pickAsked, $"{savedImages.Count - pickImages} {lastImageType} {overrides.Get(owedDir)?.CoverFile}");
+// ...nor does a picture Jellyfin fails to measure, short of memory, say: this copy is the only one.
+measureFails = new OutOfMemoryException();
+PickRename("Picked (4) memory");
+pickImages = savedImages.Count;
+await renames.MigrateAsync();
+measureFails = null;
+Check("...whose copy Jellyfin failed to measure: it stays the book's cover",
+    savedImages.Count == pickImages + 1 && lastImageType == "image/png" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && PickAsked("B0PICK0001") == pickAsked, $"{savedImages.Count - pickImages} {lastImageType} {overrides.Get(owedDir)?.CoverFile}");
 // The copy as 0.9.6.0 kept an uploaded cover: text (dogear-limit-cover-kept-text-reapplied). Seen live on 12.4: a broken picture.
 var pickText = CoverAt(overrides.Get(owedDir)!.CoverFile); // ! : uploaded above
 File.WriteAllBytes(pickText, fileAsText);
@@ -12077,6 +12087,27 @@ addressKinds.Add(await Gives(ImageHosts.Jpeg));
 measureFails = null;
 Check("cover from an address: a PNG by its bytes' type, an AVIF, which Jellyfin can't measure, and on a server that measures no picture any",
     addressKinds.SequenceEqual(new[] { "no reason image/png", "no reason image/jpeg", "no reason image/jpeg", "no reason image/jpeg" }), string.Join(" | ", addressKinds));
+// An SVG with a link in it, which Jellyfin doesn't measure and sends as it is (SkiaEncoder.cs v12.4 line 189).
+imageHosts.Type = "image/svg+xml";
+const string SvgLinked = "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [<!ENTITY ns \"http://www.w3.org/2000/svg\">]><!-- Drawn --><svg xmlns=\"&ns;\"><a href=\"https://example.org\"/></svg>";
+var svgKinds = new List<string>();
+foreach (var body in new[] { SvgLinked, "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body))); }
+imageHosts.Type = "image/jpeg";
+Check("cover from an address: an SVG Jellyfin can't measure, and not a page or text labelled as one",
+    svgKinds.SequenceEqual(new[] { "no reason image/svg+xml" }.Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture Jellyfin can read ", 2))), string.Join(" | ", svgKinds));
+// The temporary folder can't be used: nothing is known of the picture, so it isn't refused as none (a scan asks again).
+var tempBefore = Environment.GetEnvironmentVariable("TMPDIR");
+var notFolder = Path.Combine(tmp, "not-a-folder");
+File.WriteAllText(notFolder, "");
+Environment.SetEnvironmentVariable("TMPDIR", notFolder);
+var noTemp = await Gives(ImageHosts.Jpeg);
+System.Net.HttpStatusCode? noTempAnswer = System.Net.HttpStatusCode.OK;
+try { await covers.DownloadAsync("https://any.example.org/c.jpg", default); }
+catch (System.Net.Http.HttpRequestException ex) { noTempAnswer = ex.StatusCode; }
+catch (IOException) { }
+Environment.SetEnvironmentVariable("TMPDIR", tempBefore);
+Check("cover from an address, without a temporary folder to look at it in: 400 with the reason, and no answer about the image",
+    noTemp == "No image could be read from that address: the server couldn't use its temporary folder to look at it " && noTempAnswer is null, $"{noTemp} {noTempAnswer}");
 Check("covers from addresses: nothing left in the temporary folder", !Directory.EnumerateFiles(Path.GetTempPath(), "dogear-cover-*").Any());
 
 // A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.
@@ -14164,7 +14195,8 @@ public sealed class ImageHosts
     public string? Hanging { get; set; }
     public string? Missing { get; set; } // answers 404
     public static readonly byte[] Jpeg = { 0xFF, 0xD8, 0xFF, 0xE0 };
-    public byte[] Image { get; set; } = Jpeg; // what each address gives, as an image/jpeg
+    public byte[] Image { get; set; } = Jpeg; // what each address gives
+    public string Type { get; set; } = "image/jpeg"; // and as what
     public TaskCompletionSource? Gate { get; set; }
     public TaskCompletionSource Waiting { get; private set; } = new();
     public TaskCompletionSource Hold()
@@ -14220,7 +14252,7 @@ public sealed class ImageHosts
             var image = request.RequestUri.Host == Huge ? new byte[(16 * 1024 * 1024) + 1] : hosts.Image;
             return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new System.Net.Http.ByteArrayContent(image) { Headers = { ContentType = new("image/jpeg") } }
+                Content = new System.Net.Http.ByteArrayContent(image) { Headers = { ContentType = new(hosts.Type) } }
             };
         }
     }
