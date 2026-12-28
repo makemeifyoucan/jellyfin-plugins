@@ -16,7 +16,7 @@ below, in either plugin.
   start never comes, Web Client Fixes in its stale-player fix for the Android app, which leaves other plugins' players
   alone.
 - While its book starts, DogEar may pass on a command meant for the book (a Pause, a seek, a Stop) naming its own player
-  (which, and when: `DogEar/CLAUDE.md` *DogEar's code*).
+  (which: `DogEar/CLAUDE.md` *DogEar's code*; when: the comments it names).
 - Neither plugin looks for the other, and either can load first. Both keep these functions wrapped: `Events.trigger`;
   playbackManager's `play`, `pause`, `unpause`, `playPause`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack` and
   `setCurrentPlaylistItem`; and, in the Android app, `NativeShell`'s `updateMediaSession` and `hideMediaSession`. A

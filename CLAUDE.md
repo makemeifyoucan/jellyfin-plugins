@@ -4,7 +4,7 @@ What a Claude session must do in this repository of Jellyfin plugins. Before a r
 `docs/reviews.md`; before touching a player, `docs/players.md`. The rest of the detail is in `README.md`: before a task,
 read the sections it needs, not the whole file:
 - *Build*: a build fails, or you change the build or how scripts are stripped.
-- *A script in parts*: before changing or cutting up a script written as several files.
+- *A script in parts*: before you cut a script into several files, or change one written that way.
 - *Checking the plugins in a real Jellyfin*: before a live check.
 - *Checking against Jellyfin's next version*: for a release candidate, before a release that starts using a jellyfin-web
   function or server interface, before retiring a fix, and when a Jellyfin change touches what the plugins use (plugin
@@ -86,8 +86,9 @@ happen still waits past the timer that would do it. Run a new one under each of 
 
 ## One plugin per conversation
 
-- A conversation changes one plugin's folder only. The shared files (`build.sh`, `tools/`, the root docs) change in a
-  conversation of their own (an `all-` item), or in another when the user asks, on a branch with no plugin code.
+- A conversation changes one plugin's folder only. The shared files (`build.sh`, `tools/`, `docs/`, the root docs)
+  change in a conversation of their own (an `all-` item), or in another when the user asks, on a branch with no plugin
+  code.
 - Work for another plugin goes in an item in Plugin TODOs (below), not in code. Tell the user.
 - Build, test and run your plugin alone. All plugins together only for the final check before a release (README
   *Releasing*, step 2, then the live checks with every plugin installed), for `tools/dev-check.sh` on Jellyfin's next
@@ -139,17 +140,16 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
   not by reading. Read what the tool lists as not checked or new. CSS, HTML, a moved shell script or a script split into
   a new file take a review; a reorganize the tool checks in full needs none. Every suite keeps its pass count.
 - **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
-  first, in its own commit, and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests
-  becomes an item.
-- **Fix:** the steps below. Its test goes in the same commit.
+  first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
+- **Fix:** the steps below.
 - **Feature:** a plan in an item (problem, examples (below), Jellyfin code it relies on, commits, tests, live checks,
   effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
-- **Review fixes:** one commit per round (but see step 5 in `docs/reviews.md`). The message names each
-  behaviour change's failing test, or the probe that showed it. A new behaviour the review leads to gets a commit of its
-  own.
+- **Review fixes:** one commit per round (but see step 5 in `docs/reviews.md`). The message names each behaviour
+  change's failing test, or the probe that showed it. A new behaviour the review leads to gets a commit of its own.
 - **Release:** version and changelog, then the manifest (README *Releasing*).
 
-The message says why, what was checked live, and what still needs a device.
+A test that passes on the old code (pinning a path) goes first, in its own commit; a fix's test goes in the fix. The
+message says why, what was checked live, and what still needs a device.
 
 **Check claims.** A claim from an item, the ledger, another plugin, a peer or an example is checked against Jellyfin's
 code, this repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
@@ -158,10 +158,10 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 changes):
 - As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
   evidence for a patch, a rewrite, or leaving the code as it is. One job at a time; while you wait on other work, you
-  may go on to the next ones.
+  may go on to the next ones, by the same rules.
 - Combine several examples when together they would fix more bugs, leave fewer limits or add something handy, then
-  refine with your own ideas. What ends the bug or one of its limits is part of the fix, even when another item holds
-  it. Any other new functionality is planned and agreed as a feature is.
+  refine with your own ideas where needed. What ends the bug or one of its limits is part of the fix, even when another
+  item holds it. Any other new functionality is planned and agreed as a feature is.
 - Link the examples that counted in the job's item (with no item, in the commit message), with what each shows, or say
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
@@ -202,7 +202,8 @@ changes):
 - One concern per section. A script over 500 lines opens with a map of its sections. A section over 300 lines gets
   sub-section headers. Headers are comment lines: `// `, four or more `=` or `-`, then a title.
 - No function over 80 lines (except a closure holding sections).
-- Each part of a script written in parts (README *A script in parts*) is held to these rules by itself.
+- A long script can be written in parts, one file each, that the build puts together (README *A script in parts*). Each
+  part is held to these rules by itself.
 - `tools/check-organization.js <Folder>` checks this in every build, on the scripts as written. The plugin's
   `tests/organization.json` lists what it still carries, with ceilings; the list only shrinks. A plugin without the file
   fails.
@@ -253,8 +254,9 @@ changes):
   `jellyfin`) belong at `v12.4`, `jellyfin-android` at the highest `vX.Y.Z` tag
   (`git ls-remote --tags --refs https://github.com/jellyfin/jellyfin-android 'v*'`).
 - Tests and live checks run on the current stable Jellyfin. When a new one ships, moving everything to it is an
-  `all-` item. It changes the versions named in this file, and `V` (now `12.4`) in the environment's setup script,
-  which only the user can change (the environment's settings).
+  `all-` item. It changes each `12.4` in this file (not the NuGet packages' 12.0.0, the oldest Jellyfin the plugins
+  support), and `V` (now `12.4`) in the environment's setup script, which only the user can change (the environment's
+  settings).
 - Refused requests to `www.gstatic.com` and metadata providers in live checks are expected.
 - jellyfin-web's own tests or build need a workaround here: README *jellyfin-web's own tests and build*.
 
