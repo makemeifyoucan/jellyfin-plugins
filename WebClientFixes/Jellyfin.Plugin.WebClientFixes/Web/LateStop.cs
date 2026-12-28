@@ -95,7 +95,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     public Task OnEvent(PlaybackStopEventArgs eventArgs) => Hear(eventArgs, _stopped);
 
     // Every start, report and stop on the server comes here. No error gets out to Jellyfin's handling of the request.
-    // act is given the event's play session id as kept (KeptId), worked out before the lock.
+    // act is given a Start's or a Stop's play session id as kept (KeptId), worked out before the lock; a report's isn't read.
     private Task Hear<T>(T heard, Action<SessionInfo, T, string?, FixMode> act)
         where T : PlaybackProgressEventArgs
     {
@@ -112,7 +112,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         try
         {
-            var playId = KeptId.Of(heard.PlaySessionId);
+            var playId = heard is PlaybackStartEventArgs or PlaybackStopEventArgs ? KeptId.Of(heard.PlaySessionId) : null;
             lock (_lock)
             {
                 if (_missed)
@@ -158,10 +158,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             if (stop is null || !play.IsOf(stop))
             {
                 play.RememberStart(start);
-                if (stop is not null)
-                {
-                    PutBack(play, session, stop, mode);
-                }
+                PutBack(play, session, stop, mode);
             }
         }
     }
@@ -223,9 +220,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     }
 
     // Shows what plays again, when the late Stop of another item cleared the session.
-    private void PutBack(Play play, SessionInfo session, Stop stop, FixMode mode)
+    private void PutBack(Play play, SessionInfo session, Stop? stop, FixMode mode)
     {
-        if (session.NowPlayingItem is not null || !stop.Named || !play.PutBack(session))
+        if (session.NowPlayingItem is not null || stop is not { Named: true } || !play.PutBack(session))
         {
             return;
         }

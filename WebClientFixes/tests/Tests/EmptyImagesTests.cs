@@ -1,7 +1,6 @@
 // ---------------- empty-images on the server: a resized picture sent before it is whole
 // The fix as the plugin registers it, before stand-ins for Jellyfin's image encoder and image processor that do what 12.4's
 // do with the file a picture is kept in (SkiaEncoder.EncodeImage; ImageProcessor.ProcessImage, ImageProcessor.cs 195-220).
-using System.Collections.Concurrent;
 using Jellyfin.Plugin.WebClientFixes;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
@@ -27,9 +26,9 @@ static class EmptyImagesTests
         {
             using var server = new Server(byFactory);
             var sent = await server.TwoAtOnce("poster");
-            check($"empty-images: a picture asked for again while it is made is sent whole to both, and counted ({byFactory})", sent == $"{Whole}, {Whole}" && server.Stepped == 1 && server.Files == "poster.webp", $"{sent} | {server.Stepped} | {server.Files}");
+            check($"empty-images: a picture asked for again while it is made is sent whole to both, and counted ({byFactory})", sent == $"{Whole}, {Whole}" && server.Made == 1 && server.Stepped == 1 && server.Files == "poster.webp", $"{sent} | {server.Stepped} | {server.Files}");
             sent = await server.Ask("poster");
-            check($"empty-images: ...and kept: it isn't made a third time ({byFactory})", sent == Whole && server.Made == 2 && server.Stepped == 1, $"{sent} {server.Made}");
+            check($"empty-images: ...and kept: it isn't made again ({byFactory})", sent == Whole && server.Made == 1 && server.Stepped == 1, $"{sent} {server.Made}");
         }
 
         using (var server = new Server(false))
@@ -58,6 +57,9 @@ static class EmptyImagesTests
                 check($"empty-images: where the encoder {what}, the original is sent, and no file is left", sent == "original" && !server.Files.Contains("bad", StringComparison.Ordinal), $"{sent} {server.Files}");
             }
 
+            server.Encoder.Failure = Failure.ThrowsOnce;
+            sent = await server.TwoAtOnce("once");
+            check("empty-images: where the first of two fails, it gets the original and the second makes the picture", sent == $"original, {Whole}", sent);
             check("empty-images: ...and the picture is made the next time", await server.Ask("bad") == Whole, null);
             check("empty-images: the encoder's and the processor's other answers are Jellyfin's", server.Services.GetRequiredService<IImageEncoder>().Name == "stand-in" && server.Services.GetRequiredService<IImageProcessor>().SupportsImageCollageCreation, null);
             var original = Path.Combine(server.Root, "empty-original.jpg");
@@ -89,6 +91,7 @@ static class EmptyImagesTests
     {
         None,
         Throws,
+        ThrowsOnce,
         Empty
     }
 
@@ -106,14 +109,13 @@ static class EmptyImagesTests
             if (byFactory)
             {
                 services.AddSingleton<IImageEncoder>(sp => new StandInEncoder(sp.GetRequiredService<Encoding>()));
-                services.AddSingleton<IImageProcessor>(sp => Processor(sp.GetRequiredService<IImageEncoder>()));
             }
             else
             {
                 services.AddSingleton(typeof(IImageEncoder), typeof(StandInEncoder));
-                services.AddSingleton<IImageProcessor>(sp => Processor(sp.GetRequiredService<IImageEncoder>()));
             }
 
+            services.AddSingleton<IImageProcessor>(sp => Processor(sp.GetRequiredService<IImageEncoder>()));
             EmptyImages.Register(services);
             Services = services.BuildServiceProvider();
         }
@@ -149,15 +151,16 @@ static class EmptyImagesTests
             return await reader.ReadToEndAsync();
         }
 
-        // A second request comes when the first has its file open and nothing written yet.
+        // A second request comes when the first has its file open and nothing written yet; the first goes on once the
+        // second has been answered, or has found no file and asks the encoder for it too.
         public async Task<string> TwoAtOnce(string name)
         {
-            Encoder.Gate = new();
+            Encoder.Hold();
             var first = Task.Run(() => Ask(name));
             await Encoder.Opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var second = Task.Run(() => Ask(name));
-            await Task.WhenAny(second, Encoder.OpenedTwice.Task).WaitAsync(TimeSpan.FromSeconds(10));
-            Encoder.Gate.SetResult();
+            await Task.WhenAny(second, Encoder.AskedTwice.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            Encoder.Gate!.SetResult();
             Encoder.Gate = null;
             return $"{await first}, {await second}";
         }
@@ -180,7 +183,7 @@ static class EmptyImagesTests
             var (original, file) = (options.Image.Path, Path.Combine(Resized, options.BackgroundColor + ".webp"));
             try
             {
-                if (!File.Exists(file) && encoder.EncodeImage(original, default, file, false, null, 90, options, ImageFormat.Webp) == original)
+                if (!File.Exists(file) && Encoder.Ask() && encoder.EncodeImage(original, default, file, false, null, 90, options, ImageFormat.Webp) == original)
                 {
                     return (original, "image/jpeg", default);
                 }
@@ -198,18 +201,37 @@ static class EmptyImagesTests
     private sealed class Encoding
     {
         private int _made;
+        private int _asked;
 
         public bool Original { get; set; }
 
         public Failure Failure { get; set; }
 
+        // Held, the encoder stops with its file open until the gate opens.
         public TaskCompletionSource? Gate { get; set; }
 
-        public TaskCompletionSource Opened { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Opened { get; private set; } = new();
 
-        public TaskCompletionSource OpenedTwice { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AskedTwice { get; private set; } = new();
 
         public int Made => _made;
+
+        public void Hold()
+        {
+            _asked = 0;
+            (Gate, Opened, AskedTwice) = (new(), new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
+        }
+
+        // Jellyfin is about to ask for a picture.
+        public bool Ask()
+        {
+            if (Interlocked.Increment(ref _asked) == 2)
+            {
+                AskedTwice.TrySetResult();
+            }
+
+            return true;
+        }
 
         public string Encode(string input, string output)
         {
@@ -218,18 +240,21 @@ static class EmptyImagesTests
                 return input;
             }
 
-            var (made, gate) = (Interlocked.Increment(ref _made), Gate);
+            Interlocked.Increment(ref _made);
             using var file = new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete); // as SKFileWStream: emptied as it opens
-            (made == 1 ? Opened : OpenedTwice).TrySetResult();
+            var gate = Gate;
+            Opened.TrySetResult();
             gate?.Task.Wait(TimeSpan.FromSeconds(10));
-            if (Failure == Failure.Throws)
+            var failure = Failure;
+            if (failure is Failure.Throws or Failure.ThrowsOnce)
             {
+                Failure = failure == Failure.ThrowsOnce ? Failure.None : failure;
                 throw new InvalidDataException("broken");
             }
 
-            if (Failure != Failure.Empty)
+            if (failure != Failure.Empty)
             {
-                file.Write("the whole picture"u8);
+                file.Write(System.Text.Encoding.UTF8.GetBytes(Whole));
             }
 
             return output;

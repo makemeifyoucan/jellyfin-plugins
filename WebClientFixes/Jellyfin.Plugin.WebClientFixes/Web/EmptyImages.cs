@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +10,7 @@ using MediaBrowser.Controller;
 using MediaBrowser.Controller.Drawing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Picture = (string Path, string? MimeType, System.DateTime DateModified);
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
 
@@ -22,7 +23,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// 2. Jellyfin stopped or killed meanwhile leaves the file empty, and every device gets no picture from then on.
 /// Here, <see cref="WholeImages"/> stands before Jellyfin's encoder and its image processor:
 /// 1. A picture is written beside its file under a name of its own, and takes the file's name once whole. Requests that
-///    came meanwhile each make it, as the one that came first may fail; the first one done stays.
+///    come meanwhile wait for it, and the next one makes it when the first could not.
 /// 2. An empty file where Jellyfin keeps resized pictures is made again when it is asked for.
 /// The same as Jellyfin's own open fix (jellyfin pull request #17420), from outside. Not checked after an upgrade: a
 /// Jellyfin with that fix can't be told from one where no two requests met.
@@ -37,21 +38,8 @@ public static class EmptyImages
     /// <param name="services">The server's services, Jellyfin's own already there (made by a factory once another copy of the plugin has been here).</param>
     public static void Register(IServiceCollection services)
     {
-        Before<IImageEncoder>(services);
-        Before<IImageProcessor>(services);
-    }
-
-    private static void Before<T>(IServiceCollection services)
-        where T : class
-    {
-        for (var i = 0; i < services.Count; i++)
-        {
-            if (services[i] is { IsKeyedService: false, Lifetime: ServiceLifetime.Singleton } own && own.ServiceType == typeof(T)
-                && (own.ImplementationType is { } made ? sp => ActivatorUtilities.CreateInstance(sp, made) : own.ImplementationFactory) is { } make)
-            {
-                services[i] = ServiceDescriptor.Singleton(typeof(T), sp => WholeImages.Before((T)make(sp), sp));
-            }
-        }
+        OwnService.Replace<IImageEncoder>(services, (sp, own) => WholeImages.Before((IImageEncoder)own(), sp));
+        OwnService.Replace<IImageProcessor>(services, (sp, own) => WholeImages.Before((IImageProcessor)own(), sp));
     }
 }
 
@@ -62,7 +50,9 @@ public static class EmptyImages
 public class WholeImages : DispatchProxy, IDisposable
 {
     private static readonly Lock _emptied = new();
-    private static readonly ConcurrentDictionary<string, bool> _making = new(); // the files being made, by their path
+
+    // Held while a picture is made, each for the files whose names fall to it: two of them seldom share one.
+    private static readonly Lock[] _making = [.. Enumerable.Range(0, 64).Select(_ => new Lock())];
 
     // Set as it is made (Before): a DispatchProxy's constructor takes nothing.
     private object _own = null!;
@@ -91,72 +81,64 @@ public class WholeImages : DispatchProxy, IDisposable
     /// <inheritdoc />
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
-        object? Own() => targetMethod!.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null); // an interface's call always names its method
-        if (targetMethod!.Name == nameof(IImageEncoder.EncodeImage) && args is [string, DateTime, string file, ..] && EmptyImages.IsOn)
+        var call = targetMethod!; // an interface's call always names its method
+        if (call.Name == nameof(IImageEncoder.EncodeImage) && args is [string, DateTime, string file, ..] && EmptyImages.IsOn)
         {
-            return Encode(file, args, Own);
+            return Encode(file, call, args);
         }
 
-        var answer = Own();
-        return targetMethod.Name == nameof(IImageProcessor.ProcessImage) && answer is Task<(string Path, string? MimeType, DateTime DateModified)> image && EmptyImages.IsOn
-            ? ProcessAsync(image, () => (Task<(string Path, string? MimeType, DateTime DateModified)>)Own()!)
-            : answer;
+        return call.Name == nameof(IImageProcessor.ProcessImage) && call.ReturnType == typeof(Task<Picture>) && EmptyImages.IsOn
+            ? ProcessAsync(call, args)
+            : Own(call, args);
     }
 
+    private object? Own(MethodInfo call, object?[]? args) => call.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null);
+
     // The encoder's call, args[2] being the file it is to write: written under another name first.
-    private object? Encode(string file, object?[] args, Func<object?> encode)
+    private object? Encode(string file, MethodInfo call, object?[] args)
     {
-        var part = $"{file}.{Guid.NewGuid():N}.tmp"; // left by a kill, Clean Cache Directory takes it with the rest
-        args[2] = part;
-        var first = _making.TryAdd(file, true);
-        if (!first)
+        lock (_making[(file.GetHashCode(StringComparison.Ordinal) & int.MaxValue) % _making.Length])
         {
-            Record("kept a picture asked for twice at once from being sent before it was whole");
-        }
-
-        try
-        {
-            if (encode() is var made && !part.Equals(made))
+            if (new FileInfo(file) is { Exists: true, Length: > 0 })
             {
-                return made; // the original, nothing to resize
+                Record("kept a picture asked for twice at once from being sent before it was whole"); // made since Jellyfin looked
+                return file;
             }
 
-            if (new FileInfo(part).Length == 0)
-            {
-                throw new IOException("The resized picture came out empty (is the disk full?)"); // Jellyfin sends the original
-            }
-
+            var part = $"{file}.{Guid.NewGuid():N}.tmp"; // left by a kill, Clean Cache Directory takes it with the rest
+            args[2] = part;
             try
             {
-                File.Move(part, file);
-            }
-            catch (IOException) when (File.Exists(file))
-            {
-                // Another request's is there, as whole. (Two at the same instant can both take the name: the last one stays.)
-            }
+                if (Own(call, args) is var made && !part.Equals(made))
+                {
+                    return made; // the original, nothing to resize
+                }
 
-            return file;
-        }
-        finally
-        {
-            if (first)
-            {
-                _making.TryRemove(file, out _);
-            }
+                if (new FileInfo(part).Length == 0)
+                {
+                    throw new IOException("The resized picture came out empty (is the disk full?)"); // Jellyfin sends the original
+                }
 
-            if (File.Exists(part)) // its folder may not be there either
+                File.Move(part, file, overwrite: true); // an empty one
+                return file;
+            }
+            finally
             {
-                File.Delete(part);
+                if (File.Exists(part)) // its folder may not be there either
+                {
+                    File.Delete(part);
+                }
             }
         }
     }
 
     // The processor's answer; again, once, where it is a file left empty.
-    private async Task<(string Path, string? MimeType, DateTime DateModified)> ProcessAsync(Task<(string Path, string? MimeType, DateTime DateModified)> first, Func<Task<(string Path, string? MimeType, DateTime DateModified)>> again)
+    private async Task<Picture> ProcessAsync(MethodInfo call, object?[]? args)
     {
-        var image = await first.ConfigureAwait(false);
+        Task<Picture> Process() => (Task<Picture>)Own(call, args)!; // a method that returns a task never returns null
+        var image = await Process().ConfigureAwait(false);
         var resized = Path.Combine(_paths.ImageCachePath, "resized-images"); // ImageProcessor.cs 77; the cache path can change
-        return image.Path.StartsWith(resized + Path.DirectorySeparatorChar, StringComparison.Ordinal) && Emptied(image.Path) ? await again().ConfigureAwait(false) : image;
+        return image.Path.StartsWith(resized + Path.DirectorySeparatorChar, StringComparison.Ordinal) && Emptied(image.Path) ? await Process().ConfigureAwait(false) : image;
     }
 
     // Whether the file was empty, and is gone now. One look at a time: a file made again since another request's look stays.
