@@ -38,6 +38,16 @@ Check("inject: wanted with either part on", ScriptInjectionStartupFilter.Wanted(
 Check("inject: not wanted with every part off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }));
 Check("inject: wanted for the health alerts alone", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
 Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
+bool IsScript(string method, string path)
+{
+    var request = new DefaultHttpContext().Request;
+    (request.Method, request.Path) = (method, path);
+    return ScriptInjectionStartupFilter.IsScript(request);
+}
+
+Check("script: a request for it is told from the others, with and without a Base URL",
+    IsScript("GET", "/ServerControlInterface/sci.js") && IsScript("GET", "/jellyfin/servercontrolinterface/SCI.js")
+    && !IsScript("POST", "/ServerControlInterface/sci.js") && !IsScript("GET", "/ServerControlInterface/Ping") && !IsScript("GET", "/web/sci.js"));
 Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
 
 // ---------------- The page script as devices get it (PageScript)
@@ -210,18 +220,22 @@ Check("coding: plain for no header, identity, a refusal, or a header that doesn'
 Check("coding: the one the device prefers by q, Brotli on a tie", Coding("gzip;q=1.0, br;q=0.1") == "gzip" && Coding("br;q=0.5, gzip;q=0.5") == "br" && Coding("br;q=0.2, *;q=0.8") == "gzip");
 Check("coding: the body for each", served.For(new[] { "br" }).Body == served.Brotli && served.For(new[] { "gzip" }).Body == served.Gzip && served.For(Array.Empty<string>()).Body == served.Plain);
 
-Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController ScriptApi() => new(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
-var scriptApi = ScriptApi();
-scriptApi.Request.Headers.AcceptEncoding = "gzip, deflate, br";
-scriptApi.Request.QueryString = new QueryString("?v=0.1.0.0");
-var sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
-Check("endpoint: Brotli, with Vary and a year's cache", sent?.FileContents == served.Brotli && scriptApi.Response.Headers.ContentEncoding == "br"
-    && scriptApi.Response.Headers.Vary == "Accept-Encoding" && scriptApi.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal)
-    && sent.ContentType == "application/javascript; charset=utf-8", $"{scriptApi.Response.Headers.ContentEncoding} {scriptApi.Response.Headers.Vary}");
-scriptApi = ScriptApi();
-sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
-Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent?.FileContents == served.Plain && string.IsNullOrEmpty(scriptApi.Response.Headers.ContentEncoding)
-    && scriptApi.Response.Headers.CacheControl == "no-cache");
+async Task<(IHeaderDictionary Headers, byte[] Body)> ScriptSentAsync(string acceptEncoding, string query)
+{
+    var body = new MemoryStream();
+    var context = new DefaultHttpContext { Response = { Body = body } };
+    (context.Request.Headers.AcceptEncoding, context.Request.QueryString) = (acceptEncoding, new QueryString(query));
+    await PageScript.SendAsync(context);
+    return (context.Response.Headers, body.ToArray());
+}
+
+var sent = await ScriptSentAsync("gzip, deflate, br", "?v=0.1.0.0");
+Check("endpoint: Brotli, with Vary and a year's cache", sent.Body.AsSpan().SequenceEqual(served.Brotli) && sent.Headers.ContentEncoding == "br" && sent.Headers.ContentLength == sent.Body.Length
+    && sent.Headers.Vary == "Accept-Encoding" && sent.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal)
+    && sent.Headers.ContentType == "application/javascript; charset=utf-8", $"{sent.Headers.ContentEncoding} {sent.Headers.Vary}");
+sent = await ScriptSentAsync(string.Empty, string.Empty);
+Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent.Body.AsSpan().SequenceEqual(served.Plain) && string.IsNullOrEmpty(sent.Headers.ContentEncoding)
+    && sent.Headers.CacheControl == "no-cache");
 
 string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
 var scriptSize = $"sci.js {Kb(served.Brotli.Length)} as devices get it (Brotli; gzip {Kb(served.Gzip.Length)}, plain {Kb(served.Plain.Length)} stripped from {Kb(Encoding.UTF8.GetByteCount(source))}), budget {Kb((int)(ScriptBudgetKb * 1024))}";

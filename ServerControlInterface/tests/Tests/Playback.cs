@@ -1,7 +1,7 @@
-// ---------------- Playback through a restart (Restart/PlaybackThroughRestart.cs)
+// ---------------- Playback through a restart (Restart/PlaybackThroughRestart.cs, Restart/WaitForStart.cs)
 // The plugin in a real Kestrel, as Jellyfin registers it, with the server's own answers faked by one middleware inside
 // it: a file sent as it is (it takes a range, and goes on for as long as it is read), a conversion sent as one file (it
-// takes none), and, while Jellyfin starts, its 503. The host's own wait is cut from 30 s to 6 s, for the test to show it.
+// takes none). While Jellyfin starts, Host answers its 503. The host's own wait is cut from 30 s to 6 s, for the test to show it.
 using System.Diagnostics;
 using System.Net;
 using Jellyfin.Plugin.ServerControlInterface;
@@ -128,10 +128,10 @@ static class Playback
 
         // One that never gets ready: the wait ends, and Jellyfin answers. A stop meanwhile ends it at once.
         (app, url) = await StartAsync(root, () => false);
-        var playback = app.Services.GetServices<IStartupFilter>().OfType<PlaybackThroughRestart>().Single();
-        playback.ReadyWait = TimeSpan.FromMilliseconds(300);
+        var wait = app.Services.GetServices<IStartupFilter>().OfType<WaitForStart>().Single();
+        wait.ReadyWait = TimeSpan.FromMilliseconds(300);
         var refused = await http.GetAsync(url + $"/Videos/{Item}/stream.mp4");
-        playback.ReadyWait = TimeSpan.FromSeconds(30);
+        wait.ReadyWait = TimeSpan.FromSeconds(30);
         var held = http.GetAsync(url + $"/Videos/{Item}/stream.mp4");
         await Task.Delay(300);
         var stillHeld = !held.IsCompleted;
@@ -148,16 +148,10 @@ static class Playback
     private static Task<(WebApplication App, string Url)> StartAsync(string root, Func<bool> ready, Action? late = null) =>
         TwoCopies.Host(Directory.CreateDirectory(Path.Combine(root, "web")).FullName, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
             services => services.Configure<HostOptions>(o => o.ShutdownTimeout = HostWait),
-            services => services.AddSingleton<IStartupFilter>(new Around(async (context, _) => await Answer(context, ready, late))), ready);
+            services => services.AddSingleton<IStartupFilter>(new Around(async (context, _) => await Answer(context, late))), ready);
 
-    private static async Task Answer(HttpContext context, Func<bool> ready, Action? late)
+    private static async Task Answer(HttpContext context, Action? late)
     {
-        if (!ready())
-        {
-            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            return;
-        }
-
         var query = context.Request.QueryString.Value ?? string.Empty;
         var part = new byte[1000];
         if (context.Request.Path == "/Else" || query.Contains("convert", StringComparison.Ordinal))

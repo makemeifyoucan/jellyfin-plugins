@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Web;
@@ -20,6 +22,32 @@ public static class PageScript
 
     /// <summary>The script's bytes, or null when the plugin's resources lack it.</summary>
     public static Prepared? Get() => Script.Value;
+
+    /// <summary>
+    /// Answers a request for the script, in the coding the device takes. Asked for with ?v=&lt;version&gt;, so a copy never
+    /// changes and is kept; without it (a page opened while Jellyfin starts), it isn't.
+    /// </summary>
+    public static async Task SendAsync(HttpContext context)
+    {
+        var response = context.Response;
+        if (Get() is not { } script)
+        {
+            response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var (body, encoding) = script.For(context.Request.Headers.AcceptEncoding);
+        response.Headers.CacheControl = context.Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
+        response.Headers.Vary = "Accept-Encoding";
+        if (encoding is not null)
+        {
+            response.Headers.ContentEncoding = encoding;
+        }
+
+        response.ContentType = "application/javascript; charset=utf-8";
+        response.ContentLength = body.Length;
+        await response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
+    }
 
     private static Prepared? Prepare()
     {

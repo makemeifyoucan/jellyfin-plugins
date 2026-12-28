@@ -81,9 +81,10 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     /// <summary>
     /// Puts the script first among the page's scripts in &lt;head&gt;: deferred scripts run in page order, so it is
     /// watching before jellyfin-web (and any other injected plugin script) starts: its hold on the Restart button and
-    /// the restart request has to be in place before they are used. Pure, for tests.
+    /// the restart request has to be in place before they are used. Without a version, no device has the address
+    /// kept (Edit). Pure, for tests.
     /// </summary>
-    public static string Inject(string html, string version, PluginConfiguration config, bool maintenance = false, string? serverId = null)
+    public static string Inject(string html, string? version, PluginConfiguration config, bool maintenance = false, string? serverId = null)
     {
         if (html.Contains(ScriptPath, StringComparison.Ordinal))
         {
@@ -91,7 +92,8 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}&alerts={Flag(config.HealthAlerts)}{(string.IsNullOrEmpty(serverId) ? string.Empty : "&s=" + Uri.EscapeDataString(serverId))}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
+        var kept = version is null ? string.Empty : $"v={version}&";
+        var tag = $"<script defer src=\"../{ScriptPath}?{kept}replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}&alerts={Flag(config.HealthAlerts)}{(string.IsNullOrEmpty(serverId) ? string.Empty : "&s=" + Uri.EscapeDataString(serverId))}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;
@@ -107,10 +109,14 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     /// <summary>Gets a value indicating whether the page needs the script at all: maintenance mode needs it for its screen, the health alerts for their card.</summary>
     public static bool Wanted(PluginConfiguration config, bool maintenance = false) => maintenance || config.ReplaceRestartButton || config.ShowRestartCard || config.HealthAlerts;
 
+    /// <summary>Whether the request is for the script, under any BaseUrl. Pure, for tests.</summary>
+    public static bool IsScript(HttpRequest request) =>
+        HttpMethods.IsGet(request.Method) && (request.PathBase + request.Path).Value?.EndsWith("/" + ScriptPath, StringComparison.OrdinalIgnoreCase) == true;
+
     /// <summary>
-    /// The edited page's ETag, from its bytes, so it changes exactly when the page does (the settings and maintenance mode
-    /// are in the script's address). Weak: Jellyfin's compression sends the same page as Brotli, gzip or plain under it,
-    /// and a strong tag would have to differ between those. Pure, for tests.
+    /// The edited page's ETag, from its bytes, so it changes exactly when the page does (the settings, maintenance mode
+    /// and whether Jellyfin is still starting are in the script's address). Weak: Jellyfin's compression sends the same
+    /// page as Brotli, gzip or plain under it, and a strong tag would have to differ between those. Pure, for tests.
     /// </summary>
     public static string EntityTag(byte[] page) => "W/\"sci-" + Convert.ToHexStringLower(SHA256.HashData(page), 0, 8) + "\"";
 
@@ -198,7 +204,12 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
                 && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
             {
                 var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                return Encoding.UTF8.GetBytes(Inject(text, Version, Plugin.Config, maintenance, _host.SystemId));
+
+                // Opened while Jellyfin starts, a page waits for its script until Jellyfin is ready (WaitForStart). A device
+                // that has kept the script wouldn't ask for it, and would find the server unavailable: so by an address without
+                // the version, which the endpoint has no device keep.
+                var version = _host.CoreStartupHasCompleted ? Version : null;
+                return Encoding.UTF8.GetBytes(Inject(text, version, Plugin.Config, maintenance, _host.SystemId));
             }
         }
         catch (Exception ex)
