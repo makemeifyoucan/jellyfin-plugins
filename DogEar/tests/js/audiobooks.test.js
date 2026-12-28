@@ -14971,6 +14971,51 @@ run(async () => {
             check('... another book from Jellyfin\'s queue, being looked up: the button stays Pause', before === during && !b.paused, { before, during });
             await wait(70000);
             check('... a sleep timer in minutes ends then: it pauses it', b.paused, { paused: b.paused });
+            check('... and the button shows Play, the timer gone', icon() !== before && sleepLabelOf(t) === '', { icon: icon(), timer: sleepLabelOf(t) });
+            t.pm.unpause();
+            await wait(500);
+            const again = icon();
+            t.pm.pause();
+            await wait(500);
+            check('... Play, then Pause: the button follows', again === before && icon() !== before, { again, paused: icon() });
+            t.pm.unpause();
+            await wait(500);
+            await setSleep(t.doc, '30');
+            await wait(100);
+            check('... a sleep timer picked then: the button stays Pause', icon() === before, icon());
+            await wait(60000); // the look-up's answer
+            t.w.close();
+        }
+        {
+            // Another book picked in DogEar as the timer runs out over one being looked up: the timer is the picked one's.
+            const slow = p => wait(4000).then(() => p), t = await signal({ 'Audiobooks/Books/book2': multi, __play: slow });
+            await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            interceptGet(t, /Resolve\//, go => wait(120000).then(go));
+            await wait(14.5 * 60000);
+            await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(26000);
+            await t.go(BOOK1);
+            t.page().querySelector('[data-act="resume"], [data-act="play"]').click();
+            await wait(25000);
+            check('a book picked as a sleep timer runs out over a file being looked up: the timer pauses the book picked', playingItem(t) === 'aaaa1111aaaa1111aaaa1111aaaa1111' && t.player.paused(), { item: playingItem(t), paused: t.player.paused(), said: t.toasts });
+            await wait(90000); // the look-up's answer
+            t.w.close();
+        }
+        {
+            // A file of no book, at a speed picked in Jellyfin's menu, as a scan ends with the server away.
+            const subs = [], t = await signal({ __api: () => ({ subscribe: (types, fn) => subs.push({ types, fn }) }) });
+            const end = interceptGet(t, /Resolve\//, () => Promise.reject({ status: 404 }));
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            t.pm.setPlaybackRate(1.5);
+            end();
+            t.fail = ANY;
+            subs.forEach(s => s.types.includes('LibraryChanged') && s.fn({}, { MessageType: 'LibraryChanged' }));
+            await wait(12000);
+            check('a file of no book at a speed of the listener\'s, a library scan over with no signal: it keeps the speed', a.playbackRate === 1.5, a.playbackRate);
             t.w.close();
         }
         {
