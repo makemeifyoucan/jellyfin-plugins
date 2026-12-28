@@ -905,9 +905,9 @@ Check("folder play paused during the wait: no jump while paused, and the jump at
     $"{heldTillPlay} {sentPlay.Count}");
 
 // Its start's queue is as long as the client's body (dogear-limit-client-text-any-length): while it is held, up to 12 hours,
-// only the entries of the book's later files are kept, and the jump still goes at Play.
+// only an entry for each of the book's later files is kept, and the jump still goes at Play.
 var queuedStart = StartOf(ch[0]);
-Arrivals.ArriveInQueue(session, user, queuedStart, [.. ch, song, song], 7000);
+Arrivals.ArriveInQueue(session, user, queuedStart, [.. ch, song, .. Enumerable.Repeat(ch[1], 50)], 7000);
 var heldInQueue = await PausedDuringWait(queuedStart);
 var heldJumps = Inside<object>(monitor, "_jumps");
 var heldJump = new object?[] { session.Id, null };
@@ -915,8 +915,21 @@ heldJumps.GetType().GetMethod("TryGet")!.Invoke(heldJumps, heldJump);
 var heldTurn = heldJump[1]?.GetType().GetProperty("Turn")!.GetValue(heldJump[1]) as Turn;
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 var heldQueue = heldTurn?.Play?.NowPlayingQueue?.Select(e => e.Id).ToArray() ?? [];
-Check("folder play paused during the wait: of its start's queue only the book's later files are kept while the jump is held, and the jump goes at Play",
+Check("folder play paused during the wait: of its start's queue only one entry for each later file is kept while the jump is held, and the jump goes at Play",
     heldInQueue && heldQueue.SequenceEqual(ch.Skip(1).Select(c => c.Id)) && JumpedTo(1), $"{heldInQueue} {heldQueue.Length} {sentPlay.Count}");
+
+// Previous within the second copy of the book in one queue: a move all the same.
+var bookTwice = Arrivals.InQueue(ch[0].Id, 7050, [.. ch.Select(c => c.Id), .. ch.Select(c => c.Id)]);
+Arrivals.Begin(session, user).End(ch[1].Id, bookTwice.NowPlayingQueue![ch.Length + 1]);
+sentPlay.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
+var twiceStart = StartOf(ch[0]);
+Arrivals.Arrive(session, user, twiceStart, bookTwice);
+Raise("PlaybackStart", twiceStart, arrived: false);
+await Task.Delay(500);
+Check("Previous to file 1 in the book's second copy in the queue: no jump", sentPlay.Count == 0, sentPlay.Count.ToString());
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
 // Previous from file 2, then a pause, while another device's opening is looked up for longer than the wait: it may be this
 // device's, so the jump is held. Told by Play that it wasn't, file 1 plays on (review round 1).

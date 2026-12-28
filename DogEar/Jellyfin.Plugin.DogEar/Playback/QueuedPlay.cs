@@ -24,9 +24,9 @@ public sealed record QueuedPlay(Guid ItemId, string? PlaylistItemId, IReadOnlyLi
     /// <summary>Gets the item's own entry in the queue; null when the client names none.</summary>
     public QueueItem? Entry => string.IsNullOrEmpty(PlaylistItemId) ? null : new QueueItem { Id = ItemId, PlaylistItemId = PlaylistItemId };
 
-    /// <summary>The same, its queue cut down to the entries of those items.</summary>
-    public QueuedPlay Only(IReadOnlySet<Guid> items) =>
-        this with { NowPlayingQueue = NowPlayingQueue?.Where(entry => entry is not null && items.Contains(entry.Id)).ToArray() };
+    /// <summary>The same, its queue cut down to one entry, the first, of each of those items: no longer than they are many.</summary>
+    public QueuedPlay OneOfEach(IReadOnlySet<Guid> items) =>
+        this with { NowPlayingQueue = NowPlayingQueue?.Where(entry => entry is not null && items.Contains(entry.Id)).DistinctBy(entry => entry.Id).ToArray() };
 
     /// <summary>What the body says, its entries' names as kept (KeptId); null when it can't be read. Pure, for tests.</summary>
     public static QueuedPlay? OfBody(ReadOnlySpan<byte> json)
