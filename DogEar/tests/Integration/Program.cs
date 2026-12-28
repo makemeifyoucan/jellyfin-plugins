@@ -9433,7 +9433,7 @@ Check("recently added: settings from a page read before the pass ended don't bri
     dogEarPlugin.Configuration.SkipBackSeconds == 18 && !OnRecord(midUser));
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
 await LibraryRenameTests.Run(Check, dogEarPlugin, overrides);
-await LatestRowsTests.Run(Check, dogEarPlugin, overrides);
+LatestRowsTests.Run(Check, dogEarPlugin, overrides);
 LibraryFollowTests.Run(Check, dogEarPlugin);
 
 // ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)

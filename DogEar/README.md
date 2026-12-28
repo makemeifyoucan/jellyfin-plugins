@@ -164,7 +164,6 @@ or Custom CSS that restyles Jellyfin restyles them too.
 - **Future updates.** DogEar uses only public plugin interfaces, and leaves resolving AudioBook items to Jellyfin's core.
   - Its web script reads jellyfin-web only through stable hooks: the player interface its plugins implement, `ApiClient`, the plugin list in `config.json`, the hash routes, and the classes of the components it builds its screens from.
   - Jellyfin loads some of those components' styles only on demand, so DogEar carries copies (`jellyfin-fallback.css`), generated from jellyfin-web's source. It loads them only where Jellyfin's own would be, and Jellyfin's own always win once loaded. After a jellyfin-web update, run `node DogEar/tools/jellyfin-css.js <jellyfin-web>` at the repository root to make the copies again, and rebuild.
-  - To keep books out of Jellyfin's Recently Added, it answers two of Jellyfin's own requests, which it knows by their names in Jellyfin's code. If a later Jellyfin renames them, books show there again, and nothing else changes.
   - A new **major** Jellyfin version (13.x) will need a rebuild, like every plugin.
 - **Playback** goes through DogEar's own audio player inside jellyfin-web.
   - The server adds the player to jellyfin-web's `config.json` as it sends it, so jellyfin-web loads it like one of its own. Nothing on disk changes. A page opened while Jellyfin still starts waits for DogEar's scripts until Jellyfin is ready (30 s at most), instead of opening without them.

@@ -162,8 +162,7 @@ static class TwoCopies
 
         // In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator), in both orders: Jellyfin
         // registers the older copy, the one that acts, first, so its page edit is outermost and sees every request first;
-        // the other order puts the copy that stands aside outermost. Only the plugins' own controllers, and the stand-in for
-        // Jellyfin's (JellyfinLatest.cs). No users: the
+        // the other order puts the copy that stands aside outermost. Only the plugins' own controllers. No users: the
         // acting copy's Recently Added pass, 20 s after the start, finds nothing to do.
         foreach (var (order, copies) in new[] { ("acting copy first, as Jellyfin registers them", new[] { copyA, copyB }), ("acting copy last", new[] { copyB, copyA }) })
         {
@@ -194,9 +193,8 @@ static class TwoCopies
             var clientSetUps = bothApp.Services.GetService<IOptionsMonitor<HttpClientFactoryOptions>>()?.Get("Audiobooks");
             check($"copies ({order}): no named client of the plugin's own for both copies to set up (the metadata lookups use Jellyfin's, with their headers on each request)",
                 clientSetUps is null || clientSetUps.HttpClientActions.Count == 0, clientSetUps is null ? "no client factory" : clientSetUps.HttpClientActions.Count.ToString());
-            Jellyfin.Api.Controllers.UserLibraryController.Newest = _ => [new MediaBrowser.Model.Dto.BaseItemDto { Name = "newest" }];
-            var latest = await http.GetStringAsync($"{bothBase}/Items/Latest?parentId={both.LibraryId}");
-            check($"copies ({order}): Jellyfin's Recently Added has nothing for the audiobook library", latest == "[]", latest);
+            var latest = LatestOf(bothApp, both.LibraryId);
+            check($"copies ({order}): Jellyfin's Recently Added has nothing for the audiobook library", latest == 0, latest.ToString());
             LastStart = null;
             var startSent = await http.PostAsync(bothBase + "/Sessions/Playing", new StringContent("{}"));
             var (numberA, sequenceA) = TurnOfStart(bothApp, copyA);
@@ -252,9 +250,8 @@ static class TwoCopies
         check("copies: standing aside, config.json goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/config.json") == WebConfig, null);
         var asidePlayer = await http.GetAsync(asideBase + Player);
         check("copies: standing aside, its controllers are left out", asidePlayer.StatusCode == HttpStatusCode.NotFound, asidePlayer.StatusCode.ToString());
-        Jellyfin.Api.Controllers.UserLibraryController.Newest = _ => [new MediaBrowser.Model.Dto.BaseItemDto { Name = "newest" }];
-        var asideLatest = await http.GetStringAsync($"{asideBase}/Items/Latest?parentId={aside.LibraryId}");
-        check("copies: standing aside, Jellyfin's Recently Added is Jellyfin's own", asideLatest.Contains("newest", StringComparison.Ordinal), asideLatest);
+        var asideLatest = LatestOf(asideApp, aside.LibraryId);
+        check("copies: standing aside, Jellyfin's Recently Added is Jellyfin's own", asideLatest == 1, asideLatest.ToString());
         aside.Ready = false;
         var asideAtStart = http.GetAsync(asideBase + Player);
         await Task.WhenAny(asideAtStart, Task.Delay(TimeSpan.FromSeconds(5)));
@@ -685,6 +682,10 @@ static class TwoCopies
         .Select(f => Path.GetRelativePath(root, f) + ":" + File.ReadAllText(f).GetHashCode()));
 
     // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked.
+    // How many items a library's row of Jellyfin's Recently Added has: Jellyfin's own stand-in always gives one.
+    private static int LatestOf(WebApplication app, Guid library) =>
+        app.Services.GetRequiredService<IUserViewManager>().GetLatestItems(new MediaBrowser.Model.Querying.LatestItemsQuery { ParentId = library, User = StartsBy }, new MediaBrowser.Controller.Dto.DtoOptions()).Count;
+
     private static async Task<(WebApplication App, string Url)> Host(string root, Server server, IPluginManager manager, params Assembly[] copies)
     {
         var web = NewDir();
@@ -702,6 +703,7 @@ static class TwoCopies
         services.AddSingleton(Fake<ILibraryManager>.Create(server.Answer));
         services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Create(server.Answer));
         services.AddSingleton(Fake<IUserManager>.Create(server.Answer));
+        services.AddSingleton<IUserViewManager, LatestRowsTests.Jellyfins>();
         services.AddSingleton(Fake<ISessionManager>.Create(server.Answer));
         services.AddSingleton(Fake<IUserDataManager>.Create(server.Answer));
         services.AddSingleton(Fake<IServerConfigurationManager>.Create(server.Answer));
@@ -730,8 +732,6 @@ static class TwoCopies
             {
                 parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(copy));
             }
-
-            parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(typeof(TwoCopies).Assembly)); // JellyfinLatest.cs
         });
         var app = builder.Build();
 
