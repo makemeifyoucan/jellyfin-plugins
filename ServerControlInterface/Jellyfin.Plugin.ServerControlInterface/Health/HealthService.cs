@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Data.Events;
 using Jellyfin.Plugin.ServerControlInterface.Logs;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
@@ -63,7 +64,10 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly MaintenanceService _maintenance;
     private readonly ILogger<HealthService> _logger;
     private readonly object _storageLock = new();
-    private readonly Dictionary<string, DateTime> _failingSince = new(); // by task id (HealthRules.FailedTasks); its own lock
+    private readonly string _failingPath;
+    private readonly Dictionary<string, DateTime> _failingSince; // by task id (HealthRules.FailedTasks); its own lock
+    private readonly Dictionary<string, DateTime> _unchecked; // those not looked at yet in this start: until when their runs were followed
+    private bool _failingUnsaved; // the last write of it failed: the next check tries again
     private Task<List<FolderLine>>? _storage;
     private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
     private int _watching; // 1 while the alerts' check runs
@@ -91,6 +95,11 @@ public sealed class HealthService : IHostedService, IDisposable
         _restart = restart;
         _maintenance = maintenance;
         _logger = logger;
+        // Kept through a restart: Jellyfin has only a task's last run, so a dismissed alert would come back as a new one.
+        _failingPath = Path.Combine(Plugin.StateFolder(paths), "failing-tasks.json");
+        var failing = JsonStateFile.Read<Dictionary<string, FailingTask>>(_failingPath, logger, "each failing task is told again") ?? new();
+        _failingSince = failing.ToDictionary(t => t.Key, t => t.Value.SinceUtc);
+        _unchecked = failing.ToDictionary(t => t.Key, t => t.Value.FollowedUntilUtc);
     }
 
     /// <summary>
@@ -106,6 +115,7 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         if (!Plugin.StandsAside) // another copy runs (see the remarks on Plugin): it checks
         {
+            _tasks.TaskExecuting += OnTaskExecuting;
             _tasks.TaskCompleted += OnTaskCompleted;
             _timer = new Timer(_ => _ = WatchAsync(), null, TimeSpan.FromMinutes(1), AlertsEvery);
         }
@@ -115,8 +125,17 @@ public sealed class HealthService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
+        _tasks.TaskExecuting -= OnTaskExecuting;
         _tasks.TaskCompleted -= OnTaskCompleted;
         Timers.Stop(_timer);
+        lock (_failingSince)
+        {
+            if (_failingSince.Count > 0 && !Plugin.StandsAside)
+            {
+                SaveFailing();
+            }
+        }
+
         return Task.CompletedTask;
     }
 
@@ -254,7 +273,13 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         foreach (var t in r.FailedTasks)
         {
-            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"task:{t.Name}:{t.FailingSinceUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
+            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = TaskKey(t.Name, t.FailingSinceUtc), Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
+        }
+
+        foreach (var t in r.UnreadTasks)
+        {
+            // One known to have failed keeps that alert, so it isn't told anew once it can be read.
+            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = t.FailingSinceUtc is { } failing ? TaskKey(t.Name, failing) : null, Text = $"Couldn't read whether the scheduled task \"{t.Name}\" failed the last time it ran. The server's log says why." };
         }
 
         if (string.IsNullOrEmpty(r.FfmpegPath))
@@ -334,9 +359,9 @@ public sealed class HealthService : IHostedService, IDisposable
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
-            MaintenanceUnsaved = maintenance.Unsaved,
-            FailedTasks = FailedTasks()
+            MaintenanceUnsaved = maintenance.Unsaved
         };
+        report.FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t, report.UnreadTasks))));
 
         // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
         // wait runs from here too. Each look reads it itself: an earlier read may hang for good, the share mounted anew
@@ -402,22 +427,79 @@ public sealed class HealthService : IHostedService, IDisposable
         return report;
     }
 
+    // A run as it begins, the result of the one before it still there (12.4's ScheduledTaskWorker.cs:302-318): a task's
+    // first look of this start, should it run before the first check.
+    private void OnTaskExecuting(object? sender, GenericEventArgs<IScheduledTaskWorker> e) => Follow(e.Argument, LastRun(e.Argument), ended: false);
+
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
-    private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e)
+    private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e) => Follow(e.Task, e.Result, ended: true);
+
+    // The same until the task succeeds.
+    private static string TaskKey(string name, DateTime failingSinceUtc) => $"task:{name}:{failingSinceUtc.Ticks}";
+
+    // The task's last result, or null when it never ran, or when it can't be read (it then goes in unread, if given, which takes
+    // the _failingSince lock): Jellyfin's getter throws (ScheduledTaskWorker.cs:77-110), which would stop the task about to
+    // run, and every other check.
+    private TaskResult? LastRun(IScheduledTaskWorker task, List<UnreadTask>? unread = null)
     {
-        lock (_failingSince)
+        try
         {
-            HealthRules.FailedTasks([(e.Task.Id, e.Task.Name, e.Result)], _failingSince);
+            return task.LastExecutionResult;
+        }
+        catch (Exception ex)
+        {
+            // Without its stack trace: the alerts look every five minutes.
+            _logger.LogWarning("Server Control Interface: couldn't read the last result of the scheduled task {Task}: {Error}", task.Name, ex.Message);
+            unread?.Add(new UnreadTask { Name = task.Name, FailingSinceUtc = _failingSince.TryGetValue(task.Id, out var since) ? since : null });
+            return null;
         }
     }
 
-    // The page's check and the alerts' can run at once: the runs are read under the lock too, so neither goes by older ones.
-    private List<TaskFailure> FailedTasks()
+    private void Follow(IScheduledTaskWorker task, TaskResult? last, bool ended)
+    {
+        if (!Plugin.StandsAside) // learnt after StartAsync, perhaps: the other copy keeps the file
+        {
+            FailedTasks([(task.Id, task.Name, last)], ended);
+        }
+    }
+
+    // The page's check and the alerts' can run at once: the runs are read under the lock too (tasks is read there), so
+    // neither goes by older ones. Written when a task starts or stops failing, as each run of a failing one ends (for
+    // the time it was followed until, should Jellyfin crash), or when the last write failed.
+    private List<TaskFailure> FailedTasks(IEnumerable<(string Id, string Name, TaskResult? Last)> tasks, bool ended = false)
     {
         lock (_failingSince)
         {
-            return HealthRules.FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, (TaskResult?)t.LastExecutionResult)), _failingSince);
+            var before = _failingSince.ToHashSet();
+            var runs = tasks.ToList();
+            foreach (var (id, _, last) in runs)
+            {
+                // Begun once the plugin no longer followed the runs (it was off, say): what came before it isn't known, a
+                // success perhaps, so a failure is a new one. One only under way as Jellyfin stopped began before that.
+                if (last is not null && _unchecked.Remove(id, out var followedUntil) && last.StartTimeUtc > followedUntil)
+                {
+                    _failingSince.Remove(id);
+                }
+            }
+
+            var failed = HealthRules.FailedTasks(runs, _failingSince);
+            if (_failingUnsaved || !before.SetEquals(_failingSince) || (ended && runs.Exists(r => _failingSince.ContainsKey(r.Id))))
+            {
+                SaveFailing();
+            }
+
+            return failed;
         }
+    }
+
+    // Under the lock. A task not looked at yet keeps its time, for the next start to compare.
+    private void SaveFailing()
+    {
+        var now = DateTime.UtcNow;
+        _failingUnsaved = !JsonStateFile.Write(
+            _failingPath,
+            _failingSince.ToDictionary(t => t.Key, t => new FailingTask { SinceUtc = t.Value, FollowedUntilUtc = _unchecked.GetValueOrDefault(t.Key, now) }),
+            _logger);
     }
 
     private string? HardwareAcceleration()
@@ -586,6 +668,15 @@ public sealed class HealthService : IHostedService, IDisposable
             _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
             return null;
         }
+    }
+
+    // In failing-tasks.json, by the task's id: when it began to fail, and until when the plugin followed its runs.
+    // A struct: the file can't hold a null for one, which would stop Jellyfin from starting.
+    private struct FailingTask
+    {
+        public DateTime SinceUtc { get; set; }
+
+        public DateTime FollowedUntilUtc { get; set; }
     }
 
     // The log's errors of the last 24 hours, the latest group first, and when the newest entry read was written.

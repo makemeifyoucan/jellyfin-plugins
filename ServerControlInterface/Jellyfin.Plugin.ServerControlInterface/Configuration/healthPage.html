@@ -273,12 +273,19 @@
             }
 
             function drawTasks() {
-                var tasks = list(report.FailedTasks);
-                q('sciTasks').innerHTML = tasks.length
-                    ? panel(table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
+                var tasks = list(report.FailedTasks), unread = list(report.UnreadTasks);
+                var html = '';
+                if (unread.length) {
+                    html += panel(unread.map(function (t) {
+                        return '<p>' + marked(1, esc(t.Name) + ': its last result couldn\'t be read.') + '</p>';
+                    }).join(''));
+                }
+                if (tasks.length) {
+                    html += panel(table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
                         return [esc(t.Name), esc(when(t.EndUtc)), t.Error ? '<span class="sciError">' + esc(t.Error) + '</span>' : ''];
-                    }))) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
-                    : panel('<p class="sciNothing">None failed the last time they ran.</p>');
+                    }))) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>';
+                }
+                q('sciTasks').innerHTML = html || panel('<p class="sciNothing">None failed the last time they ran.</p>');
             }
 
             function drawLog() {

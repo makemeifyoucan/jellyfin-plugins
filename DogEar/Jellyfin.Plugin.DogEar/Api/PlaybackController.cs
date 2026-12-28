@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -45,32 +48,57 @@ public sealed class PlaybackController : DogEarControllerBase
     }
 
     /// <summary>
-    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it: a book's file, or
-    /// a disc's folder in it, which plays from its first file. The book's own folder is a plain Play, and so is one disc that
-    /// holds all of it. Nothing for an item of no book: a page can't always tell.
+    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it, or the one of
+    /// <paramref name="sessionId"/>, which it controls: a book's file, or a disc's folder in it, which plays from its first
+    /// file. The book's own folder is a plain Play, and so is one disc that holds all of it. Nothing for an item of no book,
+    /// or a player that is no session: a page can't always tell. <paramref name="from"/>: where in the file it is to start.
+    /// <paramref name="playing"/>: a place in the file was picked that plays there already: its player only moves, and nothing
+    /// starts.
     /// </summary>
     [HttpPost("Picked/{itemId}")]
-    public ActionResult Picked([FromRoute] Guid itemId)
+    public ActionResult Picked([FromRoute] Guid itemId, [FromQuery] string? sessionId = null, [FromQuery] long? from = null, [FromQuery] bool playing = false)
     {
+        if (playing && !Books.AnyJustFinished)
+        {
+            return NoContent(); // told at every move in a file, and nothing to do for one but then (PickedAsItPlays)
+        }
+
         if (!TryResolve(itemId, out var user, out var book, out var error))
         {
             return error is NotFoundResult ? NoContent() : error;
         }
 
+        var session = SessionAsked(user, sessionId);
+        if (session is null && !string.IsNullOrEmpty(sessionId))
+        {
+            return NoContent();
+        }
+
+        var device = string.IsNullOrEmpty(sessionId) ? DeviceId : session?.DeviceId;
         var file = book.IndexOf(itemId);
-        var inside = book.Files.Where(f => f.ParentId == itemId).ToList();
-        if (file < 0 && itemId != book.Id && inside.Count > 0 && inside.Count < book.Files.Count)
+        if (file < 0 && itemId != book.Id && book.Files.Where(f => f.ParentId == itemId).ToList() is { Count: > 0 } inside && inside.Count < book.Files.Count)
         {
             file = book.IndexOf(inside[0].Id);
         }
 
-        if (file >= 0)
+        foreach (var listener in Listeners(user, session))
         {
-            Books.NotePick(user.Id, book, file, null, DeviceId);
-        }
-        else
-        {
-            Books.DropPick(user.Id, book, DeviceId);
+            if (file < 0)
+            {
+                Books.DropPick(listener.Id, book, device);
+            }
+            else if (playing)
+            {
+                Books.PickedAsItPlays(listener, book.Files[file], device);
+            }
+            else
+            {
+                Books.NotePick(listener.Id, book, file, null, device, from ?? 0);
+                if (from is { } start)
+                {
+                    Books.NoteAsked(listener, book.Files[file], start, device, picked: true);
+                }
+            }
         }
 
         return NoContent();
@@ -101,13 +129,6 @@ public sealed class PlaybackController : DogEarControllerBase
             return error;
         }
 
-        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
-        // Any other play of the book drops one still waiting.
-        if (!fromStart)
-        {
-            Books.CancelStartOver(book, user);
-        }
-
         if (pressed && fileId is Guid known && book.IndexOf(known) < 0)
         {
             // Next into a file with a new id (renamed or converted as the book plays): by its number, as nobody picked one
@@ -121,37 +142,48 @@ public sealed class PlaybackController : DogEarControllerBase
             return Ok(plan); // nothing to start: the page says why
         }
 
-        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && plan.ItemIds.Length > 0;
+        var first = plan.ItemIds.Length > 0 ? book.Files[plan.StartIndex] : null;
+        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && first is not null;
+        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
+        // Any other play of the book drops one still waiting, unless it can't be sent.
+        var waitsOn = fromStart ? null : Books.CancelStartOver(book, user);
         // What the book's start on that device finds waiting. Before a send: the start can come back first.
-        void AwaitStart(string? device)
+        void AwaitStart(SessionInfo? on, string? device)
         {
+            // The "Play from beginning" is the asker's alone.
             if (fromStart)
             {
-                Books.AwaitStartOver(book, user, device);
+                Books.AwaitStartOver(book, user, device, first?.Id, plan.StartPositionTicks);
             }
 
-            if (picked)
+            foreach (var listener in Listeners(user, on))
             {
-                Books.NotePick(user.Id, book, plan.StartIndex, plan.StartPositionTicks, device);
-            }
-            else
-            {
-                Books.DropPick(user.Id, book, device);
+                if (first is not null)
+                {
+                    Books.NoteAsked(listener, first, plan.StartPositionTicks, device, fromStart && listener == user);
+                }
+
+                if (picked)
+                {
+                    Books.NotePick(listener.Id, book, plan.StartIndex, plan.StartPositionTicks, device);
+                }
+                else
+                {
+                    Books.DropPick(listener.Id, book, device);
+                }
             }
         }
 
         if (!deliver)
         {
             // The page starts playback itself, in DogEar's player: only the plan is needed.
-            AwaitStart(DeviceId);
+            AwaitStart(Books.FindSession(user.Id, DeviceId), DeviceId);
             Books.RecordIntent(user.Id, plan);
             return Ok(plan);
         }
 
         // Default: the device that made this request. Optionally another of the user's sessions ("play on").
-        var session = string.IsNullOrEmpty(sessionId)
-            ? Books.FindSession(user.Id, DeviceId)
-            : Books.FindSessionById(user.Id, sessionId);
+        var session = SessionAsked(user, sessionId);
 
         try
         {
@@ -161,7 +193,7 @@ public sealed class PlaybackController : DogEarControllerBase
                 return Ok(plan);
             }
 
-            AwaitStart(session.DeviceId);
+            AwaitStart(session, session.DeviceId);
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -176,12 +208,29 @@ public sealed class PlaybackController : DogEarControllerBase
             if (!plan.Sent)
             {
                 Books.CancelStartOver(book, user);
-                Books.DropPick(user.Id, book, session?.DeviceId);
+                waitsOn?.Invoke();
+                foreach (var listener in Listeners(user, session))
+                {
+                    Books.DropPick(listener.Id, book, session?.DeviceId);
+                    if (first is not null)
+                    {
+                        Books.Unheard.NotSent(listener.Id, session?.DeviceId, first.Id, plan.StartPositionTicks);
+                    }
+                }
             }
         }
 
         return Ok(plan);
     }
+
+    // The session asked for, or the calling device's.
+    private SessionInfo? SessionAsked(User user, string? sessionId) =>
+        string.IsNullOrEmpty(sessionId) ? Books.FindSession(user.Id, DeviceId) : Books.FindSessionById(user.Id, sessionId);
+
+    // The user and those listening along in the session: Jellyfin saves its reports for them all (SessionManager.cs v12.4
+    // lines 590-604).
+    private List<User> Listeners(User user, SessionInfo? session) =>
+        [user, .. (session?.AdditionalUsers ?? []).Select(a => Users.GetUserById(a.UserId)).OfType<User>()];
 
     /// <summary>Seek / stop / pause etc. on the calling device's player.</summary>
     [HttpPost("Control")]

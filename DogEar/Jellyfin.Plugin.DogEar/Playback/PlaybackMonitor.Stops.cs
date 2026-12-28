@@ -15,8 +15,10 @@ public sealed partial class PlaybackMonitor
     // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
     // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
     // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
-    // complete stop is a place again.
-    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page)
+    // complete stop is a place again. Asked for (UnheardPlays) since the file before started, the listener went to it, and
+    // the file before didn't end: neither is kept or used. Not when the page's word of a file picked in Jellyfin's queue
+    // comes after its start: taking the finish back then lost real ones (tried).
+    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page, DateTime? askedAt)
     {
         var sessionId = session.Id;
         var at = book.IndexOf(startedId);
@@ -27,7 +29,13 @@ public sealed partial class PlaybackMonitor
         }
 
         var previous = book.Files[at - 1];
-        if (!_completeStops.TryTake((user.Id, sessionId, previous.Id)))
+        var complete = _completeStops.TryTake((user.Id, sessionId, previous.Id));
+        if (askedAt is { } asked && !(_plays.TryGet((user.Id, sessionId, previous.Id), out var play) && play.StartedUtc > asked))
+        {
+            return;
+        }
+
+        if (!complete)
         {
             _starts.Set((user.Id, sessionId, startedId), true);
             return;
@@ -74,15 +82,20 @@ public sealed partial class PlaybackMonitor
 
         // A client's failed start (Failed; without it, a Stop with no position counts as a completion: SessionManager.cs
         // v12.4 lines 1176-1199): no place to record. Recorded at the place before, it would be a new listen of a finished
-        // book.
+        // book. Nobody heard the play, unless it was heard before.
+        Book? book = null;
         if (e.PlaybackPositionTicks is null && !e.PlayedToCompletion)
         {
-            return false;
+            foreach (var user in e.Users)
+            {
+                NeverHeard(e, playId, user, ref book, marked: false);
+            }
+
+            return true;
         }
 
         var ticks = e.PlaybackPositionTicks ?? 0;
         var runtime = e.Item.RunTimeTicks ?? 0;
-        Book? book = null;
         var jumpPending = (e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed) && Covers(landed, e.Item.Id, ticks))
             || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
@@ -105,6 +118,11 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
+            if (NeverHeard(e, playId, user, ref book, marked))
+            {
+                continue;
+            }
+
             if (StopOfPlayBefore(e, playId, user, ref book))
             {
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
@@ -117,7 +135,7 @@ public sealed partial class PlaybackMonitor
             }
 
             var finished = StoppedAtEnd(e, ref book);
-            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
+            if (!finished && _books.JustFinished(user.Id, e.Item.Id, playId))
             {
                 _books.PutBackJellyfinCopy(user, e.Item);
                 continue; // the stop that follows Mark played or the player's finish (skipped end credits, Start now in Up next)
@@ -171,6 +189,56 @@ public sealed partial class PlaybackMonitor
         return true;
     }
 
+    // Whether a Stop ends a play nobody heard anything of (UnheardPlays), with what Jellyfin had put back, and the place a
+    // "Play from beginning" cleared at its start: the book stays where it was. When nobody knows what Jellyfin had, and its
+    // start cleared nothing, it counts, as any other.
+    private bool NeverHeard(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, bool marked)
+    {
+        if (e.Session is not { } session)
+        {
+            return false;
+        }
+
+        var ticks = e.PlaybackPositionTicks ?? (e.PlayedToCompletion ? long.MaxValue : null); // completed with no place: past any
+        var told = _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, ticks, ListeningClock());
+        _books.NoteHeard(user, e.Item.Id, told);
+        if (!told.Unheard)
+        {
+            return false;
+        }
+
+        var cleared = false;
+        if ((book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } asked)
+        {
+            _books.DropAsked(user.Id, asked, e.Item.Id, session.DeviceId, told);
+            cleared = PutBackCleared(asked, user, session, e.Item.Id, told.PlayId);
+        }
+
+        if (_books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
+        {
+            return true;
+        }
+
+        if (cleared)
+        {
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked); // its place is back, but for the date its start gave it
+        }
+
+        return cleared;
+    }
+
+    // The place a "Play from beginning" cleared as this play started is back, and what the plays before it tell counts again.
+    private bool PutBackCleared(Book book, User user, SessionInfo session, Guid file, string? playId)
+    {
+        if (!_books.PutBackCleared(book, user, file, playId))
+        {
+            return false;
+        }
+
+        _startedOver.TryTake((user.Id, session.Id, book.Id));
+        return true;
+    }
+
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this
     // file's last report; null: now. A transcoded file's Stop is handled only once its transcode has ended
     // (PlaystateController.cs v12.4 lines 251-258), and dated then it would be the place over the file playing since
@@ -216,8 +284,8 @@ public sealed partial class PlaybackMonitor
     // place doesn't stand in for it when both name theirs. It is taken to have stood where it is since its device, in that
     // page, last changed the book, as far as progress.json tells: so what it tells first isn't the place when another play
     // changed the book after that (Outdated; dogear-bug-restart-old-place-back, seen live), and is otherwise.
-    // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone, and jellyfin-web does for
-    // a file stopped as it loads (playbackmanager.js v12.4 lines 2768-2770, 3571), a place its listener picked.
+    // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone. jellyfin-web does for a file
+    // stopped as it loads (playbackmanager.js v12.4 lines 2768-2770, 3571), which UnheardPlays tells apart.
     // Known limits (dogear-limit-first-report-after-restart): so a tab left paused, closed after a restart before its first
     // report, takes the place back, and finishes its file when it stood in its last 30 s; a place picked there before that
     // report counts only once it plays on; and the one report of an app that sends no start isn't the place once another
@@ -510,16 +578,23 @@ public sealed partial class PlaybackMonitor
     {
         // When its start or its last report was handled, as the store dates places: At, until a report isn't recorded.
         public DateTime Heard { get; init; } = At;
+
+        // Where in the file it started, when that was seen.
+        public long? Start { get; init; }
     }
 
-    // A device's play session id from a start or report, when it has one and it is new (_playIds). Under _lateStop.
-    private void NotePlayId((Guid User, string Session) key, string? id)
+    // A device's play session id from a start or report, when it has one and it is new (_playIds): whether it was. Under
+    // _lateStop.
+    private bool NotePlayId((Guid User, string Session) key, string? id)
     {
         var ids = _playIds.TryGet(key, out var known) ? known : [];
-        if (!string.IsNullOrEmpty(id) && !ids.Contains(id))
+        if (string.IsNullOrEmpty(id) || ids.Contains(id))
         {
-            _playIds.Set(key, ids.Prepend(id).Take(PlayIdsKept).ToList());
+            return false;
         }
+
+        _playIds.Set(key, ids.Prepend(id).Take(PlayIdsKept).ToList());
+        return true;
     }
 
     // A "Play from beginning" carried out: the play session ids of the device's plays before it (_before, from

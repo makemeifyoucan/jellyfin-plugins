@@ -212,6 +212,10 @@ function written(address, whole) {
     return a.toLowerCase();
 }
 
+// What a server that is up answers at once, to anyone. Not /System/Ping or /System/Info/Public: a Jellyfin still starting
+// answers one or the other while it refuses the rest (ServerStartupMessageMiddleware.cs v12.4 38-39, SetupServer.cs 160).
+var SERVER_THERE = 'QuickConnect/Enabled';
+
 // The part of an address after the server's (lower case, from its first '/'), or null for one elsewhere. A WebSocket
 // address counts as the http(s) one. href: a URL's own href, written already.
 function serverPath(url, href) {

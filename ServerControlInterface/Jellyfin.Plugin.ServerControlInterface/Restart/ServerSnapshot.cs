@@ -114,6 +114,9 @@ public sealed class TaskLine
 
 public sealed class PlanLine
 {
+    /// <summary>Gets or sets the plan's id (<see cref="RestartPlan.Id"/>), to cancel or dismiss it and no other.</summary>
+    public string Id { get; set; } = string.Empty;
+
     /// <summary>Gets or sets "idle", "countdown" or "at".</summary>
     public string Mode { get; set; } = string.Empty;
 
@@ -132,6 +135,7 @@ public sealed class PlanLine
 
     public static PlanLine? From(RestartPlan? plan) => plan is null ? null : new PlanLine
     {
+        Id = plan.Id,
         Mode = plan.Mode.ToString().ToLowerInvariant(),
         CreatedUtc = plan.CreatedUtc,
         AtUtc = plan.AtUtc,
