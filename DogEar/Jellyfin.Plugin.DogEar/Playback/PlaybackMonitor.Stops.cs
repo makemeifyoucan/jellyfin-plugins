@@ -105,7 +105,7 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
-            if (NeverHeard(e, playId, user, ref book, ref last, ref marked))
+            if (NeverHeard(e, playId, user, ref book, marked))
             {
                 continue;
             }
@@ -176,32 +176,38 @@ public sealed partial class PlaybackMonitor
         return true;
     }
 
-    // Whether a Stop ends a play nobody heard anything of (UnheardPlays), with what Jellyfin had put back: the book stays
-    // where it was. One heard first now, with no report, is told of here (StartsOver). When nobody knows what that is, it counts, as any other.
-    private bool NeverHeard(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, ref LastPlace? last, ref bool marked)
+    // Whether a Stop ends a play nobody heard anything of (UnheardPlays), with what Jellyfin had put back, and the place a
+    // "Play from beginning" cleared at its start: the book stays where it was. When nobody knows what that is, it counts, as
+    // any other.
+    private bool NeverHeard(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, bool marked)
     {
-        if (e.PlaybackPositionTicks is not long ticks || e.Session is not { } session)
+        if (e.PlaybackPositionTicks is not long ticks || e.Session is not { } session
+            || _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, ticks, ListeningClock()) is not { Unheard: true } told)
         {
-            return false;
-        }
-
-        var told = _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, ticks, ListeningClock());
-        if (!told.Unheard)
-        {
-            if (told.FromStart && StartsOver(e, playId, user, ref book, ref last))
-            {
-                marked = MarkedNow(e, user, last);
-            }
-
             return false;
         }
 
         if ((book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } asked)
         {
             _books.DropAsked(user.Id, asked, e.Item.Id, session.DeviceId, told);
+            if (told.Cleared is { } cleared)
+            {
+                _books.PutBackCleared(asked, user, cleared);
+            }
         }
 
-        return _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked);
+        if (_books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
+        {
+            return true;
+        }
+
+        if (told.Cleared is null)
+        {
+            return false;
+        }
+
+        _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked); // its place is back, but for the date its start gave it
+        return true;
     }
 
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this
@@ -543,6 +549,9 @@ public sealed partial class PlaybackMonitor
     {
         // When its start or its last report was handled, as the store dates places: At, until a report isn't recorded.
         public DateTime Heard { get; init; } = At;
+
+        // Where in the file it started, when that was seen.
+        public long? Start { get; init; }
     }
 
     // A device's play session id from a start or report, when it has one and it is new (_playIds). Under _lateStop.

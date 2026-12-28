@@ -95,9 +95,9 @@ static class LongIdTests
         books.NotePick(user.Id, book, 1, 5, id + "a");
         books.AwaitStartOver(book, user, id + "a");
         kept = LongestKept(books);
-        var another = books.TakePick(user.Id, book, file, id + "b") is not null || books.StartedPlaying(book, user, id + "b");
+        var another = books.TakePick(user.Id, book, file, id + "b") is not null || books.StartedPlaying(book, user, id + "b") is not null;
         check("long device ids: a pick and a Play from beginning wait for their own device, and keep no long id",
-            kept is > 0 and < 5_000 && !another && books.TakePick(user.Id, book, file, id + "a") is { Ticks: 5 } && books.StartedPlaying(book, user, id + "a"), $"{kept} {another}");
+            kept is > 0 and < 5_000 && !another && books.TakePick(user.Id, book, file, id + "a") is { Ticks: 5 } && books.StartedPlaying(book, user, id + "a") is not null, $"{kept} {another}");
     }
 
     /// <summary>The longest text a service of DogEar's keeps in its own collections and records; what belongs to Jellyfin isn't looked into.</summary>

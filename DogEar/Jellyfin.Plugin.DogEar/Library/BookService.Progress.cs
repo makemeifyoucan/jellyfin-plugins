@@ -21,7 +21,7 @@ public sealed partial class BookService
 
     // Files marked finished moments ago, for a moment (see JustFinished): when, and the play of one asked for since
     // (PlayedAgain). Room for the longest books, of over 1,000 files.
-    private readonly Storage.ExpiringCache<(Guid User, Guid File), (DateTime At, string? Play)> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
+    private readonly Storage.ExpiringCache<(Guid User, Guid File), FinishMark> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
 
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
@@ -127,7 +127,7 @@ public sealed partial class BookService
         for (var i = 0; i < book.Files.Count; i++)
         {
             var f = book.Files[i];
-            _justFinished.Set((user.Id, f.Id), (DateTime.UtcNow, null));
+            _justFinished.Set((user.Id, f.Id), new FinishMark());
             _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
             SaveWatched(user, f, true, 0, DateTime.UtcNow, UserDataSaveReason.TogglePlayed);
         }
@@ -170,7 +170,7 @@ public sealed partial class BookService
     {
         if (!string.IsNullOrEmpty(playId) && _justFinished.TryGet((userId, fileId), out var mark) && askedAt > mark.At)
         {
-            _justFinished.Set((userId, fileId), (mark.At, playId));
+            mark.Play = playId;
         }
     }
 
@@ -240,7 +240,7 @@ public sealed partial class BookService
             var rt = f.RunTimeTicks ?? 0;
             if (bookPositionTicks >= acc + rt && bookPositionTicks > acc)
             {
-                _justFinished.Set((user.Id, f.Id), (DateTime.UtcNow, null)); // another device's Stop in it mustn't take the place back
+                _justFinished.Set((user.Id, f.Id), new FinishMark()); // another device's Stop in it mustn't take the place back
                 _store.Set(user.Id, f.Id, rt, true, book.KeyAt(i));
                 SaveWatched(user, f, true, 0, now.AddSeconds(-(book.Files.Count - i)), UserDataSaveReason.TogglePlayed);
             }
@@ -368,6 +368,28 @@ public sealed partial class BookService
         return true;
     }
 
+    /// <summary>
+    /// Puts back the place a "Play from beginning" cleared as it started, nobody having heard anything of it: in DogEar and
+    /// in Jellyfin. Not once the book has another place, or was cleared by hand since.
+    /// </summary>
+    public void PutBackCleared(Book book, User user, ClearedPlace cleared)
+    {
+        if (cleared.Copies.Count != book.Files.Count
+            || book.Files.Any(f => _store.Get(user.Id, f.Id) is not null || _store.ChangedByHandSince(user.Id, f.Id, cleared.At)))
+        {
+            return;
+        }
+
+        _store.PutBack(user.Id, cleared.Places);
+        foreach (var (file, copy) in book.Files.Zip(cleared.Copies))
+        {
+            if (copy is { } had && (had.Played || had.PositionTicks > 0 || had.LastPlayedUtc is not null))
+            {
+                SaveWatched(user, file, had.Played, had.PositionTicks, had.LastPlayedUtc, UserDataSaveReason.PlaybackProgress);
+            }
+        }
+    }
+
     // What Jellyfin has of the user's place in a file; null when that can't be read.
     private WatchState.Entry? CopyInJellyfin(User user, BaseItem file)
     {
@@ -467,4 +489,12 @@ public sealed partial class BookService
     /// (LibraryManager.UpdateItemsAsync, `LibraryManager.cs` v12.4 lines 2660-2745).
     /// </summary>
     public BaseItem? SavedItem(Guid id) => _library.RetrieveItem(id);
+
+    // A file marked finished moments ago: when, and the play of it asked for since that counts (PlayedAgain).
+    private sealed class FinishMark
+    {
+        public DateTime At { get; } = DateTime.UtcNow;
+
+        public string? Play { get; set; }
+    }
 }

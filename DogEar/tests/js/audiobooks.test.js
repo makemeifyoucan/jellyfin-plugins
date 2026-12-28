@@ -15181,8 +15181,11 @@ run(async () => {
     }
     // A file picked in Now Playing's queue while the book plays: jellyfin-web plays it, and DogEar's server is told, as
     // the file is the place at once then; not for Jellyfin's Next, nor for the first entry after the one playing was removed.
-    for (const [what, move, want] of [
+    for (const [what, move, want, from = '0'] of [
         ['picked', t => pickInQueue(t, 2), '2'],
+        // The entry a queue was started with keeps the place it was to start from, and plays from there again
+        // (playbackmanager.js 12.4 lines 668, 2353, 3100).
+        ['picked, the one the queue was started with,', t => { t.pm.playlist[2].playOptions = { startPositionTicks: 7200000000 }; return pickInQueue(t, 2); }, '2', '7200000000'],
         ['gone to by Jellyfin\'s Next', t => { t.pm.nextTrack(); }, ''],
         ['gone to as the entry playing is removed', async t => {
             await t.pm.removeFromPlaylist([t.pm.playlist[t.pm.index].PlaylistItemId]);
@@ -15197,7 +15200,8 @@ run(async () => {
         await waitFor(() => playingItem(t) !== MULTI_IDS[0], 4000);
         await wait(300);
         const told = pickedIds(t).map(id => MULTI_IDS.indexOf(id)).join();
-        check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && playingItem(t) !== MULTI_IDS[0], { told, item: playingItem(t) });
+        const at = t.calls.filter(c => /Audiobooks\/Picked\//.test(c.path)).map(c => c.query.from).join();
+        check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && at === (want && from) && playingItem(t) !== MULTI_IDS[0], { told, at, item: playingItem(t) });
         t.w.close();
     }
     // A file picked in Jellyfin's own lists, or played by itself, is told too; no other play is, nor any in a SyncPlay

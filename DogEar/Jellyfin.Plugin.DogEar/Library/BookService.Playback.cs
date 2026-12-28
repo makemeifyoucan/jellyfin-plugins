@@ -27,7 +27,7 @@ public sealed partial class BookService
     /// <summary>Gets the plays asked for that nobody heard anything of (<see cref="NoteAsked"/>).</summary>
     public UnheardPlays Unheard { get; } = new();
 
-    // "Play from beginning" clears the listener's place once the book is really heard on their device, not when they ask:
+    // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
     // a device that can't be reached, or a start that fails, leaves their place as it was. The value is the device asked
     // to play ("" when unknown: any device's start).
     private readonly Storage.ExpiringCache<(Guid User, Guid Book), string> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
@@ -233,13 +233,14 @@ public sealed partial class BookService
         _picks.TryTake((userId, book.Id, KeptDevice(deviceId)), out var picked) && picked.File == fileId ? picked : null;
 
     /// <summary>
-    /// The pick of this file still waiting on the device after its start, which it was told of only then: a page tells of a
-    /// file alone as it plays it. A chapter's (<see cref="Pick.Ticks"/>) comes before, and waits for a start of its own.
+    /// The pick of this file still waiting on the device after its start at <paramref name="startedAt"/>, told of only then: a
+    /// page tells of a file alone as it plays it. A chapter's (<see cref="Pick.Ticks"/>) comes before, and waits for a start
+    /// of its own, as one from another place does.
     /// </summary>
-    public Pick? TakeLatePick(Guid userId, Book book, Guid fileId, string? deviceId)
+    public Pick? TakeLatePick(Guid userId, Book book, Guid fileId, string? deviceId, long startedAt)
     {
         var key = (userId, book.Id, KeptDevice(deviceId));
-        return _picks.TryGet(key, out var pick) && pick.File == fileId && pick.Ticks is null && _picks.TryTake(key, p => p == pick) ? pick : null;
+        return _picks.TryGet(key, out var pick) && pick.File == fileId && pick.Ticks is null && UnheardPlays.Same(pick.From, startedAt) && _picks.TryTake(key, p => p == pick) ? pick : null;
     }
 
     /// <summary>
@@ -326,20 +327,21 @@ public sealed partial class BookService
     public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
 
     /// <summary>
-    /// A file of the book started playing for the user on this device, or, asked for there, was first heard
-    /// (<see cref="UnheardPlays.Told"/>): carries out their "Play from beginning", if one waits for it there. A start on
-    /// another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
+    /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
+    /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
-    /// <returns>Whether the place was cleared.</returns>
-    public bool StartedPlaying(Book book, User user, string? deviceId)
+    /// <returns>The place that was cleared, for <see cref="PutBackCleared"/>; null when none was.</returns>
+    public ClearedPlace? StartedPlaying(Book book, User user, string? deviceId)
     {
         if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || asked == KeptDevice(deviceId)))
         {
-            return false;
+            return null;
         }
 
+        var copies = book.Files.Select(f => CopyInJellyfin(user, f)).ToList();
         _listening.Settle(user.Id, book.Id); // a new listen: a finish marked just before it stays
+        var places = _store.Keep(user.Id, book.Files.Select(f => f.Id));
         ResetProgress(book, user);
-        return true;
+        return new ClearedPlace(places, copies, DateTime.UtcNow);
     }
 }

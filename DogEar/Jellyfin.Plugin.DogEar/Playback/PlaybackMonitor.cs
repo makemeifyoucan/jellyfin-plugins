@@ -62,7 +62,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // FinishPrevious; dogear-bug-complete-stop-other-device-finishes).
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
-    // A "Play from beginning" carried out at a start, or once heard (BookService.StartedPlaying), by user, session and book, for
+    // A "Play from beginning" carried out at a start (BookService.StartedPlaying), by user, session and book, for
     // LateStopWindow. The Stop of the play before it on that device can come after the start when it was transcoded
     // (PlaystateController.cs v12.4 lines 251-258), with a play session id of its own then (lines 252-255), and isn't the
     // place (dogear-bug-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of
@@ -209,7 +209,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var playId = KeptId.Of(e.PlaySessionId);
         var page = PageOf(e.PlaySessionId);
 
-        // A "Play from beginning" that waits for any start of the book on this device: now its listeners' place is cleared.
+        // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
         var left = false;
         foreach (var u in e.Users)
         {
@@ -229,11 +229,14 @@ public sealed partial class PlaybackMonitor : IHostedService
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
                 if (start.AskedAt is { } askedAt)
                 {
-                    _books.PlayedAgain(u.Id, item.Id, playId, askedAt); // a "Play from beginning" once it is heard: StartsOver
+                    _books.PlayedAgain(u.Id, item.Id, playId, askedAt);
                 }
-                else
+
+                // Not at the start of another play asked for before it: that one's own is to come.
+                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId) is { } cleared)
                 {
-                    StartedOver(book, u, e.Session, playId);
+                    _books.Unheard.NoteCleared(u.Id, e.Session.DeviceId, item.Id, cleared);
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
 
                 NotePlayId((u.Id, e.Session.Id), playId);
@@ -249,7 +252,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 var picked = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
                 pick ??= picked;
-                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()));
+                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()) { Start = startedAt });
             }
 
             _reports.Set((u.Id, SessionOf(e, playId), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -257,14 +260,14 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         var user = e.Users[0];
         var config = Plugin.Config;
-        if (left || !config.AutoResumeOn())
+        if (!config.AutoResumeOn())
         {
             return;
         }
 
-        if (_books.ConsumeIntent(user.Id, item.Id, turn?.Play?.NowPlayingQueue is { Count: > 0 }) || pick?.Ticks is not null)
+        if (_books.ConsumeIntent(user.Id, item.Id, turn?.Play?.NowPlayingQueue is { Count: > 0 }) || pick?.Ticks is not null || left)
         {
-            return; // started by our own player at an exact point
+            return; // started by our own player at an exact point, or left already
         }
 
         if (startedAt > StartedAtBeginningTicks)
@@ -339,11 +342,6 @@ public sealed partial class PlaybackMonitor : IHostedService
             {
                 return; // nothing of this play was heard yet
             }
-
-            if (told.FromStart && StartsOver(e, playId, user, ref book, ref last))
-            {
-                marked = MarkedByReport(e, user, pos, runtime, last);
-            }
         }
 
         CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
@@ -391,35 +389,8 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing));
+            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing) { Start = last?.Start });
         }
-    }
-
-    // Carries out a "Play from beginning" that waits for the book on this device: its listener's place is cleared, and the
-    // plays before it are known by their ids from then on (_startedOver). Under _lateStop.
-    private bool StartedOver(Book book, User user, SessionInfo session, string? playId)
-    {
-        if (!_books.StartedPlaying(book, user, session.DeviceId))
-        {
-            return false;
-        }
-
-        _startedOver.Set((user.Id, session.Id, book.Id), new StartOver(_playIds.TryGet((user.Id, session.Id), out var ids) ? ids : [], playId));
-        return true;
-    }
-
-    // The same as its play is first heard, for one asked of the server: jellyfin-web reports a file as started that was left
-    // as it loads, or didn't load (UnheardPlays), and clearing the place then lost it, seen live. last: the play's last place,
-    // as it is with the book's others gone.
-    private bool StartsOver(PlaybackProgressEventArgs e, string? playId, User user, ref Book? book, ref LastPlace? last)
-    {
-        if ((book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known || !StartedOver(known, user, e.Session, playId))
-        {
-            return false;
-        }
-
-        last = last is { } place ? place with { At = DateTime.UtcNow, Heard = DateTime.UtcNow, MarkedAtStart = null, Elsewhere = false } : null;
-        return true;
     }
 
     // Whether a file in its first seconds, with the book's place in another, takes the place now, as the listener picked it:
@@ -429,7 +400,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     private bool TakesPlace(PlaybackProgressEventArgs e, User user, ref Book? book, ref TrackedPosition? record, LastPlace? last)
     {
         if (last is not { } play || e.Session is not { } session || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known
-            || (play.Picked ?? _books.TakeLatePick(user.Id, known, e.Item.Id, session.DeviceId)?.From) is not { } picked
+            || (play.Picked ?? (play.Start is { } start ? _books.TakeLatePick(user.Id, known, e.Item.Id, session.DeviceId, start)?.From : null)) is not { } picked
             || ChangedSince(play, user, known, session, byHand: true, play.At))
         {
             return false;

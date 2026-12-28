@@ -227,6 +227,41 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>The user's places in these files as they are, and what cleared those there are none of, for <see cref="PutBack"/>.</summary>
+    public IReadOnlyList<KeptPlace> Keep(Guid userId, IEnumerable<Guid> itemIds)
+    {
+        lock (_lock)
+        {
+            var items = _users.TryGetValue(userId, out var u) ? u.Items : null;
+            return itemIds.Select(id => new KeptPlace(id, items?.GetValueOrDefault(id)?.Copy(), _cleared.GetValueOrDefault((userId, id)))).ToList();
+        }
+    }
+
+    /// <summary>Puts places back as they were (<see cref="Keep"/>).</summary>
+    public void PutBack(Guid userId, IReadOnlyList<KeptPlace> places)
+    {
+        lock (_lock)
+        {
+            foreach (var (item, place, cleared) in places)
+            {
+                if (place is not null)
+                {
+                    Put(userId, item, place.Copy());
+                }
+                else if (cleared is not null)
+                {
+                    _cleared[(userId, item)] = cleared;
+                }
+                else
+                {
+                    _cleared.Remove((userId, item));
+                }
+            }
+
+            MarkDirty();
+        }
+    }
+
     // ------------------------------------------------------------------ bookmarks
 
     public IReadOnlyList<Bookmark> GetBookmarks(Guid userId, Guid bookId)

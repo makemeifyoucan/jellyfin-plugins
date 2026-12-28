@@ -117,7 +117,7 @@ public sealed class PlaybackController : DogEarControllerBase
             return error;
         }
 
-        // From the beginning: the listener's place is cleared once the book is really heard on the device asked, not now.
+        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
         // Any other play of the book drops one still waiting.
         if (!fromStart)
         {
