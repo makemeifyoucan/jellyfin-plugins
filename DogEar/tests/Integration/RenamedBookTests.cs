@@ -35,6 +35,9 @@ static class RenamedBookTests
     private static readonly Track[] Three = [new("01.mp3", 1_000_001, 10.1), new("02.mp3", 1_000_002, 20.2), new("03.mp3", 1_000_003, 30.3)];
     private static readonly Track[] One = [new("book.m4b", 5_000_001, 60.6)];
 
+    // The three files of another book: names, sizes and lengths of its own.
+    private static Track[] Named(string name, long size) => Three.Select(f => f with { Name = name + f.Name, Size = f.Size + size, Minutes = f.Minutes + (size / 1000) }).ToArray();
+
     public static async Task Run(Action<string, bool, string?> check)
     {
         // One change between two passes: what the book had, it has where it is now.
@@ -161,14 +164,12 @@ static class RenamedBookTests
     // Books given each other's names, their files' names their own: where one was, another is now.
     private static async Task ChainsAsync(Action<string, bool, string?> check)
     {
-        Track[] Of(string name, long size) => Three.Select(f => f with { Name = name + " " + f.Name, Size = f.Size + size, Minutes = f.Minutes + (size / 1000) }).ToArray();
-
         // In either order of their paths, which is the order they are remembered in.
         foreach (var names in new[] { new[] { "A", "B", "C" }, ["C", "B", "A"], ["B", "A", "C"] })
         {
             using var s = new Shelf();
-            s.Put(names[0], Of("one", 0));
-            s.Put(names[1], Of("two", 5000));
+            s.Put(names[0], Named("one ", 0));
+            s.Put(names[1], Named("two ", 5000));
             await s.Pass();
             var had = (await s.Give(names[0]), await s.Give(names[1], favorite: false));
             await s.Pass();
@@ -182,8 +183,8 @@ static class RenamedBookTests
 
         using (var s = new Shelf())
         {
-            s.Put("A", Of("one", 0));
-            s.Put("B", Of("two", 5000));
+            s.Put("A", Named("one ", 0));
+            s.Put("B", Named("two ", 5000));
             await s.Pass();
             await s.Give("A");
             await s.Give("B");
@@ -201,14 +202,12 @@ static class RenamedBookTests
     // What else a pass can meet: another in the middle of a scan, one that has to be made again, a name used before.
     private static async Task BetweenAsync(Action<string, bool, string?> check)
     {
-        Track[] Of(string name, long size) => Three.Select(f => f with { Name = name + f.Name, Size = f.Size + size, Minutes = f.Minutes + (size / 1000) }).ToArray();
-
         // Jellyfin couldn't answer once, and the pass is made again; also with files of the same names, whose items stay.
         foreach (var (what, one, two) in new[] { ("files of their own names", "one ", "two "), ("files of the same names", "", "") })
         {
             using var s = new Shelf();
-            s.Put("A", Of(one, 0));
-            s.Put("B", Of(two, 5000));
+            s.Put("A", Named(one, 0));
+            s.Put("B", Named(two, 5000));
             await s.Pass();
             var had = (await s.Give("A"), await s.Give("B"));
             await s.Pass();
@@ -245,7 +244,7 @@ static class RenamedBookTests
         foreach (var name in new[] { string.Empty, "old " })
         {
             using var s = new Shelf();
-            s.Put("Now", Of(name, 7000));
+            s.Put("Now", Named(name, 7000));
             var had = await s.Start(Three);
             s.Take("Now");
             await s.Pass();

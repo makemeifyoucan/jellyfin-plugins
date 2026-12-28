@@ -659,7 +659,7 @@ public sealed class RenameTracker : IHostedService
     // Also what is still owed to the old one: it was renamed again before that was given.
     private void OweFavorites(Guid from, Guid to)
     {
-        foreach (var (first, (was, given)) in _favorites.Where(f => f.Value.To == from))
+        foreach (var (first, (_, given)) in _favorites.Where(f => f.Value.To == from))
         {
             _favorites[first] = (to, given);
         }
