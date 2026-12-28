@@ -106,17 +106,16 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// What the book's edit says of its item's description and genres: both, while the edit is owed to the item
-    /// (<see cref="BookOverride.EditOwed"/>: nearly never), and whether it emptied the ones the book's files give
-    /// (<see cref="BookOverride.OverviewEmptied"/>). Only these are read, as <see cref="GetNarrators"/> reads only the
-    /// narrators.
+    /// What the book's record says of its item's details: all of them, while they are owed to the item
+    /// (<see cref="BookOverride.OwedDetails"/>: nearly never), and whether the edit emptied the description and genres
+    /// the book's files give (<see cref="BookOverride.OverviewEmptied"/>). Only these are read, as
+    /// <see cref="GetNarrators"/> reads only the narrators.
     /// </summary>
-    public (bool Owed, string? Overview, string[]? Genres, bool OverviewEmptied, bool GenresEmptied) ItemEdit(string key)
+    public (ItemDetails? Owed, bool OverviewEmptied, bool GenresEmptied) ItemEdit(string key)
     {
         lock (_lock)
         {
-            return !_items.TryGetValue(key, out var o) ? default
-                : (o.EditOwed, o.EditOwed ? o.Overview : null, o.EditOwed ? o.Genres?.ToArray() : null, o.OverviewEmptied, o.GenresEmptied);
+            return _items.TryGetValue(key, out var o) ? (o.OwedDetails, o.OverviewEmptied, o.GenresEmptied) : default;
         }
     }
 
@@ -130,7 +129,7 @@ public sealed class BookOverrides : IDisposable
 
     /// <summary>
     /// Reads the book's edits, changes them and saves them in one hold of the store's lock, so no other change to the
-    /// book's record lands between the read and the save and is lost (a match's ForgetItemEdits during a chapter edit
+    /// book's record lands between the read and the save and is lost (a match's Pick during a chapter edit
     /// would otherwise come back). <paramref name="change"/> gets a copy, or null when the book has no edits, and returns
     /// what to save, or null to leave the record as it is; it runs under the lock, so it does no I/O and doesn't wait.
     /// Returns what was saved (the caller's own object; one left with no edits removes the book's record, as
@@ -153,10 +152,7 @@ public sealed class BookOverrides : IDisposable
     // Called under the lock.
     private void SetLocked(string key, BookOverride value)
     {
-        var empty = value.Title is null && value.Author is null && value.Series is null && value.SeriesIndex is null && value.Year is null
-            && !value.HasItemEdits && !value.HasOwnCover
-            && value.Chapters is not { IsEmpty: false };
-        if (empty)
+        if (value.IsEmpty)
         {
             _items.Remove(key);
         }
@@ -214,9 +210,9 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// Moves an override to a new book path (after the folder was renamed or moved), where its edit and cover are owed
-    /// to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the move,
-    /// so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
+    /// Moves an override to a new book path (after the folder was renamed or moved), where its match, edit and cover are
+    /// owed to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the
+    /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
     /// keeps them, and the moved ones stay where they were.
     /// </summary>
     public void Rekey(string from, string to)
@@ -233,32 +229,53 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// Notes, in one save, that Jellyfin has made the items of the books at these paths again, where they were
+    /// Notes, in one save, that Jellyfin has made the items of these books again, where they were
     /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
-    /// owed to may have had the edit, and only the cover still to come.
+    /// owed to may have had the edit, and only the cover still to come. But for a match picked for a file that isn't there
+    /// any more: another recording has been put in the book's folder, which is matched anew, and the match is forgotten.
+    /// Not while the files are DogEar's own work (<c>Moving</c>: BookService.RecordMoves): the record follows
+    /// them then, and its match is owed to them. Returns whether a match is owed to any of them: the index shows its title
+    /// and year.
     /// </summary>
-    public void ItemsMadeAgain(IEnumerable<string> keys)
+    public bool ItemsMadeAgain(IReadOnlyCollection<(Book Book, bool Moving)> books)
     {
         lock (_lock)
         {
-            var owed = false;
-            foreach (var key in keys)
+            var (changed, match) = (false, false);
+            foreach (var (book, moving) in books)
             {
-                if (_items.TryGetValue(key, out var o))
+                if (!_items.TryGetValue(book.Key, out var o))
                 {
-                    o.ItemMadeAgain();
-                    owed |= o.PutBackSince is not null;
+                    continue;
                 }
+
+                changed |= o.PutBackSince is not null;
+                var its = o.FirstFile is not { } first || book.Has(first);
+                if (!its && o.Match is not null && !moving)
+                {
+                    changed = true;
+                    o.Match = null;
+                    if (o.IsEmpty)
+                    {
+                        _items.Remove(book.Key);
+                    }
+                }
+
+                o.ItemMadeAgain(match: its);
+                changed |= o.PutBackSince is not null;
+                match |= o.OwedMatch is not null;
             }
 
-            if (owed)
+            if (changed)
             {
                 Save();
             }
+
+            return match;
         }
     }
 
-    /// <summary>Copies of the edits owed to their books' items (<see cref="BookOverride.PutBackSince"/>), by book path.</summary>
+    /// <summary>Copies of the records with something owed to their books' items (<see cref="BookOverride.PutBackSince"/>), by book path.</summary>
     public List<KeyValuePair<string, BookOverride>> Owed()
     {
         lock (_lock)

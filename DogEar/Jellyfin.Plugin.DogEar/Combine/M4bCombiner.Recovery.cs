@@ -193,6 +193,7 @@ public sealed partial class M4bCombiner
         _books.FavoriteSaved -= OnFavoriteSaved;
         _books.ChaptersHeld -= ChaptersHeld;
         _books.FilesHeld -= FilesHeld;
+        _books.RecordAwaited -= RecordAwaited;
         _listing.Added -= KeepMatch;
         Storage.DataHold.Waiting -= LateCleanUp;
     }

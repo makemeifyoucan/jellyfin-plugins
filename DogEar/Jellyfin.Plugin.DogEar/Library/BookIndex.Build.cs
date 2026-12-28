@@ -173,18 +173,25 @@ public sealed partial class BookIndex
             series = ab.SeriesName.Trim(); // as an edit sends it
         }
 
-        var title = loc.Title;
-        if (Plugin.Config.UseOnlineTitles && rep.HasProviderId(Metadata.ProviderKeys.Match) && !string.IsNullOrWhiteSpace(rep.Name))
+        var o = _overrides.Get(loc.Key);
+        var online = rep.HasProviderId(Metadata.ProviderKeys.Match) ? rep.Name : null;
+        var itemYear = rep.ProductionYear;
+        if (o?.OwedMatch is { } owed)
         {
-            title = rep.Name;
+            // As the item will have them: the edit dialog shows the book's title and year, and its Save keeps them. A title
+            // locked on the item stays (BookMetadataService.ApplyFields).
+            online = o.EditOwed ? null : rep.LockedFields?.Contains(MetadataField.Name) == true ? rep.Name : owed.Title;
+            itemYear = owed.Year;
         }
 
+        var title = Plugin.Config.UseOnlineTitles && !string.IsNullOrWhiteSpace(online) ? online : loc.Title;
+
         decimal? seriesIndex = series is null ? null : loc.SeriesIndex;
-        int? year = loc.Year ?? rep.ProductionYear;
+        int? year = loc.Year ?? itemYear;
         var (folderAuthor, folderSeries, folderSeriesIndex) = (author, series, seriesIndex);
 
         // Edits made in the plugin win over the folder layout.
-        if (_overrides.Get(loc.Key) is { } o)
+        if (o is not null)
         {
             title = string.IsNullOrWhiteSpace(o.Title) ? title : o.Title;
             author = string.IsNullOrWhiteSpace(o.Author) ? author : o.Author;

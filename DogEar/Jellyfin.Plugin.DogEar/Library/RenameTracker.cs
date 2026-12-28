@@ -16,8 +16,8 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// Jellyfin derives item ids from file paths, so renaming or moving a book (or fixing a typo in a folder name)
 /// creates brand-new items and orphans everything stored against the old ones. After each index rebuild this
 /// finds data whose items no longer exist and moves it to the file with the same size (and name): listening
-/// positions, finished state, bookmarks, favourites, edits and uploaded covers. It also writes the progress back into
-/// Jellyfin's own watched state for the new items.
+/// positions, finished state, bookmarks, favourites, edits, uploaded covers and matches picked in Identify. It also
+/// writes the progress back into Jellyfin's own watched state for the new items.
 /// </summary>
 public sealed class RenameTracker : IHostedService
 {
@@ -56,11 +56,11 @@ public sealed class RenameTracker : IHostedService
     // again. Under _gate.
     private bool _unread;
 
-    // Whether an edit or a cover owed to a book's item couldn't be put on it in this pass (PutBackOwedAsync): the pass is
+    // Whether what is owed to a book's item (BookOverride.Owed) couldn't be put on it in this pass (PutBackOwedAsync): the pass is
     // made again, though it counts as made whole (_lastKeys): what it told of the files stands. Under _gate.
     private bool _owedLeft;
 
-    // Whether an edit or a cover owed waits, in this pass, for Jellyfin to have read the item it made
+    // Whether something owed waits, in this pass, for Jellyfin to have read the item it made
     // (BookService.ReapplyAsync, which says for how long): the pass is made again for as long as one does. Under _gate.
     private bool _owedWaits;
 
@@ -244,8 +244,8 @@ public sealed class RenameTracker : IHostedService
             moved += _store.RepointBookmarks(Now);
 
             moved += MoveByFirstFile(byId, files, keyed);
+            OweToItemsMadeAgain(books); // first: it forgets a match in the way, of another recording that was there
             moved += MoveOverrides(byPath, keyed, files);
-            OweToItemsMadeAgain(books);
             _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
@@ -605,13 +605,12 @@ public sealed class RenameTracker : IHostedService
                 continue; // the new location already has its own edits
             }
 
-            // On Windows a name that changed only its case is still there under the old one.
-            if (!string.Equals(path, target.Key, StringComparison.OrdinalIgnoreCase) && StillThere(path, first, target))
+            if (!HasLeft(path, first, target))
             {
                 continue;
             }
 
-            _overrides.Rekey(path, target.Key); // where its edit and cover are owed to Jellyfin's new item
+            _overrides.Rekey(path, target.Key); // where its match, edit and cover are owed to Jellyfin's new item
             moved++;
         }
 
@@ -619,17 +618,24 @@ public sealed class RenameTracker : IHostedService
     }
 
     // A book's own item that Jellyfin has made since the last pass, the book where it was (a renamed book's record is
-    // owed by its move, MoveOverrides): the edit and the cover kept for the book are owed to it. An item that is no
-    // book's own yet (a folder made before its files, a library not ticked yet) is looked for again while it is kept.
+    // owed by its move, MoveOverrides): the match, the edit and the cover kept for the book are owed to it. An item that is
+    // no book's own yet (a folder made before its files, a library not ticked yet) is looked for again while it is kept.
     private void OweToItemsMadeAgain(IReadOnlyList<Book> books)
     {
-        if (_made.Count > 0)
+        if (_made.Count == 0)
         {
-            _overrides.ItemsMadeAgain(books.Where(b => _made.TryTake(b.Id)).Select(b => b.Key));
+            return;
+        }
+
+        // Asked before the store's lock is taken: the answer takes the combiner's.
+        var made = books.Where(b => _made.TryTake(b.Id)).Select(b => (b, _books.RecordMoves(b))).ToList();
+        if (_overrides.ItemsMadeAgain(made))
+        {
+            _index.Invalidate();
         }
     }
 
-    // What is owed to a book's item in Jellyfin is put on it: the edit and the cover of a record moved just now, by a
+    // What is owed to a book's item in Jellyfin is put on it: the match, the edit and the cover of a record moved just now, by a
     // convert (M4bCombiner.MoveEdits), or earlier, when it couldn't be (BookService.ReapplyAsync) or the server
     // stopped first. A book that isn't listed now waits: it moved again (the next pass moves its record), or its library
     // is away. True when one couldn't be (_owedLeft); one that waits for Jellyfin to read its item is noted (_owedWaits).
@@ -660,6 +666,11 @@ public sealed class RenameTracker : IHostedService
 
         return left;
     }
+
+    // Whether the book of a record at `path` has left it for `to`. On Windows a name that changed only its case is still there
+    // under the old one.
+    internal static bool HasLeft(string path, FileKey first, Book to) =>
+        string.Equals(path, to.Key, StringComparison.OrdinalIgnoreCase) || !StillThere(path, first, to);
 
     // Whether a book is still at its old path, though not in the index (its library left out in the settings): its file is,
     // not just a folder left behind with something else in it, the book it moved to (`to`) included.
