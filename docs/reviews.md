@@ -39,8 +39,8 @@ For code, tests, tools and docs alike:
   (*Findings*); any other new behaviour the review leads to is.
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
-- **Older bugs:** add `--include-pre-existing` in round 1 and the final round: without it the command leaves out bugs
-  and limits older than the batch. A fix round goes without it.
+- **Flags:** `--include-nits` in every round, and `--include-pre-existing` too in round 1 and the final round. Without
+  them the command leaves out what it finds minor, a rare limit included, and bugs and limits older than the batch.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
   range, and the round's level as its effort.
 
