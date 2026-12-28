@@ -13006,6 +13006,22 @@ run(async () => {
         check('... left, another book started elsewhere, and Back to the player: that book\'s, at its top', look() === 'open,0' && /Project Hail Mary/.test(t.page().textContent), look());
         w.close();
     }
+    // Every page closed leaves its place, for as long as Jellyfin's page stays open: only the newest 50 are kept.
+    for (const more of [49, 50]) {
+        const t = await placed(), { w } = t;
+        await t.go(LIBRARY);
+        t.y(260);
+        for (let i = 0; i < more; i++) {
+            w.history.pushState({ usr: null, key: 'b' + i, idx: 10 + i }, '', BOOK1 + '&n=' + i);
+            await wait(5);
+        }
+        await t.go('#/movies');
+        w.history.go(-more - 1);
+        await wait(800);
+        check('the library, then ' + more + ' pages closed after it, and Back to it: ' + (more < 50 ? 'where it was' : 'at its top'),
+            !!t.page() && t.page().classList.contains('abp-browser') && t.y() === (more < 50 ? 260 : 0), { page: !!t.page(), y: t.y() });
+        w.close();
+    }
     const openBook2 = async doc => { // its page, from the library page
         await wait(900);
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();

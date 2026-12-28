@@ -5099,8 +5099,9 @@
     var nativeScroll = 0;   // where Jellyfin's page under them was
     var nativeFocus = null; // and, in the TV layout, what had the focus there (noteFocus)
     // Where a closed page was, by its key, for Back/Forward: {y, focus, later (laterPart), view (openScreen), under and
-    // underFocus (nativeScroll and nativeFocus then)}.
-    var places = {};
+    // underFocus (nativeScroll and nativeFocus then)}. The newest 50: a page can stay open for days, and each book of a
+    // series keeps that series' list (later).
+    var places = {}, PLACES = 50;
     var nativePushState = window.history.pushState, nativeReplaceState = window.history.replaceState;
 
     function newKey(prefix) {
@@ -5350,6 +5351,7 @@
             return;
         }
         var onTop = topScreen() === s;
+        delete places[s.key]; // closed again, it is the newest
         places[s.key] = {
             y: s.place || (onTop ? window.scrollY : s.scroll) || 0,
             focus: forgetNode(s.kept || (onTop && pageFocus(s.el)) || s.focus),
@@ -5358,6 +5360,7 @@
             later: s.later,
             view: s.view
         };
+        Object.keys(places).slice(0, -PLACES).forEach(function (key) { delete places[key]; });
         screens.splice(i, 1);
         s.closed = true;
         if (s.onClose) {
