@@ -73,9 +73,9 @@ public sealed class ClientFilesAtStart : IStartupFilter
         {
             await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
         }
-        else if (name.EndsWith(".css", StringComparison.Ordinal) && ClientController.Answer(context, name) is { } styles)
+        else if (name.EndsWith(".css", StringComparison.Ordinal) && ClientController.Answer(context, name) is var (styles, contentType))
         {
-            context.Response.ContentType = "text/css; charset=utf-8";
+            context.Response.ContentType = contentType;
             context.Response.ContentLength = styles.Length;
             await context.Response.Body.WriteAsync(styles, context.RequestAborted).ConfigureAwait(false);
             return;

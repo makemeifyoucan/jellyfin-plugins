@@ -28,22 +28,22 @@ public sealed class ClientController : DogEarControllerBase
     /// <summary>DogEar's audio player, the plugin jellyfin-web makes from config.json.</summary>
     [HttpGet("Client/player.js")]
     [AllowAnonymous]
-    public ActionResult GetPlayer() => Resource("player.js", "application/javascript");
+    public ActionResult GetPlayer() => Resource("player.js");
 
     /// <summary>The injected script: DogEar's pages and controls.</summary>
     [HttpGet("Client/audiobooks.js")]
     [AllowAnonymous]
-    public ActionResult GetScript() => Resource("audiobooks.js", "application/javascript");
+    public ActionResult GetScript() => Resource("audiobooks.js");
 
     /// <summary>The injected player styles.</summary>
     [HttpGet("Client/audiobooks.css")]
     [AllowAnonymous]
-    public ActionResult GetStyles() => Resource("audiobooks.css", "text/css");
+    public ActionResult GetStyles() => Resource("audiobooks.css");
 
     /// <summary>Copies of Jellyfin's own component styles, for plugin screens shown before Jellyfin has loaded them.</summary>
     [HttpGet("Client/jellyfin-fallback.css")]
     [AllowAnonymous]
-    public ActionResult GetFallbackStyles() => Resource("jellyfin-fallback.css", "text/css");
+    public ActionResult GetFallbackStyles() => Resource("jellyfin-fallback.css");
 
     /// <summary>Settings the player needs.</summary>
     [HttpGet("Client/Config")]
@@ -127,14 +127,14 @@ public sealed class ClientController : DogEarControllerBase
     // for it), never a controller's answer, so a device on HTTPS downloaded both scripts whole (420 KB) each version.
     // It leaves alone a response that has a Content-Encoding, so nothing is compressed twice; and a file goes out plain
     // only to a device that takes neither br nor gzip, the only codings it has.
-    private ActionResult Resource(string name, string contentType) =>
-        Answer(HttpContext, name) is { } bytes ? File(bytes, contentType + "; charset=utf-8") : NotFound();
+    private ActionResult Resource(string name) =>
+        Answer(HttpContext, name) is var (bytes, contentType) ? File(bytes, contentType) : NotFound();
 
     /// <summary>
-    /// A web file as this device gets it, its headers but the content type set on the response; null for a name the plugin
-    /// doesn't hold. Also for the styles sent while Jellyfin starts (<see cref="Web.ClientFilesAtStart"/>).
+    /// A web file as this device gets it, with its caching and coding headers set on the response; null for a name the
+    /// plugin doesn't hold. Also for the styles sent while Jellyfin starts (<see cref="Web.ClientFilesAtStart"/>).
     /// </summary>
-    internal static byte[]? Answer(HttpContext context, string name)
+    internal static (byte[] Bytes, string ContentType)? Answer(HttpContext context, string name)
     {
         if (!FileNames.Contains(name) || Loaded(name) is not { } file)
         {
@@ -149,20 +149,21 @@ public sealed class ClientController : DogEarControllerBase
         var thisVersion = Plugin.AssemblyVersion is { } version && request.Query["v"] == version;
         response.Headers.CacheControl = thisVersion ? "public, max-age=31536000, immutable" : "public, max-age=3600";
         response.Headers.Append(HeaderNames.Vary, HeaderNames.AcceptEncoding);
+        var contentType = (name.EndsWith(".css", StringComparison.Ordinal) ? "text/css" : "application/javascript") + "; charset=utf-8";
         var acceptEncoding = request.Headers.AcceptEncoding.ToString();
         if (AcceptsBrotli(acceptEncoding))
         {
             response.Headers.ContentEncoding = "br";
-            return file.Brotli;
+            return (file.Brotli, contentType);
         }
 
         if (AcceptsGzip(acceptEncoding))
         {
             response.Headers.ContentEncoding = "gzip";
-            return file.Gzip;
+            return (file.Gzip, contentType);
         }
 
-        return file.Plain;
+        return (file.Plain, contentType);
     }
 
     // The coding's q where the header names it, else (with orAny) "*"'s; 0 with neither, or an unreadable header.
@@ -193,8 +194,9 @@ public sealed class ClientController : DogEarControllerBase
         }
     }
 
-    // The files the routes above send, in the order PrepareFiles takes them: audiobooks.js takes the longest, so first.
-    private static readonly string[] FileNames = { "audiobooks.js", "player.js", "audiobooks.css", "jellyfin-fallback.css" };
+    // The files the routes above send, in the order PrepareFiles takes them: the styles, which a page may ask for
+    // before Jellyfin is ready (ClientFilesAtStart), then audiobooks.js, which takes the longest.
+    private static readonly string[] FileNames = { "audiobooks.css", "jellyfin-fallback.css", "audiobooks.js", "player.js" };
 
     // Each file read and compressed once, at start-up (PrepareFiles) or when it is first asked for if that comes sooner
     // (a request meanwhile waits for that one), and the three copies kept for as long as the server runs: about 440 KB
