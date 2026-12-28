@@ -381,6 +381,17 @@ static class RenamedBookTests
                 s.Say("Now").Contains("place 2 at 4, bookmark 2 at 2", StringComparison.Ordinal), s.Say("Now"));
         }
 
+        // Files in the order of their track tags: two that keep their names change places by new tags, and a third is renamed.
+        using (var s = new Shelf())
+        {
+            await s.Start([new("Alpha.mp3", 1_000_001, 30), new("Bravo.mp3", 1_000_002, 30), new("Charlie.mp3", 1_000_003, 30), new("Delta.mp3", 700_001, 7)]);
+            var files = s.Take("Book");
+            s.Put("Book", [files[0] with { Name = "Alpha new.mp3" }, files[2].Tagged(), files[1].Tagged(), files[3]], inTagOrder: true);
+            await s.Pass();
+            check("renamed files: one renamed, and two as long as each other change places by new tags: the place stays in its file",
+                s.Say("Book").Contains("place 3 at 4, bookmark 3 at 2", StringComparison.Ordinal), s.Say("Book"));
+        }
+
         using (var s = new Shelf())
         {
             await s.Start([new("01 a.mp3", 1_000_001, 30), new("02 b.mp3", 1_000_002, 30), new("03 c.mp3", 700_001, 7)]);
@@ -503,6 +514,46 @@ static class RenamedBookTests
                 check($"renamed book: another{what} put in its folder, its files' names the same, neither read by Jellyfin yet, {(firstRead ? "it" : "the other")} first: its record follows it",
                     s.Say("Now") == had && s.Say("Book").Contains(", no speed, no place, no bookmarks", StringComparison.Ordinal), $"{s.Say("Now")} | {s.Say("Book")}");
             }
+        }
+
+        // Gone for a while, and back with new tags and one new name.
+        using (var s = new Shelf())
+        {
+            var had = await s.Start(Three);
+            var now = s.Take("Book").Select((f, i) => i == 1 ? f.Tagged() with { Name = "02 new.mp3" } : f.Tagged()).ToArray();
+            s.Put("Other", Named("other ", 9000));
+            await s.Pass();
+            s.Put("Book", now.Select(f => f with { Minutes = null }));
+            await s.Pass();
+            await s.Pass();
+            s.Read("Book", now);
+            await s.Pass();
+            check("renamed files: the book gone for a while, and back with new tags, not read by Jellyfin yet: the record stays whole", s.Say("Book") == had, s.Say("Book"));
+        }
+
+        // One file with new tags, a second added beside it: the folder is the book now. Read later, and never measured at all.
+        foreach (var never in new[] { false, true })
+        {
+            using var s = new Shelf();
+            var had = await s.Start(never ? One.Select(f => f with { Minutes = null }).ToArray() : One);
+            Track[] now = [.. s.Take("Book").Select(f => f.Tagged()), new("extra.m4b", 9_000_001, 5)];
+            s.Put("Book", now.Select((f, i) => i == 0 ? f with { Minutes = null } : f));
+            await s.Pass();
+            await s.Pass();
+            if (never)
+            {
+                RenameTracker.ReadWithin = TimeSpan.Zero;
+                await s.Pass();
+                RenameTracker.ReadWithin = within;
+            }
+            else
+            {
+                s.Read("Book", now);
+                await s.Pass();
+            }
+
+            check($"renamed book: one file with new tags, a second added to its folder, {(never ? "never measured by Jellyfin" : "not read by Jellyfin yet")}: its record follows it",
+                s.Say("Book") == had + ", chapters book,extra", $"{s.Say("Book")}, not {had}");
         }
 
         // In its folder still, with the first file as it was: it waits as itself, and not for ever.
@@ -799,12 +850,13 @@ static class RenamedBookTests
         }
 
         // A book of these files, read by Jellyfin.
-        public void Put(string name, IEnumerable<Track> files)
+        public void Put(string name, IEnumerable<Track> files, bool inTagOrder = false)
         {
             var folder = _author + name;
             var alone = files.Count() == 1; // its folder is no item then: the file is the book (AudioResolver.cs v12.4 line 153)
-            _files[name] = files.Select(f => new AudioBook
+            _files[name] = files.Select((f, i) => new AudioBook
             {
+                IndexNumber = inTagOrder ? i + 1 : null,
                 Id = (folder + "/" + f.Name).GetMD5(), Path = folder + "/" + f.Name, Name = Path.GetFileNameWithoutExtension(f.Name), Size = f.Size, RunTimeTicks = TicksOf(f),
                 IsInMixedFolder = !alone, DateLastRefreshed = DateTime.UtcNow
             }).ToList();
