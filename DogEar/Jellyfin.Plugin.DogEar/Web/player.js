@@ -694,7 +694,7 @@
         // stream is on its way, the old one running out or failing is no end of the file, nor an error (waitsForSeek). A
         // seek's stream that comes once a newer seek has landed isn't played (staleChange).
         var SEEK_LANDS_MS = 15000;
-        var changesAsked = [], seeksMade = 0; // changes asked, all live and the last 20 old: {item, ms, n, retry, old, own}
+        var changesAsked = [], seeksMade = 0; // changes asked, all live and the last 20 old: {item, ms, n, retry, old}
 
         // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
         function seekFile(ticks) {
@@ -816,9 +816,8 @@
                 noteComing(item);
             }
             if (options && opts) {
-                // own: asked of a file played directly, so with the play's own id, which jellyfin-web has just read
-                // (line 1723): see isChangingStream
-                changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry, own: !(heldNow && heldNow.playSessionId) });
+                watchStops(item);
+                changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
                 // a live note stays until superseded: its stream can come after 20 newer notes (a slow server)
                 var olds = 0;
                 changesAsked = changesAsked.reverse().filter(function (c) { return !c.old || ++olds <= 20; }).reverse();
@@ -836,37 +835,11 @@
             configurable: true,
             enumerable: true,
             get: function () {
-                if (noStop) {
-                    noStop = false;
-                    return null;
-                }
                 return heldNow;
             },
             set: function (v) {
                 heldBefore = heldNow;
                 heldNow = v;
-                noStop = false; // see isChangingStream: only the look that follows its write is told there is none
-            }
-        });
-
-        // Whether jellyfin-web is changing this player's stream, which it writes here (lines 1788, 1809, 1815). A stream
-        // with a play session id it changes only once the server has answered a request to stop the play's transcodes,
-        // and it asks again after (lines 1790-1797); a request that fails leaves the change undone (line 1791 has no
-        // handler). A file played directly has no transcode to stop, and had no such request before its play had an id
-        // (playSessionId, below). So as jellyfin-web sets this, its next look at the stream this player holds, which is
-        // whether there is one to stop a transcode for (line 1790), is told there is none when that stream is a direct
-        // play's: the new stream is set at once, as it was. So too while a change asked of a direct play is still live
-        // (changesAsked): another's stream, a transcode, can have come before it, and it brings the play's own id.
-        // This rests on line 1788 being jellyfin-web's only write of true, with the look at 1790 right after it: compare
-        // both on a new Jellyfin version. A write of the stream before that look ends it, so no other reader is told.
-        var changing, noStop = false;
-        Object.defineProperty(self, 'isChangingStream', {
-            configurable: true,
-            enumerable: true,
-            get: function () { return changing; },
-            set: function (v) {
-                changing = v;
-                noStop = v === true && !!heldNow && (!heldNow.playSessionId || changesAsked.some(function (c) { return !c.old && c.own; }));
             }
         });
 
@@ -876,11 +849,28 @@
         // file's next start, that names this page. Two tabs of one browser are one device to Jellyfin, and one session,
         // and the server tells by it which tab a report is from (PlaybackMonitor's PageOf), so that a tab left paused
         // doesn't take back the place another tab reached (dogear-bug-two-tabs-same-book). It is no transcode's id:
-        // isChangingStream, above, keeps a change of such a play's stream as it was without one.
+        // watchStops answers jellyfin-web's request to stop it.
         var playMade = null;
         self.playSessionId = function () {
             return heldNow ? heldNow.playSessionId || playMade : null;
         };
+
+        // jellyfin-web's request to stop a play's transcodes, before a change of its stream and after (playbackmanager.js
+        // 12.4 lines 1788-1797): one by the id of a file played directly here is answered at once, with none sent. Such a
+        // file has no transcode to stop, and a request that fails leaves the change undone (line 1791 has no handler).
+        // Wrapped on the prototype of jellyfin-web's own client (line 1735), before the first change.
+        var stopsOf = null; // that prototype, once wrapped
+        function watchStops(item) {
+            var connections = deps.ServerConnections, client = connections && item && connections.getApiClient(item);
+            var proto = client && Object.getPrototypeOf(client), stop = proto && proto.stopActiveEncodings;
+            if (typeof stop !== 'function' || stopsOf === proto) {
+                return;
+            }
+            stopsOf = proto;
+            proto.stopActiveEncodings = function (id) {
+                return /^dogear-/.test(id) ? Promise.resolve() : stop.apply(this, arguments);
+            };
+        }
 
         function fileAsked(streamInfo) {
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands

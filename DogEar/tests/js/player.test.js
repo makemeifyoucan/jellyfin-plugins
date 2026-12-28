@@ -969,16 +969,22 @@ run(async () => {
         const ids = [...new Set(t.pm.reports.map(r => r.PlaySessionId))], at = (lastProgress(t) || {}).PositionTicks;
         check('play session id: ...and its reports go on with the play\'s id, from the place sought', ids.length === 1 && /^dogear-/.test(ids[0])
             && near(at, 10 * MIN, 15 * S) && t.player.isChangingStream === false && t.pm.held('stopEncoding') === 0, { ids, at: at / S, changing: t.player.isChangingStream });
-        // The one look told there is no stream is jellyfin-web's at line 1790, which follows its write at 1788 at
-        // once. Were the stream written before any look (another order, in a later jellyfin-web), no later reader is
-        // told there is none.
-        const held = t.player.streamInfo;
-        t.player.isChangingStream = true;
-        t.player.streamInfo = held;
-        const read = t.player.streamInfo;
-        t.player.isChangingStream = false;
-        check('play session id: a stream written after the change began is read as it is', read === held && !!held, { held: !!held, read: !!read });
         done(t, 'play session id, a direct change of stream');
+    }
+    {
+        // The server not answering such a stop (away for a moment): a change of a direct play's stream doesn't need it.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, own: true, durationOf: () => null });
+        const asked = [];
+        t.deps.ServerConnections.stopEncoding = id => { asked.push(id); return t.w.Promise.reject(new t.w.TypeError('Failed to fetch')); };
+        t.pm.play({ items: [A] });
+        await turns(80);
+        t.pm.seek(10 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        check('play session id: a change of a directly played file\'s stream, stops of transcodes failing: none is sent, and it comes', asked.length === 0
+            && t.pm.streamInfos.length === 2 && t.player.currentSrc() === t.pm.streamInfos[1].url, { asked, streams: t.pm.streamInfos.length });
+        done(t, 'play session id, a stop that fails');
     }
     {
         // Two changes of a directly played file's stream asked at once, both with the play's own id (line 1723): its
@@ -1029,12 +1035,9 @@ run(async () => {
         done(t, 'play session id, a retry then a seek');
     }
     {
-        // A limit, pinned (review round 5; item dogear-limit-two-tabs, line 6). A direct play's retry and a seek on the
-        // failed element are asked at once; the retry lands as a transcode and the seek's stream never comes. A seek in
-        // that transcode is asked with the transcode's id, but lands while the first seek is still on its way: the
-        // player can't tell which of the two lands (the id is jellyfin-web's own variable, line 1723), so the new
-        // stream is set without the stop of the transcode. The server ends an unused transcode by itself
-        // (TranscodeManager.cs 12.4 lines 150-183). Telling them apart needs the id, which only the stop request shows.
+        // A direct play's retry and a seek on the failed element are asked at once; the retry lands as a transcode and the
+        // seek's stream never comes. A seek in that transcode lands while the first seek is still on its way: the
+        // request names the play to stop, so the transcode is stopped first, whichever of the two seeks lands.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, own: true, pm: { hold: ['stopEncoding', 'changeInfo'] } });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
@@ -1055,9 +1058,14 @@ run(async () => {
         t.pm.seek(20 * MIN);
         await new Promise(r => setTimeout(r, 300));
         await turns(80);
-        check('play session id: (a limit) a seek in a retry\'s transcode, landing while a direct play\'s seek is still on its way, is set without the transcode\'s stop',
-            asked === 2 && retried && t.pm.changes.length === 3 && t.pm.streamInfos.length === 3 && t.pm.held('stopEncoding') === 0 && t.hub.position() === 20 * MIN,
+        check('play session id: a seek in a retry\'s transcode, landing while a direct play\'s seek is still on its way, waits for the transcode\'s stop',
+            asked === 2 && retried && t.pm.changes.length === 3 && t.pm.streamInfos.length === 2 && t.pm.held('stopEncoding') === 1,
             { asked, retried, changes: t.pm.changes.length, streams: t.pm.streamInfos.length, waits: t.pm.held('stopEncoding'), at: t.hub.position() / MIN });
+        t.pm.unhold('stopEncoding');
+        t.pm.release('stopEncoding');
+        await turns(80);
+        check('play session id: ...and lands once it is answered', t.pm.streamInfos.length === 3 && t.hub.position() === 20 * MIN && !t.pm.encodingStops.some(id => /^dogear-/.test(id)),
+            { streams: t.pm.streamInfos.length, at: t.hub.position() / MIN, stops: t.pm.encodingStops });
         done(t, 'play session id, a seek in a retry\'s transcode');
     }
     {

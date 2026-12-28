@@ -18685,6 +18685,7 @@ run(async () => {
             __made: (made, deps) => {
                 watch(made, 'playbackManager');
                 watch(deps.appRouter, 'appRouter');
+                watch(Object.getPrototypeOf(deps.ServerConnections.getApiClient('srv1')), 'ApiClient.prototype', ['stopActiveEncodings']);
             }
         });
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
@@ -18704,6 +18705,11 @@ run(async () => {
         await wait(300);
         await addAudio(w, multiFiles[1].ItemId, 10);
         await wait(1300);
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 10, { method: 'Transcode' }); // and two seeks in it, each a new stream
+        for (const s of [60, 120]) {
+            pm.seek(s * TICKS);
+            await wait(1000);
+        }
         // Anything else of DogEar's on the page, a prototype or those objects (a wrap of fetch, say), but player.js's
         // plugin, which jellyfin-web asks for by its name on window.
         const prototypes = Object.getOwnPropertyNames(w).map(name => [Object.getOwnPropertyDescriptor(w, name).value, name])
@@ -18729,6 +18735,8 @@ run(async () => {
             // one wrapper for its 'playbackstop' listeners called one by one and, until jellyfin-web asks for the
             // player, the plugin list watched; and whether one of a stop's listeners went back
             'player.js: Events.trigger', 'player.js: appRouter.back',
+            // jellyfin-web's request to stop a play's transcodes: none for a file played directly
+            'player.js: ApiClient.prototype.stopActiveEncodings',
             // audiobooks.js: the chapter on Jellyfin's own controls (the now-playing bar, the lock screen, the
             // notification)
             'audiobooks.js: playbackManager.seekPercent', 'audiobooks.js: playbackManager.seekMs',
