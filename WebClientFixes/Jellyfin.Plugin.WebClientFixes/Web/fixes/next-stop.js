@@ -37,7 +37,7 @@ var NEXT_HOLD = 30000;
 var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 var themeItems = {}; // by Id, the items of its theme plays
 var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts, or that stop comes (themeStopAnswered)
-var themePage = ''; // the page's address as the theme was asked for
+var themeLeft = false; // another page has been shown since the theme was asked for (themePages)
 var themeTaken = false; // a stop taken for that one as an item picked over the theme was coming
 
 // ------------------------------------------------------------------ next-stop: the gap, the move and the players
@@ -61,7 +61,7 @@ var themeTaken = false; // a stop taken for that one as an item picked over the 
 
 // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
 function newGap(item, from) {
-    return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, underWay: false, queued: [], loads: [] };
+    return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, settled: false, underWay: false, queued: [], loads: [] };
 }
 
 // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
@@ -146,7 +146,7 @@ function otherQueuedPlayer(player) {
 //
 // Of several items picked over the one playing, a Stop in a gap or a move is for all: every play asked for before it
 // goes no further, by the plays' numbers, as after a Stop before a first start (rule 1 there), but for one a player
-// already has. Next, Previous and a queue entry have no number: their plays are told by the queue's entry (pressOf).
+// already has. A play of Next, Previous or a queue entry goes by its press's number (numberOf).
 // (With skipped-load on, the gap may be of an item that a later pick has kept from playing already: held
 // alone, the later pick played.)
 //
@@ -182,17 +182,20 @@ function otherQueuedPlayer(player) {
 //   no plugin: a song picked over a theme song, its file held, reported started with nothing playing, or stopped; a
 //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
 // It comes only once another page is shown (lines 80-133): at once for a page with no item, after two requests for an
-// item's page, even once something is picked there, and not at all for a page with the same theme, the queue or the
-// video player. So one naming no player there (themeStays) is the user's (a remote's, another device's), and
-// jellyfin-web still owes its own. On another page, a user's that comes first can't be told from it, and is answered
-// the same: the item picked plays. Any later stop, and any naming the player (the now-playing bar's), is held as the
+// item's page, even once something is picked there or the user is back, and not at all for a page with the same theme,
+// the queue or the video player. So one naming no player before any such page (themeLeft) is the user's (a remote's,
+// another device's), and jellyfin-web still owes its own. After one, a user's that comes first can't be told from it, and
+// is answered the same: the item picked plays. Any later stop, and any naming the player (the now-playing bar's), is held as the
 // user's, but for the first after another pick made while only the theme has started (themeTaken: the one taken may
 // have been the user's).
 
-// Whether jellyfin-web leaves its theme playing on the page shown: the one it was asked for on, or one with
-// supportsThemeMedia (legacyRoutes/user.ts v12.4 54, routes/video/index.tsx 86).
-function themeStays() {
-    return window.location.href === themePage || /^#\/(queue|video)\b/.test(window.location.hash);
+// Notes each page shown where jellyfin-web may stop its theme: any but those with supportsThemeMedia (line 128; the queue,
+// legacyRoutes/user.ts v12.4 54, and the video player, routes/video/index.tsx 86). Heard on the window: jellyfin-web's own
+// listener, on the document, may stop it at once.
+function themePages() {
+    window.addEventListener('viewshow', function (e) {
+        themeLeft = themeLeft || !(e.detail && e.detail.options && e.detail.options.supportsThemeMedia);
+    }, true);
 }
 
 // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open.
@@ -506,7 +509,7 @@ function stopWords(s) {
 // goes no further. A queue's after a Stop in a gap of another plugin's player is left to that player (nextPlay holds it
 // if it comes in one of Jellyfin's), but for one that would stop something picked since.
 function askedAfterStop(n, item) {
-    var s = stoppedBefore(n || pressOf(item));
+    var s = stoppedBefore(numberOf(n, item));
     if (!s || (!n && s.other && !s.picked) || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
         return false;
     }
@@ -532,20 +535,29 @@ function playsItem(options, item) {
     });
 }
 
-// A playbackManager.stop in the gap, once it has settled. Another plugin's player's stop is that plugin's to carry out:
-// left current holding nothing, with what was to play next ended here, playbackManager has it no more (docs/players.md),
-// or it would throw there at the next pick (3617).
+// A playbackManager.stop in the gap, once it has settled. Another plugin's player's stop is that plugin's to carry out.
 function stoppedInGap(g) {
+    g.settled = true;
     if (!g.other) {
         carriedOut(g);
-    } else if (!g.counted || g.picked) {
+        if (!g.picked && repairing('next-stop')) {
+            hideSpinner(); // of what loads no more (a channel's play, ended, never answers)
+        }
+    } else if (g.counted) {
+        dropEmptied(g);
+    }
+}
+
+// Another plugin's player left current holding nothing after a Stop in its gap (g), with what was to play next ended here:
+// playbackManager has it no more (docs/players.md), or it would throw there at the next pick (3617).
+function dropEmptied(g) {
+    if (!g.other || !g.settled || g.picked) {
         return;
-    } else if (currentPlayer(foundPm) === g.player && !g.player.streamInfo) {
+    }
+    if (currentPlayer(foundPm) === g.player && !g.player.streamInfo) {
         foundPm._currentPlayer = null;
     }
-    if (!g.picked && repairing('next-stop')) {
-        hideSpinner(); // of what loads no more (a channel's play, ended, never answers)
-    }
+    hideSpinner();
 }
 
 // Whether Jellyfin carried out the Stop in gap g; if not, the bug. No clean pass with something ended here (counted): whether
@@ -582,6 +594,7 @@ function stepped(g, detail) {
         g.counted = true;
         applied('next-stop', detail);
     }
+    dropEmptied(g);
 }
 
 function holdsSource(player) {
@@ -659,15 +672,12 @@ function heldPlay(g, play, player, streamInfo) {
 // array (not started, unless the fix only watches), or null: the play goes on. The move is over, but not for one asked
 // for before the Stop: the move may be of a pick made since.
 function playAfterStop(held, play, player, streamInfo) {
-    var n = playNumber(streamInfo), s = stoppedBefore(n);
+    var n = numberOf(playNumber(streamInfo), streamInfo.item), s = stoppedBefore(n);
     if (held) {
         s = s || (n > heldGap.plays ? null : heldGap); // null: asked for since that Stop (an album that begins with it)
         heldGap = null; // its one play, whichever Stop keeps it from starting
     }
-    s = s || (n ? null : stoppedBefore(pressOf(streamInfo.item))); // still noted after: Next pressed twice has two plays
     if (!s) {
-        // Come: with a number too, the one an older press left on the item ("a number for each play").
-        pressCome(streamInfo.item);
         s = move && move.stopped ? move : null;
         move = null; // the move's play: a gap of no item, or the move over
     }
@@ -868,7 +878,7 @@ function hookPicks(pm) {
             move.notTheme = !theme; // what is coming isn't a theme's (themeStopAnswered)
         }
         if (theme) {
-            themePage = window.location.href;
+            themeLeft = false;
             options.items.forEach(function (i) {
                 if (i && i.Id) {
                     themeItems[i.Id] = true;
@@ -911,7 +921,7 @@ function hookNextStops(pm) {
                 return stop.apply(self, args);
             };
             var current = currentPlayer(pm);
-            if (themeOwed && !player && !themeStays() && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
+            if (themeOwed && !player && themeLeft && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
                 themeOwed = false; // taken for jellyfin-web's own, of its theme: it makes one
                 themeTaken = !!h;
                 return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
@@ -978,6 +988,7 @@ function hookNextStops(pm) {
 }
 
 FIXES['next-stop'] = function () {
+    themePages();
     withPlaybackManager(hookNextStops);
     onPlayAsked(askedAfterStop);
     onTrigger('stopped', function (player, args, dispatch) {

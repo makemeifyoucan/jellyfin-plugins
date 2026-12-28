@@ -33,11 +33,8 @@
 //    item played again from the queue has none.
 // A play that made no stream (refused in step 2, or failed after it) keeps its number on the copy of its options the
 // item picked has (2353): another press of that item object, from a place, may still have it to read (the app's
-// player's list), so it isn't taken out. Such an item, played again from a queue with no new press (a queue an older
-// press of it left, a later play holding the same item object where it isn't first), has that number on its stream
-// (3222, 2761) and is taken for that play there, once: step 3 takes the number out.
-// Played from the queue while a press of it is still on its way, it has that press's number the same way: it is that
-// press's play for the fixes from then on, and the press's own stream has no number.
+// player's list), so it isn't taken out. Such an item, played again from a queue, has that number on its stream (3222,
+// 2761) till step 3 takes it out: its entry's press, being later, is what it goes by (numberOf).
 // A play with no number is as it was without them, but for that of a press of Next, Previous or a queue's entry
 // (notePress).
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
@@ -52,6 +49,7 @@ var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last add
 var playChosenFns = []; // and (onPlayChosen)
 var askedNow = null; // the options the players are being asked about, for a play (playAsks)
 var askedAhead = null; // those of the queue's next entry, asked about for no play in the turn of a playbackstop (3469, 3584)
+var playsSettled = 0; // how many calls of playbackManager.play have settled
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
 var markedPlays = Object.create(null); // the numbers of those with another plugin's mark, by their mark
 
@@ -91,6 +89,9 @@ function playSettled(n) {
         var before = earlierPlays.pop() || [0, false];
         newestPlay = before[0];
         newestHanded = before[1];
+        if (!playPending() && queuePresses.every(pressOver)) {
+            stopLetGo(); // nothing is to come for the player let go of for it (skipped-load, rule 8)
+        }
     } else {
         earlierPlays = earlierPlays.filter(function (p) { return p[0] !== n || p[1]; });
     }
@@ -177,6 +178,7 @@ function countPlay(n, run, mark) {
         if (mark && markedPlays[mark] === n) {
             delete markedPlays[mark];
         }
+        playsSettled++;
         playSettled(n);
     });
 }
@@ -296,31 +298,43 @@ function playNumber(stream) {
 }
 
 // A press of Next, Previous or a queue's entry has a number too, but its play none: it is told by the entry it goes on
-// to, which its stream names.
-var queuePresses = []; // those whose play hasn't come: { entry, at, n, user }, one an entry
-var PRESS_HELD = 30000;
+// to, which its stream names. Every play of an entry is asked for by those three, Jellyfin's own next one as an item ends
+// too, so an entry's last press is what its play is for.
+var queuePresses = []; // the last one of each entry, oldest first: { entry, n, own: Jellyfin's, chosen, done, by }
+var PRESSES_AT_MOST = 20;
+var ownNextDue = null; // Jellyfin's own Next of an item's end, still to make (3594-3599: it waits for the user): { at, newest: the newest play then }
+var OWN_NEXT_WAITS = 30000;
 
-// One asked for (queueItemAsked's arguments). user: whether it is the user's, and not Jellyfin's own as an item ends
-// (nextTrack, 3599, and the entry gone round to).
+// One asked for (queueItemAsked's arguments). Jellyfin's own names no player.
 function notePress(pm, method, asked) {
+    var due = method === 'nextTrack' && !asked && ownNextDue, own = !!due && Date.now() - due.at < OWN_NEXT_WAITS;
+    if (own) {
+        ownNextDue = null;
+    }
     var item = queueItemAsked(pm, method, asked), entry = item && item.PlaylistItemId;
     if (entry) {
-        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry && Date.now() - p.at < PRESS_HELD; });
-        queuePresses.push({ entry: entry, at: Date.now(), n: keepPlayNumber(), user: !mayHaveEnded(currentPlayer(pm)) });
+        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry; }).slice(1 - PRESSES_AT_MOST);
+        queuePresses.push({ entry: entry, n: keepPlayNumber(), own: own, chosen: false, done: false, by: own && due.newest !== newestPlay ? newestPlay : 0 });
     }
 }
 
-// The number of the last press that went on to item's entry in the queue, its play not come yet, or 0; with usersOnly, only
-// if it was the user's. With one before a Stop and one after it, both plays go on: which of the two is whose can't be told,
-// and the later one is wanted.
-function pressOf(item, usersOnly) {
+// The press a play of item is for, or null. n: the play's own number, if it has one: an older press that failed may have left
+// it on the item (above).
+function pressFor(n, item) {
     var press = item && queuePresses.filter(function (p) { return p.entry === item.PlaylistItemId; })[0];
-    return press && (press.user || !usersOnly) ? press.n : 0;
+    return press && press.n > n ? press : null;
 }
 
-// Its play has come.
-function pressCome(item) {
-    queuePresses = queuePresses.filter(function (p) { return !item || p.entry !== item.PlaylistItemId; });
+// The number of a play of item: its own (n), or its press's.
+function numberOf(n, item) {
+    var press = pressFor(n, item);
+    return press ? press.n : n;
+}
+
+// Whether a press's play goes no further: come already or failed (done: an entry pressed twice has two plays), or older
+// than a pick; Jellyfin's own, if anything was picked since the item's end (by), unless that has failed.
+function pressOver(press) {
+    return press.done || (press.own ? press.by > 0 && press.by <= newestPlay : isOlder(press.n));
 }
 
 // Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
@@ -353,6 +367,7 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             // the item about to play, asked about already (3643).
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
+            ownNextDue = next ? { at: Date.now(), newest: newestPlay } : ownNextDue;
             Promise.resolve().then(function () { askedAhead = null; });
             reported(info);
         });

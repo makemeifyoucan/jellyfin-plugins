@@ -606,6 +606,52 @@ test('skipped-load', async check => {
     await introAlone.pick(film1); await until(() => introAlone.now() === 'filmintro', 9000); await followed();
     check('skipped-load: a film with an intro alone: the intro plays, handed no number', introAlone.sounding() === 'filmintro' && introAlone.ratios() === 'undefined' && !introAlone.counted() && !introAlone.failed(), introAlone.detail() + ' ' + introAlone.ratios());
 });
+// A queue whose first song plays, and the element heard.
+const queued = async (songs, fixes = 'f=skipped-load') => { const t = await skips(fixes); await t.pick(songs[0], { items: songs.map(s => Object.assign({}, s)) }); await until(() => t.now() === songs[0].Id, 9000); await followed(); return t; };
+const playing = t => t.elements().find(el => el.getAttribute('src') && !el.paused);
+test('skipped-load', async check => {
+    // Round 2: Next, or the queue's own next song as one ends, held up; a film picked after it plays, and isn't stopped for
+    // it. late: the film picked before Jellyfin has asked for that song (it asks for the user first, 3594).
+    const heldUp = async how => {
+        const t = await queued([song1, song2]), { pm } = t, gate = how === 'late' ? 'user' : 'precheck';
+        pm.hold(gate);
+        if (how === 'next') { pm.nextTrack(t.audio); } else { t.media.finish(playing(t)); }
+        await until(() => pm.held(gate) > 0, 9000); pm.unhold(gate);
+        await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
+        pm.release(gate); await followed(); await wait(3000);
+        return t;
+    };
+    const films = await Promise.all(['next', 'end', 'late'].map(heldUp));
+    check('skipped-load: Next, or a song\'s end, held up, and a film picked after it: the film plays on alone', films.every(t => t.sounding() === 'film1' && t.now() === 'film1' && !t.failed()), films.map(t => t.detail()).join(' | '));
+    // An entry of the queue clicked twice: played once; with a Stop between the two answers, not at all.
+    const twice = async stop => {
+        const t = await queued([song1, song2, song3], 'f=skipped-load,next-stop'), { pm } = t, click = () => pm.setCurrentPlaylistItem(pm.playlist[2].PlaylistItemId);
+        pm.hold('playbackInfo'); click(); await wait(1500); click(); await until(() => pm.held('playbackInfo') === 2, 9000); await followed();
+        t.media.defaultDuration = undefined; await t.info(); if (stop) { await pm.stop(); }
+        await t.info(); await t.file('song3'); await wait(1500);
+        return t;
+    };
+    const [once, never] = await Promise.all([twice(false), twice(true)]);
+    check('skipped-load: a queue entry clicked twice: its song is handed over once, and plays', once.sounding() === 'song3' && once.handed() === 2 && !once.failed(), once.detail());
+    check('skipped-load: ...a Stop as the first click\'s loads: nothing plays, nor when the second\'s comes', !never.sounding() && !never.now() && !never.failed(), never.detail());
+    // A film picked, then Next; the server refuses the film: Next's song plays, the queue kept.
+    const kept = await queued([song1, song2, song3]);
+    await kept.pickHeld('info', film1); kept.media.defaultDuration = 180; await wait(3000); kept.pm.nextTrack(kept.audio); await until(() => kept.pm.held('playbackInfo') === 2, 9000);
+    kept.pm.unhold('playbackInfo'); kept.pm.release('playbackInfo', new Error('refused')); await followed(); await wait(500); await kept.info(); await wait(1500);
+    check('skipped-load: a film picked, then Next, the film refused by the server: the next song plays, the queue kept', kept.sounding() === 'song2' && kept.now() === 'song2' && kept.pm.playlist.length === 3 && !kept.failed(), `queue ${kept.pm.playlist.length} ${kept.detail()}`);
+    // A song ended, the next one being fetched: an entry clicked then, or a film picked, plays alone, and a film after both.
+    const between = async (...picks) => {
+        const t = await queued([song1, song2, song3]), { pm } = t;
+        pm.hold('playbackInfo'); t.media.finish(playing(t)); await until(() => pm.held('playbackInfo') > 0, 9000); await followed(); pm.unhold('playbackInfo');
+        for (const p of picks) {
+            if (p === 'entry') { pm.setCurrentPlaylistItem(pm.playlist[2].PlaylistItemId); await wait(picks.length > 1 ? 0 : 3000); } else { await t.pick(p); }
+        }
+        await wait(3000); await t.info(); await wait(1500);
+        return t;
+    };
+    const [entry, film, both] = await Promise.all([between('entry'), between(film1), between('entry', film1)]);
+    check('skipped-load: a song ended and the next one being fetched, a queue entry clicked, or a film picked, or both: the last one plays alone', entry.sounding() === 'song3' && entry.now() === 'song3' && [film, both].every(t => t.sounding() === 'film1' && t.now() === 'film1' && !t.failed()), [entry, film, both].map(t => t.detail()).join(' | '));
+});
 test('skipped-load', async check => {
     // Round 1 of the review. A channel picked, its stream opened by the server, then a song.
     const live = await skips('f=skipped-load', { live: true });
