@@ -5566,6 +5566,14 @@
         first.focus();
     }
 
+    // TV layout: a dialog whose controls come after it opened (Edit metadata, Combine) had only its header's Back to give the
+    // focus to: on to its first control, unless the focus has left Back.
+    function focusFilled(d) {
+        if (isTvLayout() && document.activeElement === d.el.querySelector('.btnCancel')) {
+            focusFirst([firstControl(d.el)]);
+        }
+    }
+
     // ---- the focus, and a dialog closed
 
     // What a remote can be on. Not a row's scroll arrows: the TV layout hides them (audiobooks.css).
@@ -8682,77 +8690,86 @@
         return !v ? null : (whole ? /^\d+$/ : /^\d+(\.\d+)?$/).test(v) ? Number(v) : NaN;
     }
 
+    // Open before its fields have come, as Combine's: opened by the answer, it came up over whatever showed by then, and
+    // once for each press.
     function openEdit(book) {
-        spinner(true);
+        var d = formDialog(L('EditMetadata', 'Edit metadata'), '<div class="fieldDescription">Loading…</div>', 'abp-edit');
+        var box = d.el.querySelector('.dialog-content-centered');
         return api.get('Books/' + book.Id + '/Edit').then(function (e) {
-            spinner(false);
-            var d = formDialog(L('EditMetadata', 'Edit metadata'), editFormHtml(book, e), 'abp-edit');
-            var form = d.el.querySelector('form');
-            var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
-            var picked = coverChoice(d, book);
-            form.addEventListener('submit', function (ev) {
-                ev.preventDefault();
-                var seriesIndex = typedNumber(f('SeriesIndex')), year = typedNumber(f('Year'), true);
-                if (isNaN(seriesIndex) || isNaN(year)) {
-                    toast(isNaN(seriesIndex) ? 'The book number must be a number, like 2 or 2.5' : 'The year must be a number, like 2019');
-                    f(isNaN(seriesIndex) ? 'SeriesIndex' : 'Year').focus();
-                    return;
-                }
-                var body = {
-                    Title: f('Title').value.trim() || null,
-                    Author: f('Author').value.trim() || null,
-                    Series: f('Series').value.trim(),
-                    SeriesIndex: seriesIndex,
-                    Year: year || null,
-                    Publisher: f('Publisher').value.trim() || null,
-                    Narrators: typedNames(f('Narrators'), e.Narrators, /[,;&]/),
-                    Genres: typedNames(f('Genres'), e.Genres, ','),
-                    Asin: f('Asin').value.trim() || null,
-                    Overview: f('Overview').value
-                };
-                // While a Save runs nothing more is picked or typed for the cover: read once, above the requests, a
-                // later choice was never sent, though the dialog showed it and closed saying Saved.
-                var saveBtn = form.querySelector('[type=submit]');
-                // A disabled control loses the focus (Save pressed, Enter in the address): back on it afterwards.
-                var had = document.activeElement;
-                var saving = function (on) {
-                    saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on;
-                    if (!on && form.contains(had) && !form.contains(document.activeElement)) {
-                        had.focus();
-                    }
-                };
-                saving(true);
-                var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
-                // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
-                Promise.resolve().then(function () {
-                    return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
-                        : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
-                }).then(function () {
-                    if (coverFile || url) {
-                        coverSaved = true;
-                        picked.saved(); // not sent again by the next Save: the server would write a second copy
-                    }
-                }, function (e) { return e || 1; }).then(function (coverFailed) {
-                    return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
-                        detailCache = {}; // its title, series and author show on other books' pages too
-                        if (coverFailed) saving(false); else closeDialog(d);
-                        bookChanged(book.Id);
-                        return coverFailed ? toastWhy(coverFailed, 'Saved, but not the cover', true) : toast('Saved');
-                    });
-                }).then(null, function (err) {
-                    saving(false);
-                    if (!coverSaved) {
-                        return toastWhy(err, 'Could not save changes');
-                    }
-                    // The server has the new cover: the pages show it, though the fields weren't saved.
-                    detailCache = {};
-                    bookChanged(book.Id);
-                    return toastWhy(err, 'Cover saved, but not the other changes', true);
-                });
-            });
+            if (!d.closed && !d.closing) {
+                box.innerHTML = editFormHtml(book, e);
+                wireEdit(d, book, e);
+                focusFilled(d);
+            }
         }, function () {
-            spinner(false);
-            toast('Could not load this book for editing (admins only).');
+            box.innerHTML = '<p class="fieldDescription">Could not load this book for editing (admins only).</p>';
+        });
+    }
+
+    // The edit dialog's cover and its Save (e: the server's Edit answer).
+    function wireEdit(d, book, e) {
+        var form = d.el.querySelector('form');
+        var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
+        var picked = coverChoice(d, book);
+        form.addEventListener('submit', function (ev) {
+            ev.preventDefault();
+            var seriesIndex = typedNumber(f('SeriesIndex')), year = typedNumber(f('Year'), true);
+            if (isNaN(seriesIndex) || isNaN(year)) {
+                toast(isNaN(seriesIndex) ? 'The book number must be a number, like 2 or 2.5' : 'The year must be a number, like 2019');
+                f(isNaN(seriesIndex) ? 'SeriesIndex' : 'Year').focus();
+                return;
+            }
+            var body = {
+                Title: f('Title').value.trim() || null,
+                Author: f('Author').value.trim() || null,
+                Series: f('Series').value.trim(),
+                SeriesIndex: seriesIndex,
+                Year: year || null,
+                Publisher: f('Publisher').value.trim() || null,
+                Narrators: typedNames(f('Narrators'), e.Narrators, /[,;&]/),
+                Genres: typedNames(f('Genres'), e.Genres, ','),
+                Asin: f('Asin').value.trim() || null,
+                Overview: f('Overview').value
+            };
+            // While a Save runs nothing more is picked or typed for the cover: read once, above the requests, a
+            // later choice was never sent, though the dialog showed it and closed saying Saved.
+            var saveBtn = form.querySelector('[type=submit]');
+            // A disabled control loses the focus (Save pressed, Enter in the address): back on it afterwards.
+            var had = document.activeElement;
+            var saving = function (on) {
+                saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on;
+                if (!on && form.contains(had) && !form.contains(document.activeElement)) {
+                    had.focus();
+                }
+            };
+            saving(true);
+            var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
+            // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
+            Promise.resolve().then(function () {
+                return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
+                    : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
+            }).then(function () {
+                if (coverFile || url) {
+                    coverSaved = true;
+                    picked.saved(); // not sent again by the next Save: the server would write a second copy
+                }
+            }, function (e) { return e || 1; }).then(function (coverFailed) {
+                return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
+                    detailCache = {}; // its title, series and author show on other books' pages too
+                    if (coverFailed) saving(false); else closeDialog(d);
+                    bookChanged(book.Id);
+                    return coverFailed ? toastWhy(coverFailed, 'Saved, but not the cover', true) : toast('Saved');
+                });
+            }).then(null, function (err) {
+                saving(false);
+                if (!coverSaved) {
+                    return toastWhy(err, 'Could not save changes');
+                }
+                // The server has the new cover: the pages show it, though the fields weren't saved.
+                detailCache = {};
+                bookChanged(book.Id);
+                return toastWhy(err, 'Cover saved, but not the other changes', true);
+            });
         });
     }
 
@@ -8994,7 +9011,7 @@
                 });
             }
         });
-        api.get('Books/' + book.Id + '/Combine').then(show, function () {
+        api.get('Books/' + book.Id + '/Combine').then(function (s) { show(s); focusFilled(d); }, function () {
             box.innerHTML = '<p class="fieldDescription">Could not load the files of this book.</p>';
         });
         return d;

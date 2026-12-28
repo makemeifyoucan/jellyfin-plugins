@@ -3340,6 +3340,46 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- Edit metadata on a slow connection: open at once, its fields once they come. Opened by the answer, it
+    // came up over whatever showed by then, and once for each press (dogear-bug-pages-review-low, 8)
+    for (const refused of [false, true]) {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        const getJSON = w.ApiClient.getJSON, answers = [];
+        w.ApiClient.getJSON = url => (/\/Edit$/.test(url) ? new Promise((resolve, reject) => { answers.push({ give: () => resolve(getJSON(url)), refuse: () => reject({ status: 403 }) }); }) : getJSON(url));
+        const forms = () => doc.querySelectorAll('.abp-edit.formDialog').length, page = () => doc.querySelector('.abp-book:not(.hide)');
+        const ask = async () => { page().querySelector('[data-act="more"]').click(); await wait(50); await pick(doc, 'edit'); await wait(50); };
+        const said = () => (doc.querySelector('.abp-edit .dialog-content-centered') || {}).textContent;
+        await ask();
+        if (refused) {
+            answers.pop().refuse();
+            await wait(100);
+            check('Edit metadata refused: the dialog says so', forms() === 1 && /^Could not load this book for editing/.test(said()) && !doc.querySelector('.abp-edit form'), said());
+            w.location.hash = '#/mypreferencesmenu';
+            await wait(500);
+            check('... and goes with its page', forms() === 0 && !doc.querySelector('.abp-page'));
+            w.close();
+            continue;
+        }
+        const early = { forms: forms(), text: said() };
+        answers.pop().give();
+        await wait(100);
+        check('a slow Edit metadata: open at once, then its fields in the same dialog', early.forms === 1 && early.text === 'Loading…' && forms() === 1
+            && doc.querySelector('.abp-edit [name="Title"]').value === 'Project Hail Mary', early);
+        w.history.back();
+        await wait(400);
+        await ask();
+        w.history.back();
+        await wait(400);
+        const closed = forms();
+        answers.pop().give();
+        await wait(100);
+        check('a slow Edit metadata closed before its fields came: it stays closed', closed === 0 && forms() === 0 && !!page(), { closed, forms: forms() });
+        w.close();
+    }
+
     // ---------------- a menu item tapped twice before the menu's Back has come (a double tap, an OK pressed twice on a slow
     // TV): Back once (twice closed the page under the menu too, and the item's page opened over the one before it)
     {
@@ -11357,7 +11397,8 @@ run(async () => {
     // the button that opened it as it closes, as Jellyfin's do (dogear-bug-tv-dialog-focus). In the other layouts the
     // focus is left alone.
     for (const tv of [true, false]) {
-        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '' });
+        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '',
+            'Audiobooks/Books/book1/Combine': { State: 'none', FileCount: 1, CannotCombine: 'The book is already one file.', CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 } });
         await wait(900);
         const name = 'dialog focus (' + (tv ? 'TV' : 'mouse') + '): ';
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
@@ -11386,6 +11427,14 @@ run(async () => {
         form.querySelector('.btnCancel').click();
         await wait(250);
         check(name + 'the form closed: the menu\'s button has the focus again', !doc.querySelector('.abp-dialog.formDialog') && doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        // Combine's controls come with the server's answer: the same.
+        more.click();
+        await wait(50);
+        await pick(doc, 'combine');
+        await wait(400);
+        const combine = doc.querySelector('.abp-combine-dialog');
+        check(name + (tv ? 'Combine has the focus on its first choice, once it has them' : 'Combine leaves the focus where it was'),
+            !!combine && !!combine.querySelector('.abp-choice') && doc.activeElement === (tv ? combine.querySelector('.abp-choice:not(:disabled)') : more), doc.activeElement.outerHTML.slice(0, 100));
         w.close();
     }
 
@@ -12178,6 +12227,15 @@ run(async () => {
         check('review 0.10 (UI 2): with no :has(), Jellyfin\'s own Continue Listening section is hidden by the script', sec.style.display === 'none', sec.outerHTML.slice(0, 120));
         w.close();
     }
+    // ... with DogEar's own row off, Jellyfin's stays, however it would be hidden: home listed nothing being heard
+    // (dogear-bug-pages-review-low, 1)
+    {
+        const { w, doc } = await setup('#/home', { __cfg: { ShowHomeShelf: false } });
+        await wait(900);
+        const row = doc.querySelector('.homeSectionsContainer [data-monitor="audioplayback,markplayed"]').closest('.verticalSection');
+        check('DogEar\'s Continue Listening off: Jellyfin\'s own row isn\'t hidden', !doc.getElementById('abp-native-rows-css') && row.style.display !== 'none' && !!doc.querySelector('.abp-shelf-ra'), row.outerHTML.slice(0, 120));
+        w.close();
+    }
     {
         // UI 3: Identify's results and Upload cover take focus (a TV remote reaches only those: focusManager.js:47-54 at 12.4).
         const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1/Metadata/Search': [{ Source: 'Audible', Id: 'a', Title: 'Artemis', Authors: ['A'], Narrators: [], Score: 0.9 }] });
@@ -12279,15 +12337,6 @@ run(async () => {
         const slowAnswer = (plan, q) => wait(3500).then(() => placedPlay(plan, q));
         for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, late, loading = [], then = [], gate = 'playbackInfo' } = {}] of [
             ['Next twice: two files on', 0, [next, next], 2],
-    // ... with DogEar's own row off, Jellyfin's stays, however it would be hidden: home listed nothing being heard
-    // (dogear-bug-pages-review-low, 1)
-    {
-        const { w, doc } = await setup('#/home', { __cfg: { ShowHomeShelf: false } });
-        await wait(900);
-        const row = doc.querySelector('.homeSectionsContainer [data-monitor="audioplayback,markplayed"]').closest('.verticalSection');
-        check('DogEar\'s Continue Listening off: Jellyfin\'s own row isn\'t hidden', !doc.getElementById('abp-native-rows-css') && row.style.display !== 'none' && !!doc.querySelector('.abp-shelf-ra'), row.outerHTML.slice(0, 120));
-        w.close();
-    }
             ['Next twice in a book started by DogEar: two files on', 0, [next, next], 2, { ours: true }],
             ['Previous twice: two files back', 2, [previous, previous], 0],
             ['a double click on Jellyfin\'s Previous: one file back', 2, [doubleClick], 1],
