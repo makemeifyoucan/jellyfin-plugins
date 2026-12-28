@@ -17,6 +17,10 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed partial class BookService
 {
+    // How far past the place a "Play from beginning" was to begin at a start can be its own: an app can seek by whole
+    // seconds, or tell of a start a moment on.
+    private const long StartedOverWithinTicks = 5 * TimeSpan.TicksPerSecond;
+
     // The files of the plans the plugin itself starts (RecordIntent). No cap: a plan names every file of its book, however
     // many, and the oldest would be dropped first, the file it starts with among them. The sweep drops them 30 s on.
     private readonly Storage.ExpiringCache<(Guid User, Guid Item), StartNote> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
@@ -28,10 +32,6 @@ public sealed partial class BookService
     // What a "Play from beginning" cleared last, while nobody has heard its play (NoteHeard): as long as a slow conversion
     // is waited for.
     private readonly Storage.ExpiringCache<(Guid User, Guid Book), ClearedPlace> _clearedPlaces = new(TimeSpan.FromMinutes(5), 100);
-
-    // What each file finished by the start of the next one had, by that next file and device, while that one can still be told
-    // of as picked (FinishBefore).
-    private readonly Storage.ExpiringCache<(Guid User, Guid Next, string Device), KeptPlace> _finishedBefore = new(UnheardPlays.LateAsk, 1000);
 
     /// <summary>Gets the plays asked for that nobody heard anything of (<see cref="NoteAsked"/>).</summary>
     public UnheardPlays Unheard { get; } = new();
@@ -258,8 +258,7 @@ public sealed partial class BookService
     /// Notes where the server was asked to start a file on a device, whoever chose the place: left before it plays there, it
     /// isn't the book's place (<see cref="UnheardPlays"/>). <paramref name="fromStart"/>: for a "Play from beginning".
     /// <paramref name="picked"/>: for a file picked in a list. When its play had started before that was told, and after the
-    /// file was marked finished moments ago, that play counts; and the file before it wasn't played to its end
-    /// (<see cref="FinishBefore"/>).
+    /// file was marked finished moments ago, that play counts.
     /// </summary>
     public void NoteAsked(User user, BaseItem file, long ticks, string? deviceId, bool fromStart = false, bool picked = false)
     {
@@ -267,22 +266,7 @@ public sealed partial class BookService
         if (Unheard.Asked(user.Id, deviceId, file.Id, ticks, fromStart, copy, picked) is { } play)
         {
             PlayedAgain(user.Id, file.Id, play.Id, play.Since);
-            if (_finishedBefore.TryTake((user.Id, file.Id, KeptDevice(deviceId)), out var before) && _store.TakeBackFinish(user.Id, before) && _library.GetItemById(before.Item) is { } left)
-            {
-                PutBackJellyfinCopy(user, left, dropMark: true);
-            }
         }
-    }
-
-    /// <summary>
-    /// The file at <paramref name="at"/> started as the queue moved on: the one before it is finished. Should it be told of
-    /// as picked yet, that is taken back (<see cref="NoteAsked"/>).
-    /// </summary>
-    public void FinishBefore(Book book, User user, int at, string? deviceId, string? page)
-    {
-        var file = book.Files[at - 1];
-        _finishedBefore.Set((user.Id, book.Files[at].Id, KeptDevice(deviceId)), _store.Keep(user.Id, file.Id));
-        SetFileProgress(book, user, file.Id, file.RunTimeTicks ?? 0, true, deviceId, page: page);
     }
 
     /// <summary>
@@ -370,19 +354,27 @@ public sealed partial class BookService
     private Dictionary<Guid, KeptPlace>? StillKept(User user, ClearedPlace? cleared) =>
         cleared?.Places.Where(p => _store.StillCleared(user.Id, p.Item, cleared.At)).ToDictionary(p => p.Item);
 
-    /// <summary>Drops a "Play from beginning" still waiting: another play of the book (Resume, a chapter), or one not delivered.</summary>
-    public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
+    /// <summary>
+    /// Drops a "Play from beginning" still waiting: another play of the book is asked for (Resume, a chapter), or it couldn't
+    /// be sent.
+    /// </summary>
+    /// <returns>Puts it back, for a play that couldn't be sent.</returns>
+    public Action CancelStartOver(Book book, User user)
+    {
+        var key = (user.Id, book.Id);
+        return _startOvers.TryTake(key, out var waiting) ? () => _startOvers.Set(key, waiting) : () => { };
+    }
 
     /// <summary>
     /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
-    /// waits for it there. A start on another device, or further on in the file than it was to begin (Jellyfin's own Resume,
-    /// elsewhere or in the app), leaves their place and the wait.
+    /// waits for it there. A start on another device, or further on in the file than it was to begin
+    /// (<see cref="StartedOverWithinTicks"/>: Jellyfin's own Resume, elsewhere or in the app), leaves their place and the wait.
     /// </summary>
     /// <returns>Whether the place was cleared. What it was is kept a while, for <see cref="PutBackCleared"/>.</returns>
     public bool StartedPlaying(Book book, User user, string? deviceId, Guid fileId, string? playId, long startedAt)
     {
         if (!_startOvers.TryTake((user.Id, book.Id), asked => (asked.Device.Length == 0 || asked.Device == KeptDevice(deviceId)) && (asked.File is null || asked.File == fileId)
-            && (startedAt < asked.Ticks || UnheardPlays.Same(asked.Ticks, startedAt))))
+            && startedAt - asked.Ticks < StartedOverWithinTicks))
         {
             return false;
         }
@@ -391,9 +383,18 @@ public sealed partial class BookService
         _clearedPlaces.TryTake((user.Id, book.Id), out var earlier);
         var before = StillKept(user, earlier);
         var places = book.Files.Select(f => before?.GetValueOrDefault(f.Id) ?? _store.Keep(user.Id, f.Id) with { Copy = CopyInJellyfin(user, f) }).ToList();
+        var marks = earlier?.Marks ?? [];
+        foreach (var f in book.Files)
+        {
+            if (_justFinished.TryGet((user.Id, f.Id), out var mark))
+            {
+                marks[f.Id] = mark;
+            }
+        }
+
         var slip = _listening.Settle(user.Id, book.Id) ?? earlier?.Slip; // a new listen: a finish marked just before it stays
         ResetProgress(book, user);
-        _clearedPlaces.Set((user.Id, book.Id), new ClearedPlace(fileId, playId ?? string.Empty, DateTime.UtcNow, places, slip));
+        _clearedPlaces.Set((user.Id, book.Id), new ClearedPlace(fileId, playId ?? string.Empty, DateTime.UtcNow, places, marks, slip));
         return true;
     }
 }

@@ -41,6 +41,12 @@ public sealed class UnheardPlays
     /// <summary>How long after its Stop a play's start can still come: an app can give all its plays one id.</summary>
     public static readonly TimeSpan LateStart = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long after its Stop a play's start, only handled late, can come once the file was asked for again. Later, it is the
+    /// new play's, in an app that gives all its plays one id.
+    /// </summary>
+    public static readonly TimeSpan LateHandled = TimeSpan.FromSeconds(5);
+
     /// <summary>How long after its start a file can still be told of as picked: a slow connection swaps the two.</summary>
     public static readonly TimeSpan LateAsk = TimeSpan.FromSeconds(10);
 
@@ -114,9 +120,9 @@ public sealed class UnheardPlays
         {
             NoteId(key, playId);
             var plays = PlaysOf(key);
-            // Left already. Not once it was asked for again since, in an app that can give that play the same id.
+            // Left already. Not once it was asked for again since, in an app that can give that play the same id (LateHandled).
             if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.State == State.Left && p.Id == playId && Same(p.Ticks, ticks) && now - p.At < LateStart) is { } left
-                && (OnePlays(playId) || !plays.Exists(p => p.State == State.Asked && Same(p.Ticks, ticks) && p.At > left.Over)))
+                && (OnePlays(playId) || now - left.At < LateHandled || !plays.Exists(p => p.State == State.Asked && Same(p.Ticks, ticks) && p.At > left.Over)))
             {
                 return new Start { Left = true, Before = left.Before };
             }
@@ -152,9 +158,22 @@ public sealed class UnheardPlays
         lock (_lock)
         {
             NoteId(key, playId);
-            return _plays.TryGet(key, out var plays) && Find(plays, playId, ticks, now) is { } play
-                ? Tell(play, playId, ticks, now, plays: !paused, ends: false)
-                : default;
+            if (!_plays.TryGet(key, out var plays))
+            {
+                return default;
+            }
+
+            if (Find(plays, playId, ticks, now) is { } play)
+            {
+                return Tell(play, playId, ticks, now, plays: !paused, ends: false);
+            }
+
+            if (plays.FindLast(p => p.State != State.Asked) is { } latest && latest.Converts(playId))
+            {
+                latest.Moved = true;
+            }
+
+            return default;
         }
     }
 
@@ -249,7 +268,7 @@ public sealed class UnheardPlays
             : null)
         ?? plays.FindLast(p => p.State == State.Started && p.Converts(playId) && Same(p.Ticks, ticks) && p.CanConvert(now))
         ?? plays.Find(p => p.State == State.Asked && Same(p.Ticks, ticks))
-        ?? (plays.FindLast(p => p.State != State.Asked) is { } latest && (!latest.Converts(playId) || Same(latest.Ticks, ticks)) ? latest : null);
+        ?? (plays.FindLast(p => p.State != State.Asked) is { } latest && (latest.Id.Length == 0 || string.IsNullOrEmpty(playId) || (latest.Converts(playId) && Same(latest.Ticks, ticks))) ? latest : null);
 
     /// <summary>Whether two places in a file are one, as a player starts it, or the second isn't told.</summary>
     public static bool Same(long a, long? b) => b is not { } told || Math.Abs(a - told) < SamePlaceTicks;
@@ -346,7 +365,10 @@ public sealed class UnheardPlays
         // Whether an id can be of a conversion of it: not its start's, both known, nor DogEar's own.
         public bool Converts(string? playId) => Id.Length > 0 && !string.IsNullOrEmpty(playId) && playId != Id && !OnePlays(playId);
 
+        // Whether a report under an id that can be its conversion's told another place: it can have been heard.
+        public bool Moved { get; set; }
+
         // Whether a conversion of it can still be about to begin (ConversionTime).
-        public bool CanConvert(DateTime now) => now - At < ConversionTime || OnePlays(Id);
+        public bool CanConvert(DateTime now) => now - At < ConversionTime || (OnePlays(Id) && !Moved);
     }
 }

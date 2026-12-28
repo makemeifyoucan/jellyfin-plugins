@@ -16,7 +16,8 @@ public sealed partial class PlaybackMonitor
     // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
     // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
     // complete stop is a place again. Asked for (UnheardPlays) since the file before started, the listener went to it, and
-    // the file before didn't end: neither is kept or used.
+    // the file before didn't end: neither is kept or used. Not when the page's word of a file picked in Jellyfin's queue
+    // comes after its start: taking the finish back then lost real ones (tried).
     private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page, DateTime? askedAt)
     {
         var sessionId = session.Id;
@@ -40,7 +41,7 @@ public sealed partial class PlaybackMonitor
             return;
         }
 
-        _books.FinishBefore(book, user, at, session.DeviceId, page);
+        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, session.DeviceId, page: page);
     }
 
     // Whether the book's file after itemId started for the user in this session in the last LateStopWindow (_starts).

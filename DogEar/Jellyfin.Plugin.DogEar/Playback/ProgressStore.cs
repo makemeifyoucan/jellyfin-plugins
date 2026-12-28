@@ -275,23 +275,6 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>A file marked finished since its place was kept (<see cref="Keep"/>) wasn't: it has that place again.</summary>
-    /// <returns>Whether it was still finished.</returns>
-    public bool TakeBackFinish(Guid userId, KeptPlace kept)
-    {
-        lock (_lock)
-        {
-            if (!_users.TryGetValue(userId, out var u) || u.Items.GetValueOrDefault(kept.Item) is not { F: true } || kept.Place is null)
-            {
-                return false;
-            }
-
-            Put(userId, kept.Item, kept.Place);
-            MarkDirty();
-            return true;
-        }
-    }
-
     // ------------------------------------------------------------------ bookmarks
 
     public IReadOnlyList<Bookmark> GetBookmarks(Guid userId, Guid bookId)

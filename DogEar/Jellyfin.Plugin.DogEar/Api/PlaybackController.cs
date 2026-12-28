@@ -129,13 +129,6 @@ public sealed class PlaybackController : DogEarControllerBase
             return error;
         }
 
-        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
-        // Any other play of the book drops one still waiting.
-        if (!fromStart)
-        {
-            Books.CancelStartOver(book, user);
-        }
-
         if (pressed && fileId is Guid known && book.IndexOf(known) < 0)
         {
             // Next into a file with a new id (renamed or converted as the book plays): by its number, as nobody picked one
@@ -151,6 +144,9 @@ public sealed class PlaybackController : DogEarControllerBase
 
         var first = plan.ItemIds.Length > 0 ? book.Files[plan.StartIndex] : null;
         var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && first is not null;
+        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
+        // Any other play of the book drops one still waiting, unless it can't be sent.
+        var waitsOn = fromStart ? null : Books.CancelStartOver(book, user);
         // What the book's start on that device finds waiting. Before a send: the start can come back first.
         void AwaitStart(SessionInfo? on, string? device)
         {
@@ -212,6 +208,7 @@ public sealed class PlaybackController : DogEarControllerBase
             if (!plan.Sent)
             {
                 Books.CancelStartOver(book, user);
+                waitsOn?.Invoke();
                 foreach (var listener in Listeners(user, session))
                 {
                     Books.DropPick(listener.Id, book, session?.DeviceId);

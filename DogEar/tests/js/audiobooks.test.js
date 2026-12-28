@@ -9717,6 +9717,28 @@ run(async () => {
         t.w.close();
     }
     {
+        // A seek into the skipped end credits ends the book: told as a place picked, it could reach the server after the
+        // finish, which it would take back.
+        const t = await queuedDuring();
+        t.pm.seek(28.5 * MIN);
+        await waitFor(() => songPlays(t));
+        check('a seek into the skipped end credits: the book is finished, and no place told as picked', finished(t.calls) === 1
+            && !pickedCalls(t).some(c => c.query.playing), pickedCalls(t).map(c => c.query));
+        t.w.close();
+    }
+    {
+        // Another book goes on after this one, a media key's skip before DogEar knows it: the finished one wasn't moved in.
+        const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => { const r = getJSON(url); return /Resolve|book2/.test(url) ? wait(1500).then(() => r) : r; };
+        await seekTo(t.w, t.a, 28 * 60 - 0.3, () => !!t.hub.item() && t.hub.item().Id === multiFiles[0].ItemId);
+        t.calls.length = 0;
+        t.pm.seek(5 * MIN);
+        await wait(50);
+        check('a seek in another book just gone on to, not known yet: its own file is told of', pickedIds(t).join() === multiFiles[0].ItemId && !followsBook2(t), pickedIds(t).join());
+        t.w.close();
+    }
+    {
         // Another book's file (Play next): DogEar's player plays it, and DogEar follows it.
         const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
         const followed = () => followsBook2(t);

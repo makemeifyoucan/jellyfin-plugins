@@ -160,6 +160,7 @@ public sealed partial class BookService
     /// finished record (WatchState).
     /// </summary>
     public bool JustFinished(Guid userId, Guid fileId, string? playId = null) => _justFinished.TryGet((userId, fileId), out var mark)
+        && DateTime.UtcNow - mark.At < _justFinished.Lifetime // kept from then, also when put back (PutBackCleared)
         && _store.Get(userId, fileId) is { } record
         && (mark.Play is null ? record.F : mark.Play != playId);
 
@@ -414,9 +415,9 @@ public sealed partial class BookService
                 continue;
             }
 
-            if (kept.Place is { F: true, T: var at } && DateTime.UtcNow - at < _justFinished.Lifetime)
+            if (cleared.Marks.TryGetValue(kept.Item, out var mark))
             {
-                _justFinished.Set((user.Id, kept.Item), new FinishMark { At = at }); // marked just before: the reports of the play before still don't count
+                _justFinished.Set((user.Id, kept.Item), mark); // marked just before: the reports of the play before still don't count
             }
 
             if (kept.Copy is { } copy && (copy.Played || copy.PositionTicks > 0 || copy.LastPlayedUtc is not null))
@@ -547,12 +548,4 @@ public sealed partial class BookService
     /// (LibraryManager.UpdateItemsAsync, `LibraryManager.cs` v12.4 lines 2660-2745).
     /// </summary>
     public BaseItem? SavedItem(Guid id) => _library.RetrieveItem(id);
-
-    // A file marked finished moments ago: when, and the play of it asked for since that counts (PlayedAgain).
-    private sealed class FinishMark
-    {
-        public DateTime At { get; init; } = DateTime.UtcNow;
-
-        public string? Play { get; set; }
-    }
 }

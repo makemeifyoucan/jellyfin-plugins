@@ -2735,37 +2735,36 @@
         return sent;
     }
 
-    // The listener went to another place in the file playing. No Play tells the server: just marked listened, the file would
-    // stay so (BookService.PickedAsItPlays).
-    function tellMovedInFile() {
-        var file = state.detail && state.detail.Files[place().file];
-        if (file) {
-            postPicked(file.ItemId, { playing: true });
+    // The listener went to another place (ticks) in a file, the one playing. No Play tells the server: just marked listened,
+    // the file would stay so (BookService.PickedAsItPlays). Not into skipped end credits: the book is finished as the player
+    // lands there, and told after that, the move would take it back.
+    function tellMoved(id, ticks) {
+        var file = fileIndexOf(id), credits = file >= 0 ? skippedCreditsStart(state.detail) : -1;
+        if (id && !(credits >= 0 && fileStart(file) + ticks >= credits - TICKS)) {
+            postPicked(id, { playing: true });
         }
     }
 
     // A seek of jellyfin-web's asked for (a slider, a media key's skip, a command from another device), or the element moved
-    // by its page (Plasma's slider): the listener's, but for what seekInFile asks for itself. Not in a SyncPlay group.
-    var seekingHere = false;
-    function onSought() {
+    // by its page (Plasma's slider): the listener's, in the file playing, of whatever book. Not in a SyncPlay group.
+    function onSought(ticks) {
         var pm = playbackManager();
-        if (!seekingHere && pm && forOurPlayer(pm)) {
-            tellMovedInFile();
+        if (pm && forOurPlayer(pm)) {
+            tellMoved(playingId(), ticks);
         }
     }
 
     // own: DogEar's own move, not the listener's.
     function seekInFile(ticks, own) {
-        if (!own) {
-            tellMovedInFile();
+        var file = state.detail && state.detail.Files[place().file];
+        if (!own && file) {
+            tellMoved(file.ItemId, ticks);
         }
         if (audioEl()) {
             if (hub.player.seekable()) {
                 expectResponse('Seek'); // the element's own seek (a transcode gets a new stream instead, with no seeked)
             }
-            seekingHere = true;
             hub.seek(ticks); // instant in direct play; in a transcode the player asks Jellyfin for a new stream from there
-            seekingHere = false;
         } else {
             control('Seek', ticks);
         }
