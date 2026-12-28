@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Library;
@@ -8,6 +9,7 @@ using MediaBrowser.Model.Dto;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 
 namespace Jellyfin.Plugin.DogEar.Library;
 
@@ -19,11 +21,11 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed class LatestRows : IAsyncActionFilter
 {
-    // How many more items are asked for than the request wants when books may be among them: a book of many files is as many
-    // items, and one just added would leave the row empty.
-    private const int Spare = 200;
+    // Jellyfin is asked for more, five times as many each time, while books take the places of other items: each file of a
+    // book is an item, so a few new books can be all of its newest. Asked for this many, it isn't asked again.
+    private const int Most = 2500;
 
-    // The kinds of item a Books library can hold: others are never looked up, nor more of them asked for.
+    // The kinds of item a Books library can hold: others are never looked up.
     private static readonly HashSet<BaseItemKind> Kinds = new() { BaseItemKind.AudioBook, BaseItemKind.Book, BaseItemKind.Audio, BaseItemKind.Video, BaseItemKind.Folder };
 
     private readonly BookIndex _index;
@@ -36,16 +38,17 @@ public sealed class LatestRows : IAsyncActionFilter
     }
 
     /// <summary>
-    /// Jellyfin's answer as it is with the setting off, in a copy of the plugin that stands aside, and while the settings or
-    /// the library list can't be read. With them: nothing for an audiobook library (jellyfin-web and most apps ask library by
-    /// library, and leave out a row with nothing in it), and no books among the newest of every library together.
+    /// Jellyfin's answer as it is with the setting off, in a copy of the plugin that stands aside, while the settings or the
+    /// library list can't be read, and to an app that asks for audiobooks or ebooks by name and nothing else. Otherwise
+    /// nothing for an audiobook library (jellyfin-web and most apps ask library by library, and leave out a row with nothing
+    /// in it), and no books among the newest of every library together.
     /// </summary>
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
         if (Plugin.StandsAside || Plugin.Instance is not { SettingsUnread: false, Configuration.HideNativeRecentlyAdded: true }
-            || !_index.TryGetLibraries(out var libraries) || libraries.Count == 0)
+            || !_index.TryGetLibraries(out var libraries) || libraries.Count == 0 || AsksForBooks(context))
         {
             await next().ConfigureAwait(false);
             return;
@@ -63,24 +66,57 @@ public sealed class LatestRows : IAsyncActionFilter
             return;
         }
 
-        if (context.ActionArguments.TryGetValue("includeItemTypes", out var wanted) && wanted is BaseItemKind[] { Length: > 0 } kinds && !kinds.Any(Kinds.Contains))
-        {
-            await next().ConfigureAwait(false);
-            return;
-        }
-
-        var limit = Limit(context);
-        if (limit is > 0 and <= 1000)
-        {
-            context.ActionArguments["limit"] = limit + Spare;
-        }
-
         var done = await next().ConfigureAwait(false);
         if (done.Result is ObjectResult { Value: IEnumerable<BaseItemDto> items } answer)
         {
-            var kept = items.Where(i => !IsBook(i));
-            answer.Value = (limit > 0 ? kept.Take(limit.Value) : kept).ToArray();
+            answer.Value = WithoutBooks(context, items.ToArray());
         }
+    }
+
+    private static bool AsksForBooks(ActionExecutingContext context) =>
+        context.ActionArguments.TryGetValue("includeItemTypes", out var given) && given is BaseItemKind[] { Length: > 0 } kinds
+        && kinds.All(k => k is BaseItemKind.AudioBook or BaseItemKind.Book);
+
+    // The items that aren't books, as many as the request wants where Jellyfin has them.
+    private BaseItemDto[] WithoutBooks(ActionExecutingContext context, BaseItemDto[] items)
+    {
+        var kept = items.Where(i => !IsBook(i)).ToArray();
+        if (Limit(context) is not (> 0 and var limit))
+        {
+            return kept;
+        }
+
+        for (var ask = limit; kept.Length < limit && kept.Length < items.Length && ask < Most;)
+        {
+            ask *= 5;
+            if (Ask(context, ask) is not { } more || more.Length <= items.Length)
+            {
+                break; // Jellyfin has no others
+            }
+
+            items = more;
+            kept = items.Where(i => !IsBook(i)).ToArray();
+        }
+
+        return kept.Take(limit).ToArray();
+    }
+
+    // Runs Jellyfin's action again, as the request had it but for the limit (a filter can go on to the action once only).
+    // Null when it answers in another way than 12.4's, at once with a list.
+    private static BaseItemDto[]? Ask(ActionExecutingContext context, int limit)
+    {
+        if (context.ActionDescriptor is not ControllerActionDescriptor { MethodInfo: var action })
+        {
+            return null;
+        }
+
+        var arguments = action.GetParameters()
+            .Select(p => p.Name == "limit" ? limit
+                : context.ActionArguments.TryGetValue(p.Name!, out var given) ? given // ! : a method's parameters have names
+                : p.HasDefaultValue ? p.DefaultValue : null)
+            .ToArray();
+        return action.Invoke(context.Controller, BindingFlags.DoNotWrapExceptions, null, arguments, null) is IConvertToActionResult answer
+            && answer.Convert() is ObjectResult { Value: IEnumerable<BaseItemDto> items } ? items.ToArray() : null;
     }
 
     // The limit the request gives, or the action's own default: MVC lists only the arguments a request gave.

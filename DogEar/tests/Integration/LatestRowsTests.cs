@@ -28,8 +28,8 @@ static class LatestRowsTests
         var (books, more, films) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         var failLists = false;
 
-        // The newest first: a book of 60 files, a film, an ebook, another library's book, 30 films, and one Jellyfin no longer has.
-        var items = Enumerable.Range(1, 60).Select(n => (BaseItem)new AudioBook { Id = Guid.NewGuid(), Path = $"/latest/books/Ann/New/{n}.mp3", Name = "Part " + n })
+        // The newest first: 600 files of new books, a film, an ebook, another library's book, 30 films, and one Jellyfin no longer has.
+        var items = Enumerable.Range(1, 600).Select(n => (BaseItem)new AudioBook { Id = Guid.NewGuid(), Path = $"/latest/books/Ann/New/{n}.mp3", Name = "Part " + n })
             .Append(new Movie { Id = Guid.NewGuid(), Path = "/latest/films/New.mkv", Name = "New film" })
             .Append(new MediaBrowser.Controller.Entities.Book { Id = Guid.NewGuid(), Path = "/latest/books/Ann/Read.epub", Name = "Ebook" })
             .Append(new AudioBook { Id = Guid.NewGuid(), Path = "/latest/books-more/Other.m4b", Name = "Other book" })
@@ -102,19 +102,34 @@ static class LatestRowsTests
                 check("latest: of every library together, as many as Jellyfin gives with no limit asked, and no books " + route[..7],
                     everywhere.SequenceEqual(new[] { "New film" }.Concat(Enumerable.Range(1, 19).Select(n => "Film " + n))), Say(everywhere));
                 var few = await Get(route + "&limit=3&parentId=" + Guid.Empty);
-                check("latest: ... and as many as asked, a new book of 60 files or not " + route[..7], few.SequenceEqual(new[] { "New film", "Film 1", "Film 2" }), Say(few));
+                check("latest: ... and as many as asked, 600 files of new books or not " + route[..7], few.SequenceEqual(new[] { "New film", "Film 1", "Film 2" }), Say(few));
                 var many = await Get(route + "&limit=1001");
                 check("latest: ... all there are when more are asked for, one with no path among them " + route[..7], many.Length == 32 && many[^1] == "No path", Say(many));
             }
 
+            // Kinds asked for by name.
             var askedFor = 0;
             var newest = Jellyfin.Api.Controllers.UserLibraryController.Newest;
             Jellyfin.Api.Controllers.UserLibraryController.Newest = limit => newest(askedFor = limit);
-            await Get("/Items/Latest?limit=4&includeItemTypes=Movie&includeItemTypes=Episode");
-            var forFilms = askedFor;
-            var ofAudio = await Get("/Items/Latest?limit=4&includeItemTypes=Movie&includeItemTypes=AudioBook");
-            check("latest: a request for kinds no Books library holds isn't asked for more; one for audiobooks too is, and has none",
-                forFilms == 4 && askedFor > 4 && !ofAudio.Any(n => n.StartsWith("Part", StringComparison.Ordinal)), $"{forFilms} {askedFor} {Say(ofAudio)}");
+            asked = 0;
+            await Get("/Items/Latest?limit=4&includeItemTypes=Movie&includeItemTypes=AudioBook");
+            check("latest: books dropped, Jellyfin is asked for more until there are as many as wanted", askedFor == 2500 && asked == 5, $"{askedFor} {asked}");
+            asked = 0;
+            var byName = (Of: await Get("/Items/Latest?limit=2&includeItemTypes=AudioBook&parentId=" + books), All: await Get("/Items/Latest?limit=2&includeItemTypes=AudioBook&includeItemTypes=Book"));
+            check("latest: an app that asks for audiobooks or ebooks by name, and nothing else, gets Jellyfin's own answer",
+                byName.Of.SequenceEqual(new[] { "Part 1", "Part 2" }) && byName.All.SequenceEqual(byName.Of) && asked == 2, $"{Say(byName.Of)} {Say(byName.All)} {asked}");
+            Jellyfin.Api.Controllers.UserLibraryController.Newest = limit =>
+            {
+                asked++;
+                return items.Take(3).Select(i => new BaseItemDto { Id = i.Id, Name = i.Name, Type = i.GetBaseItemKind() });
+            };
+            asked = 0;
+            var only = await Get("/Items/Latest");
+            check("latest: nothing but books on the server: an empty answer, and Jellyfin asked once more at most", only.Length == 0 && asked == 2, $"{Say(only)} {asked}");
+            Jellyfin.Api.Controllers.UserLibraryController.Newest = limit => throw new InvalidOperationException("Jellyfin's own error");
+            var error = await Get("/Items/Latest");
+            check("latest: an error of Jellyfin's stays one", error.Length == 1 && error[0].StartsWith("InternalServerError", StringComparison.Ordinal), Say(error));
+            Jellyfin.Api.Controllers.UserLibraryController.Newest = newest;
 
             var beside = await Get($"/Items/{books}/Intros?parentId={books}");
             check("latest: Jellyfin's other actions aren't touched", beside.Length == 1 && beside[0] == "Part 1", Say(beside));
