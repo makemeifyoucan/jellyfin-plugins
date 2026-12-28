@@ -60,13 +60,6 @@ public sealed class ScriptAtStart : IStartupFilter
         {
             await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
         }
-
-        // Nobody is left to answer: with this token, Jellyfin's write of its 503 would throw, and it would log an error for each
-        // file the page had asked for (12.4, ServerStartupMessageMiddleware.cs 48, ExceptionMiddleware.cs 77-81).
-        if (!host.CoreStartupHasCompleted && context.RequestAborted.IsCancellationRequested)
-        {
-            context.RequestAborted = CancellationToken.None;
-        }
     }
 
     // With any base URL: Jellyfin takes it off the path only further on.
@@ -78,6 +71,11 @@ public sealed class ScriptAtStart : IStartupFilter
     private async Task SendAsync(HttpContext context, RequestDelegate rest)
     {
         await ReadyAsync(_host, _lifetime, context, ReadyWait).ConfigureAwait(false);
+        if (context.RequestAborted.IsCancellationRequested)
+        {
+            return; // nobody is left to answer
+        }
+
         if (_host.CoreStartupHasCompleted || FixesController.ScriptFor(context) is not { } script)
         {
             await rest(context).ConfigureAwait(false);

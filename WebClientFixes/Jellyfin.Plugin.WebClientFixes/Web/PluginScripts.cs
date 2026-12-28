@@ -43,6 +43,9 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     // script. One in the address tells nothing, since a script's can have it too.
     private static readonly string[] SignIns = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token"];
 
+    // Answers nothing, for a device that has gone.
+    private static readonly Endpoint Nobody = new(_ => Task.CompletedTask, EndpointMetadataCollection.Empty, "Web Client Fixes: the device has gone");
+
     private readonly IServerApplicationHost _host;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly FixLog _log;
@@ -114,6 +117,15 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     private async Task WaitAsync(HttpContext context)
     {
         await ScriptAtStart.ReadyAsync(_host, _lifetime, context, Timeout.InfiniteTimeSpan).ConfigureAwait(false);
+        if (context.RequestAborted.IsCancellationRequested)
+        {
+            // With its token, Jellyfin's write of its 503 would throw, and Jellyfin log an error for each file the page had asked
+            // for (12.4, ServerStartupMessageMiddleware.cs 48, ExceptionMiddleware.cs 77-81). Without it, the plugin couldn't tell
+            // that the device has gone, should Jellyfin get ready just now: so routing doesn't pick the plugin's endpoint.
+            context.RequestAborted = CancellationToken.None;
+            context.SetEndpoint(Nobody);
+            return;
+        }
 
         // Counted once the plugin sends a script or a style: a name that ends in .js may not exist, and a page's own request
         // waits too. A 304 names no type, so one for what only might be a script isn't. No device is known; the address only

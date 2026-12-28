@@ -121,6 +121,25 @@ static class PluginScriptsTests
             await Settle(Task.WhenAll(missing, stopped));
             check("plugin-scripts: and when Jellyfin stops; one still refused isn't counted", stopped.IsCompleted && missing.IsCompleted && server.Stepped == 0, $"{Say([stopped, missing])} {server.Stepped}");
         }
+
+        // Jellyfin gets ready between the look that finds the device gone and its 503, which then lets the request through.
+        await using (var server = await Server.Start())
+        {
+            server.LetsThrough = true;
+            using var gone = new CancellationTokenSource();
+            var before = OtherPluginController.Asked;
+            var left = server.Ask(Other, [], gone: gone.Token);
+            await Task.Delay(300);
+            gone.Cancel();
+            await Settle(left);
+            for (var i = 0; i < 50 && server.Through == 0; i++)
+            {
+                await Task.Delay(50);
+            }
+
+            await Task.Delay(100);
+            check("plugin-scripts: the other plugin isn't asked for a device that has gone", server.Through == 1 && OtherPluginController.Asked == before, $"{server.Through} {OtherPluginController.Asked - before}");
+        }
     }
 
     private static async Task WhatIsCounted(Action<string, bool, string?> check)
@@ -181,6 +200,7 @@ static class PluginScriptsTests
         private readonly FixLog _log = new(NullLogger.Instance, null, () => "12.4");
         private WebApplication _app = null!; // Start sets it
         private volatile bool _ready;
+        private int _through;
         private int _refused;
         private int _errors;
 
@@ -190,6 +210,11 @@ static class PluginScriptsTests
 
         // Where the last one was, as the settings page and the log say.
         public string Where => _log.Status().Single(x => x.Id == PluginScripts.FixId) is var fix ? $"{fix.LastDevice}, {fix.LastClient}" : string.Empty;
+
+        // Its 503 lets requests through while the plugin still finds it starting, and how many have come through.
+        public bool LetsThrough { get; set; }
+
+        public int Through => Volatile.Read(ref _through);
 
         // Jellyfin's 503s, and what they threw: it logs that as an error (12.4, ExceptionMiddleware.cs 77-81).
         public int Refused => Volatile.Read(ref _refused);
@@ -219,8 +244,9 @@ static class PluginScriptsTests
                 jellyfin.UseRouting();
                 jellyfin.Use(async (context, rest) =>
                 {
-                    if (server._ready)
+                    if (server._ready || server.LetsThrough)
                     {
+                        Interlocked.Increment(ref server._through);
                         await rest(context);
                         return;
                     }
@@ -278,9 +304,13 @@ static class PluginScriptsTests
 [Route("")]
 public sealed class OtherPluginController : ControllerBase
 {
+    private static int _asked;
+
+    public static int Asked => Volatile.Read(ref _asked);
+
     [HttpGet("jellyemu/assets/injection/{file}")]
     [HttpPost("jellyemu/assets/injection/{file}")]
-    public ActionResult Emu(string file) => file.StartsWith("none", StringComparison.Ordinal) ? NotFound()
+    public ActionResult Emu(string file) => Interlocked.Increment(ref _asked) > 0 && file.StartsWith("none", StringComparison.Ordinal) ? NotFound()
         : Request.Headers.IfNoneMatch.Count > 0 ? StatusCode(StatusCodes.Status304NotModified) : Content("sent", file.EndsWith("css", StringComparison.OrdinalIgnoreCase) ? "text/css" : "text/javascript");
 
     [HttpGet("Audiobooks/Client/player.js")]
