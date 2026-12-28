@@ -1589,6 +1589,20 @@ test('server-wait', async check => {
     check('press: "Play from here" that plays at once: it waits on as the song before it ends, and plays', waits && t.starts.join() === 'song1,picked' && !t.said(), waits + ' ' + t.detail());
 });
 test('server-wait', async check => {
+    // The menu's entry picked as the queue's next item waits: the fix's own ping isn't the press.
+    const t = await waiting(songs(), { status: 'silence' }, 1000), url = 'http://srv/Playlists/p1/Items?UserId=u1';
+    const entry = t.w.document.body.appendChild(t.w.document.createElement('button'));
+    entry.className = 'actionSheetMenuItem';
+    entry.setAttribute('data-id', 'playallfromhere');
+    await wait(8900);
+    entry.click();
+    await wait(300); // the ping goes in it
+    t.w.fetch(url).then(res => (res.status < 400 ? t.pm.play({ items: [songItem('listed')] }) : Promise.reject(res))).catch(() => {});
+    await wait(5000);
+    await t.back(25000);
+    check('press: "Play from here" as the next song waits: it plays, not that song', t.starts.join() === 'song1,listed' && !t.said(), t.detail());
+});
+test('server-wait', async check => {
     // A list a proxy gives up each time, the server there: Jellyfin's, soon. In a filtered Shuffle, left out.
     const gone = { status: 504, ok: false }, fine = { status: 200, ok: true };
     const t = await queue(songs());
@@ -1611,12 +1625,16 @@ test('server-wait', async check => {
     await wait(6000);
     check('play: in a filtered Shuffle, the rest plays', mixed.starts[1] === 'of-b', mixed.answer + ' ' + mixed.detail());
     // Another device picked, and something played there, while it waits: no spinner left.
-    const cast = await filteredShuffle(1000);
-    const shown = cast.spinner.on;
-    cast.pm.getCurrentPlayer = () => ({ isLocalPlayer: false, name: 'tv' });
-    Promise.resolve(cast.pm.play({ ids: ['photo1'] })).catch(() => {});
-    await wait(1000);
-    check('play: a filtered Shuffle given up for a play on another device: no spinner left', shown && !cast.spinner.on, shown + ' ' + cast.detail());
+    for (const [name, press] of [['a filtered Shuffle', filteredShuffle], ['a Play', ms => pressed({}, ms)]]) {
+        const cast = await press(1000), shown = cast.spinner.on;
+        const here = cast.pm.getCurrentPlayer;
+        cast.pm.getCurrentPlayer = () => ({ isLocalPlayer: false, name: 'tv' });
+        cast.spinner.show = () => {}; // as jellyfin-web leaves it for a play there (playbackmanager.js 2118-2125)
+        Promise.resolve(cast.pm.play({ ids: ['photo1'] })).catch(() => {});
+        await wait(1000);
+        cast.pm.getCurrentPlayer = here;
+        check('play: ' + name + ' given up for a play on another device: no spinner left', shown && !cast.spinner.on, shown + ' ' + cast.detail());
+    }
 });
 test('server-wait', async check => {
     // A Stop just after a Next whose request hangs, the server there: nothing starts after it.

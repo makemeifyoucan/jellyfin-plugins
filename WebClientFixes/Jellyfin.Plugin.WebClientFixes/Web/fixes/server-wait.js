@@ -878,7 +878,9 @@ function playPicked(pm, options, play) {
     if (heldMove && picked && !picked.Id) { // a web trailer
         attempt('playbackManager.play', endMoveWait, [pm]);
     }
-    dropPicks();
+    if (dropPicks() && !playsHere(pm)) {
+        hideSpinner(); // a play on another device shows none, and hides none
+    }
     var settled = function () {
         if (pick.drop) {
             pick.drop();
@@ -914,7 +916,8 @@ function playHeld(pick, play) {
 
 // Not another script's request, or a report of the fixes' own.
 function asksForItems(input, init) {
-    return typeof input === 'string' && fetchMethod(input, init) === 'GET' && /^\/(Users\/[^/]+\/)?(Items|Shows|Playlists|Artists|Persons|LiveTv|System\/Ping)\b/i.test(serverPath(input) || '');
+    var path = typeof input === 'string' && fetchMethod(input, init) === 'GET' && serverPath(input);
+    return !!path && (/^\/(users\/[^/]+\/)?(items|shows|playlists|artists|persons|livetv)\b/.test(path) || (!!playMade && path === '/system/ping'));
 }
 
 // Whether a request for items is made at a press that plays them once they come: a row's (playAllFromHere, shortcuts.js v12.4
