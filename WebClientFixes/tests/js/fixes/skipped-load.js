@@ -95,6 +95,13 @@ const station = Object.assign({}, film1, { Type: 'TvChannel' }); // a Live TV ch
 const APP = { app: true, players: p => [p.exo, p.audio, p.video] };
 const EVERY = 'f=skipped-load,next-stop,next-twice,early-pause,early-tracks,loading-place,stream-stop,stream-early,stale-player,nowplaying-stop';
 const THEMES = [songItem('theme1'), Object.assign({}, THEME_PLAY, { items: [songItem('theme1'), songItem('theme2')] })];
+// A Live TV channel loading its file, over what plays (over: an item, if any).
+async function channelLoads(fixes, over, opts) {
+    const t = await skips(fixes, Object.assign({ live: true }, opts));
+    if (over) { await t.pick(over); await until(() => t.now() === over.Id, 9000); await followed(); }
+    await t.pickHeld('file', station); await until(() => t.loading().length, 9000);
+    return t;
+}
 // song1 plays, then song2, held as asked (head or file).
 const overSong = async (t, what) => { await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed(); await t.pickHeld(what, song2); };
 test('skipped-load', async check => {
@@ -980,17 +987,13 @@ test('skipped-load', async check => {
     }
     // A channel another device watches too (an M3U one: one id), picked over a film, then another film as it loads, its
     // play answering after: Jellyfin has that late start (next-stop lets it), and a Stop then doesn't close it again.
-    const late = await skips('f=next-stop', { live: true, shared: true });
-    await late.pick(film2); await until(() => late.now() === 'film2', 9000); await followed();
-    await late.pickHeld('file', station); await until(() => late.loading().length, 9000);
+    const late = await channelLoads('f=next-stop', film2, { shared: true });
     late.pm.hold('playbackInfo'); await late.ask(filmItem('film3')); await wait(1500);
     const starts = late.startedItems(), ends = late.ends();
     await late.pm.stop(); await wait(1500);
     check('skipped-load: a channel closed as another item was picked, reported started late: a Stop doesn\'t close it again', /film1$/.test(starts) && ends === 'report 0,encoding 2,close 0' && late.ends() === ends && !late.failed(), `${starts} ${ends} ${late.detail()}`);
     // Left as Jellyfin has it: the fixes watching only, and another plugin's player.
-    const watched = await skips('f=&w=next-stop', { live: true });
-    await watched.pick(film2); await until(() => watched.now() === 'film2', 9000); await followed();
-    await watched.pickHeld('file', station); await until(() => watched.loading().length, 9000);
+    const watched = await channelLoads('f=&w=next-stop', film2);
     await watched.pm.stop(watched.pm.getCurrentPlayer()); const atStop = watched.ends(); await wait(1500);
     check('skipped-load: a channel stopped as it loads, next-stop only watching: Jellyfin\'s report names it', atStop === 'report 1,report 2' && !watched.failed(), `${atStop} ${watched.detail()}`);
     check('skipped-load: ...its load answering then, the bug seen and the fix back on: its stream closed too, as that report may not have', watched.ends() === 'report 1,report 2,encoding 2,close 2', watched.detail());
@@ -1003,10 +1006,7 @@ test('skipped-load', async check => {
     // beforeunload); over nothing, or a song, where it reports nothing of the channel's; and just after a Stop, the
     // server still ending the transcode. No answer comes to anything sent then. The stream is closed all the same, once.
     const closing = async (over, act = () => {}) => {
-        const t = await skips('f=skipped-load', { live: true });
-        if (over) { await t.pick(over); await until(() => t.now() === over.Id, 9000); await followed(); }
-        await t.pickHeld('file', station); await until(() => t.loading().length, 9000);
-        const { fetch } = t.w;
+        const t = await channelLoads('f=skipped-load', over), { fetch } = t.w;
         t.w.fetch = function () { const answer = fetch.apply(this, arguments); answer.catch(() => {}); return new t.w.Promise(() => {}); };
         await act(t);
         t.w.dispatchEvent(new t.w.Event('beforeunload')); t.w.dispatchEvent(new t.w.Event('pagehide')); await followed(); await wait(300);
@@ -1026,19 +1026,13 @@ test('skipped-load', async check => {
     // Another page of jellyfin-web's opened as a channel loads: the page left sends a pagehide of its own (viewManager.js
     // v12.4 dispatchViewEvent), and the channel plays. The browser's own, the page kept to come back to: the channel is
     // closed, so back there it is stopped.
-    const loading = async (fixes, over) => {
-        const t = await skips(fixes, { live: true });
-        if (over) { await t.pick(over); await until(() => t.now() === over.Id, 9000); await followed(); }
-        await t.pickHeld('file', station); await until(() => t.loading().length, 9000);
-        return t;
-    };
-    const view = await loading('f=skipped-load,next-stop');
+    const view = await channelLoads('f=skipped-load,next-stop');
     viewEvent(view.w.document.body, 'pagehide'); await wait(300);
     const early = view.ends(); await view.file('film1'); await until(() => view.now() === 'film1', 9000); await followed();
     check('skipped-load: a channel still loading as another page is opened isn\'t closed: it plays', !early && !view.ends() && view.sounding() === 'film1' && !view.failed(), early + ' ' + view.detail());
     for (const over of [null, song1]) {
-        const back = await loading('f=skipped-load,next-stop', over);
-        for (const [type, persisted] of [['pagehide', true], ['pageshow', true]]) { back.w.dispatchEvent(new back.w.PageTransitionEvent(type, { persisted })); }
+        const back = await channelLoads('f=skipped-load,next-stop', over);
+        for (const type of ['pagehide', 'pageshow']) { back.w.dispatchEvent(new back.w.PageTransitionEvent(type, { persisted: true })); }
         await followed(); await wait(1000); const { length } = back.loading();
         await back.file('film1'); await wait(1000);
         const said = back.detail(); await back.pick(film2); await until(() => back.now() === 'film2', 9000);
@@ -1048,7 +1042,7 @@ test('skipped-load', async check => {
     // Chromium before 84 (no WeakRef) refuses keepalive for a request it must ask another origin's leave for: sent
     // without it there, with it to the page's own server.
     const old = async address => {
-        const t = await loading('f=skipped-load'), { fetch } = t.w, { getUrl } = t.w.ApiClient;
+        const t = await channelLoads('f=skipped-load'), { fetch } = t.w, { getUrl } = t.w.ApiClient;
         t.w.WeakRef = undefined; t.kept = [];
         t.w.ApiClient.getUrl = (...args) => getUrl(...args).replace('http://srv', address);
         t.w.fetch = function (url, init) {

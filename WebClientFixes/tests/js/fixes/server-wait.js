@@ -1378,30 +1378,21 @@ test('server-wait', async check => {
         await t.back(20000);
         check('play: ' + name + ' ends the wait', t.starts.length === 1 && t.answer instanceof t.w.TypeError, t.answer + ' ' + t.detail());
     }
-    // The page's theme song plays, and jellyfin-web stops it as the page is left (stopIfPlaying, naming no player).
-    const page = await queue(songs());
-    page.pm.stop();
-    await wait(1000);
-    await playTheme(page);
-    page.server.status = 0;
-    picks(page);
-    await wait(3000);
-    page.pm.stop();
-    await page.back(10000);
-    check('play: not the stop of a page\'s theme song as it is left', page.starts[page.starts.length - 1] === 'picked', page.answer + ' ' + page.detail());
-    // The same, made as the new page's request is answered: a browser still gives that event (its loadend) to the promises
-    // it settles.
-    const later = await queue(songs());
-    later.pm.stop();
-    await wait(1000);
-    await playTheme(later);
-    later.server.status = 0;
-    picks(later);
-    await wait(3000);
-    later.w.document.addEventListener('loadend', () => later.pm.stop());
-    later.w.document.dispatchEvent(new later.w.Event('loadend'));
-    await later.back(10000);
-    check('play: ...nor in the turn of the new page\'s answer', later.starts[later.starts.length - 1] === 'picked', later.answer + ' ' + later.detail());
+    // The page's theme song plays, and jellyfin-web stops it as the page is left (stopIfPlaying, naming no player), or as the
+    // new page's request is answered: a browser still gives that event (its loadend) to the promises it settles.
+    const answered = t => { t.w.document.addEventListener('loadend', () => t.pm.stop()); t.w.document.dispatchEvent(new t.w.Event('loadend')); };
+    for (const [when, stops] of [['as it is left', t => t.pm.stop()], ['in the turn of the new page\'s answer', answered]]) {
+        const page = await queue(songs());
+        page.pm.stop();
+        await wait(1000);
+        await playTheme(page);
+        page.server.status = 0;
+        picks(page);
+        await wait(3000);
+        stops(page);
+        await page.back(10000);
+        check('play: not the stop of a page\'s theme song ' + when, page.starts[page.starts.length - 1] === 'picked', page.answer + ' ' + page.detail());
+    }
     // The same, the theme song stopped by the user's Stop key first: jellyfin-web's own stop still comes.
     const key = await queue(songs()), stopKey = () => key.pm.stop();
     key.pm.stop();

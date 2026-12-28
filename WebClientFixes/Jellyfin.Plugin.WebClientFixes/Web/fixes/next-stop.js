@@ -36,7 +36,8 @@ var NEXT_CLEAN_AFTER = 10000;
 var NEXT_HOLD = 30000;
 var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 var themeItems = {}; // by Id, the items of its theme plays
-var themeOwed = false; // whether a theme's play is the last thing asked for or started: jellyfin-web stops nothing else (lines 135-141)
+// Whether a theme's play is the last thing asked for or started: jellyfin-web stops nothing else (lines 135-141).
+var themeOwed = false;
 var themeTurns = 0; // the turns under way in which jellyfin-web may stop its theme media (themeTurn)
 
 // ------------------------------------------------------------------ next-stop: the gap, the move and the players
@@ -908,7 +909,8 @@ function noneHeld(h, current) {
 
 // A playbackstart in player.
 function startHeard(player) {
-    themeOwed = !!player && themeItems[streamItem(player.streamInfo)] === true; // jellyfin-web has a theme's from its start on (lines 48-49)
+    // jellyfin-web has a theme's from its start on (themeMediaPlayer.js 48-49), and by its items' ids, as here (138).
+    themeOwed = !!player && themeItems[streamItem(player.streamInfo)] === true;
     if (!lateStart(player)) {
         gap = null;
         // Kept as a song starts in its own fade-out: Jellyfin still stops that player (3622, 3640).
