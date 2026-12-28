@@ -53,7 +53,7 @@ public sealed partial class M4bCombiner
             FileMatch = firstFile.Match,
             FileNarrators = newPaths.Count == 1 ? firstFile.Narrators : Array.Empty<string>()
         };
-        NoteMatch(m, book.Representative);
+        NoteMatch(m, book, book.Representative);
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
         {
@@ -120,7 +120,7 @@ public sealed partial class M4bCombiner
             {
                 if (item is not null && _pending.Find(m => m.Id == id) is { } recorded)
                 {
-                    NoteMatch(recorded, item);
+                    NoteMatch(recorded, book, item);
                     SavePending();
                 }
             }
@@ -131,10 +131,26 @@ public sealed partial class M4bCombiner
         }
     }
 
-    private static void NoteMatch(PendingMigration m, BaseItem item)
+    // What the book's item says of its match and narrators now. A book of one file has its people there, which a match picked
+    // or an edit in Jellyfin changes; those read as the job started stay when Jellyfin can't be asked.
+    private void NoteMatch(PendingMigration m, Book book, BaseItem item)
     {
         m.Match = BookMetadataService.IdsOf(item);
         m.MatchNarrators = m.Paths.Count == 1 ? BookMetadataService.NarratorsOn(item) : Array.Empty<string>();
+        if (!item.SupportsPeople)
+        {
+            return;
+        }
+
+        try
+        {
+            m.FileNarrators = _books.FirstFileNarrators(book).Narrators;
+            m.FileMatch = item.GetProviderId(ProviderKeys.Match);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't read the narrators of '{Title}' again: its new file gets the ones it had as the job started", book.Title);
+        }
     }
 
     // A new file is a new item to Jellyfin, without the ids of the match its book had: looked up by its title, it could get
@@ -527,7 +543,7 @@ public sealed partial class M4bCombiner
             if (o is not null)
             {
                 FollowFiles(o, m, book);
-                o.KeepNarrators(BookService.NarratorsUnder(o.Match, m.Match.GetValueOrDefault(ProviderKeys.Match), m.MatchNarrators, m.FileMatch, () => m.FileNarrators));
+                o.KeepNarrators(BookService.NarratorsUnder(o.OwedMatch, m.Match.GetValueOrDefault(ProviderKeys.Match), m.MatchNarrators, m.FileMatch, () => m.FileNarrators));
                 if (book.Id != m.OldBookId)
                 {
                     o.ItemMadeAgain(); // a folder whose files were each converted kept its item, and what is on it

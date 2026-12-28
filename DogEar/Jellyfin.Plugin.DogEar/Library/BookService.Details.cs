@@ -228,7 +228,7 @@ public sealed partial class BookService
     /// else its first file's, which are its tags' and those of the match the file got by itself. Not a file's with another
     /// match than the book's: Identify changes the folder's alone, and which of them are its tags' can't be told then.
     /// </summary>
-    /// <param name="pick">The picked match that counts over the item's: one still to go on it. Null to go by the item's.</param>
+    /// <param name="pick">The picked match still owed to the item, which counts over the item's; null when none is.</param>
     /// <param name="match">The id of the item's match.</param>
     /// <param name="matched">The narrators the item's match names.</param>
     /// <param name="fileMatch">The id of the first file's match.</param>

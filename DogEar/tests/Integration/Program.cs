@@ -3826,10 +3826,10 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
 
     // Combined, what the book's record puts on the new file names the narrators the book showed, when it names none itself.
     // As the places have been recorded, before the files move, meanwhile runs; as the first file is encoded, encoding does.
-    async Task<(string Status, BookOverride? Record)> Voiced(string title, Action<Book, Folder> given, Action<Book, Folder>? meanwhile = null, Action<Book>? encoding = null)
+    async Task<(string Status, BookOverride? Record)> Voiced(string title, Action<Book, BaseItem> given, Action<Book, BaseItem>? meanwhile = null, Action<Book, BaseItem>? encoding = null, int files = 2)
     {
-        var book = await ListedBook(title, (".mp3", mp3Tone), (".mp3", mp3Tone));
-        var row = (Folder)listRows.WithId(book.Id)!; // ! : listed above
+        var book = await ListedBook(title, Enumerable.Repeat((".mp3", mp3Tone), files).ToArray());
+        var row = (BaseItem)listRows.WithId(book.Id)!; // ! : listed above
         keepPeople.Add(book.Files[0].Id);
         peopleOf[book.Files[0].Id] = new();
         given(book, row);
@@ -3837,7 +3837,7 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         var data = DataDirWith();
         var encodes = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) =>
         {
-            if (m.Name == "get_EncoderPath") { (var now, encoding) = (encoding, null); now?.Invoke(book); }
+            if (m.Name == "get_EncoderPath") { (var now, encoding) = (encoding, null); now?.Invoke(book, row); }
             return m.Invoke(encoder, a);
         });
         using var voicing = LateCombiner(data, with: encodes, of: listIndex, listing: ListingWith(libMonitor, listLibrary));
@@ -3846,13 +3846,13 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         {
             if (meanwhile is { } now && ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(data), "combine-pending.json") is { Count: > 0 }) { meanwhile = null; now(book, row); }
         };
-        var (status, made) = await Change(book, true, by: voicing);
+        var (status, made) = await Change(book, files > 1, by: voicing);
         (asSessionsAsked, failPeopleOf) = (null, null);
         await voicing.StopAsync(default);
         return ($"{status.State} {status.Message} left {(meanwhile is null ? "" : "meanwhile")}{(encoding is null ? "" : "encoding")}", made is null ? null : overrides.Get(made.Key));
     }
 
-    void Matched(Folder row, string id, string? narrator = null) =>
+    void Matched(BaseItem row, string id, string? narrator = null) =>
         row.ProviderIds = narrator is null ? new() { [ProviderKeys.Match] = "Audible:" + id } : new() { [ProviderKeys.Match] = "Audible:" + id, [ProviderKeys.Narrators] = narrator };
     void OfFile(Book book, string name) => peopleOf[book.Files[0].Id] = new() { new PersonInfo { Name = name, Type = PersonKind.Narrator } };
     void Unnamed(Book book, string id, bool owed = false) =>
@@ -3877,7 +3877,20 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         await Voiced("Voice Owed", (b, _) => { Unnamed(b, "B0FIRST001", owed: true); OfFile(b, "Tag Reader"); }), "B0FIRST001 [Tag Reader]");
     VoicedIs("an edit without any, and Jellyfin's database busy once it is encoded: its files'",
         await Voiced("Voice Busy", (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
-            encoding: b => { b.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); ((BaseItem)listRows.WithId(b.Files[0].Id)!).DateLastSaved = b.Files[0].DateLastSaved; failPeopleOf = b.Files[0].Id; }), " [Tag Reader]"); // ! : not moved yet
+            encoding: (b, _) => { b.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); ((BaseItem)listRows.WithId(b.Files[0].Id)!).DateLastSaved = b.Files[0].DateLastSaved; failPeopleOf = b.Files[0].Id; }), " [Tag Reader]"); // ! : not moved yet
+    // A book of one file, converted: its item has the people itself.
+    void PickedNone(Book book, BaseItem row) { Matched(row, "B0SECOND01"); Unnamed(book, "B0SECOND01"); peopleOf[book.Files[0].Id] = new(); }
+    VoicedIs("one file, a match picked as it is encoded that names none: none", await Voiced("Voice One Picked", (b, _) => OfFile(b, "Tag Reader"), encoding: PickedNone, files: 1), "B0SECOND01 []");
+    VoicedIs("...picked just before the files move", await Voiced("Voice One Late", (b, _) => OfFile(b, "Tag Reader"), PickedNone, files: 1), "B0SECOND01 []");
+    VoicedIs("one file, an edit without any, and one named in Jellyfin's own editor as it is encoded: that one",
+        await Voiced("Voice One Named", (b, _) => overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }), encoding: (b, _) => OfFile(b, "Jellyfin's Own"), files: 1), " [Jellyfin's Own]");
+    VoicedIs("one file, the picked match's narrator taken off in Jellyfin's own editor, then edited: none",
+        await Voiced("Voice One Taken Off", (b, row) =>
+        {
+            Matched(row, "B0FIRST001");
+            var named = new BookCandidate { Source = "Audible", Id = "B0FIRST001", Title = "Voiced", Narrators = { "First Voice" } };
+            overrides.Set(b.Key, new BookOverride { Match = PickedMatch.Of(named, coverSaved: false), HasItemEdits = true, Overview = "Edited." });
+        }, files: 1), "B0FIRST001 []");
     await lister.StopAsync(default);
 }
 
