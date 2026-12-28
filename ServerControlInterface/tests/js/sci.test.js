@@ -3408,19 +3408,20 @@ run(async () => {
         await shut(t);
     }
     {
-        // Someone is watching: the dialog picks a warning first, and says what Now would do.
+        // Someone is watching: the dialog still picks Now, once it can say what that would interrupt.
         const server = makeServer();
         server.streams = [{ User: 'Sam', Device: 'Living room TV', Title: 'Show · Episode', Transcoding: true }];
         server.tasks = [{ Name: 'Scan media library', Progress: 60.4 }];
         const t = await open({ server });
         t.w.ServerControlInterface.openRestartDialog();
+        const before = !t.dialog().querySelector('[aria-checked="true"]') && t.dialog().querySelector('[data-act="go"]').disabled;
         await until(() => /Sam/.test(t.dialog().textContent));
         check('watching: names who and what', /1 person is watching/.test(t.dialog().textContent) && /Living room TV: Show · Episode/.test(t.dialog().textContent) &&
             /transcoding/.test(t.dialog().textContent), t.dialog().textContent);
         check('watching: names running tasks', /Scan media library \(60%\)/.test(t.dialog().textContent));
-        check('watching: a warning first is picked', t.dialog().querySelector('[data-mode="countdown"]').getAttribute('aria-checked') === 'true');
-        t.click(t.dialog().querySelector('[data-mode="now"]'));
-        check('watching: Now says it interrupts the stream', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now, interrupting 1 stream');
+        check('watching: nothing picked, and nothing to press, before the dialog says who is watching', before);
+        check('watching: Now is picked', t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true' && t.dialog().querySelectorAll('[aria-checked="true"]').length === 1);
+        check('watching: ...and says it interrupts the stream', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now, interrupting 1 stream');
         // Keyboard: arrows move the choice, Escape closes.
         const radio = t.dialog().querySelector('[data-mode="now"]');
         radio.focus();

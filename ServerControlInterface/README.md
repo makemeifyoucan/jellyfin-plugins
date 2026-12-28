@@ -37,12 +37,13 @@ recordings are running, and which plugins are waiting for the restart. Then you 
 | **In a few minutes, warning viewers** | Shows "Jellyfin restarts in 5 minutes." and your message on every screen, again a minute before, then restarts. |
 | **At a set time** | Restarts at that time today, or tomorrow if it has passed. Viewers are warned 5 minutes before, and again a minute before. |
 
-The dialog picks **Now** when nobody is watching and a warning first when someone is. A scheduled restart is kept by
-the server, so you can close the page. While one is waiting, the dashboard shows it in the corner with **Cancel
-restart** and **Restart now…**, and the plugin's settings page lists it too. It is kept in memory: a restart for any
-other reason, a crash included, clears it. One the server couldn't do within 2 minutes of its time (the computer asleep,
-say) is not done late: the corner card and the settings page say that it was missed, until an administrator presses
-**Dismiss**, schedules another restart, or Jellyfin restarts.
+The dialog opens with **Now** chosen, whether or not someone is watching: most streams go on by themselves after a
+restart (*Playback during a restart*). A scheduled restart is kept by the server, so you can close the page. While one
+is waiting, the dashboard shows it in the corner with **Cancel restart** and **Restart now…**, and the plugin's settings
+page lists it too. It is kept in memory: a restart for any other reason, a crash included, clears it. One the server
+couldn't do within 2 minutes of its time (the computer asleep, say) is not done late: the corner card and the settings
+page say that it was missed, until an administrator presses **Dismiss**, schedules another restart, or Jellyfin
+restarts.
 
 The dashboard's **Shut down** button opens the dialog's shut-down form instead. It shows who is watching and which
 tasks are running, then what happens next. In a container (Docker, Podman), it says that Docker or Podman, or the

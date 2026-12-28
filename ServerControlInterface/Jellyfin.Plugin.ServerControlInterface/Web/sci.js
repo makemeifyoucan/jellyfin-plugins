@@ -2041,7 +2041,8 @@
                         : 'Restart at ' + timeOfDay(when);
     }
 
-    // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
+    // What is happening on the server, once it answers, and Now chosen if nothing is yet: watched or not, as most streams
+    // go on by themselves after a restart. Only then, so nobody presses it before seeing who is watching.
     function fillDialog(d) {
         var look = loadStatus();
         var mine = d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
@@ -2065,10 +2066,7 @@
             if (!d.wrote) {
                 d.part.message.value = s.ViewerMessage || '';
             }
-            // Nobody watching: now is the sensible default. Someone watching: a warning first.
-            if (!d.mode) {
-                d.mode = (s.Streams || []).length ? 'countdown' : 'now';
-            }
+            d.mode = d.mode || 'now';
             updateDialog(d);
         }, function (e) {
             if (stale()) {
