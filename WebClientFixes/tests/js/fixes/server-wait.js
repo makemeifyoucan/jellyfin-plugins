@@ -1294,6 +1294,27 @@ test('server-wait', async check => {
     }
 });
 test('server-wait', async check => {
+    // A request that hangs: jellyfin-apiclient refuses it after 30 s, with no error.
+    const hangs = t => { t.server.fetch = what => (what === 'items' ? new Promise((yes, no) => { setTimeout(() => no(), 30000); }) : Promise.resolve({ status: t.server.status, ok: true })); };
+    for (const [name, back] of [['back by then', 20000], ['back later', 60000]]) {
+        const t = await queue(songs());
+        t.server.status = 0;
+        hangs(t);
+        t.spinner.on = true;
+        picks(t);
+        await wait(back);
+        const quiet = t.starts.length === 1;
+        t.server.fetch = null;
+        await t.back(15000);
+        check('play: its request hangs, the server ' + name + ': it plays', quiet && t.starts.join() === 'song1,picked' && !t.said(), quiet + ' ' + t.answer + ' ' + t.detail());
+    }
+    const empty = await queue(songs());
+    empty.server.fetch = what => (what === 'items' ? Promise.reject() : Promise.resolve({ status: 200, ok: true })); // refused at once, as a play with nothing in it
+    picks(empty);
+    await wait(5000);
+    check('play: with nothing in it: made once', empty.asked.join() === 'items' && empty.answer === undefined, empty.detail());
+});
+test('server-wait', async check => {
     // A play changes its options as it goes on (an episode's startIndex, in the list the server gave): each try has its own.
     const seen = [], t = await queue(songs(), { asks: o => { if (o.ids) { seen.push(o.startIndex); o.startIndex = t.server.status ? 0 : 3; } } });
     t.server.status = 0;

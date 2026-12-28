@@ -435,9 +435,9 @@ function lookAt(w) {
 // nextTrack (at an item's end too), previousTrack and setCurrentPlaylistItem ask the server for the item as they
 // stop what plays (getItem, playbackmanager.js v12.4 2681): the first request of theirs whose failure ends the play
 // (onPlaybackRejection). A song's play then asks for its album (3036) and for its stream's kind (HEAD,
-// htmlAudioPlayer/plugin.js v12.4 74-86), whose failures end it too. Each is held: while the server is away jellyfin-web hears nothing of it, and it is asked for
-// again, every two seconds and at once when the browser is back online, until the server answers it (with a refusal,
-// too: Jellyfin's to handle). It is known where playbackManager chooses the item's player, in the turn it asks in
+// htmlAudioPlayer/plugin.js v12.4 74-86), whose failures end it too. Each is held: while the server is away
+// jellyfin-web hears nothing of it, and it is asked for again, every two seconds and at once when the browser is back
+// online, until the server answers it (with a refusal, too: Jellyfin's to handle). It is known where playbackManager chooses the item's player, in the turn it asks in
 // (onPlayChosen): a play of one of the queue's entries.
 // 1. Whatever is played while a request is held (another move, the same one again, a pick) takes its place, from there
 //    on: the held one is never answered. The player holds nothing by then, which Jellyfin can't leave for something
@@ -712,19 +712,23 @@ function playWhileHeld(pm, options, play) {
 // 1. A newer play ends the wait (not a theme song's), and so does a Stop.
 // 2. The queue's next item, held at the same time, waits for this one (waitForItem): something picked comes first.
 // 3. The options are copied before the play, which changes its own (startIndex).
+// 4. A request that hangs is refused after 30 s, with no error (fetchWithTimeout, jellyfin-apiclient 1.11.0
+//    src/apiClient.js). A play with nothing in it is too, but at once, and with Jellyfin's message (2337-2341).
 // Left to Jellyfin: theme media, another plugin's plays (their mark in aspectRatio: "a number for each play"), another
 // device's player, a SyncPlay group, and a play whose items the page has (a film's or a song's own page), which is refused
 // past that point, with Jellyfin's message.
+var REQUEST_LIMIT = 29000; // rule 4's, a second less for the timers
 var pickWait = null; // the last play: { at, waits: refused, for the server }
 
 function playOnceBack(pm, options, play) {
     if (!options || (options.aspectRatio && !numberIn(options.aspectRatio)) || !playsHere(pm)) {
         return play(options);
     }
-    var asked = copyOf(options), pick = pickWait = { at: Date.now(), waits: false };
+    var asked = copyOf(options), pick = pickWait = { at: Date.now(), waits: false }, made = pick.at;
     var refused = function (e) {
-        // a request that failed (fetch's own error), or its answer (jellyfin-apiclient rejects with the response)
-        if (pickWait !== pick || !(e instanceof TypeError || (e && e.status > 501))) {
+        // a request that failed (fetch's own error), its answer (jellyfin-apiclient rejects with the response), or neither
+        var away = e ? e instanceof TypeError || e.status > 501 : Date.now() - made > REQUEST_LIMIT;
+        if (pickWait !== pick || !away) {
             throw e;
         }
         hideSpinner();
@@ -736,6 +740,7 @@ function playOnceBack(pm, options, play) {
             if (!again) {
                 throw e;
             }
+            made = Date.now();
             return Promise.resolve(play(copyOf(asked))).then(null, wasAway ? refused : function (x) {
                 hideSpinner(); // there all along: another failure
                 throw x;
