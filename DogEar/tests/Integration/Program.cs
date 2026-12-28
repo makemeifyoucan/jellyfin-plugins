@@ -8207,6 +8207,34 @@ var audibleId = new AudibleExternalId(index);
 Check("audible id: on audiobooks and book folders", audibleId.Supports(phm) && audibleId.Supports(againFolder));
 Check("audible id: not on a TV series or another library's folder", !audibleId.Supports(new MediaBrowser.Controller.Entities.TV.Series { Path = Root + "/Not A Series" }) && !audibleId.Supports(new Folder { Path = "/media/Movies/Some Film" }));
 
+// ---------- an API key is no user: Jellyfin gives its requests an empty id (CustomAuthenticationHandler.cs v12.4 line 64), and
+// throws when asked for the user with it (UserManager.cs lines 123-128)
+{
+    var keyUsers = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? (Guid)a![0]! == Guid.Empty ? throw new ArgumentException("Guid can't be empty") : user : Common(m, a));
+    var byKey = new Microsoft.AspNetCore.Mvc.ControllerContext
+    {
+        HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[] { new System.Security.Claims.Claim("Jellyfin-UserId", Guid.Empty.ToString("N")) }, "test")) }
+    };
+    string Answer<T>(Func<Microsoft.AspNetCore.Mvc.ActionResult<T>> request)
+    {
+        try
+        {
+            var answer = request();
+            return answer.Result?.GetType().Name ?? answer.Value?.GetType().Name ?? "nothing";
+        }
+        catch (ArgumentException ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    var keyBooks = new BooksController(svc, keyUsers, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = byKey };
+    var keyClient = new ClientController(svc, keyUsers) { ControllerContext = byKey };
+    var (keyList, keyBook, keyConfig) = (Answer(() => keyBooks.GetBooks(null, null, null, null, null)), Answer(() => keyBooks.GetBook(phm.Id)), Answer(keyClient.GetClientConfig));
+    Check("API key: a request that needs a user is told so, a 401", keyList == "UnauthorizedResult" && keyBook == "UnauthorizedResult", $"{keyList} {keyBook}");
+    Check("API key: the player's settings answer it, with no library", keyConfig == nameof(ClientConfigDto) && keyClient.GetClientConfig().Value!.LibraryIds.Length == 0, keyConfig);
+}
+
 // ---------- cached metadata answers past their time are dropped, not kept until the cache fills
 ResponseCache.Clear();
 ResponseCache.Lifetime = TimeSpan.FromMilliseconds(50);

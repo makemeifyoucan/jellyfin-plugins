@@ -282,6 +282,8 @@ keep them cheap.
 
 ## REST API (all under `/Audiobooks`, normal user auth)
 
+A Jellyfin API key belongs to no user, so what needs one answers it with 401.
+
 Books and progress:
 - `GET Books?libraryId&author&series&search&filter=inprogress|unplayed|finished|favorites&people=true`. `people` adds narrators.
 - `GET Home?limit`: the home rows (`ContinueListening`, `RecentlyAdded`, `NewInSeries`, `ListenAgain`).
