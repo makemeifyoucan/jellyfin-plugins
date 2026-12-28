@@ -54,8 +54,7 @@ public static class LibraryFollow
 
             // The new id beside the old one. At a rename Jellyfin moves each user's own list to the new id
             // (LibraryStructureController.cs v12.4 lines 206-211, its PR 18236); for a library added again it doesn't.
-            // With both on record, Recently Added's pass drops the old one, taking it out of a list that still has
-            // it, and keeps the new one as the plugin's own.
+            // With both on record, LibraryIntegration's pass takes out whichever the list has.
             foreach (var r in record)
             {
                 r.LibraryIds = r.LibraryIds.Concat(r.LibraryIds.Where(moved.ContainsKey).Select(id => moved[id])).Distinct().ToArray();
@@ -79,11 +78,10 @@ public static class LibraryFollow
         return changed;
 
         // A library that isn't there and didn't move stays on record while it is picked, or, with every Books library
-        // picked (none named), while the plugin's exclusion of it is on record: a library removed and added again has
-        // a time between the two, and one forgotten then couldn't be followed. An unpicked one is forgotten, and with
-        // it what Recently Added's pass keeps for it. So is one whose id Jellyfin has under a library of another kind
-        // (made under its name: the id comes from the name): that library isn't the plugin's to leave out of Recently
-        // Added.
+        // picked (none named), while an earlier version's exclusion of it is on record (until LibraryIntegration's pass has
+        // taken it out): a library removed and added again has a time between the two, and one forgotten then couldn't be
+        // followed. An unpicked one is forgotten. So is one whose id Jellyfin has under a library of another kind (made
+        // under its name: the id comes from the name): that library isn't the plugin's.
         bool StillGone(KnownLibrary k) =>
             !there.Contains(k.Id) && !moved.ContainsKey(k.Id) && !others.Contains(k.Id)
             && (picked.Contains(k.Id) || (picked.Length == 0 && record.Any(r => r.LibraryIds.Contains(k.Id))));

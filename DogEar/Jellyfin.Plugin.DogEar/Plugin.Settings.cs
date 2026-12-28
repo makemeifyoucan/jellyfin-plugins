@@ -91,11 +91,11 @@ public partial class Plugin
     }
 
     /// <summary>
-    /// Puts Recently Added's record of the exclusions it added on the settings the plugin has now, and saves them, in
-    /// turn with the changes: settings changed while its pass ran keep what the pass added on record. Not the defaults
+    /// Puts what is left of the record of exclusions (<see cref="PluginConfiguration.ExcludedForUsers"/>) on the settings the
+    /// plugin has now, and saves them, in turn with the changes: settings changed while the pass ran stay. Not the defaults
     /// over a file that couldn't be read (<see cref="SettingsUnread"/>).
     /// </summary>
-    /// <param name="record">The exclusions the plugin added, per user.</param>
+    /// <param name="record">The exclusions the plugin added and couldn't take out yet, per user.</param>
     public void SaveExcludedForUsers(UserExclusions[] record)
     {
         lock (_saveLock)

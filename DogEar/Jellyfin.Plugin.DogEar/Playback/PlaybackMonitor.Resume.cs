@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -52,7 +53,12 @@ public sealed partial class PlaybackMonitor
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0 && !picked)
         {
-            var jump = new PendingJump(user.Id, item.Id) { Turn = turn };
+            // Whether this start is a move back within its queue is asked of its whole queue now, and again at Play if the jump
+            // is held, as a lookup can end late (JumpAsync). That can be hours on, and a queue is as long as the client's body:
+            // the jump keeps an entry for each later file of the book. (Limit: with the book in the queue twice, a move in its
+            // second copy, known only by Play.)
+            var later = book.Files.Skip(1).Select(f => f.Id).ToHashSet();
+            var jump = new PendingJump(user.Id, item.Id) { Turn = turn with { Play = turn.Play?.OneOfEach(later) } };
             if (!_turns.IfLive(turn, item.Id, () => _jumps.Set(session.Id, jump)))
             {
                 return;
@@ -60,7 +66,7 @@ public sealed partial class PlaybackMonitor
 
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.PlanAt(book, rp);
-            _ = JumpAsync(session, jump, plan, book, released ? TimeSpan.Zero : ReplanDelay);
+            _ = JumpAsync(session, jump, turn, plan, book, released ? TimeSpan.Zero : ReplanDelay);
         }
     }
 
@@ -119,7 +125,7 @@ public sealed partial class PlaybackMonitor
         return true;
     }
 
-    private async Task JumpAsync(SessionInfo session, PendingJump jump, Api.PlayPlanDto plan, Book book, TimeSpan delay)
+    private async Task JumpAsync(SessionInfo session, PendingJump jump, Turn turn, Api.PlayPlanDto plan, Book book, TimeSpan delay)
     {
         var title = book.Title;
         try
@@ -127,7 +133,7 @@ public sealed partial class PlaybackMonitor
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
             // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
             // asked for (dogear-bug-native-app-previous-jumps-back). Its first 10 s aren't the place yet (StillElsewhere).
-            if (jump.Turn is not { } turn || await _turns.MovedAsync(turn, id => book.IndexOf(id) > 0).ConfigureAwait(false))
+            if (await _turns.MovedAsync(turn, id => book.IndexOf(id) > 0).ConfigureAwait(false))
             {
                 return;
             }

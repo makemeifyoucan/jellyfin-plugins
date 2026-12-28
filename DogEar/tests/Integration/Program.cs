@@ -881,11 +881,12 @@ sentPlay.Clear();
 // stop drops it (dogear-bug-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
 // (SessionManager.UpdateNowPlayingItem): Raise keeps its now-playing item, the paused state is set here by hand.
 // A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
-async Task<bool> PausedDuringWait()
+// queued: that start, already arrived, instead of one that tells no queue.
+async Task<bool> PausedDuringWait(PlaybackStartEventArgs? queued = null)
 {
     sentPlay.Clear(); sentState.Clear();
     svc.ConsumeIntent(user.Id, ch[0].Id, true); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
-    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+    Raise("PlaybackStart", queued ?? StartOf(ch[0]), arrived: queued is null);
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
     await Task.Delay(200); // past ReplanDelay (100 ms here)
@@ -904,6 +905,50 @@ Check("folder play paused during the wait: no jump while paused, and the jump at
     heldTillPlay && JumpedTo(1)
     && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks,
     $"{heldTillPlay} {sentPlay.Count}");
+
+// Its start's queue is as long as the client's body (dogear-limit-client-text-any-length): while it is held, up to 12 hours,
+// only an entry for each of the book's later files is kept, and the jump still goes at Play.
+var queuedStart = StartOf(ch[0]);
+Arrivals.ArriveInQueue(session, user, queuedStart, [.. ch, song, .. Enumerable.Repeat(ch[1], 50)], 7000);
+var heldInQueue = await PausedDuringWait(queuedStart);
+var heldJumps = Inside<object>(monitor, "_jumps");
+var heldJump = new object?[] { session.Id, null };
+heldJumps.GetType().GetMethod("TryGet")!.Invoke(heldJumps, heldJump);
+var heldTurn = heldJump[1]?.GetType().GetProperty("Turn")!.GetValue(heldJump[1]) as Turn;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+var heldQueue = heldTurn?.Play?.NowPlayingQueue?.Select(e => e.Id).ToArray() ?? [];
+Check("folder play paused during the wait: of its start's queue only one entry for each later file is kept while the jump is held, and the jump goes at Play",
+    heldInQueue && heldQueue.SequenceEqual(ch.Skip(1).Select(c => c.Id)) && JumpedTo(1), $"{heldInQueue} {heldQueue.Length} {sentPlay.Count}");
+
+// Previous within the second copy of the book in one queue: a move all the same.
+var bookTwice = Arrivals.InQueue(ch[0].Id, 7050, [.. ch.Select(c => c.Id), .. ch.Select(c => c.Id)]);
+Arrivals.Begin(session, user).End(ch[1].Id, bookTwice.NowPlayingQueue![ch.Length + 1]);
+sentPlay.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id, true);
+var twiceStart = StartOf(ch[0]);
+Arrivals.Arrive(session, user, twiceStart, bookTwice);
+Raise("PlaybackStart", twiceStart, arrived: false);
+await Task.Delay(500);
+Check("Previous to file 1 in the book's second copy in the queue: no jump", sentPlay.Count == 0, sentPlay.Count.ToString());
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+// Previous from file 2, then a pause, while another device's opening is looked up for longer than the wait: it may be this
+// device's, so the jump is held. Told by Play that it wasn't, file 1 plays on (review round 1).
+Arrivals.Begin(session, user).End(ch[1].Id, Arrivals.InQueue(ch[1].Id, 7100, ch.Select(c => c.Id).ToArray()).Entry);
+var slowOpening = Arrivals.Shared.Opening();
+var previousStart = StartOf(ch[0]);
+Arrivals.ArriveInQueue(session, user, previousStart, ch, 7100);
+Arrivals.SetLookupLimit(TimeSpan.FromMilliseconds(50));
+var heldPrevious = await PausedDuringWait(previousStart);
+await Task.Delay(200);
+Arrivals.Shared.Ended(slowOpening);
+Arrivals.SetLookupLimit(TimeSpan.FromSeconds(1));
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Check("Previous to file 1 paused, an opening looked up only after the wait: no jump at Play", heldPrevious && sentPlay.Count == 0, $"{heldPrevious} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // file 1 played on, and is the place no more
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
 var heldTillStop = await PausedDuringWait();
 Raise("PlaybackStopped", Stop(ch[0], 0.5)); // moved within file 1, then stopped
@@ -9270,37 +9315,53 @@ copied.Genres![0] = "B";
 Check("overrides: changing what Get returned changes nothing stored", overrides.Get("/copy/test") is { Title: "Stored", Genres: ["A"] });
 overrides.Set("/copy/test", new BookOverride()); // empty: removed again
 
-// ---------- Recently Added exclusions: added for every user, and taken out again on uninstall
+// ---------- Recently Added exclusions: what earlier versions added to users' lists is taken out again, and nothing added
+Jellyfin.Plugin.DogEar.Configuration.UserExclusions[] Excluded(params User[] of) => of.Select(u => new Jellyfin.Plugin.DogEar.Configuration.UserExclusions { UserId = u.Id, LibraryIds = new[] { libId } }).ToArray();
 var otherLib = Guid.NewGuid();
 var userConfig = new UserConfiguration { LatestItemsExcludes = new[] { otherLib } };
+var userUpdates = 0;
+var failUserUpdates = false;
 var integUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { user },
-    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = userConfig },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = userConfig.LatestItemsExcludes } },
+    "UpdateConfigurationAsync" when ++userUpdates > 0 && failUserUpdates => throw new InvalidOperationException("database is locked"),
     "UpdateConfigurationAsync" => Record(() => userConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
 });
 var integ = new LibraryIntegration(integUsers, index, NullLogger<LibraryIntegration>.Instance);
 var integConfig = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = true };
 var configSaves = 0;
-Task Integrate(bool removeAll) => integ.ApplyAsync(() => integConfig, record =>
+Task Integrate(bool uninstall) => integ.ApplyAsync(() => integConfig, record =>
 {
     integConfig.ExcludedForUsers = record;
     configSaves++;
-}, removeAll);
-await Integrate(removeAll: false);
-Check("recently added: the audiobook library excluded for the user, their own exclusions kept, the addition recorded for them",
-    userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedForUsers.Single() is { } rec && rec.UserId == user.Id && rec.LibraryIds.SequenceEqual(new[] { libId }) && configSaves == 1);
-await Integrate(removeAll: true);
-Check("uninstall: the plugin's exclusion removed, the user's own kept",
-    !userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedForUsers.Length == 0 && configSaves == 2);
+}, uninstall);
+await Integrate(uninstall: false);
+Check("recently added: the audiobook library is added to nobody's \"exclude from latest\" list",
+    userConfig.LatestItemsExcludes.SequenceEqual(new[] { otherLib }) && integConfig.ExcludedForUsers.Length == 0 && userUpdates == 0 && configSaves == 0, $"{userUpdates} {configSaves}");
+foreach (var uninstalling in new[] { false, true })
+{
+    (userConfig, integConfig.ExcludedForUsers, configSaves, userUpdates) = (new UserConfiguration { LatestItemsExcludes = new[] { otherLib, libId } }, Excluded(user), 0, 0);
+    await Integrate(uninstalling);
+    await Integrate(uninstalling);
+    Check((uninstalling ? "uninstall" : "recently added, after an update") + ": the plugin's own exclusion is taken out once, the user's own kept, the record emptied",
+        userConfig.LatestItemsExcludes.SequenceEqual(new[] { otherLib }) && integConfig.ExcludedForUsers.Length == 0 && configSaves == 1 && userUpdates == 1, $"{string.Join(",", userConfig.LatestItemsExcludes)} {configSaves} {userUpdates}");
+}
+
+(userConfig, integConfig.ExcludedForUsers, failUserUpdates) = (new UserConfiguration { LatestItemsExcludes = new[] { libId } }, Excluded(user), true);
+await Integrate(uninstall: false);
+var keptOnRecord = integConfig.ExcludedForUsers is [{ LibraryIds: [var keptLib] }] && keptLib == libId;
+failUserUpdates = false;
+await Integrate(uninstall: false);
+Check("recently added: an exclusion that couldn't be taken out stays on record, and the next pass takes it out",
+    keptOnRecord && userConfig.LatestItemsExcludes.Length == 0 && integConfig.ExcludedForUsers.Length == 0, $"{keptOnRecord} {userConfig.LatestItemsExcludes.Length}");
 
 // a user who had excluded the audiobook library themselves keeps it, whatever the plugin does
 userConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
-await Integrate(removeAll: false);
-Check("their own exclusion: nothing to add, nothing recorded", integConfig.ExcludedForUsers.Length == 0 && userConfig.LatestItemsExcludes.SequenceEqual(new[] { libId }));
-await Integrate(removeAll: true);
-Check("their own exclusion survives the setting turned off or an uninstall", userConfig.LatestItemsExcludes.Contains(libId));
+await Integrate(uninstall: false);
+await Integrate(uninstall: true);
+Check("their own exclusion, not on record: kept by a pass and by an uninstall", userConfig.LatestItemsExcludes.SequenceEqual(new[] { libId }));
 
 // ---------- speed and voice boost: kept per user and book, the default from the last speed picked
 var setBook = index.FindByAnyId(hp[2].Id)!;
@@ -9377,33 +9438,17 @@ var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(settingsPaths, xmlFiles, Fa
 Check("plugin: its settings read from its own file, settings since removed ignored", dogEarPlugin.Configuration.SkipBackSeconds == 17 && dogEarPlugin.Configuration.CardSize == "large"
     && Jellyfin.Plugin.DogEar.Plugin.Instance == dogEarPlugin);
 
-// ---------- a user created after start-up gets the Recently Added exclusion without a restart (with the plugin's own settings)
-var newcomer = new User("newcomer", "Default", "Default");
-var newcomerConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
-var newcomerUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
-{
-    "GetUsers" => new[] { newcomer },
-    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = newcomerConfig },
-    "UpdateConfigurationAsync" => Record(() => newcomerConfig = (UserConfiguration)a![1]!),
-    _ => Common(m, a)
-});
-NewUserConsumer.Delay = TimeSpan.FromMilliseconds(50);
-var welcome = new NewUserConsumer(new LibraryIntegration(newcomerUsers, index, NullLogger<LibraryIntegration>.Instance), NullLogger<NewUserConsumer>.Instance);
-await welcome.OnEvent(new Jellyfin.Data.Events.Users.UserCreatedEventArgs(newcomer));
-Check("new user: nothing changed while Jellyfin is still creating them", newcomerConfig.LatestItemsExcludes.Length == 0);
-await Task.Delay(400);
-Check("new user: then the audiobook library is kept out of their Recently Added", newcomerConfig.LatestItemsExcludes.Contains(libId), string.Join(",", newcomerConfig.LatestItemsExcludes));
-
-// ---------- Recently Added's record of what it added outlasts settings saved while a pass runs, and a pass that waits for
-// another works on the settings as they are when it starts (with the plugin's own settings)
+// ---------- Recently Added's record, with settings saved while a pass empties it, and a pass that waits for another (with
+// the plugin's own settings)
 var midUser = new User("mid", "Default", "Default");
-var midConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var midConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+var midUpdates = 0;
 TaskCompletionSource? midHold = null; // Jellyfin's save of the user's settings waits for it: the pass is part-way
 var midUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { midUser },
-    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = midConfig },
-    "UpdateConfigurationAsync" => (midHold?.Task ?? Task.CompletedTask).ContinueWith(_ => { midConfig = (UserConfiguration)a![1]!; }, TaskScheduler.Default),
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = midConfig.LatestItemsExcludes } },
+    "UpdateConfigurationAsync" when ++midUpdates > 0 => (midHold?.Task ?? Task.CompletedTask).ContinueWith(_ => { midConfig = (UserConfiguration)a![1]!; }, TaskScheduler.Default),
     _ => Common(m, a)
 });
 var midIntegration = new LibraryIntegration(midUsers, index, NullLogger<LibraryIntegration>.Instance);
@@ -9415,30 +9460,25 @@ Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration FromPage(Action<Jellyfi
     return read;
 }
 
-bool MidRecorded() => dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == midUser.Id && r.LibraryIds.Contains(libId));
-var pageRead = FromPage(c => c.SkipBackSeconds = 19); // read before the pass
+bool OnRecord(User of) => dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == of.Id);
+dogEarPlugin.SaveExcludedForUsers(Excluded(midUser));
+var pageRead = FromPage(c => c.SkipBackSeconds = 19); // read before the pass, with the record in it
+var midRecordedBefore = OnRecord(midUser) && pageRead.ExcludedForUsers.Length == 1;
 midHold = new TaskCompletionSource();
 var midPass = midIntegration.ApplyAsync();
+var midWaiting = midIntegration.ApplyAsync(); // queued behind it: a library's change, say
 dogEarPlugin.UpdateConfiguration(pageRead);
 midHold.SetResult();
-await midPass;
-Check("recently added: settings saved while a pass runs keep what it added on record, in the plugin and its file",
-    midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.SkipBackSeconds == 19 && MidRecorded()
-    && File.ReadAllText(Path.Combine(settingsDir, "Jellyfin.Plugin.DogEar.xml")).Contains(midUser.Id.ToString(), StringComparison.Ordinal));
-dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 18; c.ExcludedForUsers = Array.Empty<Jellyfin.Plugin.DogEar.Configuration.UserExclusions>(); }));
-Check("recently added: settings from a page read before the pass ended keep its record too (the record is the plugin's own)",
-    dogEarPlugin.Configuration.SkipBackSeconds == 18 && MidRecorded());
-midConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() }; // taken out elsewhere: the next pass adds it again
-midHold = new TaskCompletionSource();
-var addingAgain = midIntegration.ApplyAsync();
-var waiting = midIntegration.ApplyAsync(); // a new user's, say, queued behind it
-dogEarPlugin.UpdateConfiguration(FromPage(c => c.HideNativeRecentlyAdded = false));
-midHold.SetResult();
-await Task.WhenAll(addingAgain, waiting);
-Check("recently added: a pass that waits for another works on the settings as they are when it starts (switched off meanwhile: taken out again)",
-    !midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Length == 0, string.Join(",", midConfig.LatestItemsExcludes));
+await Task.WhenAll(midPass, midWaiting);
+Check("recently added: settings saved while a pass runs stay, with the record emptied, in the plugin and its file; a pass that waited for it finds nothing left to do",
+    midRecordedBefore && midConfig.LatestItemsExcludes.Length == 0 && midUpdates == 1 && dogEarPlugin.Configuration.SkipBackSeconds == 19 && !OnRecord(midUser)
+    && !File.ReadAllText(Path.Combine(settingsDir, "Jellyfin.Plugin.DogEar.xml")).Contains(midUser.Id.ToString(), StringComparison.Ordinal), $"{midRecordedBefore} {midUpdates}");
+dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 18; c.ExcludedForUsers = Excluded(midUser); }));
+Check("recently added: settings from a page read before the pass ended don't bring its record back (the record is the plugin's own)",
+    dogEarPlugin.Configuration.SkipBackSeconds == 18 && !OnRecord(midUser));
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
 await LibraryRenameTests.Run(Check, dogEarPlugin, overrides);
+LatestRowsTests.Run(Check, dogEarPlugin, overrides);
 LibraryFollowTests.Run(Check, dogEarPlugin);
 
 // ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)
@@ -9494,7 +9534,7 @@ Check("stored data: a failed read of the library list keeps the list read before
 // Jellyfin's own Mark played and Play from beginning, through a book's progress whose file is held at start: they write
 // Jellyfin's played flag and place, as playback does.
 var leaver = new User("leaver", "Default", "Default");
-var leaverConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var leaverConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
 var leaverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { leaver },
@@ -9503,8 +9543,8 @@ var leaverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
     _ => Common(m, a)
 });
 var leaverIntegration = new LibraryIntegration(leaverUsers, index, NullLogger<LibraryIntegration>.Instance);
-await leaverIntegration.ApplyAsync();
-var leaverAdded = leaverConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == leaver.Id);
+dogEarPlugin.SaveExcludedForUsers(Excluded(leaver));
+var leaverAdded = OnRecord(leaver);
 var heldDir = DataDirWith(("progress.json", "{}"));
 using (var heldProgress = Hold(heldDir, "progress.json"))
 using (var heldStore = new ProgressStore(PathsAt(heldDir), NullLogger<ProgressStore>.Instance))
@@ -9523,7 +9563,7 @@ using (var heldStore = new ProgressStore(PathsAt(heldDir), NullLogger<ProgressSt
     // The uninstall takes out the Recently Added exclusions DogEar added, whatever data file is held.
     typeof(LibraryIntegration).GetMethod("OnUninstalling", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(leaverIntegration, new object?[] { null, EventArgs.Empty });
     Check("stored data: with the progress file held, an uninstall takes out the exclusions DogEar added",
-        leaverAdded && !leaverConfig.LatestItemsExcludes.Contains(libId) && !dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == leaver.Id),
+        leaverAdded && !leaverConfig.LatestItemsExcludes.Contains(libId) && !OnRecord(leaver),
         $"{leaverAdded} {string.Join(",", leaverConfig.LatestItemsExcludes)}");
 }
 
@@ -11442,8 +11482,8 @@ var diagAnswers = Enumerable.Range(1, 12).Select(n => DiagnosticsFrom("named-" +
 Check("diagnostics: a user's reports under ever new device names stop at ten a minute", diagAnswers[0] == 204 && diagAnswers[^1] == 429, string.Join(",", diagAnswers));
 
 // The Recently Added exclusions' record, when saving it fails: the plugin holds it all the same, so it looked saved, and
-// no later pass wrote it: after a restart those exclusions counted as the user's own, and uninstalling left them.
-var unsavedExcludes = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+// no later pass wrote it: the file kept what was on record before.
+var unsavedExcludes = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
 var unsavedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { user },
@@ -11452,9 +11492,9 @@ var unsavedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
     _ => Common(m, a)
 });
 var unsavedExclusions = new LibraryIntegration(unsavedUsers, index, NullLogger<LibraryIntegration>.Instance);
-var unsavedSettings = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = true };
+var unsavedSettings = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { ExcludedForUsers = Excluded(user) };
 var recordSaves = new List<string>();
-async Task<string> Exclude(bool diskFull)
+async Task<string> TakeOut(bool diskFull)
 {
     try
     {
@@ -11466,7 +11506,7 @@ async Task<string> Exclude(bool diskFull)
             {
                 throw new IOException("No space left on device");
             }
-        }, removeAll: false);
+        }, uninstall: false);
         return "ran";
     }
     catch (IOException)
@@ -11475,11 +11515,11 @@ async Task<string> Exclude(bool diskFull)
     }
 }
 
-var excluded = (await Exclude(diskFull: true), await Exclude(diskFull: false), await Exclude(diskFull: false));
+var tookOut = (await TakeOut(diskFull: true), await TakeOut(diskFull: false), await TakeOut(diskFull: false));
 await unsavedExclusions.StopAsync(default);
 Check("Recently Added: a record that couldn't be saved is saved by the next pass, once",
-    excluded == ("threw", "ran", "ran") && recordSaves.SequenceEqual(new[] { "failed", "saved" }) && unsavedSettings.ExcludedForUsers is [{ LibraryIds: [var excludedLib] }] && excludedLib == libId,
-    $"{excluded} {string.Join(",", recordSaves)}");
+    tookOut == ("threw", "ran", "ran") && recordSaves.SequenceEqual(new[] { "failed", "saved" }) && unsavedSettings.ExcludedForUsers.Length == 0 && unsavedExcludes.LatestItemsExcludes.Length == 0,
+    $"{tookOut} {string.Join(",", recordSaves)}");
 // A start given up while it waits to run its pass runs none. Found, the pass ran at once, on a server shutting down.
 var givenUpPasses = 0;
 var givenUpUsers = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? Passed() : Common(m, a));
@@ -11970,7 +12010,7 @@ allItems.Remove(heldNewItem);
 index.Invalidate();
 
 // Held work runs when the hold ends, with no request: a book added is processed a quiet period later (shortened), a
-// pending migration applies (the hold's end reads the index), a user added gets the Recently Added exclusion.
+// pending migration applies (the hold's end reads the index), an exclusion on record is taken out.
 var endQuiet = NewBookWatcher.QuietPeriod;
 NewBookWatcher.QuietPeriod = TimeSpan.FromMilliseconds(300);
 var endItem = Ab($"{Root}/Held Author/Held End Book/held-end.m4b", 40, mixed: false, name: "Held End Book");
@@ -11982,13 +12022,14 @@ endPending.Positions.Add(new M4bCombiner.PendingPosition { UserId = endListener.
 WriteOnce(PathsAt(endPendingDir), "combine-pending.json", JsonSerializer.Serialize(new[] { endPending }));
 var endCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libListing, sessions, PathsAt(endPendingDir), NullLogger<M4bCombiner>.Instance);
 await endCombiner.StartAsync(default);
-var endNewcomer = new User("end-newcomer", "Default", "Default");
-var endNewcomerConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var endLeft = new User("end-left", "Default", "Default");
+var endLeftConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+dogEarPlugin.SaveExcludedForUsers(Excluded(endLeft));
 var endUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
-    "GetUsers" => new[] { endNewcomer },
-    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = endNewcomerConfig },
-    "UpdateConfigurationAsync" => Record(() => endNewcomerConfig = (UserConfiguration)a![1]!),
+    "GetUsers" => new[] { endLeft },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = endLeftConfig },
+    "UpdateConfigurationAsync" => Record(() => endLeftConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
 });
 var endIntegration = new LibraryIntegration(endUsers, index, NullLogger<LibraryIntegration>.Instance);
@@ -12002,15 +12043,15 @@ index.Invalidate();
 index.GetBooks(); // a rebuild while held: the migration waits
 Raise("ItemAdded", new ItemChangeEventArgs { Item = endItem });
 var endFlushed = await holdWatcher.FlushAsync();
-await new NewUserConsumer(endIntegration, NullLogger<NewUserConsumer>.Instance).OnEvent(new Jellyfin.Data.Events.Users.UserCreatedEventArgs(endNewcomer));
+await endIntegration.ApplyAsync(); // a library's change, say
 await Task.Delay(300);
-var whileHeld = (endFlushed, chapterReads - chapterReadsAtHold, store.Get(endListener.Id, endItem.Id) is null, endNewcomerConfig.LatestItemsExcludes.Length);
+var whileHeld = (endFlushed, chapterReads - chapterReadsAtHold, store.Get(endListener.Id, endItem.Id) is null, endLeftConfig.LatestItemsExcludes.Length);
 endHeld.Hold.Dispose(); // read again: the hold ends
-var endRan = Soon(() => store.Get(endListener.Id, endItem.Id) is { F: true } && endNewcomerConfig.LatestItemsExcludes.Contains(libId) && chapterReads > chapterReadsAtHold, 5000);
+var endRan = Soon(() => store.Get(endListener.Id, endItem.Id) is { F: true } && endLeftConfig.LatestItemsExcludes.Length == 0 && chapterReads > chapterReadsAtHold, 5000);
 NewBookWatcher.QuietPeriod = endQuiet;
-Check("hold: while held a book added, a pending migration and a new user wait; once the file reads each runs, with no request",
-    whileHeld == (0, 0, true, 0) && endRan,
-    $"{whileHeld} {store.Get(endListener.Id, endItem.Id)?.F} {string.Join(",", endNewcomerConfig.LatestItemsExcludes)} {chapterReads - chapterReadsAtHold}");
+Check("hold: while held a book added, a pending migration and an exclusion to take out wait; once the file reads each runs, with no request",
+    whileHeld == (0, 0, true, 1) && endRan,
+    $"{whileHeld} {store.Get(endListener.Id, endItem.Id)?.F} {string.Join(",", endLeftConfig.LatestItemsExcludes)} {chapterReads - chapterReadsAtHold}");
 endHeld.Made.Dispose();
 await endIntegration.StopAsync(default);
 await holdWatcher.StopAsync(default);
@@ -12418,7 +12459,7 @@ oncePlugin.ConfigurationChanged += (_, _) => throw new InvalidOperationException
 onceHold.Dispose();
 var onceRead = Soon(() => !oncePlugin.SettingsUnread && Volatile.Read(ref oncePasses) >= 1);
 Thread.Sleep(500);
-typeof(LibraryIntegration).GetField("_uninstalled", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(onceIntegration, true); // its start's delayed pass adds nothing
+typeof(LibraryIntegration).GetField("_uninstalled", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(onceIntegration, true); // its start's delayed pass does nothing
 await onceIntegration.StopAsync(default);
 BackToSharedPlugin(oncePlugin);
 Check("settings: read again after a hold at start: one Recently Added pass, ConfigurationChanged raised once while the hold still holds it; a handler that throws doesn't keep them held",
@@ -12810,24 +12851,30 @@ handlerSaves.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.Plugin
 BackToSharedPlugin(handlerSaves);
 Check("settings: a ConfigurationChanged handler that saves from another thread finishes", handlerSaved == true, handlerSaved?.ToString());
 
-// ---------- nothing added after an uninstall, and its removal reads the settings again (gap 4)
+// ---------- no pass after an uninstall, and its removal reads the settings again (gap 4)
 void Uninstall(LibraryIntegration integration) =>
     typeof(LibraryIntegration).GetMethod("OnUninstalling", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(integration, new object?[] { null, EventArgs.Empty });
 
-// A pass waiting on the gate while the uninstall's removal runs, and a new user's pass after it, add nothing.
+// A pass waiting on the gate while the uninstall's removal runs, and one after it, do nothing.
 var goneHome = new User("gone-home", "Default", "Default");
 var goneNew = new User("gone-new", "Default", "Default");
 var goneConfigs = new Dictionary<Guid, UserConfiguration>
 {
-    [goneHome.Id] = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() },
-    [goneNew.Id] = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() },
+    [goneHome.Id] = new UserConfiguration { LatestItemsExcludes = new[] { libId } },
+    [goneNew.Id] = new UserConfiguration { LatestItemsExcludes = new[] { libId } },
 };
-var goneList = new List<User> { goneHome };
-using var goneBlock = new ManualResetEventSlim(true);
+var gonePasses = 0;
+User[] GonePass()
+{
+    Interlocked.Increment(ref gonePasses);
+    return new[] { goneHome, goneNew };
+}
+
+using var goneBlock = new ManualResetEventSlim(false);
 using var goneInside = new ManualResetEventSlim(false);
 var goneUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
-    "GetUsers" => goneList.ToArray(),
+    "GetUsers" => GonePass(),
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = goneConfigs[((User)a![0]!).Id] },
     "UpdateConfigurationAsync" => Task.Run(() =>
     {
@@ -12841,21 +12888,17 @@ var goneUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
     _ => Common(m, a)
 });
 var goneIntegration = new LibraryIntegration(goneUsers, index, NullLogger<LibraryIntegration>.Instance);
-await goneIntegration.ApplyAsync();
-var goneAddedBefore = goneConfigs[goneHome.Id].LatestItemsExcludes.Contains(libId);
-goneBlock.Reset();
-goneInside.Reset();
-goneList.Add(goneNew);
+dogEarPlugin.SaveExcludedForUsers(Excluded(goneHome, goneNew));
 var goneRemoval = Task.Run(() => Uninstall(goneIntegration));
 goneInside.Wait(5000); // the removal holds the gate, writing the first user's settings
 var goneWaiting = goneIntegration.ApplyAsync(); // waits on the gate
 goneBlock.Set();
 await goneRemoval;
 await goneWaiting;
-await goneIntegration.ApplyAsync(); // a new user's pass, after the uninstall
-Check("uninstall: a pass that waited on the gate during the removal, and one after it, add no exclusion",
-    goneAddedBefore && !goneConfigs[goneHome.Id].LatestItemsExcludes.Contains(libId) && !goneConfigs[goneNew.Id].LatestItemsExcludes.Contains(libId),
-    $"{goneAddedBefore} {string.Join(",", goneConfigs[goneHome.Id].LatestItemsExcludes)} {string.Join(",", goneConfigs[goneNew.Id].LatestItemsExcludes)}");
+await goneIntegration.ApplyAsync(); // a library's change, after the uninstall
+Check("uninstall: its removal takes out every user's exclusion; a pass that waited on the gate meanwhile, and one after it, do nothing",
+    gonePasses == 1 && goneConfigs.Values.All(c => c.LatestItemsExcludes.Length == 0) && dogEarPlugin.Configuration.ExcludedForUsers.Length == 0,
+    $"{gonePasses} {string.Join(",", goneConfigs.Values.Select(c => c.LatestItemsExcludes.Length))}");
 
 // Settings held at start and let go before the uninstall, not read again yet: the removal reads the file once more and
 // takes out the exclusions it records. Still held: it logs the error, takes out none, and the uninstall goes on.
@@ -12947,19 +12990,16 @@ var listIntegration = new LibraryIntegration(listUsers, index, NullLogger<Librar
 failVirtualFolders = true;
 index.Invalidate();
 var listedDuring = index.GetBooks().Count;
-Jellyfin.Plugin.DogEar.Configuration.UserExclusions[]? listRecordSaved = null;
-await listIntegration.ApplyAsync(() => new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration
-{
-    HideNativeRecentlyAdded = true,
-    ExcludedForUsers = new[] { new Jellyfin.Plugin.DogEar.Configuration.UserExclusions { UserId = listUser.Id, LibraryIds = new[] { libId } } }
-}, r => listRecordSaved = r, removeAll: false);
+dogEarPlugin.SaveExcludedForUsers(Excluded(listUser));
+await listIntegration.ApplyAsync();
 var listClientDuring = listClient.GetClientConfig();
 failVirtualFolders = false;
 await listIntegration.StopAsync(default);
 index.Invalidate();
 Check("library list: a failed read after an Invalidate keeps the books listed, takes no exclusion out, and the player's settings answer 503",
-    listedBefore > 0 && listedDuring == listedBefore && listUserConfig.LatestItemsExcludes.Contains(libId) && listRecordSaved is null && Code(listClientDuring) == 503,
-    $"{listedBefore} {listedDuring} {string.Join(",", listUserConfig.LatestItemsExcludes)} {listRecordSaved?.Length} {Code(listClientDuring)}");
+    listedBefore > 0 && listedDuring == listedBefore && listUserConfig.LatestItemsExcludes.Contains(libId) && OnRecord(listUser) && Code(listClientDuring) == 503,
+    $"{listedBefore} {listedDuring} {string.Join(",", listUserConfig.LatestItemsExcludes)} {OnRecord(listUser)} {Code(listClientDuring)}");
+dogEarPlugin.SaveExcludedForUsers(Array.Empty<Jellyfin.Plugin.DogEar.Configuration.UserExclusions>());
 
 // Whole-plugin review before 0.10.0.0: a settings save (Invalidate) while the list is being read: the list read from
 // the settings before it isn't kept for the next minute. Found, it was, and the next read used it.
@@ -13060,7 +13100,8 @@ var neverIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instanc
 var neverSvc = new BookService(neverIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var neverBooks = new BooksController(neverSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
 var neverUser = new User("never-user", "Default", "Default");
-var neverUserConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var neverUserConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+dogEarPlugin.SaveExcludedForUsers(Excluded(neverUser));
 var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { neverUser },
@@ -13079,12 +13120,12 @@ var neverList = neverBooks.GetBooks(null, null, null, null, null);
 await neverIntegration.ApplyAsync();
 var neverWhileFailing = neverUserConfig.LatestItemsExcludes.Length;
 failVirtualFolders = false;
-var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Contains(libId));
+var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Length == 0);
 await neverIntegration.StopAsync(default);
 neverIndex.Dispose();
 SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
 Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
-    !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 0 && neverRetried,
+    !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 1 && neverRetried,
     $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
 
 // The list reads again within MinRebuildInterval of a first build that failed: until a build works a book and a list
@@ -13350,6 +13391,7 @@ await SharedFolderTests.Run(Check);
 await RenamedBookTests.Run(Check);
 await LateStopTests.Run(Check);
 LongIdTests.Run(Check);
+LongIdTests.Devices(Check, svc, mist, user);
 await StartUpTests.Run(Check);
 await TwoCopies.Run(Check);
 

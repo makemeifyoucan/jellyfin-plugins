@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Jellyfin.Plugin.DogEar.Playback;
 
 namespace Jellyfin.Plugin.DogEar.Api;
 
@@ -25,6 +26,7 @@ public sealed class RateGate
 
     public bool TryPass(Guid user, string device, DateTime nowUtc)
     {
+        device = KeptId.Of(device);
         lock (_lock)
         {
             // Those of the last interval alone are kept, so the list holds a few entries per user.
