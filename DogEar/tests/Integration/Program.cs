@@ -884,7 +884,7 @@ async Task<bool> PausedDuringWait(PlaybackStartEventArgs? queued = null)
 {
     sentPlay.Clear(); sentState.Clear();
     svc.ConsumeIntent(user.Id, ch[0].Id, true); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
-    Raise("PlaybackStart", queued ?? new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session }, arrived: queued is null);
+    Raise("PlaybackStart", queued ?? StartOf(ch[0]), arrived: queued is null);
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
     await Task.Delay(200); // past ReplanDelay (100 ms here)
@@ -906,7 +906,7 @@ Check("folder play paused during the wait: no jump while paused, and the jump at
 
 // Its start's queue is as long as the client's body (dogear-limit-client-text-any-length): not kept while it is held, up to
 // 12 hours, and the jump still goes at Play.
-var queuedStart = new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
+var queuedStart = StartOf(ch[0]);
 Arrivals.ArriveInQueue(session, user, queuedStart, ch, 7000);
 var heldInQueue = await PausedDuringWait(queuedStart);
 var heldJumps = Inside<object>(monitor, "_jumps");

@@ -130,7 +130,7 @@ public sealed partial class BookService
     private static PlayPlanDto NewPlan(Book book) => new() { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
 
     // A device's id as _picks and _startOvers keep it.
-    private static string KeptDevice(string? deviceId) => Playback.KeptId.Of(deviceId ?? string.Empty);
+    private static string KeptDevice(string? deviceId) => KeptId.Of(deviceId ?? string.Empty);
 
     // A book played from the beginning starts after its opening credits when credits are skipped.
     private PlayPlanDto StartOfStory(Book book, PlayPlanDto plan)

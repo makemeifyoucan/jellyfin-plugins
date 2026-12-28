@@ -5,6 +5,7 @@ using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
@@ -12,7 +13,6 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
-using MediaBrowser.Model.Session;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -70,11 +70,11 @@ static class LongIdTests
         var (id, item) = (new string('d', 10_000), Guid.NewGuid());
         string Key(string client, string device) => DeviceTurns.KeyOf(client, device, user.Id);
         var turns = new DeviceTurns();
-        var entry = new QueueItem { Id = item, PlaylistItemId = "p" };
+        var play = Arrivals.InQueue(item, 0, item);
         turns.RecordOpening(Key("Web", id + "a"), 1);
-        turns.RecordStop(Key("Web", id + "a"), 2, item, entry);
+        turns.RecordStop(Key("Web", id + "a"), 2, item, play.Entry);
         turns.RecordStart(Key("Web", id + "a"), 3);
-        var start = new Turn(Key("WEB", id.ToUpperInvariant() + "A"), 3, new QueuedPlay(item, "p", [entry]));
+        var start = new Turn(Key("WEB", id.ToUpperInvariant() + "A"), 3, play);
         var others = new[] { Key("Web", id + "b"), Key("Wed", id + "a"), DeviceTurns.KeyOf("Web", id + "a", Guid.NewGuid()) };
         check("long device ids: a device's start and move are told by its whole id, in any case, its client and its user",
             turns.IfLive(start, item) && turns.Moved(start, _ => true) && !others.Any(key => turns.IfLive(start with { Key = key }, item) || turns.Moved(start with { Key = key }, _ => true)), null);
@@ -85,6 +85,11 @@ static class LongIdTests
         var waited = false;
         var told = turns.Moved(start, _ => { waited |= !Task.Run(turns.Arrived).Wait(TimeSpan.FromSeconds(1)); return true; });
         check("a start's queue: another device's request doesn't wait while it is gone through", told && !waited, $"{told} {waited}");
+
+        var gate = new RateGate(TimeSpan.FromMinutes(1));
+        var passed = new[] { "a", "a", "b" }.Select(end => gate.TryPass(user.Id, id + end, DateTime.UtcNow)).ToArray();
+        kept = LongestKept(gate);
+        check("long device ids: the diagnostics' limit goes by the whole id and keeps none", passed.SequenceEqual([true, false, true]) && kept is > 0 and < 100, $"{string.Join(' ', passed)} {kept}");
 
         var file = book.Files[1].Id;
         books.NotePick(user.Id, book, 1, 5, id + "a");
