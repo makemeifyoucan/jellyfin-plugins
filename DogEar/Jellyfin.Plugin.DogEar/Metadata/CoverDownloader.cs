@@ -134,23 +134,18 @@ public sealed class CoverDownloader
     }
 
     /// <summary>
-    /// Whether the file is a picture that can be shown: an AVIF or an SVG by what is in it, as Jellyfin can't measure the
-    /// first, nor an SVG with a link in it or a style Skia can't read (`SkiaEncoder.cs` v12.4 lines 189-212), and sends them
-    /// to browsers as they are. Any other when Jellyfin can measure it (line 179), which reads its first part alone, so a
-    /// picture cut short is one still.
+    /// Whether the file is a picture that can be shown: an AVIF or an SVG browsers draw, as Jellyfin can't measure the first,
+    /// nor an SVG with a link in it or a style Skia can't read (`SkiaEncoder.cs` v12.4 lines 189-212), and sends them on as
+    /// they are; or one Jellyfin can measure (line 179), and so draw itself. It reads a picture's first part alone, so one
+    /// cut short is one still.
     /// </summary>
     /// <exception cref="IOException">The file couldn't be read, which doesn't say what it is; so for an <see cref="UnauthorizedAccessException"/>.</exception>
     public bool IsPicture(string file)
     {
         // Read here first: of a file it can't open, Jellyfin only says that it has no size.
-        if (IsAvif(HeadOf(file)))
+        if (IsAvif(HeadOf(file)) || IsSvg(file))
         {
             return true;
-        }
-
-        if (Path.GetExtension(file.AsSpan()).Equals(".svg", StringComparison.OrdinalIgnoreCase))
-        {
-            return IsSvg(file);
         }
 
         try
@@ -175,15 +170,20 @@ public sealed class CoverDownloader
         return head.AsSpan(0, input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
     }
 
-    // Read to its end, as browsers draw none that isn't whole, with the limits Jellyfin's own reading of one has
-    // (`SvgSecurityValidator.cs` v12.4 line 27).
+    // An SVG browsers draw: one by its name (they get its type by that) and its namespace, and whole. So it is read to its end,
+    // with the limits Jellyfin's own reading of one has (`SvgSecurityValidator.cs` v12.4 line 27).
     private static bool IsSvg(string file)
     {
+        if (!file.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         try
         {
             using var input = File.OpenRead(file);
             using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse, XmlResolver = null, MaxCharactersFromEntities = 1024 * 1024 });
-            var isSvg = reader.MoveToContent() == XmlNodeType.Element && reader.LocalName == "svg";
+            var isSvg = reader.IsStartElement("svg", "http://www.w3.org/2000/svg");
             while (reader.Read())
             {
                 // an error in it throws

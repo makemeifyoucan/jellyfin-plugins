@@ -302,6 +302,7 @@ MediaBrowser.Model.Drawing.ImageDimensions Measured(string file)
 {
     if (measureFails is { } why) { throw why; }
     var bytes = File.ReadAllBytes(file);
+    if (bytes.AsSpan().StartsWith("<svg width"u8)) { return new(9, 9); } // an SVG it can draw
     return bytes is [0xFF, 0xD8, ..] or [0x89, (byte)'P', ..] or [(byte)'G', (byte)'I', ..] or [(byte)'R', (byte)'I', ..] && bytes.AsSpan().IndexOf("<html>"u8) < 0 ? new(600, 600) : default;
 }
 
@@ -12092,10 +12093,10 @@ Check("cover from an address: a PNG by its bytes' type, an AVIF, which Jellyfin 
 imageHosts.Type = "image/svg+xml";
 const string SvgLinked = "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [<!ENTITY ns \"http://www.w3.org/2000/svg\">]><!-- Drawn --><svg xmlns=\"&ns;\"><a href=\"https://example.org\"/></svg>";
 var svgKinds = new List<string>();
-foreach (var body in new[] { SvgLinked, "<svg width=\"9\" height=\"9\"/>", SvgLinked[..^6], "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body))); }
+foreach (var body in new[] { SvgLinked, "<svg width=\"9\" height=\"9\"/>", SvgLinked[..^6], "<svg><a href=\"https://example.org\"/></svg>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body))); }
 imageHosts.Type = "image/jpeg";
-Check("cover from an address: an SVG Jellyfin can't measure, and not one cut short, which browsers don't draw, nor a page or text labelled as one",
-    svgKinds.SequenceEqual(Enumerable.Repeat("no reason image/svg+xml", 2).Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture Jellyfin can read ", 3))), string.Join(" | ", svgKinds));
+Check("cover from an address: an SVG Jellyfin can't measure, or without a namespace one it can, and not one browsers don't draw (cut short, no namespace), nor a page or text labelled as one",
+    svgKinds.SequenceEqual(Enumerable.Repeat("no reason image/svg+xml", 2).Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture Jellyfin can read ", 4))), string.Join(" | ", svgKinds));
 // The temporary folder can't be used: nothing is known of the picture, so it isn't refused as none (a scan asks again).
 var tempBefore = Environment.GetEnvironmentVariable("TMPDIR");
 var notFolder = Path.Combine(tmp, "not-a-folder");
