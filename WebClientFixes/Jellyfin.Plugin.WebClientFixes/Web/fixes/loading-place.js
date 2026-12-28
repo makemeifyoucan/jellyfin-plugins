@@ -84,8 +84,8 @@ function openedPlace(stream) {
     return data.PlaybackPositionTicks || 0;
 }
 
-// (onPlayerState)
-function loadingState(state, player, named, moved) {
+// One of onPlayerState's.
+function loadingState(state, player, named) {
     var play = state && state.PlayState, item = play && unplayedItem(player);
     if (!item) {
         return;
@@ -100,7 +100,8 @@ function loadingState(state, player, named, moved) {
     // 0, or NaN from a player already torn down
     var read = state.__wcfLoading = { bug: atPlace };
     if (repairing('loading-place')) {
-        var stream = player.streamInfo;
+        var stream = player.streamInfo, current = currentPlayer(foundPm);
+        var moved = !!current && !current.isLocalPlayer; // to another device's player
         play.Failed = true;
         play.PositionTicks = named || moved || stream.started ? openedPlace(stream) : null; // null: only a stop report (above)
         if (stream.started && play.PositionTicks === 0) { // a progress report may have said so: the place is gone

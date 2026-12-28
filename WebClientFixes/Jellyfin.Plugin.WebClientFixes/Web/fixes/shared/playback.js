@@ -238,17 +238,19 @@ function opening(streamInfo) {
 // Once for each stream opened, and not by its id: the server counts a stream's viewers (MediaSourceManager.cs
 // 1007), and two of one M3U channel have the same id, so a second close would end the other's. And never one Jellyfin's
 // own stop report names (reported). One that fails isn't tried again: whether the server had closed it, its answer lost,
-// can't be told.
+// can't be told. As the page closes, no answer will come: both requests go out at once, as Jellyfin's stop report does.
 function closeLive(streamInfo) {
     if (!liveStream(streamInfo) || opening(streamInfo).closed) {
         return;
     }
     opening(streamInfo).closed = true;
+    var leaving = !!window.event && window.event.type === 'beforeunload'; // jellyfin-web's onAppClose (4427)
     var api = window.ApiClient, close = function () {
         return api.ajax({ type: 'POST', url: api.getUrl('LiveStreams/Close', { liveStreamId: streamInfo.liveStreamId }) });
     };
     Promise.resolve().then(function () {
-        return streamInfo.playSessionId && api.stopActiveEncodings(streamInfo.playSessionId);
+        var ended = streamInfo.playSessionId && api.stopActiveEncodings(streamInfo.playSessionId);
+        return leaving || ended;
     }).then(close, close).catch(noop);
 }
 
@@ -257,9 +259,8 @@ function liveStarted(stream) {
     return !!stream.started || opening(stream).started;
 }
 
-// playbackManager's reads of a player's state (getPlayerState), for its reports: each fn(state, player, named, moved)
-// may change what was read. named: the read names its item (the start report's). moved: another device's player is the
-// current one.
+// playbackManager's reads of a player's state (getPlayerState), for its reports: each fn(state, player, named) may
+// change what was read. named: the read names its item (the start report's).
 var playerStateFns = null;
 
 function onPlayerState(fn) {
@@ -267,35 +268,36 @@ function onPlayerState(fn) {
         playerStateFns = [];
         withPlaybackManager(function (pm) {
             afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-                var current = currentPlayer(pm);
-                callEach(playerStateFns, [state, args[0] || current, !!args[1], !!current && !current.isLocalPlayer], 'playbackManager.getPlayerState');
-            });
+                var player = args[0] || currentPlayer(pm);
+                for (var i = 0; i < playerStateFns.length; i++) {
+                    playerStateFns[i](state, player, !!args[1]);
+                }
+            }, 'playbackManager.getPlayerState');
         });
     }
     playerStateFns.push(fn);
 }
 
 // A channel stopped before its start was reported: that stop's report doesn't name its stream, which the server may or
-// may not close for it (closeLive); the fix closes it then (reported).
+// may not close for it (closeLive); the fix closes it then (reported). Noted on the state: by the playbackstop, the
+// stream may have started, or given way to a copy that holds its place.
 function unnameLive(state, player, named) {
     var stream = !named && player && player.streamInfo;
     if (liveStream(stream) && !liveStarted(stream) && state && state.PlayState) {
         state.PlayState.LiveStreamId = null;
+        state.__wcfUnnamed = stream;
     }
 }
 
-// At a playbackstop: the stream its report names (2221), the player's or, for something else picked, the one it had
-// (3627), is the server's to close; one it doesn't name (unnameLive), the fix's.
+// At a playbackstop: a stream left out of its report (unnameLive) is the fix's to close; the one that names (2221), the
+// player's or, for something else picked, the one it had (3627), the server's.
 function reported(info) {
-    var player = info && info.player, stream = player && (player.streamInfo || player.__wcfHad);
-    var play = info && info.state && info.state.PlayState;
-    if (!liveStream(stream) || !play) {
-        return;
-    }
-    if (play.LiveStreamId === stream.liveStreamId) {
+    var player = info && info.player, stream = player && (player.streamInfo || player.__wcfHad), state = info && info.state;
+    var play = state && state.PlayState;
+    if (state && state.__wcfUnnamed) {
+        closeLive(state.__wcfUnnamed);
+    } else if (liveStream(stream) && play && play.LiveStreamId === stream.liveStreamId) {
         opening(stream).closed = true;
-    } else if (!liveStarted(stream)) {
-        closeLive(stream);
     }
 }
 
@@ -309,9 +311,10 @@ function noteStreams(player) {
         enumerable: true,
         get: function () { return stream; },
         set: function (next) {
-            if (isReload(next) && stream && opening(stream).id === next.liveStreamId) {
-                opening(stream).started = liveStarted(stream);
-                next.__wcfLive = opening(stream);
+            var live = isReload(next) && liveStream(next) && stream && opening(stream);
+            if (live && live.id === next.liveStreamId) {
+                live.started = liveStarted(stream);
+                next.__wcfLive = live;
             }
             player.__wcfHad = stream;
             stream = next;

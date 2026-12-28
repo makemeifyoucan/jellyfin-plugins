@@ -948,6 +948,30 @@ test('skipped-load', async check => {
     check('skipped-load: a channel picked before a song, its stream come as the song loads: the song plays', tuned.sounding() === 'song2' && tuned.now() === 'song2' && tuned.ends() === 'encoding 1,close 1' && !tuned.failed(), tuned.detail());
 });
 test('skipped-load', async check => {
+    // A radio channel loading where a song played, its file come as that player fades out for a film picked: Jellyfin
+    // had read the state for the stop's report by then, without the channel's stream, not started yet.
+    for (const fixes of ['skipped-load', 'next-stop', 'skipped-load,next-stop']) {
+        const t = await skips('f=' + fixes, { live: 'audio' });
+        await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
+        await t.pickHeld('file', song2); await until(() => t.loading().length, 9000);
+        t.media.defaultDuration = 180; t.pm.play({ items: [Object.assign({}, film1)], fullscreen: true }).catch(() => {});
+        await until(() => !t.audio._callbacks || !(t.audio._callbacks.stopped || []).length, 3000).catch(() => {});
+        const loading = t.loading().length; await t.file('song2');
+        await until(() => t.now() === 'film1', 9000); await followed(); await wait(1500);
+        check(`skipped-load: a radio channel whose file comes as its player fades out for a film (${fixes}): its stream closed once`, loading === 1 && t.ends() === 'report 1,encoding 2,close 2' && !t.failed(), `${loading} ${t.detail()}`);
+    }
+    // The page closed as a channel picked over a film loads: jellyfin-web reports the stop in that event (its
+    // onAppClose), and no answer comes to anything sent then. The stream is closed all the same.
+    const gone = await skips('f=skipped-load', { live: true });
+    await gone.pick(film2); await until(() => gone.now() === 'film2', 9000); await followed();
+    await gone.pickHeld('file', station); await until(() => gone.loading().length, 9000);
+    const { stopActiveEncodings } = gone.w.ApiClient;
+    gone.w.ApiClient.stopActiveEncodings = function () { stopActiveEncodings.apply(this, arguments).catch(() => {}); return new gone.w.Promise(() => {}); };
+    gone.w.addEventListener('beforeunload', () => { gone.w.Events.trigger(gone.pm, 'playbackstop', [{ player: gone.video, state: gone.pm.getPlayerState(gone.video) }]); });
+    gone.w.dispatchEvent(new gone.w.Event('beforeunload')); await followed(); await wait(300);
+    check('skipped-load: the page closed as a channel loads: its stream closed without waiting for an answer', gone.ends() === 'report 1,encoding 2,close 2' && !gone.failed(), gone.detail());
+});
+test('skipped-load', async check => {
     // Round 2. A song loading where another played, its file come as that player's stop fades out for the next pick.
     const fading = async (next, more) => {
         const t = await besideBooks('f=skipped-load');
