@@ -108,11 +108,11 @@ public sealed class CoverDownloader
     // that is full, say, doesn't tell what the image is: that fails as a request without an answer does, to be tried again.
     private async Task<bool> IsPictureAsync(byte[] image, string? extension, CancellationToken ct)
     {
-        string? file = null;
+        var folder = Path.GetTempPath();
+        var file = Path.Combine(folder, "dogear-cover-" + Guid.NewGuid().ToString("N") + extension);
         try
         {
-            // The folder can be missing (a cache cleared at a restart), and .NET doesn't make it, except on Windows.
-            file = Path.Combine(Directory.CreateDirectory(Path.GetTempPath()).FullName, "dogear-cover-" + Guid.NewGuid().ToString("N") + extension);
+            Directory.CreateDirectory(folder); // it can be missing (a cache cleared at a restart)
             await File.WriteAllBytesAsync(file, image, ct).ConfigureAwait(false);
             return IsPicture(file);
         }
@@ -124,10 +124,7 @@ public sealed class CoverDownloader
         {
             try
             {
-                if (file is not null)
-                {
-                    File.Delete(file);
-                }
+                File.Delete(file);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -145,14 +142,7 @@ public sealed class CoverDownloader
     public bool IsPicture(string file)
     {
         // Read here first: of a file it can't open, Jellyfin only says that it has no size.
-        var head = new byte[64];
-        int read;
-        using (var input = File.OpenRead(file))
-        {
-            read = input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-        }
-
-        if (IsAvif(head.AsSpan(0, read)))
+        if (IsAvif(HeadOf(file)))
         {
             return true;
         }
@@ -176,6 +166,14 @@ public sealed class CoverDownloader
         return IsSvg(file);
     }
 
+    /// <summary>The file's first bytes, enough to tell what kind of image it is.</summary>
+    internal static ReadOnlySpan<byte> HeadOf(string file)
+    {
+        var head = new byte[64];
+        using var input = File.OpenRead(file);
+        return head.AsSpan(0, input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
+    }
+
     // Read up to its first element, with the limits Jellyfin's own reading of one has (`SvgSecurityValidator.cs` v12.4 line 27).
     private static bool IsSvg(string file)
     {
@@ -188,7 +186,7 @@ public sealed class CoverDownloader
         {
             using var input = File.OpenRead(file);
             using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse, XmlResolver = null, MaxCharactersFromEntities = 1024 * 1024 });
-            return reader.MoveToContent() == XmlNodeType.Element && reader is { LocalName: "svg", NamespaceURI: "http://www.w3.org/2000/svg" };
+            return reader.IsStartElement("svg", "http://www.w3.org/2000/svg");
         }
         catch (XmlException)
         {

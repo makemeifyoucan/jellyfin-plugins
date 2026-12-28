@@ -8720,21 +8720,22 @@ await renames.MigrateAsync();
 Check("a renamed book with a cover uploaded after its match was picked: that cover, the match's not asked for",
     owedFolder.GetProviderId(ProviderKeys.Match) == "Audible:B0PICK0001" && PickAsked("B0PICK0001") == pickAsked && savedImages.Count == pickImages + 1 && lastImageType == "image/png", $"{PickOf(owedFolder)} asked {PickAsked("B0PICK0001") - pickAsked}");
 
-// Its copy can't be read just as it is asked whether it is a picture: that doesn't say it is none.
-measureFails = new IOException("Too many open files");
-PickRename("Picked (4) read");
-pickImages = savedImages.Count;
-await renames.MigrateAsync();
-measureFails = null;
-Check("...whose copy couldn't be read at first: it stays the book's cover",
-    savedImages.Count == pickImages + 1 && lastImageType == "image/png" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && PickAsked("B0PICK0001") == pickAsked, $"{savedImages.Count - pickImages} {lastImageType} {overrides.Get(owedDir)?.CoverFile}");
-// ...nor does a picture Jellyfin fails to measure, short of memory, say: this copy is the only one.
+// Its copy stays when Jellyfin fails to measure it, short of memory, say: it is the only one.
 measureFails = new OutOfMemoryException();
 PickRename("Picked (4) memory");
 pickImages = savedImages.Count;
 await renames.MigrateAsync();
 measureFails = null;
 Check("...whose copy Jellyfin failed to measure: it stays the book's cover",
+    savedImages.Count == pickImages + 1 && lastImageType == "image/png" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && PickAsked("B0PICK0001") == pickAsked, $"{savedImages.Count - pickImages} {lastImageType} {overrides.Get(owedDir)?.CoverFile}");
+// So does one of another kind that can't be read just as Jellyfin is asked about it: that doesn't say it is no picture.
+File.WriteAllBytes(CoverAt(overrides.Get(owedDir)!.CoverFile), "BM"u8.ToArray()); // ! : uploaded above
+measureFails = new IOException("Too many open files");
+PickRename("Picked (4) read");
+pickImages = savedImages.Count;
+await renames.MigrateAsync();
+measureFails = null;
+Check("...whose copy couldn't be read at first: it stays the book's cover",
     savedImages.Count == pickImages + 1 && lastImageType == "image/png" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && PickAsked("B0PICK0001") == pickAsked, $"{savedImages.Count - pickImages} {lastImageType} {overrides.Get(owedDir)?.CoverFile}");
 // The copy as 0.9.6.0 kept an uploaded cover: text (dogear-limit-cover-kept-text-reapplied). Seen live on 12.4: a broken picture.
 var pickText = CoverAt(overrides.Get(owedDir)!.CoverFile); // ! : uploaded above

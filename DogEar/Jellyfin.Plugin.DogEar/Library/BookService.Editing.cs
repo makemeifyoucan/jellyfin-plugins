@@ -389,14 +389,7 @@ public sealed partial class BookService
 
         try
         {
-            var head = new byte[12];
-            int read;
-            using (var input = System.IO.File.OpenRead(copy))
-            {
-                read = input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-            }
-
-            if (ImageExtensionOf(head.AsSpan(0, read)) is not null || _covers.IsPicture(copy))
+            if (ImageExtensionOf(Metadata.CoverDownloader.HeadOf(copy)) is not null || _covers.IsPicture(copy))
             {
                 return;
             }
