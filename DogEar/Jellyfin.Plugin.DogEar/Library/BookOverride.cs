@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
+using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.DogEar.Metadata;
 using MediaBrowser.Model.Entities;
 
 namespace Jellyfin.Plugin.DogEar.Library;
@@ -51,6 +53,13 @@ public sealed class BookOverride
     public string? Asin { get; set; }
 
     /// <summary>
+    /// Gets or sets the match picked in Identify, which goes on an item Jellyfin makes again under the edit, saved after
+    /// it (a pick forgets the edit before it). Null for a book matched by itself: it is matched anew, as renaming its
+    /// folder is how a wrong match of that kind is put right. Null too for one picked in 0.12.0.0 or earlier.
+    /// </summary>
+    public PickedMatch? Match { get; set; }
+
+    /// <summary>
     /// Gets or sets the file name of the copy kept of an uploaded cover (or of one from an address, when it was owed to the
     /// item: <see cref="Owed"/>), in the plugin's covers folder
     /// (<see cref="BookOverrides.CoverCopy"/> finds it). Records of 0.11.0.0 and earlier have its whole path there.
@@ -61,7 +70,8 @@ public sealed class BookOverride
 
     /// <summary>
     /// Gets or sets an id of the cover, another each time one is set or taken away: the same address set again looks the
-    /// same in <see cref="CoverUrl"/>, and can give another image. Null for a cover set in 0.11.0.0 or earlier.
+    /// same in <see cref="CoverUrl"/>, and can give another image. The match's cover counts, when the book has none of
+    /// its own (<see cref="CoverAddress"/>). Null for a cover set in 0.11.0.0 or earlier.
     /// </summary>
     public Guid? CoverId { get; set; }
 
@@ -69,9 +79,13 @@ public sealed class BookOverride
     [JsonIgnore]
     public bool HasOwnCover => CoverFile is not null || CoverUrl is not null;
 
+    /// <summary>Gets the address to ask for the book's cover: its own, or the picked match's when it has none of its own.</summary>
+    [JsonIgnore]
+    public string? CoverAddress => CoverUrl ?? (CoverFile is null ? Match?.CoverUrl : null);
+
     /// <summary>
-    /// Gets or sets since when (UTC) the edit and the cover are owed to the book's item in Jellyfin: Jellyfin has made
-    /// the item again (a rename, a move, a convert), and they have still to be put on the new one, or they were saved
+    /// Gets or sets since when (UTC) the match, the edit and the cover are owed to the book's item in Jellyfin: Jellyfin
+    /// has made the item again (a rename, a move, a convert), and they have still to be put on the new one, or they were saved
     /// while Jellyfin may still save an older copy of the item over them (BookService.OverwriteMayCome), and are put on it
     /// again after that (BookService.ReapplyAsync, which says for how long it is tried). Null: nothing is owed.
     /// </summary>
@@ -85,23 +99,99 @@ public sealed class BookOverride
     public RecordParts Owed { get; set; }
 
     /// <summary>
-    /// Gets a value indicating whether the edit is still owed to the item: until it is there, the book's page and dialog
-    /// show it from here (BookOverrides.ItemEdit).
+    /// Gets a value indicating whether the edit is still owed to the item: also when only the match under it is, which
+    /// is written over it.
     /// </summary>
     [JsonIgnore]
-    public bool EditOwed => HasItemEdits && Owed.HasFlag(RecordParts.Edit);
+    public bool EditOwed => HasItemEdits && (Owed.HasFlag(RecordParts.Edit) || MatchOwed);
+
+    /// <summary>Gets a value indicating whether the picked match is still owed to the item.</summary>
+    [JsonIgnore]
+    public bool MatchOwed => Match is not null && Owed.HasFlag(RecordParts.Match);
+
+    /// <summary>
+    /// Gets the details the item will have once what is owed is on it: until then the book's page and dialog show them
+    /// from here (BookOverrides.ItemEdit). Null when none are owed.
+    /// </summary>
+    [JsonIgnore]
+    public ItemDetails? OwedDetails =>
+        EditOwed ? new(Overview, Genres ?? Array.Empty<string>(), Publisher, null, Narrators ?? Array.Empty<string>(), Asin)
+        : MatchOwed ? Match!.Details() // ! : MatchOwed
+        : null;
 
     /// <summary>
     /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
-    /// details, a cover of its own) is owed to the new one from now on. Nothing, when it carried none.
+    /// details, a cover of its own, a match picked in Identify) is owed to the new one from now on. Nothing, when it
+    /// carried none.
     /// </summary>
     public void ItemMadeAgain()
     {
         NothingOwed();
-        if (HasItemEdits || HasOwnCover)
+        if (HasItemEdits || HasOwnCover || Match is not null)
         {
-            Owe(RecordParts.Edit | RecordParts.Cover);
+            Owe(RecordParts.Edit | RecordParts.Cover | (Match is null ? RecordParts.None : RecordParts.Match));
         }
+    }
+
+    /// <summary>
+    /// Notes a match picked in Identify, saved on the item: the edit of its details goes (the layout fields stay), and
+    /// so does the cover when the match brought one (<paramref name="coverSaved"/>); otherwise it is still the book's.
+    /// </summary>
+    /// <param name="match">The match.</param>
+    /// <param name="coverSaved">Whether its cover was saved too.</param>
+    /// <param name="owed">Whether Jellyfin may still save an older copy of the item over it.</param>
+    public void Pick(PickedMatch match, bool coverSaved, bool owed)
+    {
+        Match = match;
+        HasItemEdits = false;
+        Overview = null;
+        OverviewEmptied = false;
+        Genres = null;
+        GenresEmptied = false;
+        Narrators = null;
+        Publisher = null;
+        Asin = null;
+        if (coverSaved)
+        {
+            CoverFile = null;
+            CoverUrl = null;
+        }
+
+        if (!HasOwnCover)
+        {
+            CoverId = Guid.NewGuid(); // the match's: one of an earlier match, being downloaded now, isn't put on over it
+        }
+
+        var saved = RecordParts.Match | (coverSaved ? RecordParts.Cover : RecordParts.None);
+        var left = (Owed & ~(saved | RecordParts.Edit)) | (owed ? saved : RecordParts.None);
+        NothingOwed();
+        if (left != RecordParts.None)
+        {
+            Owe(left);
+        }
+    }
+
+    /// <summary>
+    /// Takes over what a pick leaves of the book's earlier record, <paramref name="before"/>, left at the path the book
+    /// had: the match was picked at the new path before the record had followed the book there, and started one anew.
+    /// Returns the cover's copy (<see cref="CoverFile"/>) that no record keeps any more, or null.
+    /// </summary>
+    public string? TakeOver(BookOverride before)
+    {
+        if (!HasItemEdits) // an edit made since says what these are, by what it leaves out too (BookService.Edited)
+        {
+            (Title, Author, Series, SeriesIndex, Year) = (before.Title, before.Author, before.Series, before.SeriesIndex, before.Year);
+        }
+
+        Chapters ??= before.Chapters;
+        if (HasOwnCover || Match?.CoverUrl is not null || !before.HasOwnCover)
+        {
+            return before.CoverFile;
+        }
+
+        (CoverFile, CoverUrl, CoverId) = (before.CoverFile, before.CoverUrl, before.CoverId);
+        Owe(RecordParts.Cover);
+        return null;
     }
 
     /// <summary>Notes that this is owed to the item, with what is owed already.</summary>
@@ -163,9 +253,88 @@ public enum RecordParts
     /// <summary>The edit of its details.</summary>
     Edit = 1,
 
-    /// <summary>The cover, uploaded or from an address.</summary>
-    Cover = 2
+    /// <summary>The cover, uploaded, from an address or the match's.</summary>
+    Cover = 2,
+
+    /// <summary>The match picked in Identify, but for its cover.</summary>
+    Match = 4
 }
+
+/// <summary>A match picked in Identify: all of it that goes on the book's item. Replaced, never changed.</summary>
+public sealed class PickedMatch
+{
+    public string Source { get; init; } = string.Empty;
+
+    public string Id { get; init; } = string.Empty;
+
+    public string Title { get; init; } = string.Empty;
+
+    public string[] Authors { get; init; } = Array.Empty<string>();
+
+    public string[] Narrators { get; init; } = Array.Empty<string>();
+
+    public string? Description { get; init; }
+
+    public int? Year { get; init; }
+
+    public DateTime? ReleaseDate { get; init; }
+
+    public string? Publisher { get; init; }
+
+    public string[] Genres { get; init; } = Array.Empty<string>();
+
+    public string? CoverUrl { get; init; }
+
+    public string? Asin { get; init; }
+
+    public string? Isbn { get; init; }
+
+    public static PickedMatch Of(BookCandidate c) => new()
+    {
+        Source = c.Source,
+        Id = c.Id,
+        Title = c.Title,
+        Authors = c.Authors.ToArray(),
+        Narrators = c.Narrators.ToArray(),
+        Description = c.Description,
+        Year = c.Year,
+        ReleaseDate = c.ReleaseDate,
+        Publisher = c.Publisher,
+        Genres = c.Genres.ToArray(),
+        CoverUrl = string.IsNullOrEmpty(c.CoverUrl) ? null : c.CoverUrl,
+        Asin = c.Asin,
+        Isbn = c.Isbn
+    };
+
+    /// <summary>The match as Identify had it, to be written as Identify writes one.</summary>
+    public BookCandidate ToCandidate() => new()
+    {
+        Source = Source,
+        Id = Id,
+        Title = Title,
+        Authors = Authors.ToList(),
+        Narrators = Narrators.ToList(),
+        Description = Description,
+        Year = Year,
+        ReleaseDate = ReleaseDate,
+        Publisher = Publisher,
+        Genres = Genres.ToList(),
+        CoverUrl = CoverUrl,
+        Asin = Asin,
+        Isbn = Isbn
+    };
+
+    /// <summary>What the book's item shows of the match once it is written.</summary>
+    public ItemDetails Details()
+    {
+        var people = BookMetadataService.BuildPeople(ToCandidate());
+        string[] Named(PersonKind kind) => people.Where(p => p.Type == kind).Select(p => p.Name).ToArray();
+        return new(Description, Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Publisher, Named(PersonKind.Author), Named(PersonKind.Narrator), Asin);
+    }
+}
+
+/// <summary>The details owed to a book's item (<see cref="BookOverride.OwedDetails"/>). Authors null: those the item has.</summary>
+public sealed record ItemDetails(string? Overview, string[] Genres, string? Publisher, string[]? Authors, string[] Narrators, string? Asin);
 
 /// <summary>An admin's chapters for a book, by file index.</summary>
 public sealed class ChapterEdit

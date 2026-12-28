@@ -500,7 +500,7 @@ public sealed partial class M4bCombiner
         return changes.Count > 0 && book.Files.Any(f => Unmeasured(f) || !File.Exists(f.Path));
     }
 
-    // An admin's edits of the book, moved to its new files. They are owed to the new files' item then
+    // An admin's edits and picked match of the book, moved to its new files. They are owed to the new files' item then
     // (BookOverride.PutBackSince), noted in the same save, and RenameTracker's pass puts them on it, as after a rename:
     // the only one that does, as it knows when to wait for Jellyfin and when to try again. The index read again
     // (ApplyPendingAsync) makes that pass: the one over the new files' own coming may have been before the edits were owed.
@@ -512,7 +512,10 @@ public sealed partial class M4bCombiner
             if (o is not null)
             {
                 FollowFiles(o, m, book);
-                o.ItemMadeAgain();
+                if (book.Id != m.OldBookId)
+                {
+                    o.ItemMadeAgain(); // a folder whose files were each converted kept its item, and what is on it
+                }
             }
 
             return o;

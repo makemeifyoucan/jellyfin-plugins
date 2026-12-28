@@ -46,7 +46,7 @@ public sealed partial class BookService
     {
         var rep = book.Representative;
         var o = _overrides.Get(book.Key);
-        var owed = o is { EditOwed: true } ? o : null; // the item has none of it yet (OverviewOf)
+        var owed = o?.OwedDetails; // the item has none of them yet (OverviewOf)
         return new EditInfoDto
         {
             ItemId = rep.Id,
@@ -59,9 +59,8 @@ public sealed partial class BookService
             Overview = OverviewOf(book),
             Genres = GenresOf(book),
             Publisher = owed is null ? rep.Studios?.FirstOrDefault() : owed.Publisher,
-            Narrators = rep.SupportsPeople && owed is null
-                ? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray()
-                : o?.Narrators ?? Array.Empty<string>(),
+            Narrators = !rep.SupportsPeople ? o?.Narrators ?? Array.Empty<string>()
+                : owed?.Narrators ?? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray(),
             Asin = owed is null ? rep.GetProviderId(Metadata.ProviderKeys.Audible) : owed.Asin,
             HasOverrides = o is not null
         };
@@ -138,14 +137,14 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Gets or sets how long an edit and a cover owed to a book's item (<see cref="BookOverride.PutBackSince"/>) are
+    /// Gets or sets how long a match, an edit and a cover owed to a book's item (<see cref="BookOverride.PutBackSince"/>) are
     /// tried: a cover's address that is down for longer isn't asked at every change in the library for good.
     /// </summary>
     public static TimeSpan PutBackFor { get; set; } = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// Puts a stored edit (and cover) back onto a book whose Jellyfin item was re-created, e.g. after a rename. Whole once
-    /// started, so it takes no token: the edit and the cover are written whatever happens to the caller (a cover's
+    /// Puts a picked match, a stored edit and a cover back onto a book whose Jellyfin item was re-created, e.g. after a
+    /// rename. Whole once started, so it takes no token: they are written whatever happens to the caller (a cover's
     /// download ends at the sources' timeout: <see cref="Metadata.CoverDownloader"/>).
     /// What Jellyfin or the cover's address refuses is thrown, and the record's mark that they are owed stays:
     /// RenameTracker's next pass tries again. The mark is taken once Jellyfin has them, and at a try that fails after
@@ -222,7 +221,7 @@ public sealed partial class BookService
     // Runs an admin's save on the item (the edit or a cover, with its record) in one write (ItemWrites). When
     // Jellyfin may save an older copy of the item over it, it is owed to the item too, and RenameTracker's pass puts it
     // on again once that is over; the book's pages show the edit from its record until then. Asked before the save and
-    // after it: a scan can end or start meanwhile.
+    // after it: a scan can end or start meanwhile. (A match picked in Identify asks the same: SavePickAsync.)
     // Limit (dogear-limit-edits-put-back): what Jellyfin's own editor saves on the same part before that is over is
     // replaced by it. Nothing on the item says whether the older copy or the admin has changed it.
     // <paramref name="whenOwed"/> runs in the write once what was saved turns out to be owed, before it is marked so.
@@ -269,21 +268,21 @@ public sealed partial class BookService
         return settled;
     }
 
-    // The edit and the cover go on the item in one write with one save at its end, so a put-back that fails part way
+    // The match, the edit over it and the cover go on the item in one write with one save at its end, so a put-back that fails part way
     // has changed nothing Jellyfin tells of: an item saved raises ItemUpdated, the index is built again and
     // RenameTracker's pass, which tries what is owed, runs at once, over and over while the rest goes on failing. What
     // the write needs from outside Jellyfin (a cover's download) comes before it, as for every write (ItemWrites). Each
-    // is put back as the book's stored edit has it in the write, not as <paramref name="o"/> had it when the caller read
+    // is put back as the book's record has it in the write, not as <paramref name="o"/> had it when the caller read
     // it: an edit an Identify has forgotten since, or a cover it has replaced, isn't put back over the match.
-    // The edit doesn't wait for a cover whose address gives no answer (it did, and with the address gone for good it
-    // would never have come): it goes on the item, the record notes that it has (BookOverride.Owed), so the
+    // The match and the edit don't wait for a cover whose address gives no answer (the edit did, and with the address gone
+    // for good it would never have come): they go on the item, the record notes that they have (BookOverride.Owed), so the
     // tries that follow for the cover write nothing until they have it, and the address's failure is thrown.
     private async Task PutBackAsync(Book book, BookOverride o)
     {
-        (string? coverFile, string? coverUrl) = o.Owed.HasFlag(RecordParts.Cover) ? (o.CoverFile, o.CoverUrl) : (null, null);
+        (string? coverFile, string? coverUrl) = o.Owed.HasFlag(RecordParts.Cover) ? (o.CoverFile, o.CoverAddress) : (null, null);
         var copy = _overrides.CoverCopy(coverFile);
         (byte[] Image, string MimeType)? downloaded = null;
-        var editOwed = o.EditOwed;
+        var detailsOwed = o.OwedDetails is not null;
         if (copy is not null && !System.IO.File.Exists(copy))
         {
             copy = null;
@@ -312,35 +311,42 @@ public sealed partial class BookService
                 // CoverDownloader throws as not found): asked again, it would say the same.
                 _logger.LogWarning(ex, "DogEar: the cover of '{Title}' can't be put back, as its address no longer gives an image: set it again in the book's edit dialog", book.Title);
             }
-            catch (Exception) when (editOwed)
+            catch (Exception) when (detailsOwed)
             {
-                // No answer: the edit alone, noted as on the item, and the failure goes to the caller.
-                await WriteBackAsync(book, o, true, null, null).ConfigureAwait(false);
-                Settle(book, o, now => now.Owed &= ~RecordParts.Edit);
+                // No answer: the details alone, noted as on the item, and the failure goes to the caller.
+                await WriteBackAsync(book, o, null, null).ConfigureAwait(false);
+                Settle(book, o, now => now.Owed &= ~(RecordParts.Match | RecordParts.Edit));
                 throw;
             }
         }
 
-        if (editOwed || copy is not null || downloaded is not null)
+        if (detailsOwed || copy is not null || downloaded is not null)
         {
-            await WriteBackAsync(book, o, editOwed, copy, downloaded).ConfigureAwait(false);
+            await WriteBackAsync(book, o, copy, downloaded).ConfigureAwait(false);
         }
     }
 
     // The one write of a put-back (PutBackAsync), with one save at its end.
-    private Task WriteBackAsync(Book book, BookOverride o, bool editOwed, string? copy, (byte[] Image, string MimeType)? downloaded) =>
+    private Task WriteBackAsync(Book book, BookOverride o, string? copy, (byte[] Image, string MimeType)? downloaded) =>
         ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             var now = _overrides.Get(book.Key);
             ItemUpdateType? reason = null;
-            if (editOwed && now is { HasItemEdits: true })
+            if (o.MatchOwed && now?.Match is { } match)
+            {
+                await Metadata.BookMetadataService.PutPickAsync(_library, item, match.ToCandidate(), people: !now.HasItemEdits).ConfigureAwait(false);
+                reason = ItemUpdateType.MetadataEdit;
+            }
+
+            // Over the match, one saved since the caller read the record too.
+            if ((o.EditOwed || o.MatchOwed) && now is { HasItemEdits: true })
             {
                 await ApplyItemEditsAsync(item, book, now).ConfigureAwait(false);
                 reason = ItemUpdateType.MetadataEdit;
             }
 
-            // Not over a cover set since the caller read the record, or an Identify's.
-            var sameCover = now is { HasOwnCover: true } && now.CoverId == o.CoverId;
+            // Not over a cover set since the caller read the record, or a newer Identify's.
+            var sameCover = now is not null && (now.HasOwnCover || now.CoverAddress is not null) && now.CoverId == o.CoverId;
             if (copy is not null && sameCover)
             {
                 await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
@@ -356,7 +362,7 @@ public sealed partial class BookService
             {
                 await item.UpdateToRepositoryAsync(changed, CancellationToken.None).ConfigureAwait(false);
 
-                // Before the edit is noted as no longer owed: until then the pages show it from its record, and after it
+                // Before the details are noted as no longer owed: until then the pages show them from the record, and after it
                 // from the index's item, which is still the one from before this write.
                 _index.Invalidate();
             }
@@ -414,36 +420,41 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// After an explicit match, the stored description/genres/people no longer apply (layout fields stay). The kept cover
-    /// goes too when the match brought a cover of its own; otherwise it is still the book's cover and stays restorable.
+    /// Saves a match picked in Identify: on the item, as <paramref name="metadata"/> writes one, and in the same write
+    /// whole with the plugin, so that it goes on the item Jellyfin makes at a rename or a conversion too
+    /// (<see cref="ReapplyAsync"/>). Jellyfin's new item had the match the book finds by itself, or none
+    /// (dogear-bug-rename-loses-match). Saved while Jellyfin may still save an older copy of the item over it, it is owed
+    /// to the item, as an edit is (<see cref="SaveOrOweAsync"/>). <paramref name="coverCt"/> stops its cover's download alone.
     /// </summary>
-    public void ForgetItemEdits(Book book, bool coverReplaced)
+    public async Task SavePickAsync(Book book, Metadata.BookCandidate c, Metadata.BookMetadataService metadata, CancellationToken coverCt)
     {
-        // A cover set on its own (upload or URL) is no item edit, and is replaced all the same.
+        var (since, mayCome) = (DateTime.UtcNow, false);
+        await metadata.ApplyAsync(
+            book.Representative,
+            c,
+            Metadata.ApplyMode.Replace,
+            CancellationToken.None,
+            coverCt: coverCt,
+            stillWanted: item => // asked first in the write
+            {
+                since = DateTime.UtcNow;
+                mayCome = OverwriteMayCome(item, since);
+                return true;
+            },
+            saved: (item, coverSaved) => RecordPick(book, c, coverSaved, mayCome || OverwriteMayCome(item, since))).ConfigureAwait(false);
+        _index.Invalidate();
+    }
+
+    /// <summary>Keeps a match picked in Identify in the book's record (<see cref="BookOverride.Pick"/>).</summary>
+    public void RecordPick(Book book, Metadata.BookCandidate c, bool coverSaved, bool owed)
+    {
         string? copy = null;
         _overrides.Update(book.Key, o =>
         {
-            if (o is null || !(o.HasItemEdits || (coverReplaced && o.HasOwnCover)))
-            {
-                return null;
-            }
-
-            o.HasItemEdits = false;
-            o.Overview = null;
-            o.OverviewEmptied = false;
-            o.Genres = null;
-            o.GenresEmptied = false;
-            o.Narrators = null;
-            o.Publisher = null;
-            o.Asin = null;
-            if (coverReplaced)
-            {
-                copy = o.CoverFile; // the match's cover replaced it: the copy would only take up space
-                o.CoverFile = null;
-                o.CoverUrl = null;
-                o.CoverId = Guid.NewGuid();
-            }
-
+            o ??= new BookOverride();
+            copy = coverSaved ? o.CoverFile : null; // the match's cover replaced it: the copy would only take up space
+            o.Pick(PickedMatch.Of(c), coverSaved, owed);
+            o.TieTo(book.KeyAt(0), replace: true);
             return o;
         });
         if (copy is not null)
@@ -800,8 +811,8 @@ public sealed partial class BookService
         }
     }
 
-    // Deletes a cover's copy, named as a record keeps it (BookOverrides.CoverCopy).
-    private void DeleteCoverCopy(string kept)
+    /// <summary>Deletes a cover's copy, named as a record keeps it (<see cref="BookOverrides.CoverCopy"/>).</summary>
+    public void DeleteCoverCopy(string kept)
     {
         if (_overrides.CoverCopy(kept) is not { } path)
         {
