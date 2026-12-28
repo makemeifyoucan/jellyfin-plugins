@@ -108,7 +108,7 @@ BaseItem? RowOf(Guid id) => allItems.Concat(folders).Concat(otherRows).FirstOrDe
 BaseItem? FindByPath(string path)
 {
     findByPathCalls.Add(path);
-    return folders.FirstOrDefault(f => f.Path == path) is { } row ? Stored.Read(row) : null;
+    return folders.Concat(allItems).FirstOrDefault(f => f.Path == path) is { } row ? Stored.Read(row) : null;
 }
 
 Action? duringItemList = null;
@@ -362,10 +362,12 @@ async Task JellyfinSavesAddress(BaseItem item, string url, CancellationToken ct)
     await WriteImage(item, new MemoryStream(image), response.Content.Headers.ContentType?.MediaType, ct);
 }
 
+var imageSaveFails = false; // no save of an image works (its disk full, say)
 var providers = Fake<IProviderManager>.Create((m, a) =>
 {
     if (m.Name == "GetRefreshProgress") { return refreshing == (Guid)a![0]! || (scanRunning && scanRoot.Id == (Guid)a[0]!) ? 0.0 : null; }
     if (m.Name != "SaveImage") { return Common(m, a); }
+    if (imageSaveFails) { return Task.FromException(new IOException("No space left on device")); }
     savedImages.Add(a![1]?.ToString() ?? "stream");
     lastImageType = a[2] as string;
     var imageToken = a[^1] is CancellationToken given ? given : default;
@@ -2138,6 +2140,8 @@ Check("rename: a favourite set on the new file meanwhile stays", userData[(user.
 Check("rename: second pass is a no-op", await renames.MigrateAsync() == 0);
 
 // ---------- covers: an empty upload changes nothing; Identify deletes the kept copy it replaces
+// A match picked in Identify, as the book's record has it once the match is on the item.
+void RecordPick(Book book, bool coverReplaced) => svc.RecordPick(book, new BookCandidate { Source = "OpenLibrary", Id = "OL42W", Title = book.Title, CoverUrl = "https://covers.example/OL42W.jpg" }, coverReplaced, owed: false);
 var coverCopy = overrides.Get(NewDir)!.CoverFile!;
 var copies = Directory.GetFiles(overrides.CoverDirectory).Length;
 Check("empty cover upload: refused, nothing kept", !await svc.SaveCoverAsync(renamed, new MemoryStream(), default)
@@ -2174,7 +2178,7 @@ foreach (var (kindHead, _, _) in kinds)
 Check("a cover upload: a JPEG, PNG, GIF or WebP is kept whole, named and handed to Jellyfin by its own type",
     kindsSeen.SequenceEqual(kinds.Select(k => $"True {k.Extension} {k.Mime} True")), string.Join(" | ", kindsSeen));
 coverCopy = overrides.Get(NewDir)!.CoverFile!;
-svc.ForgetItemEdits(renamed, coverReplaced: true);
+RecordPick(renamed, coverReplaced: true);
 Check("identify: the replaced cover's copy is deleted", !File.Exists(CoverAt(coverCopy)) && overrides.Get(NewDir) is { CoverFile: null, Overview: null });
 
 // ---------- a cover's copy is found by its file name, wherever Jellyfin's data folder is now
@@ -2212,7 +2216,7 @@ Check("a cover kept under its whole path, the data folder moved since: a new cov
     $"{Directory.GetFiles(overrides.CoverDirectory).Length - copies} {File.Exists(Path.Combine(overrides.CoverDirectory, keptName))}");
 keptName = overrides.Get(NewDir)!.CoverFile!;
 KeptElsewhere(elsewhere[1]);
-svc.ForgetItemEdits(renamed, coverReplaced: true);
+RecordPick(renamed, coverReplaced: true);
 Check("a cover kept under its whole path, the data folder moved since: a match's cover deletes its copy",
     !File.Exists(Path.Combine(overrides.CoverDirectory, keptName)) && overrides.Get(NewDir) is { CoverFile: null });
 Check("a cover's copy: no file name, no copy", new[] { null, "", "/data/covers/", ".", "/data/covers/..", @"C:\covers\" }.All(kept => overrides.CoverCopy(kept) is null));
@@ -5919,7 +5923,7 @@ Check("a book of several files: a description and genres typed after they were e
     TagShown() == "page [Typed.] [Epic] card [Epic] dialog [Typed.] [Epic]" && overrides.Get(tagNewDir) is { OverviewEmptied: false, GenresEmptied: false }, TagShown());
 await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = (null, null)), default);
 // Identify writes the match's own and forgets the edit: where the match has none, the files' show again.
-svc.ForgetItemEdits(TagBook(), coverReplaced: false);
+RecordPick(TagBook(), coverReplaced: false);
 tagFolder.LockedFields = Array.Empty<MetadataField>();
 index.Invalidate();
 Check("a book of several files: a match forgets what an edit emptied, as the rest of the edit",
@@ -6108,7 +6112,7 @@ failItemSaveOf = owedFolder.Id;
 await renames.MigrateAsync();
 failItemSaveOf = null;
 var owedBeforeMatch = overrides.Get(owedDir)?.PutBackSince is not null;
-svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
+RecordPick(OwedBook(), coverReplaced: true);
 owedSaves = SavesOf(owedFolder.Id);
 await renames.MigrateAsync();
 Check("an edit and a cover owed, then a match picked with a cover of its own: nothing is owed, nothing put back over the match",
@@ -6142,9 +6146,9 @@ void OwedMadeAgain(bool told = true)
     }
 }
 
-void OwedFilesMade(bool told = true)
+void OwedFilesMade(bool told = true, AudioBook[]? parts = null)
 {
-    owedParts = OwedParts(owedDir);
+    owedParts = parts ?? OwedParts(owedDir);
     folders.Add(owedFolder);
     allItems.AddRange(owedParts);
     foreach (var part in told ? owedParts : Array.Empty<AudioBook>())
@@ -6213,6 +6217,17 @@ failItemSaveOf = null;
 Check("an edit and a cover that waited long for Jellyfin to read their item, then failed: tried again by themselves",
     madeWaited == OwedLeft + " saves 0" && madeFailed && await Comes(() => OwedState() == OwedBack), $"{madeWaited} | {madeFailed} | {OwedState()}");
 RenameTracker.ReadWithin = madeReadWithin;
+// A combiner with the book's files just converted, their places still to move: from a book of that id.
+M4bCombiner OwedConvert(Guid oldBookId, string? into = null)
+{
+    var convert = new M4bCombiner.PendingMigration
+    {
+        NewPath = into ?? owedParts[0].Path, NewPaths = into is null ? owedParts.Select(f => f.Path).ToList() : new() { into }, OldBookId = oldBookId,
+        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
+    };
+    return LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { convert }))));
+}
+
 // A conversion's new files, their item not read yet, or its save failing: nothing in the library changes afterwards, so
 // the conversion has the pass made that comes back for them.
 foreach (var fails in new[] { false, true })
@@ -6223,12 +6238,7 @@ foreach (var fails in new[] { false, true })
     var madeUnmarked = overrides.Get(owedDir)?.PutBackSince is null;
     (failItemSaveOf, failedItemSaves) = (fails ? owedFolder.Id : null, 0);
     owedFolder.DateLastRefreshed = fails ? DateTime.UtcNow : default;
-    var madeConvert = new M4bCombiner.PendingMigration
-    {
-        NewPath = owedParts[0].Path, NewPaths = owedParts.Select(f => f.Path).ToList(), OldBookId = owedFolder.Id,
-        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
-    };
-    using var madeCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { madeConvert }))));
+    using var madeCombiner = OwedConvert(Guid.NewGuid());
     await madeCombiner.StartAsync(default);
     var madeApplied = await madeCombiner.ApplyPendingAsync(index.GetBooks());
     await Task.Delay(50);
@@ -6268,7 +6278,7 @@ Check("a book whose cover alone is still owed, edited while Jellyfin can't save 
 imageHosts.Hanging = null;
 Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
 // A book with nothing kept for its item: its item made again is left as Jellyfin made it.
-svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
+overrides.Set(owedDir, new BookOverride());
 owedSaves = SavesOf(owedFolder.Id);
 Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
 index.Invalidate();
@@ -6561,7 +6571,7 @@ Check("a book edited before Jellyfin has read it: the edit is put on it again on
 // A match picked during the same scan forgets the edit: it isn't put back over the match.
 scanRunning = true;
 await svc.EditAsync(OwedBook(), MidEdit("Forgotten."), default);
-svc.ForgetItemEdits(OwedBook(), coverReplaced: true);
+RecordPick(OwedBook(), coverReplaced: true);
 owedFolder.Overview = "The match's.";
 scanRunning = false;
 await midTracker.MigrateAsync();
@@ -7970,12 +7980,12 @@ Check("overwrite: an edited year stays", yearAfter == 1965, yearAfter?.ToString(
 var keptCover = Path.Combine(overrides.CoverDirectory, "kept-test.png");
 File.WriteAllBytes(keptCover, new byte[] { 1 });
 overrides.Set(relisten.Key, new BookOverride { HasItemEdits = true, CoverFile = keptCover, Overview = "edited" });
-svc.ForgetItemEdits(index.GetBook(relisten.Id)!, coverReplaced: false);
+RecordPick(index.GetBook(relisten.Id)!, coverReplaced: false);
 Check("identify without a cover: the cover's kept copy stays", File.Exists(keptCover) && overrides.Get(relisten.Key)?.CoverFile == keptCover && overrides.Get(relisten.Key)?.Overview is null);
 
 // Identify bringing a cover over one uploaded on its own (no other edit): the upload is no longer the book's cover
 overrides.Set(relisten.Key, new BookOverride { CoverFile = keptCover });
-svc.ForgetItemEdits(index.GetBook(relisten.Id)!, coverReplaced: true);
+RecordPick(index.GetBook(relisten.Id)!, coverReplaced: true);
 Check("identify with a cover over a cover-only edit: its copy and record go", !File.Exists(keptCover) && overrides.Get(relisten.Key) is not { CoverFile: not null });
 
 // "overwrite" on, a cover uploaded while the scan downloads the match's (the edit endpoints don't wait for the scan):
@@ -8263,6 +8273,526 @@ using (var cutScan = new CancellationTokenSource())
 againFolder.LockedFields = Array.Empty<MetadataField>(); // the book as the checks below had it: no edit
 overrides.Set(relisten.Key, new BookOverride());
 index.Invalidate();
+
+// ---------- a match picked in Identify stays with its book when Jellyfin makes the book's item again
+// (dogear-bug-rename-loses-match). It was only on Jellyfin's item. Seen live on 12.4: a renamed, moved or re-added book
+// had the match it finds by itself again, or none; one edited after the pick kept its text, with the other edition's
+// cover and id.
+ResponseCache.Clear();
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+const string PickHost = "covers.pick.example";
+string PickRecord(string asin, string says, int year, bool cover = true) =>
+    $$"""{"asin":"{{asin}}","title":"{{says}} Title","authors":[{"name":"{{says}} Author"}],"narrators":[{"name":"{{says}} Voice"}],"publisherName":"{{says}} House","releaseDate":"{{year}}-02-03","summary":"{{says}} text.","isbn":"978{{year}}","genres":[{"type":"genre","name":"{{says}} genre"}]{{(cover ? $",\"image\":\"https://{PickHost}/{asin}.jpg\"" : "")}}}""";
+var pickHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/books/B0PICK0001"] = PickRecord("B0PICK0001", "Pick", 2011),
+    ["/books/B0PICK0002"] = PickRecord("B0PICK0002", "Second", 2012),
+    ["/books/B0PICK0003"] = PickRecord("B0PICK0003", "Coverless", 2013, cover: false),
+});
+var pickEdits = new EditController(svc, users, MetaWith(new NotFoundHandler(), pickHttp)) { ControllerContext = controller.ControllerContext };
+async Task Pick(int number = 1) => _ = await pickEdits.ApplyMetadataAsync(owedFolder.Id, new MatchRequest { Source = "Audible", Id = $"B0PICK000{number}" }, default);
+// Its item as Jellyfin makes it: with the match DogEar gives it by itself, when it finds one.
+void PickMatchedByItself(BaseItem item)
+{
+    (item.Overview, item.Genres, item.Studios, item.ProductionYear, item.PremiereDate) = ("Auto text.", new[] { "Auto genre" }, new[] { "Auto House" }, 2001, new DateTime(2001, 1, 1));
+    item.SetProviderId(ProviderKeys.Match, "Audible:B0AUTO0001");
+    item.SetProviderId(ProviderKeys.Audible, "B0AUTO0001");
+    item.RemoveProviderId(ProviderKeys.Isbn);
+}
+
+void PickRename(string name, bool read = true)
+{
+    OwedRename($"{Root}/Pick Author/{name}");
+    PickMatchedByItself(owedFolder);
+    owedFolder.DateLastRefreshed = read ? readByJellyfin : default;
+}
+
+string PickOf(BaseItem i) => $"{i.GetProviderId(ProviderKeys.Match)} {i.GetProviderId(ProviderKeys.Audible)} {i.GetProviderId(ProviderKeys.Isbn)} [{i.Overview}] [{string.Join(",", i.Genres)}] {string.Join(",", i.Studios)} {i.ProductionYear} {i.PremiereDate?.Year}";
+int PickAsked(string asin) { lock (imageHosts.Requested) { return imageHosts.Requested.Count(u => u == $"https://{PickHost}/{asin}.jpg"); } }
+bool PickOwed() => overrides.Get(owedDir)?.PutBackSince is not null;
+const string Picked1 = "Audible:B0PICK0001 B0PICK0001 9782011 [Pick text.] [Pick genre] Pick House 2011 2011", Picked2 = "Audible:B0PICK0002 B0PICK0002 9782012 [Second text.] [Second genre] Second House 2012 2012",
+    PickAuto = "Audible:B0AUTO0001 B0AUTO0001  [Auto text.] [Auto genre] Auto House 2001 2001";
+(owedSizes[0], owedSizes[1]) = (47_000_001, 47_000_002); // another book
+PickRename("Picked");
+index.GetBooks();
+await renames.MigrateAsync();
+Check("a book matched by itself has no record of its match: its item made again is matched anew", overrides.Get(owedDir) is null);
+await Pick();
+Check("a match picked: on the item, nothing owed", PickOf(owedFolder) == Picked1 && !PickOwed() && PickAsked("B0PICK0001") == 1, $"{PickOf(owedFolder)} asked {PickAsked("B0PICK0001")}");
+PickRename("Picked (1)");
+var pickSaves = SavesOf(owedFolder.Id);
+await renames.MigrateAsync();
+Check("a renamed book has the match picked in Identify again, all of it and its cover, in one save",
+    PickOf(owedFolder) == Picked1 && owedFolder.HasImage(ImageType.Primary, 0) && SavesOf(owedFolder.Id) == pickSaves + 1 && PickAsked("B0PICK0001") == 2 && !PickOwed(),
+    $"{PickOf(owedFolder)} cover {owedFolder.HasImage(ImageType.Primary, 0)} saves {SavesOf(owedFolder.Id) - pickSaves}");
+Check("...its record on disk, as the pick was", ReadOnce<Dictionary<string, JsonElement>>(paths, "overrides.json")?.GetValueOrDefault(owedDir) is { ValueKind: JsonValueKind.Object } pickOnDisk
+    && pickOnDisk.TryGetProperty("Match", out var pickStored) && pickStored.ValueKind == JsonValueKind.Object && pickStored.GetProperty("Id").GetString() == "B0PICK0001");
+
+// Picked again: the newer match. Its cover's address down at the rename: the details are put back at once and once, the
+// cover when it answers.
+await Pick(2);
+imageHosts.Hanging = PickHost;
+PickRename("Picked (2)");
+pickSaves = SavesOf(owedFolder.Id);
+await renames.MigrateAsync();
+await renames.MigrateAsync();
+var pickDown = $"{PickOf(owedFolder)} cover {owedFolder.HasImage(ImageType.Primary, 0)} saves {SavesOf(owedFolder.Id) - pickSaves} owed {overrides.Get(owedDir)?.Owed}";
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+await renames.MigrateAsync();
+Check("a renamed book picked twice, its cover's address down: the second match put back at once and once, its cover when the address answers",
+    pickDown == Picked2 + " cover False saves 1 owed Cover" && owedFolder.HasImage(ImageType.Primary, 0) && SavesOf(owedFolder.Id) == pickSaves + 2 && !PickOwed(), $"{pickDown} | cover {owedFolder.HasImage(ImageType.Primary, 0)} saves {SavesOf(owedFolder.Id) - pickSaves}");
+
+// Edited after the pick: the edit over the match, whose id, ISBN, release date and cover an edit doesn't have.
+await Pick();
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Picked (2)", Author = "Pick Author", Year = 2011, Overview = "Edited.", Genres = new[] { "Edited genre" }, Publisher = "Edited House", Asin = "B0EDITED07" }, default);
+PickRename("Picked (3)");
+await renames.MigrateAsync();
+Check("a renamed book edited after its match was picked: the edit, over the picked match and not another, with its cover",
+    PickOf(owedFolder) == "Audible:B0PICK0001 B0EDITED07 9782011 [Edited.] [Edited genre] Edited House 2011 2011" && owedFolder.HasImage(ImageType.Primary, 0) && owedFolder.LockedFields.Contains(MetadataField.Overview) && !PickOwed(), PickOf(owedFolder));
+
+// The title and year of that edit, which a pick leaves in the record, are taken out of it: the checks below read the item's.
+overrides.Update(owedDir, o => { (o!.Title, o.Author, o.Year) = (null, null, null); return o; }); // ! : just moved there
+index.Invalidate();
+
+// A cover uploaded after the pick is the book's.
+await svc.SaveCoverAsync(OwedBook(), Png(31), default);
+var pickAsked = PickAsked("B0PICK0001");
+PickRename("Picked (4)");
+var pickImages = savedImages.Count;
+await renames.MigrateAsync();
+Check("a renamed book with a cover uploaded after its match was picked: that cover, the match's not asked for",
+    owedFolder.GetProviderId(ProviderKeys.Match) == "Audible:B0PICK0001" && PickAsked("B0PICK0001") == pickAsked && savedImages.Count == pickImages + 1 && lastImageType == "image/png", $"{PickOf(owedFolder)} asked {PickAsked("B0PICK0001") - pickAsked}");
+
+// Picked again while the renamed book's cover is downloaded: the older match's cover isn't put over the newer one's.
+await Pick();
+PickRename("Picked (5)");
+var pickGate = imageHosts.Hold();
+var pickPass = Task.Run(() => renames.MigrateAsync());
+await Task.WhenAny(imageHosts.Waiting.Task, pickPass);
+imageHosts.Gate = null;
+pickImages = savedImages.Count;
+await Pick(2);
+pickGate.SetResult();
+await pickPass;
+Check("a match picked while a renamed book's earlier one is put back: the newer one stays, and its cover",
+    PickOf(owedFolder) == Picked2 && savedImages.Count == pickImages + 1 && !PickOwed(), $"{PickOf(owedFolder)} covers {savedImages.Count - pickImages}");
+
+// Until it is on the item (Jellyfin hasn't read it yet), the page and the dialog show the picked match: read from the item, a
+// save of the dialog would keep the other edition's.
+await Pick();
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = true;
+PickRename("Picked (6)", read: false);
+owedFolder.Name = "Auto Title";
+await renames.MigrateAsync();
+string PickShown()
+{
+    var (page, dialog) = (svc.ToDetail(OwedBook(), user), svc.GetEditInfo(OwedBook()));
+    return $"page {page.Book.Title} {page.Book.Year} [{page.Overview}] [{string.Join(",", page.Genres)}] dialog {dialog.Title} {dialog.Year} [{dialog.Overview}] [{string.Join(",", dialog.Genres)}] {dialog.Publisher} {dialog.Asin}";
+}
+
+const string PickShows = "page Pick Title 2011 [Pick text.] [Pick genre] dialog Pick Title 2011 [Pick text.] [Pick genre] Pick House B0PICK0001";
+var pickWaits = $"{PickOf(owedFolder) == PickAuto} {PickOwed()} {PickShown()}";
+owedFolder.DateLastRefreshed = readByJellyfin;
+index.Invalidate();
+await renames.MigrateAsync();
+index.Invalidate();
+Check("a renamed book whose picked match waits for Jellyfin to read its new item: its page and dialog show the match, with online titles on its title too, and the same once it is there",
+    pickWaits == "True True " + PickShows && PickShown() == PickShows && PickOf(owedFolder) == Picked1 && owedFolder.Name == "Pick Title", $"{pickWaits} | {PickShown()} | {owedFolder.Name}");
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
+index.Invalidate();
+// A book of one file has people of its own, and its tags' or the other edition's until the match is put back.
+var pickOne = OwedOne("Pick One");
+pickOne.Size = 48_000_001;
+allItems.Add(pickOne);
+index.Invalidate();
+_ = await pickEdits.ApplyMetadataAsync(pickOne.Id, new MatchRequest { Source = "Audible", Id = "B0PICK0001" }, default);
+allItems.Remove(pickOne);
+pickOne = OwedOne("Pick One (1)");
+(pickOne.Size, pickOne.DateLastRefreshed) = (48_000_001, default);
+PickMatchedByItself(pickOne);
+allItems.Add(pickOne);
+keepPeople.Add(pickOne.Id);
+peopleOf[pickOne.Id] = new() { new PersonInfo { Name = "Auto Author", Type = PersonKind.Author }, new PersonInfo { Name = "Auto Voice", Type = PersonKind.Narrator } };
+index.Invalidate();
+await renames.MigrateAsync();
+string PickPeople()
+{
+    var book = index.GetBook(pickOne.Id)!; // ! : in the library throughout
+    return $"{string.Join(",", svc.ToDetail(book, user).People.Select(p => $"{p.Role} {p.Name}"))} dialog {string.Join(",", svc.GetEditInfo(book).Narrators)}";
+}
+
+var pickPeopleWait = PickPeople();
+pickOne.DateLastRefreshed = readByJellyfin;
+index.Invalidate();
+await renames.MigrateAsync();
+Check("a renamed book of one file: the picked match's author and narrator, shown while it waits and put on its item",
+    pickPeopleWait == "Author Pick Author,Narrator Pick Voice dialog Pick Voice" && PickOf(pickOne) == Picked1 && string.Join(",", peopleOf[pickOne.Id].Select(p => $"{p.Type} {p.Name}")) == "Author Pick Author,Narrator Pick Voice",
+    $"{pickPeopleWait} | {PickOf(pickOne)} | {string.Join(",", peopleOf[pickOne.Id].Select(p => $"{p.Type} {p.Name}"))}");
+allItems.Remove(pickOne);
+
+// Its library removed and added again: Jellyfin makes the item again where it was.
+var pickTracker = Tracker();
+await pickTracker.StartAsync(default);
+await pickTracker.MigrateAsync();
+OwedMadeAgain();
+OwedFilesMade();
+owedFolder.DateLastRefreshed = readByJellyfin;
+index.Invalidate();
+await pickTracker.MigrateAsync();
+await pickTracker.StopAsync(default);
+await pickTracker.MigrateAsync(); // after a pass of its own still under way
+Check("a book's library removed and added again: the picked match is put on the item Jellyfin made", PickOf(owedFolder) == Picked1 && owedFolder.HasImage(ImageType.Primary, 0) && !PickOwed(), PickOf(owedFolder));
+
+// Picked while Jellyfin's scan runs, whose save of the item as it was undoes it (seen live on 12.4).
+PickMatchedByItself(owedFolder);
+owedFolder.ImageInfos = Array.Empty<ItemImageInfo>();
+scanRunning = true;
+MidLoad();
+await Pick(2);
+MidOverwrite();
+await renames.MigrateAsync();
+var pickInScan = $"{PickOf(owedFolder) == PickAuto} {PickShown()}";
+scanRunning = false;
+await renames.MigrateAsync();
+Check("a match picked during a scan, whose save of the item as it was undoes it: the pages show it, and it is put on the item again after the scan, its cover too",
+    pickInScan == "True " + PickShows.Replace("Pick Title", "Picked (6)", StringComparison.Ordinal).Replace("2011", "2012", StringComparison.Ordinal).Replace("Pick text", "Second text", StringComparison.Ordinal).Replace("Pick genre", "Second genre", StringComparison.Ordinal).Replace("Pick House B0PICK0001", "Second House B0PICK0002", StringComparison.Ordinal)
+    && PickOf(owedFolder) == Picked2 && owedFolder.HasImage(ImageType.Primary, 0) && !PickOwed(), $"{pickInScan} | {PickOf(owedFolder)}");
+
+// The book edited, with a chapter of its own.
+async Task EditedWithChapter(string title, string chapter)
+{
+    await svc.EditAsync(OwedBook(), new EditRequest { Title = title, Author = "Pick Author", Overview = "Forgotten." }, default);
+    var keys = OwedBook().FileKeys();
+    overrides.Update(owedDir, o => { o!.Chapters = new ChapterEdit { Files = keys, Titles = new() { [0] = chapter } }; return o; }); // ! : just edited
+}
+
+// Picked on the renamed book before a pass, which brings its record there: the pick, with what a pick leaves of the record.
+async Task<(string Title, BookOverride? Record, string? OldCopy)> PickedBeforePass(string name, int number)
+{
+    await EditedWithChapter("A Title Kept", "A chapter kept");
+    await svc.SaveCoverAsync(OwedBook(), Png(32), default);
+    var (from, copy) = (owedDir, CoverAt(overrides.Get(owedDir)?.CoverFile));
+    PickRename(name);
+    await Pick(number);
+    await renames.MigrateAsync();
+    index.Invalidate();
+    return (OwedBook().Title, overrides.Get(from) is null ? overrides.Get(owedDir) : null, copy);
+}
+
+var pickEarly = await PickedBeforePass("Picked (7)", 1);
+Check("a match picked on a renamed book before its record has followed it there: the pick stays, over the edit it forgets and the cover it replaces, with the book's own title and chapters",
+    pickEarly.Title == "A Title Kept" && pickEarly.Record is { HasItemEdits: false, HasOwnCover: false, Chapters.Titles.Count: 1 } && PickOf(owedFolder) == Picked1 && !File.Exists(pickEarly.OldCopy) && !PickOwed(),
+    $"{pickEarly.Title} {pickEarly.Record?.HasItemEdits} {pickEarly.Record?.CoverFile} {PickOf(owedFolder)} copy {File.Exists(pickEarly.OldCopy)}");
+pickEarly = await PickedBeforePass("Picked (8)", 3);
+Check("...one with no cover: the book's own cover follows it",
+    pickEarly.Record is { HasItemEdits: false, CoverFile: not null } && owedFolder.HasImage(ImageType.Primary, 0) && lastImageType == "image/png" && File.Exists(pickEarly.OldCopy) && owedFolder.Overview == "Coverless text." && !PickOwed(),
+    $"{pickEarly.Record?.CoverFile} {PickOf(owedFolder)} copy {File.Exists(pickEarly.OldCopy)}");
+imageHosts.Hanging = PickHost;
+pickEarly = await PickedBeforePass("Picked (9)", 1);
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+Check("...one whose cover couldn't be downloaded: the book's own cover follows it",
+    pickEarly.Record is { HasItemEdits: false, CoverFile: not null } && owedFolder.HasImage(ImageType.Primary, 0) && lastImageType == "image/png" && File.Exists(pickEarly.OldCopy) && PickOf(owedFolder) == Picked1 && !PickOwed(),
+    $"{pickEarly.Record?.CoverFile} {PickOf(owedFolder)} copy {File.Exists(pickEarly.OldCopy)}");
+await Pick(3);
+
+// Its files converted each on their own: the folder keeps its item, and what Jellyfin's own editor has changed there since
+// the pick. Combined into one file, the book has a new item, and the match is put on it.
+owedFolder.Overview = "Jellyfin's own.";
+foreach (var combined in new[] { false, true })
+{
+    using var pickCombiner = OwedConvert(combined ? Guid.NewGuid() : owedFolder.Id);
+    var pickApplied = await pickCombiner.ApplyPendingAsync(index.GetBooks());
+    await renames.MigrateAsync();
+    Check(combined ? "a converted book with a new item: the picked match is put on it" : "a book of several files, each converted: its folder keeps its item, and the picked match isn't put over what was changed there since",
+        pickApplied == 1 && owedFolder.Overview == (combined ? "Coverless text." : "Jellyfin's own.") && !PickOwed(), $"{pickApplied} {owedFolder.Overview} {PickOwed()}");
+}
+
+// Its cover not saved at the put-back: the match goes on without it, once, and the cover once it can be saved.
+await Pick();
+PickRename("Picked (10)");
+imageSaveFails = true;
+pickSaves = SavesOf(owedFolder.Id);
+await renames.MigrateAsync();
+await renames.MigrateAsync();
+var pickUnsaved = $"{PickOf(owedFolder) == Picked1} cover {owedFolder.HasImage(ImageType.Primary, 0)} saves {SavesOf(owedFolder.Id) - pickSaves} owed {overrides.Get(owedDir)?.Owed}";
+imageSaveFails = false;
+await renames.MigrateAsync();
+Check("a renamed book whose match's cover can't be saved: the match put back at once and once, its cover when it can",
+    pickUnsaved == "True cover False saves 1 owed Cover" && owedFolder.HasImage(ImageType.Primary, 0) && !PickOwed(), $"{pickUnsaved} | cover {owedFolder.HasImage(ImageType.Primary, 0)} owed {PickOwed()}");
+
+// With online titles on, a title locked on the item (by an earlier edit) isn't the match's, while the match is owed either.
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = true;
+overrides.Set(owedDir, new BookOverride());
+(owedFolder.Name, owedFolder.LockedFields) = ("Locked Title", new[] { MetadataField.Name });
+scanRunning = true;
+await Pick(2);
+index.Invalidate();
+var pickLocked = $"{PickOwed()} {OwedBook().Title}";
+scanRunning = false;
+await renames.MigrateAsync();
+index.Invalidate();
+Check("a match picked during a scan on a book whose title is locked: the title stays, during the scan too", pickLocked == "True Locked Title" && OwedBook().Title == "Locked Title", $"{pickLocked} | {OwedBook().Title}");
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
+index.Invalidate();
+
+// A match picked where the book has a record already, an earlier one of its file left elsewhere: that one may be the later
+// of the two, and stays where it is, as without the match.
+var pickCopy = $"{Root}/Pick Author/Another place";
+var pickAnother = new BookOverride { Title = "Another", HasItemEdits = true, Overview = "Another's." };
+pickAnother.TieTo(OwedBook().KeyAt(0));
+overrides.Set(pickCopy, pickAnother);
+overrides.Set(owedDir, new BookOverride { Title = "Its Own" });
+await Pick();
+await renames.MigrateAsync();
+Check("a match picked on a book with a title of its own: another record of its file changes nothing, and isn't lost",
+    overrides.Get(owedDir) is { Title: "Its Own", Match.Id: "B0PICK0001" } && overrides.Get(pickCopy) is { Title: "Another", Overview: "Another's." }, $"{overrides.Get(owedDir)?.Title} {overrides.Get(pickCopy)?.Title}");
+overrides.Set(pickCopy, new BookOverride());
+
+// Picked, renamed, edited before the pass, renamed again: one record all along, which goes where the book is changed.
+overrides.Set(owedDir, new BookOverride());
+await Pick();
+PickRename("Picked, edited");
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Edited Since", Author = "Pick Author", Overview = "Edited since." }, default);
+await svc.SaveCoverAsync(OwedBook(), Png(33), default);
+var (pickEditedAt, pickEditedCopy) = (owedDir, CoverAt(overrides.Get(owedDir)?.CoverFile));
+PickRename("Picked, edited (1)");
+await renames.MigrateAsync();
+Check("a book picked, renamed, edited and renamed on before a pass: the edit and its cover over the match",
+    overrides.Get(owedDir) is { Overview: "Edited since.", CoverFile: not null, Match.Id: "B0PICK0001" } && overrides.Get(pickEditedAt) is null && owedFolder.Overview == "Edited since." && File.Exists(pickEditedCopy), $"{overrides.Get(owedDir)?.Overview} {overrides.Get(pickEditedAt)?.Overview} {PickOf(owedFolder)} {File.Exists(pickEditedCopy)}");
+
+// The same, renamed back.
+overrides.Set(owedDir, new BookOverride());
+await Pick();
+var pickBack = Path.GetFileName(owedDir);
+PickRename("Picked, away");
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Edited Away", Author = "Pick Author", Overview = "Edited away." }, default);
+await svc.SaveCoverAsync(OwedBook(), Png(34), default);
+(pickEditedAt, pickEditedCopy) = (owedDir, CoverAt(overrides.Get(owedDir)?.CoverFile));
+PickRename(pickBack);
+await renames.MigrateAsync();
+Check("a book picked, renamed, edited and renamed back before a pass: the edit and its cover over the match",
+    overrides.Get(owedDir) is { Overview: "Edited away.", CoverFile: not null, Match.Id: "B0PICK0001" } && overrides.Get(pickEditedAt) is null && owedFolder.Overview == "Edited away." && File.Exists(pickEditedCopy), $"{overrides.Get(owedDir)?.Overview} {overrides.Get(pickEditedAt)?.Overview} {PickOf(owedFolder)} {File.Exists(pickEditedCopy)}");
+
+// Edited with its chapters, renamed, picked, and renamed on, or back, before a pass: the pick, with the title and chapters.
+foreach (var back in new[] { false, true })
+{
+    overrides.Set(owedDir, new BookOverride());
+    PickRename("Edited, first");
+    await EditedWithChapter("Edited First", "First's");
+    var pickFirst = owedDir;
+    PickRename("Edited, then picked");
+    await Pick();
+    var pickSecond = owedDir;
+    PickRename(back ? "Edited, first" : "Edited, on");
+    await renames.MigrateAsync();
+    Check($"a book edited, renamed, picked and renamed {(back ? "back" : "on")} before a pass: the pick, with its own title and chapters",
+        overrides.Get(owedDir) is { Title: "Edited First", HasItemEdits: false, Chapters.Titles.Count: 1, Match.Id: "B0PICK0001" } && PickOf(owedFolder) == Picked1
+        && new[] { pickFirst, pickSecond }.All(at => at == owedDir || overrides.Get(at) is null), $"{overrides.Get(owedDir)?.Title} {overrides.Get(owedDir)?.Match?.Id} {PickOf(owedFolder)}");
+}
+
+// Edited, renamed, then edited, given a cover or its chapters before a pass: what each leaves of the rest stays.
+foreach (var change in new[] { "edited again", "given a cover", "given chapters" })
+{
+    overrides.Set(owedDir, new BookOverride());
+    PickRename("Changed, first");
+    await Pick();
+    await EditedWithChapter("Changed First", "First's");
+    PickRename($"Changed, {change}");
+    await (change switch
+    {
+        "edited again" => svc.EditAsync(OwedBook(), new EditRequest { Title = "Changed Again", Author = "Pick Author", Overview = "Changed again." }, default),
+        "given a cover" => svc.SaveCoverAsync(OwedBook(), Png(35), default),
+        _ => Task.Run(() => svc.EditChapters(OwedBook(), new ChapterEditDto[] { new() { FileIndex = 0, Title = "First's" }, new() { FileIndex = 1, Title = "Second's" } }))
+    });
+    await renames.MigrateAsync();
+    var (changed, again) = (overrides.Get(owedDir), change == "edited again");
+    Check($"a book picked, edited, renamed and {change} before a pass: one record, with all of it, on its item",
+        changed?.Match?.Id == "B0PICK0001" && changed.Title == (again ? "Changed Again" : "Changed First") && owedFolder.Overview == (again ? "Changed again." : "Forgotten.")
+        && changed.CoverFile is not null == (change == "given a cover") && changed.Chapters?.Titles?.Count == (change == "given chapters" ? 2 : 1) && !PickOwed(),
+        $"{changed?.Match?.Id} {changed?.Title} [{owedFolder.Overview}] {changed?.CoverFile} {changed?.Chapters?.Titles?.Count} owed {PickOwed()}");
+}
+
+// The chapters of a page opened before a pass are the item's, without the book's own: a save of them is refused, and the
+// book has its own title and chapters from then on.
+overrides.Set(owedDir, new BookOverride());
+PickRename("Chapters, first");
+await EditedWithChapter("Chapters First", "First's");
+PickRename("Chapters, on");
+var pickPage = svc.GetChapters(OwedBook(), out _).Select(c => new ChapterEditDto { FileIndex = c.FileIndex, StartTicks = c.StartTicks, Title = c.Title }).ToList();
+var pickRefused = svc.EditChapters(OwedBook(), pickPage.Select(c => new ChapterEditDto { FileIndex = c.FileIndex, StartTicks = c.StartTicks, Title = "New " + c.FileIndex }).ToList(), pickPage);
+Check("a renamed book's chapters saved from a page opened before a pass: refused, as they aren't the book's own, which show from then on",
+    pickRefused is not null && OwedBook().Title == "Chapters First" && svc.GetChapters(OwedBook(), out _)[0].Title == "First's", $"{pickRefused} | {OwedBook().Title} {svc.GetChapters(OwedBook(), out _)[0].Title}");
+
+// Another copy of the book, each with a record of its own: that one deleted, this one keeps its own alone.
+void PickCopyListed((Folder Folder, AudioBook[] Parts) copy, bool listed)
+{
+    if (listed)
+    {
+        folders.Add(copy.Folder);
+        allItems.AddRange(copy.Parts);
+    }
+    else
+    {
+        folders.Remove(copy.Folder);
+        allItems.RemoveAll(i => copy.Parts.Contains(i));
+    }
+
+    index.Invalidate();
+}
+
+overrides.Set(owedDir, new BookOverride());
+PickRename("Copy one");
+await Pick();
+var (pickCopyDir, pickCopied) = (owedDir, (owedFolder, owedParts));
+PickRename("Copy two");
+PickCopyListed(pickCopied, true);
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Copy Two", Author = "Pick Author", Overview = "Its own." }, default);
+await renames.MigrateAsync();
+PickCopyListed(pickCopied, false);
+await renames.MigrateAsync();
+Check("a copy of a book deleted that had a match picked: the other copy, edited, keeps its own match", overrides.Get(owedDir) is { Overview: "Its own.", Match: null } && PickOf(owedFolder).StartsWith("Audible:B0AUTO0001", StringComparison.Ordinal), PickOf(owedFolder));
+overrides.Set(pickCopyDir, new BookOverride());
+overrides.Set(owedDir, new BookOverride());
+PickRename("Copy three");
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Copy Three", Author = "Pick Author" }, default);
+(pickCopyDir, pickCopied) = (owedDir, (owedFolder, owedParts));
+PickRename("Copy four");
+PickCopyListed(pickCopied, true);
+await Pick();
+await renames.MigrateAsync();
+PickRename("Copy five"); // and settled there
+await renames.MigrateAsync();
+PickCopyListed(pickCopied, false);
+await renames.MigrateAsync();
+Check("a copy of a book deleted that had a title of its own: the other copy, whose match was picked, doesn't get it", overrides.Get(owedDir) is { Title: null, Match.Id: "B0PICK0001" }, overrides.Get(owedDir)?.Title);
+overrides.Set(pickCopyDir, new BookOverride());
+
+// A record of a book that is gone, whose file was as long as several of this one's (parts cut to the same length): it can't
+// be told whose it is, and it stays where it is.
+overrides.Set(owedDir, new BookOverride());
+var (pickSizes, pickGone) = ((owedSizes[0], owedSizes[1]), $"{Root}/Pick Author/Long gone");
+(owedSizes[0], owedSizes[1]) = (47_500_000, 47_500_000);
+PickRename("Even parts");
+var pickGoneRecord = new BookOverride { Title = "Long Gone" };
+pickGoneRecord.TieTo(new FileKey(47_500_000, "part 1.mp3"));
+overrides.Set(pickGone, pickGoneRecord);
+await svc.SaveCoverAsync(OwedBook(), Png(36), default);
+Check("a cover saved on a book with parts of one size, which a deleted book's file had too: that one's record isn't taken for its own",
+    overrides.Get(owedDir) is { Title: null, CoverFile: not null } && overrides.Get(pickGone) is { Title: "Long Gone" }, overrides.Get(owedDir)?.Title);
+overrides.Set(pickGone, new BookOverride());
+overrides.Set(owedDir, new BookOverride());
+(owedSizes[0], owedSizes[1]) = pickSizes;
+PickRename("Of two sizes");
+
+// Its file put in the folder of another book, whose own is gone and had a match picked: the moved book's record replaces
+// that one.
+overrides.Set(owedDir, new BookOverride());
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Moved In", Author = "Pick Author", Overview = "Moved in." }, default);
+var pickReplaced = new BookOverride { Match = PickedMatch.Of(new BookCandidate { Source = "Audible", Id = "B0PICK0002", Title = "Gone" }, coverSaved: false) };
+pickReplaced.TieTo(new FileKey(49_500_000, "gone.mp3"));
+overrides.Set($"{Root}/Pick Author/Moved in", pickReplaced);
+var pickMovedFrom = owedDir;
+pickTracker = Tracker();
+await pickTracker.StartAsync(default);
+PickRename("Moved in");
+Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
+await pickTracker.MigrateAsync();
+var pickMovedAtOnce = overrides.Get(owedDir)?.Overview; // nothing else may change in the library, for another pass
+await pickTracker.StopAsync(default);
+await pickTracker.MigrateAsync(); // after a pass of its own still under way
+Check("a book's file put in the folder of another whose match was picked: its own record follows it whole, the other's match is forgotten",
+    pickMovedAtOnce == "Moved in." && overrides.Get(owedDir) is { Overview: "Moved in.", Match: null } && overrides.Get(pickMovedFrom) is null && owedFolder.Overview == "Moved in.", $"{overrides.Get(owedDir)?.Overview} {overrides.Get(owedDir)?.Match?.Id} {overrides.Get(pickMovedFrom)?.Overview} {PickOf(owedFolder)}");
+
+// A book that is still listed keeps its record, though the file it is tied to isn't there any more: that file was moved to a
+// folder of its own, its drive is away, or it is a copy that Jellyfin hasn't seen deleted yet. On a real folder, its library
+// in reach: that used to be enough to take the record.
+overrides.Set(owedDir, new BookOverride());
+var pickDisk = Directory.CreateTempSubdirectory().FullName;
+_ = Directory.CreateDirectory($"{pickDisk}/Pick Author/On disk (1)");
+libraryLocations.Add(pickDisk);
+OwedRename($"{pickDisk}/Pick Author/On disk");
+owedFolder.DateLastRefreshed = readByJellyfin;
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Still Listed", Author = "Pick Author" }, default);
+(pickCopyDir, pickCopied) = (owedDir, (owedFolder, owedParts));
+OwedRename($"{pickDisk}/Pick Author/On disk (1)");
+owedFolder.DateLastRefreshed = readByJellyfin;
+PickCopyListed(pickCopied, true);
+await Pick();
+Check("a match picked on a book with the file of another that is listed still: that one keeps its record",
+    overrides.Get(pickCopyDir) is { Title: "Still Listed", Match: null } && overrides.Get(owedDir) is { Title: null, Match.Id: "B0PICK0001" }, $"{overrides.Get(pickCopyDir)?.Title} {overrides.Get(owedDir)?.Title}");
+PickCopyListed(pickCopied, false);
+overrides.Set(pickCopyDir, new BookOverride());
+overrides.Set(owedDir, new BookOverride());
+OwedRename($"{Root}/Pick Author/Off that disk");
+_ = libraryLocations.Remove(pickDisk);
+index.Invalidate();
+Directory.Delete(pickDisk, true);
+
+// The book's item made again where it was, with these files, and a pass that sees it made.
+async Task PickMadeAgain(Func<AudioBook[]> files, Action given)
+{
+    pickTracker = Tracker();
+    await pickTracker.StartAsync(default);
+    await pickTracker.MigrateAsync();
+    OwedMadeAgain(told: false);
+    owedFolder.Id = Guid.NewGuid(); // a pass still under way, from before, doesn't know it
+    Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
+    given();
+    owedFolder.DateLastRefreshed = readByJellyfin;
+    OwedFilesMade(told: false, files());
+    await pickTracker.MigrateAsync();
+    await pickTracker.StopAsync(default);
+    await pickTracker.MigrateAsync(); // after a pass of its own still under way
+}
+
+// Another recording put in the book's folder: a new item where the book was, matched anew. Files of it still there, one
+// more beside them, are the book still.
+foreach (var (what, files, stays) in new (string, Func<AudioBook[]>, bool)[]
+{
+    ("a book's item made again with one more file: the picked match is put on it", () => OwedParts(owedDir).Prepend(UpPart(owedDir, "00.mp3", 49_000_003)).ToArray(), true),
+    ("a book's files replaced by another recording's: its new item keeps the match it was given, and the picked one is forgotten", () => new[] { UpPart(owedDir, "take 1.mp3", 49_000_001), UpPart(owedDir, "take 2.mp3", 49_000_002) }, false)
+})
+{
+    await Pick();
+    await PickMadeAgain(files, () => PickMatchedByItself(owedFolder));
+    Check(what, PickOf(owedFolder) == (stays ? Picked1 : PickAuto) && overrides.Get(owedDir) is not null == stays && !PickOwed(), $"{PickOf(owedFolder)} {overrides.Get(owedDir)?.Match?.Id}");
+}
+
+// Combined into one file, and a pass comes before the conversion has moved the record to it (it waits for the file's
+// length): the new item has the ids the old one had (M4bCombiner.KeepMatch), the record is still tied to a file that is
+// gone. The old item had the match picked, or was still to be given it.
+foreach (var given in new[] { true, false })
+{
+    overrides.Set(owedDir, new BookOverride());
+    PickRename($"Combined, {given}"); // a book of the two files again
+    await Pick();
+    if (!given)
+    {
+        PickRename("Combined later", read: false);
+        await renames.MigrateAsync();
+    }
+
+    var pickHad = given ? "Audible:B0PICK0001" : "Audible:B0AUTO0001";
+    var pickWaited = PickOwed();
+    var pickOnePart = UpPart(owedDir, "Combined.m4b", 49_000_004);
+    (var pickLength, pickOnePart.RunTimeTicks) = (pickOnePart.RunTimeTicks, null);
+    using var pickCombiner = OwedConvert(Guid.NewGuid(), pickOnePart.Path);
+    await PickMadeAgain(() => new[] { pickOnePart }, () => owedFolder.SetProviderId(ProviderKeys.Match, pickHad));
+    var pickUncombined = $"{owedFolder.Overview} {overrides.Get(owedDir)?.Match?.Id} {PickOwed()} {owedFolder.HasImage(ImageType.Primary, 0)}";
+    pickOnePart.RunTimeTicks = pickLength;
+    index.Invalidate();
+    await pickCombiner.ApplyPendingAsync(index.GetBooks());
+    await renames.MigrateAsync();
+    Check($"a combined book, looked at before its record has followed it to the new file, {(given ? "its old item with the picked match" : "the match still owed to its old item")}: the picked match is put on it once it has",
+        pickWaited != given && pickUncombined == " B0PICK0001 False False" && PickOf(owedFolder) == Picked1 && owedFolder.HasImage(ImageType.Primary, 0) && !PickOwed(), $"{pickWaited} {pickUncombined} | {PickOf(owedFolder)}");
+}
+
+allItems.RemoveAll(i => owedParts.Contains(i));
+folders.Remove(owedFolder);
+index.Invalidate();
+await renames.MigrateAsync();
 
 // ---------- the player's settings name only the libraries the user can open
 var outsider = new User("outsider", "Default", "Default");
@@ -12222,9 +12752,9 @@ Check("migration: one that fails part way isn't thrown away: kept on file, finis
 overrides.Update(halfwayBook.Key, _ => new BookOverride());
 
 // ---------- the same in a book that kept its id (each file converted), whose old file started a minute into it: a
-// bookmark is moved once, whatever a later run does. And when the index is read again, for RenameTracker to put the
-// book's edit back (a cover's download can take long), what has moved is off the record on file: a server stopped then
-// doesn't move it again.
+// bookmark is moved once, whatever a later run does. And when the index is read again, for RenameTracker to put a
+// book's edit on a new item (a cover's download can take long), what has moved is off the record on file: a server
+// stopped then doesn't move it again.
 var keptIdMigration = new M4bCombiner.PendingMigration { NewPath = halfwayFile, NewPaths = new() { halfwayFile }, OldBookId = halfwayBook.Id, OldFileIds = new() { Guid.NewGuid() }, OldKeys = halfwayOldKeys, OldStarts = new() { TimeSpan.FromMinutes(1).Ticks } };
 store.AddBookmark(halfwayListener, halfwayBook.Id, 0, TimeSpan.FromMinutes(3).Ticks, "kept id");
 overrides.Update(halfwayBook.Key, _ => HalfwayEdit(7));
@@ -12252,8 +12782,8 @@ Check("migration: one that fails part way in a book that kept its id moves each 
     && keptIdTwice is [{ } keptIdSame] && keptIdSame.PositionTicks == TimeSpan.FromMinutes(4).Ticks
     && store.GetBookmarks(keptIdLater, halfwayBook.Id) is [{ } keptIdNew] && keptIdNew.PositionTicks == TimeSpan.FromMinutes(5).Ticks,
     $"{keptIdFirst} {keptIdDone} {store.GetBookmarks(keptIdLater, halfwayBook.Id).FirstOrDefault()?.PositionTicks} {string.Join(",", keptIdOnce.Select(b => b.PositionTicks))} {string.Join(",", keptIdTwice.Select(b => b.PositionTicks))}");
-Check("migration: as the index is read for the book's edit to be put back, the edit is owed and the places moved are on disk and off the record on file",
-    keptIdSeen is (0, { } keptIdPlace, true) && keptIdPlace == TimeSpan.FromMinutes(7).Ticks, $"{keptIdSeen}");
+Check("migration: as the index is read once the book's edit has followed it, the places moved are on disk and off the record on file, and nothing is owed to an item that stayed",
+    keptIdSeen is (0, { } keptIdPlace, false) && keptIdPlace == TimeSpan.FromMinutes(7).Ticks, $"{keptIdSeen}");
 overrides.Update(halfwayBook.Key, _ => new BookOverride());
 
 // ---------- a pending combine from an older record (ids, no old file starts): a bookmark added since can't be placed in
