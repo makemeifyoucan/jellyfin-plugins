@@ -6014,7 +6014,7 @@ void JellyfinReport(int file, double minutes)
     // Every play has an id of its own (`runs`: the case's), but for an app's, which sends none.
     var runs = 0;
     string? Id(string id) => id == "app" ? null : $"{id}{runs}";
-    void Begins(int file, double minutes, string id) => Raise("PlaybackStart", new PlaybackStartEventArgs { Item = againFiles[file], Users = new List<User> { user }, PlaybackPositionTicks = Min(minutes), Session = session, PlaySessionId = Id(id) });
+    void Begins(int file, double minutes, string id) => Raise("PlaybackStart", StartOf(againFiles[file], minutes, Id(id)));
     void Tells(int file, double minutes, string id, bool paused = false) => Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused, Id(id)));
     void Stops(int file, double minutes, string id, bool completed = false) => Raise("PlaybackStopped", Stop(againFiles[file], minutes, completed, playSessionId: Id(id)));
     void Later(double seconds) => stoppedNow += TimeSpan.FromSeconds(seconds);
@@ -6080,8 +6080,18 @@ void JellyfinReport(int file, double minutes)
         async () => { await Ask(2, 0); await Ask(2, 0); Stops(2, 0, "dogear-u-1"); Begins(2, 0, "dogear-u-1"); Begins(2, 0, "dogear-u-2"); Later(6); Stops(2, 0.1, "dogear-u-2"); });
 
     // A book heard in Jellyfin alone: what Jellyfin had is put back. What it saves of the play comes before each event.
-    void InJellyfinAlone(double minutes, DateTime? date) { foreach (var f in againFiles) { InJellyfin(f, new UserItemData { Key = f.Id.ToString("N") }); ForgetChange(f.Id); } InJellyfin(againFiles[2], new UserItemData { Key = againFiles[2].Id.ToString("N"), PlaybackPositionTicks = Min(minutes), LastPlayedDate = date }); }
-    void Saves(int file, double minutes) => InJellyfin(againFiles[file], new UserItemData { Key = againFiles[file].Id.ToString("N"), PlaybackPositionTicks = Min(minutes), LastPlayedDate = DateTime.UtcNow });
+    void InJellyfinAlone(double minutes, DateTime? date)
+    {
+        foreach (var f in againFiles)
+        {
+            InJellyfin(f, f == againFiles[2]
+                ? new UserItemData { Key = f.Id.ToString("N"), PlaybackPositionTicks = Min(minutes), LastPlayedDate = date }
+                : new UserItemData { Key = f.Id.ToString("N") });
+            ForgetChange(f.Id);
+        }
+    }
+
+    void Saves(int file, double minutes) => JellyfinSaves(againFiles[file], minutes);
     var yesterday = DateTime.UtcNow.AddDays(-1);
     await Unheard("heard in Jellyfin alone, another chapter of the file left", "2 20", async () => { await Ask(2, 10); Saves(2, 10); Stops(2, 10, "dogear-u-1"); Saves(2, 20); Begins(2, 10, "dogear-u-1"); }, () => InJellyfinAlone(20, yesterday));
     Check("unheard: ... and Jellyfin's date of it is the one it had", userData[(user.Id, againFiles[2].Id)].LastPlayedDate == yesterday, userData[(user.Id, againFiles[2].Id)].LastPlayedDate?.ToString("O"));

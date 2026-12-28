@@ -15205,6 +15205,11 @@ run(async () => {
     {
         const t = await setup('#/home'), files = MULTI_IDS.map(Id => ({ Id, Type: 'AudioBook' })), songs = MULTI_IDS.map(Id => ({ Id, Type: 'Audio' }));
         const { pm } = t, plays = [];
+        const play = async options => {
+            t.calls.length = 0;
+            try { Promise.resolve(pm.play(options)).catch(() => {}); } catch (e) { /* the fake has no such items: only what is told counts */ }
+            await wait(50);
+        };
         await waitFor(() => pm.__abpHooked, 4000);
         for (const [what, options, want] of [
             ['a file tapped in a list', { items: files, startIndex: 2 }, 2],
@@ -15219,9 +15224,7 @@ run(async () => {
             ['DogEar\'s own play', { ids: MULTI_IDS, startIndex: 2, aspectRatio: 'dogear-1-1' }, -1],
             ['a theme song', { items: [files[0]], enableRemotePlayers: false }, -1]
         ]) {
-            t.calls.length = 0;
-            try { Promise.resolve(pm.play(options)).catch(() => {}); } catch (e) { /* the fake has no such items: only what is told counts */ }
-            await wait(50);
+            await play(options);
             const told = pickedIds(t).join();
             plays.push(told === (want < 0 ? '' : MULTI_IDS[want]) || `${what}: ${told}`);
         }
@@ -15229,14 +15232,12 @@ run(async () => {
         // Where it is to start is told beside it, and on which device when another is controlled from here: told to this one,
         // the file stopped there in its first seconds left the book where it was (dogear-limit-press-keeps-place, 1).
         const toldOf = async options => {
-            t.calls.length = 0;
-            try { Promise.resolve(pm.play(options)).catch(() => {}); } catch (e) { /* as above */ }
-            await wait(50);
+            await play(options);
             return t.calls.filter(c => /Audiobooks\/Picked\//.test(c.path)).map(c => JSON.stringify(c.query)).join('; ');
         };
         const resumed = { items: [files[1]], startPositionTicks: 7200000000 };
         const here = await toldOf(resumed);
-        pm.setActivePlayer({ isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', play: () => Promise.resolve() }, { id: 'session-2', name: 'Phone', deviceName: 'Phone', supportedCommands: ['SendKey'] });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('session-2'));
         const there = await toldOf(resumed);
         pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast', play: () => Promise.resolve() }, { id: 'cc', name: 'TV', deviceName: 'TV', supportedCommands: [] });
         const cast = await toldOf(resumed);

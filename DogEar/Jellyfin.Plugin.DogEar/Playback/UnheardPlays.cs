@@ -51,11 +51,12 @@ public sealed class UnheardPlays
     /// now, for a file DogEar has no place for, put back when nothing is heard. <paramref name="fromStart"/>: for a "Play
     /// from beginning".
     /// </summary>
-    public void Asked(Guid user, string? device, Guid file, long ticks, bool fromStart, JellyfinCopy? copy)
+    public void Asked(Guid user, string? device, Guid file, long ticks, bool fromStart, WatchState.Entry? copy)
     {
+        var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            var plays = PlaysOf(user, device, file);
+            var plays = PlaysOf(key);
 
             // Jellyfin dates a file as it starts (SessionManager.cs v12.4 lines 852-855): while nothing was heard since the
             // play before was asked for, what it had then is what it has.
@@ -67,9 +68,10 @@ public sealed class UnheardPlays
     /// <summary>A play of the file starts.</summary>
     public Start Started(Guid user, string? device, Guid file, string? playId, long ticks, DateTime now)
     {
+        var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            var plays = PlaysOf(user, device, file);
+            var plays = PlaysOf(key);
             if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.State == State.Left && p.Id == playId && Same(p.Ticks, ticks)) is { } left)
             {
                 return new Start { Left = true, Before = left.Before };
@@ -77,12 +79,20 @@ public sealed class UnheardPlays
 
             // It is the first one asked for there, and any before that won't come: a chapter tapped as the first one loads is
             // asked for before that one's start is told. With none asked for there, its player started it elsewhere in the file.
-            var waiting = plays.Where(p => p.State == State.Asked).ToList();
-            var first = waiting.FindIndex(p => Same(p.Ticks, ticks));
-            var its = first < 0 ? waiting.LastOrDefault() : waiting[first];
-            plays.RemoveAll((first < 0 ? waiting : waiting.Take(first + 1).ToList()).Contains);
+            var waiting = plays.FindAll(p => p.State == State.Asked);
+            var there = waiting.FindAll(p => Same(p.Ticks, ticks));
+            var its = there.FirstOrDefault() ?? waiting.LastOrDefault();
+            foreach (var asked in waiting)
+            {
+                plays.Remove(asked);
+                if (asked == its)
+                {
+                    break;
+                }
+            }
+
             Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, its?.Before) { FromStart = its?.FromStart == true });
-            return new Start { AskedAt = waiting.FindLast(p => first < 0 || Same(p.Ticks, ticks))?.At };
+            return new Start { AskedAt = (there.LastOrDefault() ?? its)?.At };
         }
     }
 
@@ -92,10 +102,11 @@ public sealed class UnheardPlays
     /// </summary>
     public Told Reported(Guid user, string? device, Guid file, string? playId, long ticks, bool paused, DateTime now)
     {
+        var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            return Find(PlaysOf(user, device, file), playId, ticks) is { } play
-                ? Tell(play, Same(play.Ticks, ticks) && (play.State != State.Started || (paused && now - play.At < LoadTime)), moved: !Same(play.Ticks, ticks))
+            return _plays.TryGet(key, out var plays) && Find(plays, playId, ticks) is { } play
+                ? Tell(play, ticks, loading: paused && now - play.At < LoadTime)
                 : default;
         }
     }
@@ -103,50 +114,56 @@ public sealed class UnheardPlays
     /// <summary>What a Stop tells of the play it ends: nobody heard it when it is still where it was asked for or, for <see cref="LoadTime"/>, started.</summary>
     public Told Stopped(Guid user, string? device, Guid file, string? playId, long ticks, DateTime now)
     {
+        var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            var plays = PlaysOf(user, device, file);
-            if (Find(plays, playId, ticks) is not { } play)
+            if (!_plays.TryGet(key, out var plays) || Find(plays, playId, ticks) is not { } play)
             {
                 return default;
             }
 
-            var unheard = Same(play.Ticks, ticks) && (play.State != State.Started || now - play.At < LoadTime);
-            var told = Tell(play, unheard, moved: !unheard);
+            var told = Tell(play, ticks, loading: now - play.At < LoadTime);
             if (!told.Unheard)
             {
+                play.State = State.Heard;
                 return told;
             }
 
-            var waiting = plays.Where(p => p.State == State.Asked && p != play).ToList();
-            told = told with { NeverStarted = play.State == State.Asked && waiting.Count == 0, NotFromStart = play.FromStart && !waiting.Any(p => p.FromStart) };
-            if (play.State == State.Asked)
+            var neverStarted = play.State == State.Asked;
+            if (neverStarted)
             {
                 play.Id = playId ?? string.Empty;
             }
 
             play.State = State.Left;
-            return told;
+            var waiting = plays.FindAll(p => p.State == State.Asked);
+            return told with { NeverStarted = neverStarted && waiting.Count == 0, NotFromStart = play.FromStart && !waiting.Exists(p => p.FromStart) };
         }
     }
 
-    // One heard before stays so. moved: it is heard for good, not only as this report tells.
-    private static Told Tell(Play play, bool unheard, bool moved)
+    // What a report or a Stop at this place tells of the play. loading: started, and still there, it can be one that didn't
+    // load. Moved from there it is heard for good; not moved, only as this one tells.
+    private static Told Tell(Play play, long ticks, bool loading)
     {
         if (play.State == State.Heard)
         {
             return default;
         }
 
-        if (unheard)
+        var same = Same(play.Ticks, ticks);
+        if (same && (play.State != State.Started || loading))
         {
             return new Told { Unheard = true, Before = play.Before };
         }
 
-        var fromStart = play.FromStart;
+        if (!same)
+        {
+            play.State = State.Heard;
+        }
+
+        var told = new Told { FromStart = play.FromStart };
         play.FromStart = false;
-        play.State = moved ? State.Heard : play.State;
-        return new Told { FromStart = fromStart };
+        return told;
     }
 
     // The play a report or a Stop is of: by its id; else one asked for at that place, not started yet; else the file's
@@ -169,16 +186,15 @@ public sealed class UnheardPlays
         plays.Add(play);
     }
 
-    private List<Play> PlaysOf(Guid user, string? device, Guid file)
+    // Made before the lock is taken: a very long device id takes a while to hash.
+    private static (Guid User, string Device, Guid File) KeyOf(Guid user, string? device, Guid file) => (user, KeptId.Of(device ?? string.Empty), file);
+
+    private List<Play> PlaysOf((Guid User, string Device, Guid File) key)
     {
-        var key = (user, KeptId.Of(device ?? string.Empty), file);
         var plays = _plays.TryGet(key, out var known) ? known : [];
         _plays.Set(key, plays); // and keeps them 12 h on
         return plays;
     }
-
-    /// <summary>What Jellyfin itself has of a user's place in a file.</summary>
-    public sealed record JellyfinCopy(bool Played, long Ticks, DateTime? LastPlayed);
 
     /// <summary>What a start tells of its play.</summary>
     public readonly record struct Start
@@ -187,7 +203,7 @@ public sealed class UnheardPlays
         public bool Left { get; init; }
 
         /// <summary>Gets what Jellyfin had of the file before a play that was left, as far as is known.</summary>
-        public JellyfinCopy? Before { get; init; }
+        public WatchState.Entry? Before { get; init; }
 
         /// <summary>
         /// Gets when the server was asked for it, last; null: it wasn't. A "Play from beginning" asked for waits to be heard
@@ -203,7 +219,7 @@ public sealed class UnheardPlays
         public bool Unheard { get; init; }
 
         /// <summary>Gets what Jellyfin had of the file before such a play, as far as is known.</summary>
-        public JellyfinCopy? Before { get; init; }
+        public WatchState.Entry? Before { get; init; }
 
         /// <summary>Gets a value indicating whether it is a "Play from beginning", heard now for the first time.</summary>
         public bool FromStart { get; init; }
@@ -216,7 +232,7 @@ public sealed class UnheardPlays
     }
 
     // At: when it was asked for or, once it started, that. Id: its play session id, "" when it has none or none is known.
-    private sealed class Play(State state, string id, long ticks, DateTime at, JellyfinCopy? before)
+    private sealed class Play(State state, string id, long ticks, DateTime at, WatchState.Entry? before)
     {
         public State State { get; set; } = state;
 
@@ -226,7 +242,7 @@ public sealed class UnheardPlays
 
         public DateTime At { get; } = at;
 
-        public JellyfinCopy? Before { get; } = before;
+        public WatchState.Entry? Before { get; } = before;
 
         public bool FromStart { get; set; }
     }

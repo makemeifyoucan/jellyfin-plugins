@@ -276,7 +276,7 @@ public sealed partial class BookService
     }
 
     // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.
-    private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime lastPlayed, UserDataSaveReason reason) =>
+    private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime? lastPlayed, UserDataSaveReason reason) =>
         SaveCopy(user, file, reason, ud =>
         {
             ud.Played = played;
@@ -308,18 +308,7 @@ public sealed partial class BookService
     }
 
     /// <summary>Whether Jellyfin has the file marked played for the user; false when that can't be read.</summary>
-    public bool PlayedInJellyfin(User user, BaseItem file)
-    {
-        try
-        {
-            return LiveUserData(user, file, out _) is { Played: true };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not read Jellyfin's played mark of {Path}", file.Path);
-            return false;
-        }
-    }
+    public bool PlayedInJellyfin(User user, BaseItem file) => CopyInJellyfin(user, file) is { Played: true };
 
     /// <summary>
     /// A report or Stop that isn't the place: of the play before a "Play from beginning", handled after the start that
@@ -362,7 +351,7 @@ public sealed partial class BookService
     /// <see cref="PutBackJellyfinCopy"/>.
     /// </summary>
     /// <returns>False, with nothing done, when nobody knows what was there.</returns>
-    public bool PutBackUnheard(User user, BaseItem file, UnheardPlays.JellyfinCopy? before, bool dropMark)
+    public bool PutBackUnheard(User user, BaseItem file, WatchState.Entry? before, bool dropMark)
     {
         if (_store.Get(user.Id, file.Id) is not null || _store.Cleared(user.Id, file.Id))
         {
@@ -375,20 +364,16 @@ public sealed partial class BookService
             return false;
         }
 
-        SaveCopy(user, file, UserDataSaveReason.PlaybackProgress, ud =>
-        {
-            (ud.Played, ud.PlaybackPositionTicks, ud.LastPlayedDate) = copy;
-            return true;
-        });
+        SaveWatched(user, file, copy.Played, copy.PositionTicks, copy.LastPlayedUtc, UserDataSaveReason.PlaybackProgress);
         return true;
     }
 
     // What Jellyfin has of the user's place in a file; null when that can't be read.
-    private UnheardPlays.JellyfinCopy? CopyInJellyfin(User user, BaseItem file)
+    private WatchState.Entry? CopyInJellyfin(User user, BaseItem file)
     {
         try
         {
-            return LiveUserData(user, file, out _) is { } ud ? new(ud.Played, ud.PlaybackPositionTicks, ud.LastPlayedDate) : null;
+            return LiveUserData(user, file, out _) is { } ud ? new(ud.PlaybackPositionTicks, ud.Played, ud.LastPlayedDate) : null;
         }
         catch (Exception ex)
         {

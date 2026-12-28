@@ -186,17 +186,22 @@ public sealed partial class PlaybackMonitor
         }
 
         var told = _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, ticks, ListeningClock());
-        if (told.FromStart && StartsOver(e, playId, user, ref book, ref last))
+        if (!told.Unheard)
         {
-            marked = MarkedNow(e, user, last);
+            if (told.FromStart && StartsOver(e, playId, user, ref book, ref last))
+            {
+                marked = MarkedNow(e, user, last);
+            }
+
+            return false;
         }
 
-        if ((told.NeverStarted || told.NotFromStart) && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } asked)
+        if ((book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } asked)
         {
             _books.DropAsked(user.Id, asked, e.Item.Id, session.DeviceId, told);
         }
 
-        return told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked);
+        return _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked);
     }
 
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this

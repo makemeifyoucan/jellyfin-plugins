@@ -238,9 +238,8 @@ public sealed partial class BookService
     /// </summary>
     public Pick? TakeLatePick(Guid userId, Book book, Guid fileId, string? deviceId)
     {
-        Pick? late = null;
-        _picks.TryTake((userId, book.Id, KeptDevice(deviceId)), p => (late = p.File == fileId && p.Ticks is null ? p : null) is not null);
-        return late;
+        var key = (userId, book.Id, KeptDevice(deviceId));
+        return _picks.TryGet(key, out var pick) && pick.File == fileId && pick.Ticks is null && _picks.TryTake(key, p => p == pick) ? pick : null;
     }
 
     /// <summary>
@@ -328,7 +327,8 @@ public sealed partial class BookService
 
     /// <summary>
     /// A file of the book started playing for the user on this device, or, asked for there, was first heard
-    /// (<see cref="UnheardPlays.Told"/>): carries out their "Play from beginning", if one waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
+    /// (<see cref="UnheardPlays.Told"/>): carries out their "Play from beginning", if one waits for it there. A start on
+    /// another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
     /// <returns>Whether the place was cleared.</returns>
     public bool StartedPlaying(Book book, User user, string? deviceId)
