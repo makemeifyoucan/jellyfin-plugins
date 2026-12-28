@@ -978,7 +978,7 @@
                                 <details class="fieldDescription wcfAbout">
                                     <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
                                     <div>In the first seconds of a start or restart, Jellyfin's pages open, but what other plugins add to them (JellyEmu's Play button, say) is missing until the page is reloaded.</div>
-                                    <div>Jellyfin sends its own pages before it is ready, and refuses the plugins' files until then; a page never asks for them again. With the fix, on the server, a request for another plugin's script or style waits until Jellyfin is ready, 30 seconds at most. With a plugin that puts its style in the page itself, the page can stay blank for those seconds. This plugin's own script always waits, whatever this switch says, and DogEar and Server Control Interface see to theirs.</div>
+                                    <div>Jellyfin sends its own pages before it is ready, and refuses the plugins' files until then; a page never asks for them again. With the fix, on the server, a request for another plugin's script or style waits until Jellyfin is ready, 30 seconds at most. With a plugin that puts its style in the page itself, the page can stay blank for those seconds. This plugin's own script always waits, whatever this switch says, and DogEar and Server Control Interface see to theirs in their versions after 0.12.0.0 and 0.6.0.0.</div>
                                 </details>
                             </div>
                             <div class="wcfFix" data-fix="cast-repair">

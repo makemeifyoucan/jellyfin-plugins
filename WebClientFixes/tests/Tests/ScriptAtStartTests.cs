@@ -75,10 +75,15 @@ static class ScriptAtStartTests
             var held = new[] { Other, "/JellyEmu/assets/injection/BUNDLE.CSS", "/HomeLoadProbe/probe.js", "/WebClientFixesToo/x.js", "/website/x.js" }.Select(path => server.Get(root + path)).ToList();
             held.Add(server.Get(root + "/JellyfinEnhanced/script", dest: "script"));
             held.Add(server.Get(root + "/JellyfinEnhanced/looks", dest: "style"));
-            var refused = new[] { "/web/main.js", "/WEB/themes/dark/theme.css", "/Audiobooks/Client/player.js", "/audiobooks/Client/audiobooks.css", "/ServerControlInterface/sci.js", "/System/Info/Public", "/JellyfinEnhanced/script", "/Items/js", "/x.json" }.Select(path => server.Get(root + path)).ToList();
+            // As Jellyfin sends a file any plugin has among its pages (DashboardController.cs 73-95).
+            held.Add(server.Get(root + "/web/configurationpage", query: "?name=other.js"));
+            held.Add(server.Get(root + "/web/ConfigurationPage", query: "?v=1&Name=Other.CSS"));
+            held.Add(server.Get(root + "/web/ConfigurationPage", query: "?name=other", dest: "script"));
+            var refused = new[] { "/api-docs/swagger/swagger-ui-bundle.js", "/api-docs/redoc/redoc.standalone.js", "/web/main.js", "/WEB/themes/dark/theme.css", "/Audiobooks/Client/player.js", "/audiobooks/Client/audiobooks.css", "/ServerControlInterface/sci.js", "/System/Info/Public", "/JellyfinEnhanced/script", "/Items/js", "/x.json" }.Select(path => server.Get(root + path)).ToList();
             refused.Add(server.Get(root + Other, "POST"));
             refused.Add(server.Get(root + Other, "HEAD"));
             refused.Add(server.Get(root + "/web/x", dest: "script"));
+            refused.Add(server.Get(root + "/web/ConfigurationPage", query: "?name=Other"));
             refused.Add(server.Get(root + "/JellyfinEnhanced/data", dest: "empty"));
             check($"plugin-scripts: what isn't another plugin's script or style gets Jellyfin's own answer at once, Jellyfin's, DogEar's and Server Control Interface's files too ({at})", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
             await Task.Delay(300);
@@ -172,10 +177,11 @@ static class ScriptAtStartTests
         public ApplicationLifetime Lifetime { get; } = new(NullLogger<ApplicationLifetime>.Instance);
 
         // The answer's status.
-        public async Task<int> Get(string path, string method = "GET", string? dest = null, CancellationToken gone = default)
+        public async Task<int> Get(string path, string method = "GET", string? dest = null, string query = "", CancellationToken gone = default)
         {
             var context = new DefaultHttpContext { RequestAborted = gone, RequestServices = _services };
             (context.Request.Method, context.Request.Path) = (method, path);
+            context.Request.QueryString = new QueryString(query);
             if (dest is not null)
             {
                 context.Request.Headers["Sec-Fetch-Dest"] = dest; // https alone

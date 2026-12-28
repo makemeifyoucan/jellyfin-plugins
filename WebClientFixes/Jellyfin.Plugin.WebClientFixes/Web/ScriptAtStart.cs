@@ -44,9 +44,14 @@ public sealed class ScriptAtStart : IStartupFilter
     // Stepped in: the files of the pages an address opens during a start count once.
     private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
 
-    // Never held: jellyfin-web's own files, which Jellyfin sends meanwhile, and those of the two plugins that answer their
-    // own at once or once ready (DogEar's ClientFilesAtStart, Server Control Interface's WaitForStart).
-    private static readonly PathString[] _notHeld = ["/web", "/Audiobooks", "/ServerControlInterface"];
+    // Never held: jellyfin-web's own files and the API docs', which Jellyfin sends meanwhile (Startup.cs 214 and 233), and
+    // those of the two plugins that answer their own, at once or once ready (DogEar's ClientFilesAtStart, Server Control
+    // Interface's WaitForStart).
+    private static readonly PathString[] _notHeld = ["/web", "/api-docs", "/Audiobooks", "/ServerControlInterface"];
+
+    // Among jellyfin-web's own, but any plugin's: Jellyfin sends a file a plugin lists with its pages by the name asked for
+    // (DashboardController.cs 73-95), and refuses it meanwhile.
+    private static readonly PathString _pluginPage = "/web/ConfigurationPage";
 
     private readonly IServerApplicationHost _host;
     private readonly IServerConfigurationManager _config;
@@ -97,12 +102,16 @@ public sealed class ScriptAtStart : IStartupFilter
     // so over https alone (W3C Fetch Metadata), so on a home network's http address the ending is all there is.
     private static bool IsOtherPlugins(HttpRequest request, PathString baseUrl)
     {
-        var path = request.Path.Value ?? string.Empty;
-        return HttpMethods.IsGet(request.Method)
-            && (path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
+        if (!HttpMethods.IsGet(request.Method) || !request.Path.StartsWithSegments(baseUrl, out var path))
+        {
+            return false;
+        }
+
+        var isPluginPage = path == _pluginPage;
+        var name = isPluginPage ? request.Query["name"].ToString() : path.Value ?? string.Empty;
+        return (name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
                 || request.Headers["Sec-Fetch-Dest"].ToString() is "script" or "style")
-            && request.Path.StartsWithSegments(baseUrl, out var inJellyfin)
-            && !_notHeld.Any(own => inJellyfin.StartsWithSegments(own));
+            && (isPluginPage || !_notHeld.Any(own => path.StartsWithSegments(own)));
     }
 
     // The wait ends too when the device has gone or Jellyfin stops again.
