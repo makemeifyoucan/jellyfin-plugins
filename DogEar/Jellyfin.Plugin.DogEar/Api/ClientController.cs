@@ -127,34 +127,42 @@ public sealed class ClientController : DogEarControllerBase
     // for it), never a controller's answer, so a device on HTTPS downloaded both scripts whole (420 KB) each version.
     // It leaves alone a response that has a Content-Encoding, so nothing is compressed twice; and a file goes out plain
     // only to a device that takes neither br nor gzip, the only codings it has.
-    private ActionResult Resource(string name, string contentType)
+    private ActionResult Resource(string name, string contentType) =>
+        Answer(HttpContext, name) is { } bytes ? File(bytes, contentType + "; charset=utf-8") : NotFound();
+
+    /// <summary>
+    /// A web file as this device gets it, its headers but the content type set on the response; null for a name the plugin
+    /// doesn't hold. Also for the styles sent while Jellyfin starts (<see cref="Web.ClientFilesAtStart"/>).
+    /// </summary>
+    internal static byte[]? Answer(HttpContext context, string name)
     {
-        if (Loaded(name) is not { } file)
+        if (!FileNames.Contains(name) || Loaded(name) is not { } file)
         {
-            return NotFound();
+            return null;
         }
+
+        var (request, response) = (context.Request, context.Response);
 
         // The page always asks for these with ?v=<plugin version>, so this version's copy never changes. Another version
         // (a page still open from before an update) gets today's file too, kept an hour: kept for good, a device would
         // run it as that version's once the plugin is put back to it.
-        var thisVersion = Plugin.AssemblyVersion is { } version && Request.Query["v"] == version;
-        Response.Headers.CacheControl = thisVersion ? "public, max-age=31536000, immutable" : "public, max-age=3600";
-        Response.Headers.Append(HeaderNames.Vary, HeaderNames.AcceptEncoding);
-        var acceptEncoding = Request.Headers.AcceptEncoding.ToString();
-        contentType += "; charset=utf-8";
+        var thisVersion = Plugin.AssemblyVersion is { } version && request.Query["v"] == version;
+        response.Headers.CacheControl = thisVersion ? "public, max-age=31536000, immutable" : "public, max-age=3600";
+        response.Headers.Append(HeaderNames.Vary, HeaderNames.AcceptEncoding);
+        var acceptEncoding = request.Headers.AcceptEncoding.ToString();
         if (AcceptsBrotli(acceptEncoding))
         {
-            Response.Headers.ContentEncoding = "br";
-            return File(file.Brotli, contentType);
+            response.Headers.ContentEncoding = "br";
+            return file.Brotli;
         }
 
         if (AcceptsGzip(acceptEncoding))
         {
-            Response.Headers.ContentEncoding = "gzip";
-            return File(file.Gzip, contentType);
+            response.Headers.ContentEncoding = "gzip";
+            return file.Gzip;
         }
 
-        return File(file.Plain, contentType);
+        return file.Plain;
     }
 
     // The coding's q where the header names it, else (with orAny) "*"'s; 0 with neither, or an unreadable header.

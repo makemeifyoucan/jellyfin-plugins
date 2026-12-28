@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Api;
 using MediaBrowser.Controller;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -24,6 +25,10 @@ namespace Jellyfin.Plugin.DogEar.Web;
 /// Jellyfin's logo, and a fast device no longer finds the server unavailable either. A device that has the files already
 /// asks for none.
 /// </para>
+/// <para>
+/// The styles don't wait: a browser paints nothing, the logo neither, before a stylesheet the page links is answered.
+/// They need nothing of Jellyfin's, so they are sent from here as ClientController sends them.
+/// </para>
 /// </summary>
 public sealed class ClientFilesAtStart : IStartupFilter
 {
@@ -46,35 +51,48 @@ public sealed class ClientFilesAtStart : IStartupFilter
         return app =>
         {
             // Asked of every request: once Jellyfin is ready, that one check is all.
-            app.Use((context, rest) => !_host.CoreStartupHasCompleted && IsHeld(context.Request) && !Plugin.StandsAside
-                ? WaitThenAsync(context, rest)
+            app.Use((context, rest) => !_host.CoreStartupHasCompleted && NameOf(context.Request) is { } name && !Plugin.StandsAside
+                ? AnswerAsync(context, rest, name)
                 : rest(context));
             next(app);
         };
     }
 
-    // DogEar's scripts, and the styles they load, under any base URL. Not audiobooks.css: index.html links it, and a
-    // browser paints nothing, Jellyfin's logo neither, before a linked stylesheet is answered. audiobooks.js moves that link
-    // as it starts (loadStyles), and the browser then asks for the file again. Nor Client/Config: audiobooks.js asks for
-    // that again by itself.
-    private static bool IsHeld(HttpRequest request) =>
-        HttpMethods.IsGet(request.Method)
-        && request.Path.Value is { } path
-        && path.Contains("/Audiobooks/Client/", StringComparison.OrdinalIgnoreCase)
-        && (path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/jellyfin-fallback.css", StringComparison.OrdinalIgnoreCase));
-
-    // Ends too when the device has gone or Jellyfin stops again.
-    private async Task WaitThenAsync(HttpContext context, RequestDelegate rest)
+    // The name of the file asked for under Client/, with any base URL; null for any other request.
+    private static string? NameOf(HttpRequest request)
     {
-        using (var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping))
+        const string Folder = "/Audiobooks/Client/";
+        var path = request.Path.Value ?? string.Empty;
+        var at = HttpMethods.IsGet(request.Method) ? path.LastIndexOf(Folder, StringComparison.OrdinalIgnoreCase) : -1;
+        return at >= 0 ? path[(at + Folder.Length)..].ToLowerInvariant() : null;
+    }
+
+    private async Task AnswerAsync(HttpContext context, RequestDelegate rest, string name)
+    {
+        if (name.EndsWith(".js", StringComparison.Ordinal))
         {
-            enough.CancelAfter(ReadyWait);
-            while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
-            {
-                await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
-            }
+            await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
+        }
+        else if (name.EndsWith(".css", StringComparison.Ordinal) && ClientController.Answer(context, name) is { } styles)
+        {
+            context.Response.ContentType = "text/css; charset=utf-8";
+            context.Response.ContentLength = styles.Length;
+            await context.Response.Body.WriteAsync(styles, context.RequestAborted).ConfigureAwait(false);
+            return;
         }
 
+        // Anything else too: Client/Config needs Jellyfin, and audiobooks.js asks for it again by itself.
         await rest(context).ConfigureAwait(false);
+    }
+
+    // Ends too when the device has gone or Jellyfin stops again.
+    private async Task ReadyAsync(CancellationToken gone)
+    {
+        using var enough = CancellationTokenSource.CreateLinkedTokenSource(gone, _lifetime.ApplicationStopping);
+        enough.CancelAfter(ReadyWait);
+        while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
+        {
+            await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
+        }
     }
 }
