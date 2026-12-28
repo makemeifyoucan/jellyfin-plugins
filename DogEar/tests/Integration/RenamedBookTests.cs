@@ -816,7 +816,7 @@ static class RenamedBookTests
             _listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
             Index = new BookIndex(manager, _overrides, NullLogger<BookIndex>.Instance);
             var providers = Fake<IProviderManager>.Create(Fakes.Nothing);
-            var covers = new CoverDownloader(Fake<System.Net.Http.IHttpClientFactory>.Create(Fakes.Nothing), providers, Fake<IImageProcessor>.Create(Fakes.Nothing));
+            var covers = new CoverDownloader(Fake<System.Net.Http.IHttpClientFactory>.Create(Fakes.Nothing), providers);
             Books = new BookService(
                 Index, _store, _userData, Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" ? Array.Empty<ChapterInfo>() : Fakes.Nothing(m, a)), Fake<ISessionManager>.Create(Fakes.Nothing), manager,
                 Fake<IImageProcessor>.Create(Fakes.Nothing), providers, covers, _overrides, new WatchState(_userData, manager, _store, Index, NullLogger<WatchState>.Instance), _listening, NullLogger<BookService>.Instance);

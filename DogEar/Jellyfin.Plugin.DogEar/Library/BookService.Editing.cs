@@ -377,8 +377,7 @@ public sealed partial class BookService
 
     // A copy that isn't a picture, owed to the item: 0.9.6.0 kept an uploaded cover as text (SaveCoverAsync), which shows as a
     // broken picture. The book has no cover of its own then, and gets its match's: the copy goes, and so does its name, in
-    // the record and in <paramref name="o"/>, the caller's copy of it. Only one that doesn't start as a picture either: Jellyfin
-    // can fail to measure a good one, and this copy is the only one. One that can't be looked at now is left to the write.
+    // the record and in <paramref name="o"/>, the caller's copy of it. One that can't be read now is left to the write.
     // Limit (dogear-limit-cover-kept-text-reapplied): on a book that isn't renamed it stays, until a cover is uploaded.
     private void LeaveOutText(Book book, BookOverride o)
     {
@@ -389,12 +388,14 @@ public sealed partial class BookService
 
         try
         {
-            if (ImageExtensionOf(Metadata.CoverDownloader.HeadOf(copy)) is not null || _covers.IsPicture(copy))
+            var head = new byte[64];
+            using var input = System.IO.File.OpenRead(copy);
+            if (Metadata.CoverDownloader.StartsAsPicture(head.AsSpan(0, input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false))))
             {
                 return;
             }
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {
             return; // the details mustn't wait for it, and the write that follows says why it can't be read, and is tried again
         }
@@ -762,10 +763,10 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Sets an uploaded cover; false (nothing changed or kept) unless it is a JPEG, PNG, GIF or WebP image: it starts as one
-    /// does (<see cref="ImageExtensionOf"/>), and Jellyfin can read it (<see cref="Metadata.CoverDownloader.IsPicture"/>). Its
-    /// type is its bytes', not the request's: a client can name an image type over any body (jellyfin-web's ApiClient sends a
-    /// File given as a request's data as text: jellyfin-apiclient 1.11.0, `src/apiClient.js:103-110`).
+    /// Sets an uploaded cover; false (nothing changed or kept) unless it starts as a JPEG, PNG, GIF or WebP image does
+    /// (<see cref="ImageExtensionOf"/>). Its type is its bytes', not the request's: a client can name an image type over
+    /// any body (jellyfin-web's ApiClient sends a File given as a request's data as text: jellyfin-apiclient 1.11.0,
+    /// `src/apiClient.js:103-110`).
     /// </summary>
     public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, CancellationToken ct)
     {
@@ -786,12 +787,6 @@ public sealed partial class BookService
             {
                 await output.WriteAsync(head.AsMemory(0, read), ct).ConfigureAwait(false);
                 await image.CopyToAsync(output, ct).ConfigureAwait(false);
-            }
-
-            if (!_covers.IsPicture(copy))
-            {
-                DeleteCoverCopy(copy);
-                return false;
             }
 
             await SetCoverAsync(book, copy).ConfigureAwait(false);

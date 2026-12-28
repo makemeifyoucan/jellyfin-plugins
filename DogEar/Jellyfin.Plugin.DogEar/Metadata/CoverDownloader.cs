@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using Jellyfin.Plugin.DogEar.Library;
-using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
@@ -35,13 +34,11 @@ public sealed class CoverDownloader
 {
     private readonly IHttpClientFactory _http;
     private readonly IProviderManager _providers;
-    private readonly IImageProcessor _images;
 
-    public CoverDownloader(IHttpClientFactory http, IProviderManager providers, IImageProcessor images)
+    public CoverDownloader(IHttpClientFactory http, IProviderManager providers)
     {
         _http = http;
         _providers = providers;
-        _images = images;
     }
 
     /// <summary>
@@ -99,88 +96,34 @@ public sealed class CoverDownloader
         {
             mimeType = BookService.MimeFor(kind);
         }
+        else if (!(mimeType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase) ? IsSvg(image) : StartsAsPicture(image.AsSpan(0, Math.Min(image.Length, 64)))))
+        {
+            throw new HttpRequestException("its answer isn't a picture browsers show", null, HttpStatusCode.NotFound);
+        }
 
-        return await IsPictureAsync(image, MimeTypes.ToExtension(mimeType), ct).ConfigureAwait(false) ? (image, mimeType)
-            : throw new HttpRequestException("its answer isn't a picture Jellyfin can read", null, HttpStatusCode.NotFound);
-    }
-
-    // IsPicture of a downloaded image: Jellyfin measures a file, and reads one as an SVG by its name alone. A temporary folder
-    // that is full, or a server short of memory, doesn't tell what the image is: that fails as a request without an answer
-    // does, to be tried again.
-    private async Task<bool> IsPictureAsync(byte[] image, string? extension, CancellationToken ct)
-    {
-        var folder = Path.GetTempPath();
-        var file = Path.Combine(folder, "dogear-cover-" + Guid.NewGuid().ToString("N") + extension);
-        try
-        {
-            Directory.CreateDirectory(folder); // it can be missing (a cache cleared at a restart)
-            await File.WriteAllBytesAsync(file, image, ct).ConfigureAwait(false);
-            return IsPicture(file);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            throw new HttpRequestException("the server failed to look at it (" + ex.Message + ")", ex);
-        }
-        finally
-        {
-            try
-            {
-                File.Delete(file);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // left there: it is temporary
-            }
-        }
+        return (image, mimeType);
     }
 
     /// <summary>
-    /// Whether the file is a picture that can be shown: an AVIF or an SVG browsers draw, as Jellyfin can't measure the first,
-    /// nor an SVG with a link in it or a style Skia can't read (`SkiaEncoder.cs` v12.4 lines 189-212), and sends them on as
-    /// they are; or one Jellyfin can measure (line 179), and so draw itself. It reads a picture's first part alone, so one
-    /// cut short is one still. It throws when the file couldn't be read or measured (short of memory, say), which doesn't say
-    /// what it is.
+    /// Whether a file with these first bytes (64 will do) is of a kind browsers show: a JPEG, PNG, GIF or WebP, a BMP or ICO
+    /// (by the start of the header after their own), or an AVIF. A TIFF or JPEG XL isn't. The bytes alone, as Audiobookshelf
+    /// does (`server/managers/CoverManager.js`), not whether Jellyfin can measure it: that can fail for reasons of the
+    /// server's, which say nothing of the picture, and it sends an AVIF, and some SVGs, on without. One cut short, or with
+    /// something else after its first bytes, is a picture here.
     /// </summary>
-    public bool IsPicture(string file)
-    {
-        // Read here first: of a file it can't open, Jellyfin only says that it has no size.
-        if (IsAvif(HeadOf(file)) || IsSvg(file))
-        {
-            return true;
-        }
+    internal static bool StartsAsPicture(ReadOnlySpan<byte> head) =>
+        BookService.ImageExtensionOf(head) is not null
+        || (head.Length >= 18 && head.StartsWith("BM"u8) && head[14] is >= 12 and <= 124 && head[15..18].IndexOfAnyExcept((byte)0) < 0)
+        || (head.Length >= 6 && head.StartsWith<byte>([0, 0, 1, 0]) && head[4] > 0 && head[5] == 0)
+        || IsAvif(head);
 
+    // An SVG browsers draw: one with its namespace, and whole. So it is read to its end, with the limits Jellyfin's own reading
+    // of one has (`SvgSecurityValidator.cs` v12.4 line 27).
+    private static bool IsSvg(byte[] image)
+    {
         try
         {
-            return _images.GetImageDimensions(file) is { Width: > 0, Height: > 0 };
-        }
-        catch (NotImplementedException)
-        {
-            return !IsNamedSvg(file); // a server without Skia (NullImageEncoder.cs line 32) measures none, and sends each as it is
-        }
-    }
-
-    /// <summary>The file's first bytes, enough to tell what kind of image it is.</summary>
-    internal static ReadOnlySpan<byte> HeadOf(string file)
-    {
-        var head = new byte[64];
-        using var input = File.OpenRead(file);
-        return head.AsSpan(0, input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
-    }
-
-    private static bool IsNamedSvg(string file) => file.EndsWith(".svg", StringComparison.OrdinalIgnoreCase);
-
-    // An SVG browsers draw: one by its name (they get its type by that) and its namespace, and whole. So it is read to its end,
-    // with the limits Jellyfin's own reading of one has (`SvgSecurityValidator.cs` v12.4 line 27).
-    private static bool IsSvg(string file)
-    {
-        if (!IsNamedSvg(file))
-        {
-            return false;
-        }
-
-        try
-        {
-            using var input = File.OpenRead(file);
+            using var input = new MemoryStream(image, writable: false);
             using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse, XmlResolver = null, MaxCharactersFromEntities = 1024 * 1024 });
             var isSvg = reader.IsStartElement("svg", "http://www.w3.org/2000/svg");
             while (reader.Read())

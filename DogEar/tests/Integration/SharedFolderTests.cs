@@ -91,7 +91,7 @@ static class SharedFolderTests
         var http = Fake<System.Net.Http.IHttpClientFactory>.Create(Fakes.Nothing);
         var books = new BookService(
             index, store, userData, Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" ? Array.Empty<ChapterInfo>() : Fakes.Nothing(m, a)), Fake<ISessionManager>.Create(Fakes.Nothing), library,
-            Fake<IImageProcessor>.Create(Fakes.Nothing), providers, new CoverDownloader(http, providers, Fake<IImageProcessor>.Create(Fakes.Nothing)), overrides, new WatchState(userData, library, store, index, NullLogger<WatchState>.Instance), listening, NullLogger<BookService>.Instance);
+            Fake<IImageProcessor>.Create(Fakes.Nothing), providers, new CoverDownloader(http, providers), overrides, new WatchState(userData, library, store, index, NullLogger<WatchState>.Instance), listening, NullLogger<BookService>.Instance);
         using var news = new NewInSeries(new SeriesLookup(new AudibleSource(http, NullLogger<AudibleSource>.Instance), books, NullLogger<SeriesLookup>.Instance), books, users, paths, NullLogger<NewInSeries>.Instance);
         var api = new BooksController(books, users, library, Fake<IDisplayPreferencesManager>.Create(Fakes.Nothing), news, NullLogger<BooksController>.Instance)
         {
