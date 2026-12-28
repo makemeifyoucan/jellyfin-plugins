@@ -538,7 +538,7 @@ public sealed class RenameTracker : IHostedService
             (FileKey Key, Book Book)? tied = null;
             foreach (var bm in list)
             {
-                if (bm.Key is not { } key || (_went.File(bookId, key) ?? keyed.FindGone(key)) is not Guid fileId)
+                if (bm.Key is not { } key || (_went.File(bookId, key, bm.FileIndex) ?? keyed.FindGone(key)) is not Guid fileId)
                 {
                     unmatched.Add(bm);
                     continue;

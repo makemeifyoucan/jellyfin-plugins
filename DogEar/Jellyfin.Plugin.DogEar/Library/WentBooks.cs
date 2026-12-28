@@ -233,8 +233,11 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     /// <summary>The item a file has now whose old one is gone; null when it isn't told.</summary>
     public Guid? File(Guid old) => _files.TryGetValue(old, out var file) ? file : null;
 
-    /// <summary>The same for the file of a key stored with a book's old id.</summary>
-    public Guid? File(Guid book, FileKey key) => _to.ContainsKey(book) ? FileOf(_missed[book], key) : null;
+    /// <summary>The same for the file of a key stored with a book's old id, and of the number it had there.</summary>
+    public Guid? File(Guid book, FileKey key, int index) =>
+        !_to.ContainsKey(book) ? null
+            : _missed[book].Files is var files && files.ElementAtOrDefault(index) is { } file && file.Key == key ? File(file.Id)
+            : FileOf(_missed[book], key);
 
     /// <summary>The file of a book as it is now that had this key in the book it was.</summary>
     public Guid? InBook(Guid book, FileKey key) => _from.TryGetValue(book, out var was) ? FileOf(was, key) : null;
@@ -462,27 +465,34 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     }
 
     // One that is where it was with the size it had is itself, and the others go by their keys. New tags change a file's size:
-    // when all the lengths are the same, those these don't tell are the ones left over, in the same order, and else each is
-    // where it was.
+    // when all the lengths are the same, each of those left over is the first still open that is as long, and else each is where
+    // it was.
     private static Dictionary<Guid, Guid> FilesNow(Last was, Book to)
     {
         var same = was.Files.Where(f => to.IndexOf(f.Id) is >= 0 and var at && f.Key is not null && to.KeyAt(at)?.Size == f.Key.Size).Select(f => f.Id).ToHashSet();
         var now = to.Files.Select((f, i) => (f.Id, Key: to.KeyAt(i))).Where(f => f.Key is not null && !same.Contains(f.Id)).Select(f => (f.Id, f.Key!)).ToList(); // ! : filtered
         var files = was.Files.Select(f => (Old: f.Id, New: same.Contains(f.Id) ? f.Id : f.Key is { } key ? RenameTracker.Match(now, key) : null))
             .Where(f => f.New is not null).GroupBy(f => f.New!.Value).Where(f => f.Count() == 1).ToDictionary(f => f.First().Old, f => f.Key); // ! : filtered
-        var (left, open) = (was.Files.Where(f => !files.ContainsKey(f.Id)).ToList(), to.Files.Where(f => !files.ContainsValue(f.Id)).ToList());
-        var rest = SameLengths(was, to)
-            ? left.Zip(open).Where(f => SameLength(f.First, f.Second) == true).Select(f => (Old: f.First.Id, New: f.Second.Id))
-            : left.Where(f => MayBeIn(to, f) && open.Exists(o => o.Id == f.Id)).Select(f => (Old: f.Id, New: f.Id));
-        foreach (var (old, its) in rest.ToList())
+        if (files.Count == was.Files.Count)
         {
-            files[old] = its;
+            return files; // as a rule
+        }
+
+        var (sameLengths, open) = (SameLengths(was, to), to.Files.Where(f => !files.ContainsValue(f.Id)).ToList());
+        foreach (var file in was.Files.Where(f => !files.ContainsKey(f.Id)).ToList())
+        {
+            var at = open.FindIndex(f => sameLengths ? SameLength(file, f) == true : f.Id == file.Id && MayBeIn(to, file));
+            if (at >= 0)
+            {
+                files[file.Id] = open[at].Id;
+                open.RemoveAt(at);
+            }
         }
 
         return files;
     }
 
-    // None for the key of two files, of the same size and name in two disc folders: what is stored with it goes by its number.
+    // None for the key of two files, of the same size and name in two disc folders.
     private Guid? FileOf(Last was, FileKey key) => was.Files.FindAll(f => f.Key == key) is [var file] ? File(file.Id) : null;
 
     // A book as a pass saw it: where, its files, since when it is there (as Came says), and when it, or files of it that wait to

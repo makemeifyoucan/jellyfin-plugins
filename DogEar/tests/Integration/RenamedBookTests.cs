@@ -357,15 +357,28 @@ static class RenamedBookTests
     // Which file is which, where some of them are alike.
     private static async Task AlikeAsync(Action<string, bool, string?> check)
     {
-        using (var s = new Shelf())
+        foreach (var tagged in new[] { 2, 1, 0 })
         {
+            using var s = new Shelf();
             await s.Start([new("Disc 1/01.mp3", 1_000_001, 10.1), new("Disc 2/01.mp3", 1_000_001, 10.1), new("Disc 2/02.mp3", 700_001, 7.1)]);
-            s.Mark("Book", 2);
+            s.Mark("Book", 0);
             await s.Pass();
             var had = s.Say("Book");
-            s.Put("Now", s.Take("Book").Select((f, i) => i == 2 ? f.Tagged() : f));
+            s.Put("Now", s.Take("Book").Select((f, i) => i == tagged ? f.Tagged() : f));
             await s.Pass();
-            check("renamed book: files of one size and name in two discs: the bookmark in the second stays there", had.Contains("bookmark 2 at 2 and 3 at 3", StringComparison.Ordinal) && s.Say("Now") == had, $"{s.Say("Now")}, not {had}");
+            check($"renamed book: files of one size and name in two discs, new tags in file {tagged + 1}: the bookmarks in both stay there",
+                had.Contains("bookmark 1 at 3 and 2 at 2", StringComparison.Ordinal) && s.Say("Now") == had, $"{s.Say("Now")}, not {had}");
+        }
+
+        // The first is the third now, and the other two have new tags: by their order alone, they'd be taken for files of another length.
+        using (var s = new Shelf())
+        {
+            await s.Start([new("01 a.mp3", 1_000_001, 30), new("02 b.mp3", 700_001, 7), new("03 c.mp3", 1_000_003, 30)]);
+            var files = s.Take("Book");
+            s.Put("Now", [files[2].Tagged() with { Name = "01 c.mp3" }, files[1].Tagged() with { Name = "02 b new.mp3" }, files[0] with { Name = "03 a.mp3" }]);
+            await s.Pass();
+            check("renamed book: the first of its files is the last, and the others have new tags: its place is in the same one",
+                s.Say("Now").Contains("place 2 at 4, bookmark 2 at 2", StringComparison.Ordinal), s.Say("Now"));
         }
 
         using (var s = new Shelf())
