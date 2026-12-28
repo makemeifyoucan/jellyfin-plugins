@@ -93,12 +93,11 @@ public sealed partial class BookService
     // Saves the edit with the plugin, so a rename or a conversion puts it back (ReapplyAsync), and returns it.
     private BookOverride RecordEdit(Book book, EditRequest req)
     {
-        // A description sent back as the dialog showed it (GetEditInfo), but for a text box's line ends, is the one there,
-        // its HTML with it: Jellyfin's page renders that, and a combine writes it to the tag. Shown empty, it is none.
-        var (kept, sent) = (OverviewOf(book), Trimmed(req.Overview));
-        var asShown = sent is not null && sent.ReplaceLineEndings() == Trimmed(Metadata.TextMatch.PlainText(kept))?.ReplaceLineEndings();
+        // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
+        // renders that, and a combine writes it to the tag.
+        var overview = Metadata.TextMatch.FromPlainText(req.Overview, OverviewOf(book));
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
-        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, asShown ? kept : sent))!; // never null: Edited returns it
+        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview))!; // never null: Edited returns it
     }
 
     private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview)

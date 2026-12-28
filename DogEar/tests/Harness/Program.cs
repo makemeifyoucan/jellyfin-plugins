@@ -414,6 +414,14 @@ Eq("html: a list's items on lines of their own aren't spread", "One\nTwo", TextM
 Eq("html: line breaks beside blocks: a blank line where a browser shows one", ("A\n\nOne", "A\nOne", "A\n\nB", "A\nB\n\nC"), (
     TextMatch.HtmlToText("A<br><br><ul><li>One</li></ul>"), TextMatch.HtmlToText("A<br><ul><li>One</li></ul>"),
     TextMatch.HtmlToText("<div>A</div><div><br></div><div>B</div>"), TextMatch.HtmlToText("A<br />\nB<br/>\n<br/>C")));
+foreach (var typed in new[] { "Plain.", "Two\nlines\n\nand a gap", "The <p> tag", "Q&amp;A as typed", "I <3 a < b & c", "<b>Bold</b>", "&lt;", "<untitled> & \u2028 more" })
+{
+    Eq($"a description typed shows as typed: {typed}", typed, TextMatch.PlainText(TextMatch.FromPlainText(" " + typed + "\n", "<p>Other</p>")));
+}
+
+Eq("a description typed: a plain one kept plain, one left as shown as it was, an empty one none", ("A < b & c", "<p>One\r\ntwo</p>", null, null), (
+    TextMatch.FromPlainText("A < b & c", null), TextMatch.FromPlainText("One\ntwo", "<p>One\r\ntwo</p>"), TextMatch.FromPlainText(" ", ""), TextMatch.FromPlainText(null, "<p></p>")));
+Eq("a description with a sign like a tag's before its HTML: all its words", "For ages <3 and up, a < b. Great fun", TextMatch.PlainText("For ages <3 and up, a < b. <b>Great</b> fun"));
 Eq("a description with HTML shown as text", "Best & brightest\n\nA site", TextMatch.PlainText("<p><b>Best</b> &amp; brightest</p><P class=\"x\">A <a href=\"https://example.org\">site</a></P>"));
 Eq("a plain description shown as it is", "I <3 books, a < b > c,  and <untitled>\r\n Line 2", TextMatch.PlainText("I <3 books, a < b > c,  and <untitled>\r\n Line 2"));
 Eq("a plain description's entities shown as their signs", "It\u2019s Q&A; <untitled>", TextMatch.PlainText("It&rsquo;s Q&amp;A; <untitled>"));

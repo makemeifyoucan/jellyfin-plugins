@@ -56,7 +56,8 @@ public static partial class TextMatch
     [GeneratedRegex(@"(?<!\s)\s*(<br(\s[^<>]*)?/?>\s*(" + LineTag + ")*|(" + LineTag + ")+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
     private static partial Regex LineStartRegex();
 
-    [GeneratedRegex(@"<[^>]+>", RegexOptions.CultureInvariant)]
+    // Any tag, a comment or declaration too, but not a "<" that starts none ("ages <3 and up").
+    [GeneratedRegex(@"</?[a-z!?][^<>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex TagRegex();
 
     [GeneratedRegex(@"\s{2,}", RegexOptions.CultureInvariant)]
@@ -350,6 +351,24 @@ public static partial class TextMatch
     /// </summary>
     public static string? PlainText(string? overview) =>
         overview is not null && HtmlRegex().IsMatch(overview) ? HtmlToText(overview) : WebUtility.HtmlDecode(overview);
+
+    /// <summary>
+    /// The description to keep for a text typed where <paramref name="was"/> was shown (<see cref="PlainText"/>), so that
+    /// it shows as typed: left as it was shown, but for the line ends (a text box has its own), it is
+    /// <paramref name="was"/>, its HTML with it; one that would be read as HTML keeps its signs as entities.
+    /// </summary>
+    public static string? FromPlainText(string? typed, string? was)
+    {
+        typed = typed?.Trim();
+        if (string.IsNullOrEmpty(typed))
+        {
+            return null;
+        }
+
+        return typed.ReplaceLineEndings() == PlainText(was)?.Trim().ReplaceLineEndings() ? was
+            : typed == PlainText(typed) ? typed
+            : typed.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Converts HTML descriptions to plain text with paragraph breaks; null when there is no text in it.

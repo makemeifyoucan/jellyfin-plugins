@@ -5835,6 +5835,10 @@ await svc.EditAsync(TagBook(), TagSave(r => r.Overview = "Plain & on\ntwo lines"
 Check("... a plain one sent back as a text box gives it: kept as it was", tagFolder.Overview == "Plain &amp; on\r\ntwo lines ", $"[{tagFolder.Overview}]");
 await svc.EditAsync(TagBook(), TagSave(r => r.Overview = "Best & newer."), default);
 Check("... changed in the dialog: what was typed", tagFolder.Overview == "Best & newer.", $"[{tagFolder.Overview}]");
+(tagFolder.Overview, tagFolder.LockedFields) = ("The &lt;p&gt; tag explained", Array.Empty<MetadataField>());
+index.Invalidate();
+await svc.EditAsync(TagBook(), TagSave(r => r.Overview += " well, &amp; more"), default);
+Check("... changed, with what looks like HTML in it: shown as it was typed", svc.GetEditInfo(TagBook()).Overview == "The <p> tag explained well, &amp; more", $"[{tagFolder.Overview}] [{svc.GetEditInfo(TagBook()).Overview}]");
 (tagFolder.Overview, tagFolder.LockedFields) = ("<p>One\u2028two</p>", Array.Empty<MetadataField>());
 index.Invalidate();
 await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
