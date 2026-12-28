@@ -2165,40 +2165,50 @@ run(async () => {
     // (dogear-bug-rows-failed-wait, dogear-bug-home-rows-late-first-request)
     const refuseHome = state => d => {
         const api = d.defaultView.ApiClient, getJSON = api.getJSON;
-        api.getJSON = url => (/Audiobooks\/Home/.test(url) && ++state.asks && state.down ? REFUSED() : getJSON(url));
+        api.getJSON = url => {
+            if (!/Audiobooks\/Home/.test(url)) {
+                return getJSON(url);
+            }
+            state.at.push(performance.now());
+            return state.down ? REFUSED() : getJSON(url);
+        };
     };
     {
-        const state = { down: true, asks: 0 };
+        const state = { down: true, at: [] };
         const { w, doc } = await setup('#/home', { __before: refuseHome(state) });
         await wait(3200);
-        const refused = state.asks, noRows = doc.querySelectorAll('.abp-shelf').length === 0;
+        const refused = state.at.length, noRows = doc.querySelectorAll('.abp-shelf').length === 0;
         state.down = false;
         await wait(5200);
-        check('home rows refused on load, then answered: asked again within seconds, once, and the rows show', refused >= 2 && noRows && state.asks === refused + 1
-            && doc.querySelectorAll('.abp-shelf').length > 0, { refused, asks: state.asks, noRows });
+        check('home rows refused on load, then answered: asked again within seconds, once, and the rows show', refused >= 2 && noRows && state.at.length === refused + 1
+            && doc.querySelectorAll('.abp-shelf').length > 0, { refused, asks: state.at.length, noRows });
         w.close();
     }
-    for (const settingsToo of [false, true]) {
-        // Only the load's first request fails, before the settings come or with their first request.
-        let homes = 0, settings = 0, asked = null, came = null;
+    for (const [name, settingsRefused, within] of [
+        ['the first home rows request refused: they are asked for once more, at once', 0, 900],
+        ['the first home rows request refused, and the settings\' twice: the rows are asked for once more, as the settings come', 2, 3500]
+    ]) {
+        let homes = 0, settings = 0, asked = 0;
         const { w, doc } = await setup('#/home', { __before: d => {
-            const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON;
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
             api.getJSON = url => {
-                if (/Audiobooks\/Home/.test(url) && !homes++) { asked = win.performance.now(); return REFUSED(); }
-                return /Client\/Config/.test(url) && !settings++ && settingsToo ? REFUSED() : wait(100).then(() => getJSON(url));
+                if (/Audiobooks\/Home/.test(url) && !homes++) {
+                    asked = performance.now();
+                    return REFUSED();
+                }
+                return /Client\/Config/.test(url) && settings++ < settingsRefused ? REFUSED() : wait(100).then(() => getJSON(url));
             };
         } });
-        await waitFor(() => (came = doc.querySelectorAll('.abp-shelf').length > 0 ? w.performance.now() : null), 9000);
-        check('the first home rows request refused' + (settingsToo ? ', the settings\' too' : '') + ': the rows come ' + (settingsToo ? 'with the settings' : 'at once') + ', asked for once more',
-            came !== null && came - asked < (settingsToo ? 2500 : 900) && homes === 2, { ms: came === null ? 'never' : Math.round(came - asked), homes });
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 9000);
+        const ms = Math.round(performance.now() - asked);
+        check(name, ms < within && homes === 2, { ms, homes });
         w.close();
     }
     {
-        const state = { down: true, asks: 0 }, at = [];
-        const { w } = await setup('#/home', { __before: d => { refuseHome(state)(d); const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON;
-            api.getJSON = url => { if (/Audiobooks\/Home/.test(url)) { at.push(win.performance.now()); } return getJSON(url); }; } });
+        const state = { down: true, at: [] };
+        const { w } = await setup('#/home', { __before: refuseHome(state) });
         await wait(20000);
-        const gaps = at.slice(1).map((t, i) => (t - at[i]) / 1000);
+        const gaps = state.at.slice(1).map((t, i) => (t - state.at[i]) / 1000);
         check('home rows refused each time: asked again at once, then after 1 s, 2, 4 and 8, not more often', gaps.length === 5 && gaps[0] < 1
             && [1, 2, 4, 8].every((s, i) => gaps[i + 1] >= s && gaps[i + 1] < s + 1.5), gaps.map(g => g.toFixed(1)).join(','));
         w.close();

@@ -101,7 +101,7 @@
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
     var shelfLoading = false;  // or 'again': asked for meanwhile (refreshShelf)
-    var earlyHome = null;      // {at, promise}: the home rows, asked for together with the settings when a load starts on home
+    var earlyHome = null;      // {at, promise (null once failed)}: the home rows, asked for together with the settings when a load starts on home
     var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
     var shelfFailed = null;    // {at, wait}: the rows' last request failed: asked again after wait ms (refreshShelf)
     var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
@@ -9563,9 +9563,7 @@
         if (isHome() && !earlyHome && store('homeRows') !== '0') {
             var early = earlyHome = { at: Date.now(), promise: api.get('Home') };
             early.promise.catch(function () {
-                if (earlyHome === early) {
-                    earlyHome = null; // failed before the settings came: asked again once they have, or with their next try
-                }
+                early.promise = null; // asked again once the settings are in, not at each of their own tries
             });
         }
         // An answer for a user who has since signed out (start() found someone else while it was on its way, or the
