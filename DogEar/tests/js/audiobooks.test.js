@@ -12227,6 +12227,15 @@ run(async () => {
         const slowAnswer = (plan, q) => wait(3500).then(() => placedPlay(plan, q));
         for (const [what, from, presses, to, { paused = false, ours = false, after, answer = atChapter(multi), never, passed, late, loading = [], then = [], gate = 'playbackInfo' } = {}] of [
             ['Next twice: two files on', 0, [next, next], 2],
+    // ... with DogEar's own row off, Jellyfin's stays, however it would be hidden: home listed nothing being heard
+    // (dogear-bug-pages-review-low, 1)
+    {
+        const { w, doc } = await setup('#/home', { __cfg: { ShowHomeShelf: false } });
+        await wait(900);
+        const row = doc.querySelector('.homeSectionsContainer [data-monitor="audioplayback,markplayed"]').closest('.verticalSection');
+        check('DogEar\'s Continue Listening off: Jellyfin\'s own row isn\'t hidden', !doc.getElementById('abp-native-rows-css') && row.style.display !== 'none' && !!doc.querySelector('.abp-shelf-ra'), row.outerHTML.slice(0, 120));
+        w.close();
+    }
             ['Next twice in a book started by DogEar: two files on', 0, [next, next], 2, { ours: true }],
             ['Previous twice: two files back', 2, [previous, previous], 0],
             ['a double click on Jellyfin\'s Previous: one file back', 2, [doubleClick], 1],

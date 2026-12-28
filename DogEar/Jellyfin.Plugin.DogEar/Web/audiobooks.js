@@ -9232,10 +9232,10 @@
     // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it. Its section has no class
     // of its own (homesections.js at 12.4 names sections by their place), only its row's data-monitor
     // (sections/resume.ts:18 at 12.4): an engine with no :has() (old TVs, Chrome before 105) hides it by script
-    // (hideNativeRows).
+    // (hideNativeRows). With DogEar's row off, Jellyfin's stays: home would list nothing being heard.
     var NATIVE_ROWS = '.itemsContainer[data-monitor="audioplayback,markplayed"]', rowsByScript = false;
     function nativeRowsCss() {
-        if (cfg.HideNativeContinueListening) {
+        if (cfg.HideNativeContinueListening && cfg.ShowHomeShelf) {
             addStyle('abp-native-rows-css', '.homeSectionsContainer > .verticalSection:has(' + NATIVE_ROWS + '){display:none !important}');
             rowsByScript = !(window.CSS && CSS.supports && CSS.supports('selector(:has(a))'));
         }
