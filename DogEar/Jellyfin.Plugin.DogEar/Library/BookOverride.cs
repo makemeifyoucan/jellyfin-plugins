@@ -145,12 +145,12 @@ public sealed class BookOverride
     }
 
     /// <summary>
-    /// Keeps the narrators the book showed, before the record goes on an item that holds people itself (a book combined
+    /// Keeps the narrators the book has under this record (BookService.NarratorsUnder), before the record goes on an item that holds people itself (a book combined
     /// into one file): what is put on it, the edit or else the match, would empty them if it names none.
     /// </summary>
-    public void KeepNarrators(string[] shown)
+    public void KeepNarrators(string[] narrators)
     {
-        if (shown.Length == 0 || NarratorsEmptied)
+        if (narrators.Length == 0 || NarratorsEmptied)
         {
             return;
         }
@@ -159,12 +159,12 @@ public sealed class BookOverride
         {
             if (Narrators is not { Length: > 0 })
             {
-                Narrators = shown;
+                Narrators = narrators;
             }
         }
         else if (Match is { Narrators.Length: 0 })
         {
-            Match = Match with { Narrators = shown };
+            Match = Match with { Narrators = narrators };
         }
     }
 

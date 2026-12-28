@@ -3655,13 +3655,13 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     }
     // Where the listener was last, as DogEar keeps it.
     string Place(Book? b) => b is null ? "no book" : b.Files.Select((f, i) => (File: i + 1, At: store.Get(user.Id, f.Id))).Where(x => x.At is not null).MaxBy(x => x.At!.T) is { At: { } at } last ? $"file {last.File} at {at.P / 1e7:0.0}" : "none";
-    async Task<(CombineStatusDto Status, Book? Now)> Change(Book book, bool oneFile, Action? between = null)
+    async Task<(CombineStatusDto Status, Book? Now)> Change(Book book, bool oneFile, Action? between = null, M4bCombiner? by = null)
     {
         reported.Clear();
         var interval = BookIndex.MinRebuildInterval;
         (listRows.Between, BookIndex.MinRebuildInterval) = (between, TimeSpan.Zero);
-        var refused = await lister.StartAsync(book, oneFile, AudioFormat.Aac, default);
-        var status = refused is null ? await Done(book, lister) : new CombineStatusDto { State = "refused", Message = refused };
+        var refused = await (by ?? lister).StartAsync(book, oneFile, AudioFormat.Aac, default);
+        var status = refused is null ? await Done(book, by ?? lister) : new CombineStatusDto { State = "refused", Message = refused };
         (listRows.Between, BookIndex.MinRebuildInterval) = (null, interval);
         return (status, listIndex.GetBooks().SingleOrDefault(b => b.Title == book.Title));
     }
@@ -3801,14 +3801,10 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         {
             if (meanwhile is { } now && ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(data), "combine-pending.json") is { Count: > 0 }) { meanwhile = null; now(book, row); }
         };
-        var interval = BookIndex.MinRebuildInterval;
-        BookIndex.MinRebuildInterval = TimeSpan.Zero;
-        var refused = await voicing.StartAsync(book, true, AudioFormat.Aac, default);
-        var status = refused is null ? await Done(book, voicing) : null;
-        (asSessionsAsked, BookIndex.MinRebuildInterval, failPeopleOf) = (null, interval, null);
+        var (status, made) = await Change(book, true, by: voicing);
+        (asSessionsAsked, failPeopleOf) = (null, null);
         await voicing.StopAsync(default);
-        var made = listIndex.GetBooks().SingleOrDefault(b => b.Title == title);
-        return ($"{refused}{status?.State} {status?.Message} left {(meanwhile is null ? "" : "meanwhile")}{(encoding is null ? "" : "encoding")}", made is null ? null : overrides.Get(made.Key));
+        return ($"{status.State} {status.Message} left {(meanwhile is null ? "" : "meanwhile")}{(encoding is null ? "" : "encoding")}", made is null ? null : overrides.Get(made.Key));
     }
 
     void Matched(Folder row, string id, string? narrator = null) =>

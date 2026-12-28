@@ -175,18 +175,7 @@ public sealed partial class BookService
     }
 
     /// <summary>The book's narrators, for its page and the list; none when Jellyfin couldn't be asked.</summary>
-    public string[] NarratorsOf(Book book)
-    {
-        try
-        {
-            return Narrators(book, book.Files, ReadPeople);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "No narrators for {Id}", book.Id);
-            return Array.Empty<string>();
-        }
-    }
+    public string[] NarratorsOf(Book book) => TryNarrators(book, ReadPeople) ?? Array.Empty<string>();
 
     /// <summary>
     /// The book's narrators as Jellyfin has them now, or what it throws when it can't be asked: for what keeps them. Not
@@ -194,6 +183,20 @@ public sealed partial class BookService
     /// opened in between keeps the ones before. <paramref name="files"/> as in <see cref="OverviewOf"/>.
     /// </summary>
     public string[] ReadNarrators(Book book, IReadOnlyList<BaseItem>? files = null) => Narrators(book, files ?? book.Files, _library.GetPeople);
+
+    // Null when Jellyfin couldn't be asked.
+    private string[]? TryNarrators(Book book, Func<BaseItem, IReadOnlyList<PersonInfo>> peopleOf)
+    {
+        try
+        {
+            return Narrators(book, book.Files, peopleOf);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "No narrators for {Id}", book.Id);
+            return null;
+        }
+    }
 
     // The edit's, else the item's. Jellyfin keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line
     // 3738): a book of several files has the ones NarratorsUnder finds.
@@ -225,7 +228,7 @@ public sealed partial class BookService
     /// else its first file's, which are its tags' and those of the match the file got by itself. Not a file's with another
     /// match than the book's: Identify changes the folder's alone, and which of them are its tags' can't be told then.
     /// </summary>
-    /// <param name="pick">The picked match that goes on the book's item; null when the item has its match.</param>
+    /// <param name="pick">The picked match that counts over the item's: one still to go on it. Null to go by the item's.</param>
     /// <param name="match">The id of the item's match.</param>
     /// <param name="matched">The narrators the item's match names.</param>
     /// <param name="fileMatch">The id of the first file's match.</param>

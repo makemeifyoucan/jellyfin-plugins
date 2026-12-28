@@ -101,25 +101,11 @@ public sealed partial class BookService
         // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
         // renders that, and a combine writes it to the tag.
         var overview = Metadata.TextMatch.FromPlainText(req.Overview, OverviewOf(book));
-        var narrated = HasNarrators(book);
+        var narrated = TryNarrators(book, _library.GetPeople) is not { Length: 0 }; // not known now: taken as emptied, as the dialog could read them
         BringRecord(book); // after the read above: the dialog showed the item without it
 
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
         return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, narrated))!; // never null: Edited returns it
-    }
-
-    // Whether the dialog had narrators to empty. Not known now: taken as so, as the dialog could read them.
-    private bool HasNarrators(Book book)
-    {
-        try
-        {
-            return ReadNarrators(book).Length > 0;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "No narrators for {Id}", book.Id);
-            return true;
-        }
     }
 
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
