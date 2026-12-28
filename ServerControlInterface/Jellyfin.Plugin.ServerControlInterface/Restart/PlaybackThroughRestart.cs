@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
@@ -13,7 +14,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 
 /// <summary>
-/// Makes a restart short while something plays, and lets the players go on after it.
+/// Makes a restart short while something plays, and lets the players, and pages opened meanwhile, go on after it.
 /// <para>
 /// As Jellyfin stops, the host waits for every answer still being sent, for up to 30 s (.NET's HostOptions.ShutdownTimeout,
 /// which Jellyfin leaves as it is). Jellyfin closes its web sockets for that reason (12.4's SessionManager.cs:2275), but not
@@ -25,6 +26,12 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 /// While Jellyfin starts, it refuses every request with 503 (12.4's ServerStartupMessageMiddleware.cs:46), about 3 s of a
 /// restart. A browser's player gives its film up at that answer, though it asks again after a lost connection. So a
 /// player's requests wait here until Jellyfin is ready.
+/// </para>
+/// <para>
+/// So do those for the page script. Jellyfin sends jellyfin-web's own files as soon as it listens (12.4's Startup.cs:214),
+/// so a page can be opened just then. It got no script, which a browser asks for only once, and a fast device found the
+/// server unavailable. The script is deferred and comes before jellyfin-web's own
+/// (<see cref="ScriptInjectionStartupFilter.Inject"/>): the whole page waits with it, showing Jellyfin's logo.
 /// </para>
 /// </summary>
 public sealed class PlaybackThroughRestart : IStartupFilter
@@ -47,7 +54,7 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         _lifetime.ApplicationStopping.Register(LetGo);
     }
 
-    /// <summary>Gets or sets how long a player's request waits for Jellyfin to be ready: then Jellyfin answers it as it would. Set by tests alone.</summary>
+    /// <summary>Gets or sets how long a request waits for Jellyfin to be ready: then Jellyfin answers it as it would. Set by tests alone.</summary>
     public TimeSpan ReadyWait { get; set; } = TimeSpan.FromSeconds(30);
 
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
@@ -55,25 +62,26 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         return app =>
         {
             var baseUrl = _config.GetNetworkConfiguration().BaseUrl; // as Jellyfin takes it, once, as it starts (MaintenanceStartupFilter)
-            app.Use((context, rest) => Plugin.StandsAside ? rest(context) : PassAsync(context, rest, PlaybackRequests.Has(context.Request, baseUrl))); // see the remarks on Plugin
+            app.Use((context, rest) => Plugin.StandsAside ? rest(context) : PassAsync(context, rest, baseUrl)); // see the remarks on Plugin
             next(app);
         };
     }
 
-    private async Task PassAsync(HttpContext context, RequestDelegate rest, bool players)
+    private async Task PassAsync(HttpContext context, RequestDelegate rest, string baseUrl)
     {
+        var players = PlaybackRequests.Has(context.Request, baseUrl);
         CancellationTokenRegistration end = default;
         var holds = true;
         Interlocked.Increment(ref _holding);
         try
         {
+            if (!_host.CoreStartupHasCompleted && (players || ScriptInjectionStartupFilter.IsScript(context.Request, baseUrl)))
+            {
+                await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
+            }
+
             if (players)
             {
-                if (!_host.CoreStartupHasCompleted)
-                {
-                    await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
-                }
-
                 // Told apart as the answer begins, when its headers are final. Once the files are ended, Register ends it there
                 // and then. An answer without a body (a HEAD's, a 416) begins only after `rest`: there is nothing to end then.
                 context.Response.OnStarting(() =>
@@ -103,7 +111,7 @@ public sealed class PlaybackThroughRestart : IStartupFilter
         }
     }
 
-    // Ends too when the player has gone or Jellyfin stops again: Jellyfin then answers as it would.
+    // Ends too when the device has gone or Jellyfin stops again: Jellyfin then answers as it would.
     private async Task ReadyAsync(CancellationToken gone)
     {
         using var enough = CancellationTokenSource.CreateLinkedTokenSource(gone, _lifetime.ApplicationStopping);

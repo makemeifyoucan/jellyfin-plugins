@@ -32,7 +32,8 @@ public sealed class ServerControlController : ControllerBase
 
     /// <summary>
     /// The page script, stripped and compressed once (<see cref="PageScript"/>), in the coding the device takes. Asked for
-    /// with ?v=&lt;version&gt;, so a copy never changes.
+    /// with ?v=&lt;version&gt;, so a copy never changes; without it by a page opened while Jellyfin starts, so that no copy
+    /// is used.
     /// </summary>
     [HttpGet("sci.js")]
     [AllowAnonymous]

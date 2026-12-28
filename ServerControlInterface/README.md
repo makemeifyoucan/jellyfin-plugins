@@ -110,6 +110,11 @@ Left to itself, Jellyfin waits up to 30 seconds, each time it stops, for a film 
   Jellyfin 10 seconds and then kills it.
 - **The players go on.** What is already loaded plays on meanwhile. As soon as Jellyfin starts, a player that asks for
   the rest, or how to play an item, waits a few seconds for its answer instead of being refused.
+- **A page opened just then waits too.** Jellyfin sends its web client's page a few seconds before it is ready, and
+  refuses the rest: on its own, a phone got the page without this plugin until it was loaded again, and a computer
+  "Server Unavailable". The page now shows Jellyfin's logo until Jellyfin is ready, for 30 seconds at most, then opens
+  as usual. This needs the dialog, the restart card, the health alerts or maintenance mode on, as the page has nothing
+  of this plugin otherwise.
 
 What it doesn't cover:
 - A download is cut off as Jellyfin stops, even one that the 30 seconds would have been enough for. The browser may offer
@@ -383,8 +388,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - Playback through a restart (*Playback during a restart*) is a check in front of Jellyfin's own request handling too:
   the start of each request's path. A stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download` or
   `File`, which a download and an open e-book ask for) whose answer says `Accept-Ranges: bytes` is ended once the host
-  says it stops and no other request is under way. These requests, and those for `PlaybackInfo`, wait for Jellyfin's
-  start to be complete, for 30 seconds at most.
+  says it stops and no other request is under way. These requests, and those for `PlaybackInfo` and for the page's
+  script, wait for Jellyfin's start to be complete, for 30 seconds at most. A page sent before that asks for the script
+  by an address without the version, which no device keeps, so that a device that has the script already waits as well.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
   `X-Sci-Maintenance`, with when maintenance began) unless it is an administrator's, an API key's, from a device

@@ -38,6 +38,16 @@ Check("inject: wanted with either part on", ScriptInjectionStartupFilter.Wanted(
 Check("inject: not wanted with every part off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }));
 Check("inject: wanted for the health alerts alone", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
 Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
+bool IsScript(string method, string path, string? baseUrl)
+{
+    var request = new DefaultHttpContext().Request;
+    (request.Method, request.Path) = (method, path);
+    return ScriptInjectionStartupFilter.IsScript(request, baseUrl);
+}
+
+Check("script: a request for it is told from the others, with and without a Base URL",
+    IsScript("GET", "/ServerControlInterface/sci.js", string.Empty) && IsScript("GET", "/jellyfin/servercontrolinterface/SCI.js", "/jellyfin")
+    && !IsScript("POST", "/ServerControlInterface/sci.js", null) && !IsScript("GET", "/ServerControlInterface/Ping", null) && !IsScript("GET", "/web/sci.js", null));
 Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
 
 // ---------------- The page script as devices get it (PageScript)

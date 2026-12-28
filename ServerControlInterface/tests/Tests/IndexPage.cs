@@ -64,6 +64,52 @@ static class IndexPage
             await app.StopAsync();
             await app.DisposeAsync();
         }
+
+        await StartChecks(check, web, root);
+    }
+
+    // A page opened while Jellyfin starts: it sends its web files then, and refuses the rest with 503 (12.4's
+    // ServerStartupMessageMiddleware.cs:46), which the filter inside the plugin's does here.
+    private static async Task StartChecks(Action<string, bool, string?> check, string web, string root)
+    {
+        var ready = false;
+        var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly], inside: services =>
+            services.AddSingleton<IStartupFilter>(new Around((context, rest) =>
+            {
+                if (Volatile.Read(ref ready) || context.Request.Path.StartsWithSegments("/web"))
+                {
+                    return rest(context);
+                }
+
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return Task.CompletedTask;
+            })), ready: () => Volatile.Read(ref ready));
+        try
+        {
+            var usual = Edited(app.Services.GetRequiredService<MaintenanceService>());
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl + "/web/"), Timeout = TimeSpan.FromSeconds(20) };
+            var kept = ScriptInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(usual));
+            var (opened, raw) = await Load(http, string.Empty, kept);
+            var address = System.Text.RegularExpressions.Regex.Match(Encoding.UTF8.GetString(raw), "src=\"([^\"]*sci\\.js[^\"]*)\"").Groups[1].Value;
+            check("page: opened while Jellyfin starts, it asks for the script by an address no device has kept, with the same settings",
+                opened.StatusCode == HttpStatusCode.OK && address.Length > 0 && usual.Replace("?v=" + typeof(Plugin).Assembly.GetName().Version + "&", "?", StringComparison.Ordinal).Contains(address, StringComparison.Ordinal),
+                $"{(int)opened.StatusCode} {address}");
+            var script = http.GetAsync(address.Length > 0 ? address : "../" + ScriptInjectionStartupFilter.ScriptPath + "?v=1");
+            var other = await http.GetAsync("../ServerControlInterface/Ping");
+            await Task.Delay(500);
+            var waited = !script.IsCompleted;
+            Volatile.Write(ref ready, true);
+            using var sent = await script;
+            check("page: its script then waits until Jellyfin is ready (any other request gets Jellyfin's 503 at once), and isn't kept",
+                waited && other.StatusCode == HttpStatusCode.ServiceUnavailable && sent.StatusCode == HttpStatusCode.OK && sent.Headers.CacheControl?.ToString() == "no-cache",
+                $"waited={waited} other={(int)other.StatusCode} script={(int)sent.StatusCode} {sent.Headers.CacheControl}");
+            check("page: opened after that, it is the usual one", (await Load(http, string.Empty, opened.Headers.ETag?.ToString())).Raw.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(usual)), null);
+        }
+        finally
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
     }
 
     private static async Task PageChecks(Action<string, bool, string?> check, WebApplication app, string baseUrl)
