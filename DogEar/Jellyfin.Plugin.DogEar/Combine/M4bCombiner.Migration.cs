@@ -520,11 +520,7 @@ public sealed partial class M4bCombiner
             if (o is not null)
             {
                 FollowFiles(o, m, book);
-                if (o is { HasItemEdits: true, NarratorsEmptied: false, Narrators: not { Length: > 0 } } && m.Narrators.Length > 0)
-                {
-                    o.Narrators = m.Narrators; // the ones shown over an edit that has none: put on the new item, it would empty them
-                }
-
+                o.KeepNarrators(m.Narrators);
                 if (book.Id != m.OldBookId)
                 {
                     o.ItemMadeAgain(); // a folder whose files were each converted kept its item, and what is on it

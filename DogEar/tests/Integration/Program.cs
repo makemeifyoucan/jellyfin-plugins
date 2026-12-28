@@ -6181,12 +6181,12 @@ Check("an edit and a cover that waited long for Jellyfin to read their item, the
     madeWaited == OwedLeft + " saves 0" && madeFailed && await Comes(() => OwedState() == OwedBack), $"{madeWaited} | {madeFailed} | {OwedState()}");
 RenameTracker.ReadWithin = madeReadWithin;
 // A combiner with the book's files just converted, their places still to move: from a book of that id.
-M4bCombiner OwedConvert(Guid oldBookId, string? into = null)
+M4bCombiner OwedConvert(Guid oldBookId, string? into = null, string[]? narrators = null)
 {
     var convert = new M4bCombiner.PendingMigration
     {
         NewPath = into ?? owedParts[0].Path, NewPaths = into is null ? owedParts.Select(f => f.Path).ToList() : new() { into }, OldBookId = oldBookId,
-        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
+        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys(), Narrators = narrators ?? Array.Empty<string>()
     };
     return LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { convert }))));
 }
@@ -8639,6 +8639,18 @@ foreach (var combined in new[] { false, true })
     await renames.MigrateAsync();
     Check(combined ? "a converted book with a new item: the picked match is put on it" : "a book of several files, each converted: its folder keeps its item, and the picked match isn't put over what was changed there since",
         pickApplied == 1 && owedFolder.Overview == (combined ? "Coverless text." : "Jellyfin's own.") && !PickOwed(), $"{pickApplied} {owedFolder.Overview} {PickOwed()}");
+}
+
+// A picked match that named no narrators, which the book showed all the same: its files', or its match's, asked again since.
+var pickUnnamed = overrides.Get(owedDir)!.Match!.ToCandidate(); // ! : picked above
+pickUnnamed.Narrators = new();
+overrides.Update(owedDir, o => { o!.Match = PickedMatch.Of(pickUnnamed, coverSaved: false); return o; }); // ! : as above
+using (var pickCombiner = OwedConvert(Guid.NewGuid(), narrators: new[] { "Shown Voice" }))
+{
+    await pickCombiner.ApplyPendingAsync(index.GetBooks());
+    await renames.MigrateAsync();
+    var pickVoices = string.Join(",", (peopleOf.GetValueOrDefault(owedFolder.Id) ?? new()).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name));
+    Check("...one that named no narrators: the ones the book showed go on with it, not none", pickVoices == "Shown Voice" && !PickOwed(), $"[{pickVoices}] {PickOwed()}");
 }
 
 // Its cover not saved at the put-back: the match goes on without it, once, and the cover once it can be saved.

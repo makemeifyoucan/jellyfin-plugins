@@ -145,6 +145,27 @@ public sealed class BookOverride
     }
 
     /// <summary>
+    /// Keeps the narrators the book showed, before the record goes on an item that holds people itself (a book combined
+    /// into one file): what is put on it, the edit or else the match, would empty them if it names none.
+    /// </summary>
+    public void KeepNarrators(string[] shown)
+    {
+        if (shown.Length == 0 || NarratorsEmptied)
+        {
+            return;
+        }
+
+        if (HasItemEdits)
+        {
+            Narrators = Narrators is { Length: > 0 } ? Narrators : shown;
+        }
+        else if (Match is { Narrators.Length: 0 })
+        {
+            Match = Match.WithNarrators(shown);
+        }
+    }
+
+    /// <summary>
     /// Notes a match picked in Identify, saved on the item: the edit of its details goes (the layout fields stay), and
     /// so does the cover when the match brought one (<see cref="PickedMatch.CoverUrl"/>); otherwise it is still the book's.
     /// </summary>
@@ -318,6 +339,14 @@ public sealed class PickedMatch
         Asin = Asin,
         Isbn = Isbn
     };
+
+    /// <summary>The same match, with these narrators.</summary>
+    public PickedMatch WithNarrators(string[] narrators)
+    {
+        var c = ToCandidate();
+        c.Narrators = narrators.ToList();
+        return Of(c, coverSaved: true); // CoverUrl is the saved one's already, or null
+    }
 
     /// <summary>What the book's item shows of the match once it is written.</summary>
     public ItemDetails Details() => _details ??= new(
