@@ -777,6 +777,10 @@ static class Services
         var (own, gone, none) = (api(other), restart.Plan is null, api(null));
         check("api: cancelling a plan by its id leaves another that took its place (404), and cancels that by its own", !string.IsNullOrEmpty(shown) && stale == 404 && stays && own == 204 && gone && none == 404,
             $"{shown}: {stale}, stays: {stays}; {other}: {own}, gone: {gone}; none: {none}");
+        // A page from before Jellyfin restarted asks for a restart: of the start it was shown, not of this one.
+        var refused = new[] { "now", "idle" }.Select(m => (serverApi.Restart(new RestartRequest { Mode = m, BootId = "another start" }) as StatusCodeResult)?.StatusCode).ToList();
+        check("api: a restart asked of another start than this one isn't made or planned (412)", refused.All(c => c == 412) && restart.Plan is null, string.Join(", ", refused));
+        check("api: ...and one asked of this start is", serverApi.Restart(new RestartRequest { Mode = "idle", BootId = restart.BootId }) is OkObjectResult && restart.Plan is not null, null);
         serverApi.Restart(new RestartRequest { Mode = "idle" });
         check("api: ...and without an id, whichever there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
     }

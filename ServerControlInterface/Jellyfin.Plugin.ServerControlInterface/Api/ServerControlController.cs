@@ -68,6 +68,11 @@ public sealed class ServerControlController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult Restart([FromBody] RestartRequest request)
     {
+        if (request.BootId is not null && request.BootId != _restart.BootId)
+        {
+            return StatusCode(StatusCodes.Status412PreconditionFailed); // Jellyfin has restarted since: once more may not be wanted
+        }
+
         var by = Requester.NameOf(User);
         var now = DateTime.UtcNow;
         var message = (request.Message ?? Plugin.Config.ViewerMessage ?? string.Empty).Trim();
@@ -127,6 +132,12 @@ public sealed class ServerControlController : ControllerBase
 
 public sealed class RestartRequest
 {
+    /// <summary>
+    /// Gets or sets the start (<see cref="RestartService.BootId"/>) the asker was shown, or null: asked of another start,
+    /// nothing is done, and the answer is 412.
+    /// </summary>
+    public string? BootId { get; set; }
+
     /// <summary>Gets or sets "now", "idle", "countdown" or "at".</summary>
     public string? Mode { get; set; }
 

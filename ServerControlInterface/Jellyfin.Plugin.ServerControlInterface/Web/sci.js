@@ -2291,7 +2291,7 @@
             }, sendFailed(d, 'Shut down'));
             return;
         }
-        var body = { Mode: d.mode };
+        var body = { Mode: d.mode, BootId: d.status ? d.status.BootId : undefined }; // the start it shows: no other is restarted
         if (d.wrote || d.status) {
             body.Message = d.part.message.value; // else the settings' message isn't in the box yet: the server puts it
         }
@@ -2323,13 +2323,17 @@
 
     // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
     function sendFailed(d, verb) {
-        // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
-        // the same. What it says now is asked for, and shown above (a restart scheduled after all, say).
-        var noAnswer = function () {
-            dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
+        // What the server says now is asked for, and shown above.
+        var failLooking = function (words) {
+            dialogFail(d, words);
             if (dialog === d) {
                 fillDialog(d);
             }
+        };
+        // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
+        // the same (a restart scheduled after all, say).
+        var noAnswer = function () {
+            failLooking('No answer came back, so the server may or may not have taken it. See above what it says now.');
         };
         return function (e) {
             var code = e && e.status;
@@ -2344,6 +2348,8 @@
                 });
             } else if (!code || code > 500) {
                 noAnswer();
+            } else if (code === 412) { // a restart nobody told this page of (Docker's, say, with the restart card off)
+                failLooking('Jellyfin has already restarted since this opened, so nothing was done. See above what it says now, and restart again if you still want to.');
             } else {
                 dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }

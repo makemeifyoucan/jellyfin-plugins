@@ -247,6 +247,9 @@ function fakeFetch(server) {
                 if (server.restartStatus) {
                     return respond(server.restartStatus, {});
                 }
+                if (body.BootId && body.BootId !== server.boot) {
+                    return respond(412, {}); // asked of the start before this one
+                }
                 if (body.Mode === 'now') {
                     server.restartRequests++;
                     return respond(204, null);
@@ -3349,6 +3352,41 @@ run(async () => {
         check('dialog: what Now interrupts, from a look kept after its own', go === 'Restart now, interrupting 1 stream' && /Interrupts 1 stream. It may not go on by itself./.test(t.dialog().textContent),
             go + ' / ' + t.dialog().textContent.slice(0, 200));
         t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await shut(t);
+    }
+    // The Restart dialog open through a restart nobody told the page of (Docker's, say).
+    for (const mode of ['now', 'idle']) {
+        // With the restart card off, nothing follows the server: the dialog stays, and what it asks for isn't done to the new
+        // start until it is asked again, the dialog showing that start.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /DogEar 0\.9\.2\.0/.test(t.dialog().textContent), 500);
+        t.click(t.dialog().querySelector('[data-mode="' + mode + '"]'));
+        server.boot = 'boot-2';
+        server.waiting = [];
+        const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
+        t.click(go());
+        await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent), 500);
+        const words = t.dialog() ? t.dialog().textContent : 'no dialog';
+        check('dialog: ' + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
+            /has already restarted since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled, words);
+        t.click(go());
+        await until(() => !t.dialog(), 500);
+        check('dialog: ...asked again, it is done', !t.dialog() && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
+        await shut(t);
+    }
+    {
+        // With the card on, the refusal is how the page hears of that restart: the card tells of it, and the dialog goes.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog('now');
+        await until(() => t.dialog() && /DogEar 0\.9\.2\.0/.test(t.dialog().textContent), 500);
+        server.boot = 'boot-2';
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.card() && /is back/.test(t.card().textContent), 1000);
+        check('dialog: ...with the restart card on, the card tells of that restart, and the dialog goes', !server.restartRequests && !t.dialog() && !!t.card() && /Jellyfin is back/.test(t.card().textContent),
+            server.restartRequests + ' ' + !!t.dialog() + ' ' + (t.card() && t.card().textContent));
         await shut(t);
     }
     {
