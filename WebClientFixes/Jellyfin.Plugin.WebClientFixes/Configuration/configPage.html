@@ -718,8 +718,8 @@
                                 <div class="wcfResult"></div>
                                 <details class="fieldDescription wcfAbout">
                                     <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
-                                    <div>Changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00. So does a change made while a resumed video first loads.</div>
-                                    <div>Until the new stream starts, Jellyfin still uses the old stream's starting point, so a second change reads the position as that start. The fix keeps the position from before the first change for any change made while the video reloads, and the place a video was opened at for a change made before it has loaded. Jellyfin issue:
+                                    <div>Changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00. So does a change made while a resumed video first loads, or while Jellyfin loads a video again after an error.</div>
+                                    <div>Until the new stream starts, Jellyfin still uses the old stream's starting point, so a second change reads the position as that start. The fix keeps the position from before the first change for any change made while the video reloads, and the place the video was to start at for a change made before it has loaded. Jellyfin issue:
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8725" target="_blank" rel="noopener">jellyfin-web #8725</a>.</div>
                                 </details>
                             </div>
