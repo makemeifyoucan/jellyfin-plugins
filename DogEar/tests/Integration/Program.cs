@@ -4813,7 +4813,15 @@ Check("stopped play: a report handled at the same moment as its Stop doesn't wri
 // ---------- an app closed, or cut off, without a Stop (dogear-bug-idle-stop-dead-app-old-place, seen live 24 Dec):
 // 5-10 min later Jellyfin's idle check raises its Stop (SessionManager.cs 12.4 lines 639-662) at the last place it
 // gave. The place another device reached meanwhile stays.
-void ForgetChange(Guid file) => Inside<System.Collections.IDictionary>(store, "_changes").Remove((user.Id, file));
+void ForgetChange(Guid file)
+{
+    Inside<System.Collections.IDictionary>(store, "_cleared").Remove((user.Id, file));
+    if (Inside<Dictionary<Guid, UserProgress>>(store, "_users")[user.Id].Items.TryGetValue(file, out var kept))
+    {
+        kept.C = null;
+    }
+}
+
 TrackedPosition? RecordOf(int file) => store.Get(user.Id, againFiles[file].Id);
 string PlaceNow() { var r = svc.GetResume(relisten, user); return !r.IsStarted ? "none" : r.IsFinished ? "finished" : $"{r.FileIndex} {TimeSpan.FromTicks(r.PositionTicks).TotalMinutes}"; }
 // This device plays to `minutes` in `file` and dies; `meanwhile`; then Jellyfin's idle Stop, which moved its own copy too.
@@ -5180,7 +5188,7 @@ Raise("PlaybackProgress", CountedOn(9, 3, paused: false), sessionPaused: false);
 Check("two tabs: a report that plays, whole seconds past the other tab's, is its tab's place (played again there)", PlaceNow() == "1 9.05", PlaceNow());
 
 // A file's last places are kept for eight pages of a session (PlaybackMonitor's PagesKept): the tab left paused is still
-// told apart after seven others played on since its last report, and no longer after an eighth.
+// told apart after seven others played on since its last report, and after an eighth, by what changed the book last.
 async Task<string> AfterOtherTabs(int tabs)
 {
     await PausedInTab(1, 6);
@@ -5194,7 +5202,7 @@ async Task<string> AfterOtherTabs(int tabs)
 }
 
 Check("two tabs: the same after seven other tabs played on", await AfterOtherTabs(7) == "1 13", PlaceNow());
-Check("two tabs: ...but after an eighth, the last place of the tab left paused is forgotten, and its report is the place (known limit)", await AfterOtherTabs(8) == "1 6", PlaceNow());
+Check("two tabs: ...and after an eighth, when the last place of the tab left paused is forgotten", await AfterOtherTabs(8) == "1 14", PlaceNow());
 
 // One page is one player: its own next start is no other tab's.
 await PausedInTab(1, 6);
@@ -5467,6 +5475,172 @@ for (var seed = 1; seed <= 60 && wrongPlay is null; seed++)
 
 Check("60 random plays of a file on two devices, each cut off at times: every report and Stop is the place, or isn't, as the rule says", wrongPlay is null, wrongPlay);
 
+// ---------- a book left open on a device through a restart of the server (dogear-bug-restart-old-place-back, seen live
+// 28 Dec): its player goes on reporting, with no new start, to a server that has heard of no play yet.
+// Restarts the server, as far as the places go: what progress.json holds is all the store has, and a new monitor
+// listens. A store of its own reads the file, so that every dictionary of this one holds what a new server's would.
+async Task Restarted()
+{
+    store.Flush();
+    using (var read = new ProgressStore(paths, NullLogger<ProgressStore>.Instance))
+    {
+        foreach (var field in typeof(ProgressStore).GetFields(BindingFlags.Instance | BindingFlags.NonPublic).Where(f => f.FieldType.IsAssignableTo(typeof(System.Collections.IDictionary))))
+        {
+            var (here, there) = ((System.Collections.IDictionary)field.GetValue(store)!, (System.Collections.IDictionary)field.GetValue(read)!);
+            here.Clear();
+            foreach (System.Collections.DictionaryEntry entry in there)
+            {
+                here[entry.Key] = entry.Value;
+            }
+        }
+    }
+
+    foreach (var on in new[] { session, phone })
+    {
+        CheckedIn(on, null);
+        on.NowPlayingItem = null;
+    }
+
+    await Arrivals.Monitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance).StartAsync(default); // takes the events over
+    stoppedNow += TimeSpan.FromSeconds(30);
+}
+
+// Left paused at 6 min here, played on to 9 on the phone, and the server restarted.
+async Task PausedThroughRestart()
+{
+    await Paused(1, 6);
+    OnPhone(1, 6, 9);
+    await Restarted();
+}
+
+await PausedThroughRestart();
+PausedReport(1, 6);
+Check("a restart: the first report of a device left paused doesn't take back the place another device reached", PlaceNow() == "1 9", PlaceNow());
+Check("a restart: ...and Jellyfin's own copy is put back to it", userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(9).Ticks, userData[(user.Id, againFiles[1].Id)].PlaybackPositionTicks.ToString());
+PausedReport(1, 6);
+PausedReport(1, 6);
+Check("a restart: ...nor do its next ones", PlaceNow() == "1 9", PlaceNow());
+await Restarted();
+PausedReport(1, 6);
+Check("a restart: ...nor its first after a second restart", PlaceNow() == "1 9", PlaceNow());
+Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "tab"));
+Check("a restart: ...nor its Stop there", PlaceNow() == "1 9", PlaceNow());
+await PausedThroughRestart();
+Check("a restart, then Play on the device left paused, before any report: the book moved elsewhere", Elsewhere(fromPixel, relisten.Id, 60_000) == true);
+PausedReport(1, 6);
+Check("a restart, then Play: ...and after its first report too", Elsewhere(fromPixel, relisten.Id, 60_000) == true);
+BackAt(1, 6.2, paused: false);
+Check("a restart: played on there after that, its next report is the place", PlaceNow() == "1 6.2", PlaceNow());
+await PausedThroughRestart();
+PausedReport(1, 6);
+PausedReport(1, 12);
+Check("a restart: ...and so is a place picked there", PlaceNow() == "1 12", PlaceNow());
+await Paused(1, 6);
+OnPhone(2, 0, 9);
+await Restarted();
+PausedReport(1, 6);
+Check("a restart: the same when the other device went on to another file", PlaceNow() == "2 9", PlaceNow());
+await Paused(1, 6);
+OnPhone(1, 6, 30);
+OnPhone(2, 0, 30);
+await Restarted();
+PausedReport(1, 6);
+Check("a restart: a book finished on another device stays finished", PlaceNow() == "finished", PlaceNow());
+await Paused(1, 6);
+OnPhone(1, 6, 9);
+svc.SetPosition(relisten, user, TimeSpan.FromMinutes(30 + 20).Ticks);
+await Restarted();
+PausedReport(1, 6);
+Check("a restart: a place set by hand after the other device played stays too", PlaceNow() == "1 20", PlaceNow());
+
+// Nothing newer elsewhere: a device that played through the restart is ahead of the server.
+await HeardPlaying(1, 6);
+await Restarted();
+BackAt(1, 7, paused: false);
+Check("a restart: the first report of the device that played last is the place", PlaceNow() == "1 7", PlaceNow());
+await PausedThroughRestart();
+ReportAt(1, 9.4, false, phone, "alive");
+Check("a restart: ...also when another one stood paused in the book", PlaceNow() == "1 9.4", PlaceNow());
+PausedReport(1, 6);
+Check("a restart: ...whose own first report still isn't", PlaceNow() == "1 9.4", PlaceNow());
+await Paused(1, 6);
+svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks);
+await Restarted();
+PausedReport(1, 6);
+Check("a restart: a place set by hand, with no other device's play, is undone by the reports of a book open there, as without one (the user's decision)", PlaceNow() == "1 6", PlaceNow());
+
+// Two tabs of one browser: told apart by the page each play names, which is saved too.
+await PausedInTab(1, 6);
+InOtherTab(1, 6, 9);
+await Restarted();
+PausedReport(1, 6, playId: TabA);
+Check("a restart: a tab left paused doesn't take back the place another tab of its browser reached", PlaceNow() == "1 9", PlaceNow());
+await PausedInTab(1, 6);
+InOtherTab(1, 6, 9);
+await Restarted();
+BackAt(1, 9.3, paused: false, playId: TabB);
+Check("a restart: ...and the other tab's first report is the place", PlaceNow() == "1 9.3", PlaceNow());
+
+await PausedInTab(1, 6);
+InOtherTab(1, 6, 9, stops: false);
+await Restarted();
+var afterRestart = new List<string>();
+for (var i = 0; i < 2; i++)
+{
+    PausedReport(1, 9, playId: TabB);
+    afterRestart.Add(PlaceNow());
+    PausedReport(1, 6, playId: TabA);
+    afterRestart.Add(PlaceNow());
+}
+
+Check("a restart: two tabs both left paused, the later one heard first: the place stays where that one stopped", afterRestart.All(place => place == "1 9"), string.Join(", ", afterRestart));
+
+// A Stop with no start or report since the restart counts, whatever changed the book: an app may send its Stop alone,
+// and so does jellyfin-web for a file stopped as it loads.
+await PausedInTab(1, 6);
+Raise("PlaybackStopped", Stop(againFiles[2], 20, playSessionId: "dogear-tabc-1"));
+Check("a file picked in a page just opened, stopped as it loads (a Stop with no start): the place picked is the place", PlaceNow() == "2 20", PlaceNow());
+await PausedInTab(1, 6);
+OnPhone(1, 6, 9);
+await Restarted();
+Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: TabA));
+Check("a restart: the Stop of a tab left paused, closed before its first report, takes the place back (known limit)", PlaceNow() == "1 6", PlaceNow());
+
+// Known limits: what the first report since the restart tells may be a place picked meanwhile, or the only one of an app
+// that reports no start. It can't be told from a player left open, or cut off as it played.
+await PausedThroughRestart();
+PausedReport(1, 12);
+PausedReport(1, 12);
+Check("a restart: a place picked on the device left paused before its first report isn't the place while it stands there (known limit)", PlaceNow() == "1 9", PlaceNow());
+ReportAt(1, 12.2, false);
+Check("a restart: ...and is once it plays on", PlaceNow() == "1 12.2", PlaceNow());
+
+// What is saved, and what an earlier release saved: a place alone.
+await PausedInTab(1, 6);
+InOtherTab(1, 6, 9);
+svc.SetPosition(relisten, user, TimeSpan.FromMinutes(30 + 9).Ticks); // by hand after: who played last stays known
+store.Flush();
+var savedChange = ReadOnce<Dictionary<Guid, UserProgress>>(paths, "progress.json")![user.Id].Items[againFiles[1].Id].C;
+Check("what changed a place last is saved with it: the device, its page and when, and when by hand", savedChange is { D: "dev1", G: "tabb" } && savedChange.A > DateTime.UtcNow.AddMinutes(-1) && savedChange.A.Kind == DateTimeKind.Utc && savedChange.H >= savedChange.A, savedChange?.ToString());
+var longDevice = LongId('a');
+store.Set(user.Id, againFiles[2].Id, 5, false, playedOn: longDevice);
+Check("a long device id is saved short, and still known", RecordOf(2)!.C!.D!.Length < 100 && store.LastPlayedOn(user.Id, [againFiles[2].Id], longDevice, null) > default(DateTime)
+    && !store.ChangedSince(user.Id, [againFiles[2].Id], default, longDevice, byHand: false, null) && store.ChangedSince(user.Id, [againFiles[2].Id], default, LongId('b'), byHand: false, null));
+await Paused(1, 6);
+OnPhone(1, 6, 9);
+foreach (var file in againFiles)
+{
+    ForgetChange(file.Id);
+}
+
+store.SaveSleep(user.Id, null, null); // changes nothing, and has the file written
+store.Flush();
+Check("a place with nothing known of who changed it is saved as earlier releases did", !File.ReadAllText(DataFile(tmp, "progress.json")).Contains("\"C\":null", StringComparison.Ordinal));
+await Restarted();
+PausedReport(1, 6);
+Check("a restart onto what an earlier release saved: the first report is the place, as it was then", PlaceNow() == "1 6", PlaceNow());
+await monitor.StartAsync(default); // the events go back to the tests' own
+
 // Its last report wasn't recorded, and is where Jellyfin's idle Stop comes: one just after a Mark played, and a late one
 // (handled after its play's Stop) of a book marked unplayed since.
 await ReportedAfterMarkPlayed();
@@ -5685,6 +5859,38 @@ await PlayedAgainTo27();
 OnPhone(1, 6, 9);
 JellyfinReport(1, 27);
 Check("...an earlier listen's mark is", PlaceNow() == "1 9" && JellyfinHas(1) == "9 True", $"{PlaceNow()}, {JellyfinHas(1)}");
+await PlayedAgainTo27();
+OnPhone(1, 6, 9);
+await Restarted();
+JellyfinReport(1, 27);
+JellyfinReport(1, 27);
+Check("...and still is after a restart, when no start tells whose the mark is", PlaceNow() == "1 9" && JellyfinHas(1) == "9 True", $"{PlaceNow()}, {JellyfinHas(1)}");
+await Paused(1, 10);
+await Restarted();
+JellyfinReport(1, 10.2);
+JellyfinReport(1, 27);
+OnPhone(1, 6, 9);
+JellyfinReport(1, 27);
+Check("...a mark the play's own reports set after the restart isn't", PlaceNow() == "1 9" && JellyfinHas(1) == "9 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+await Paused(1, 27);
+OnPhone(1, 6, 9);
+svc.SetPosition(relisten, user, TimeSpan.FromMinutes(30 + 12).Ticks);
+await Restarted();
+JellyfinReport(1, 27);
+Check("...nor one taken off by a place set by hand before the restart", PlaceNow() == "1 12" && JellyfinHas(1) == "12 False", $"{PlaceNow()}, {JellyfinHas(1)}");
+await Paused(1, 27);
+svc.MarkFinished(relisten, user);
+OnPhone(0, 0, 9); // from the start: the files after it are open again, and keep their marks
+await Restarted();
+JellyfinReport(1, 27);
+Check("...but one set by hand, on a file open again for a new listen, does stay", PlaceNow() == "0 9" && JellyfinHas(1) == "0 True", $"{PlaceNow()}, {JellyfinHas(1)}");
+await Paused(1, 27);
+svc.ResetProgress(relisten, user);
+OnPhone(0, 0, 9);
+await Restarted();
+JellyfinReport(1, 27);
+Check("...nor one on a file whose place was cleared before the restart: it would count as heard", PlaceNow() == "0 9" && !userData[(user.Id, againFiles[1].Id)].Played, $"{PlaceNow()}, {JellyfinHas(1)}");
+await monitor.StartAsync(default);
 await Paused(1, 0.1);
 OnPhone(1, 0, 9);
 JellyfinReport(1, 0.1);

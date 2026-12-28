@@ -20,10 +20,11 @@ public sealed class ProgressStore : IDisposable
     private readonly Storage.BatchedSave _save;
     private readonly Dictionary<Guid, UserProgress> _users;
 
-    // What last changed each place since the server started, by user and file, under _lock (a few dozen bytes a file). Not
-    // saved: it is compared with what devices gave since then (PlaybackMonitor), and a device's Play after a pause goes by
-    // it (BookService.MovedElsewhere; a limit: after a restart that Play goes on from the device's own place).
-    private readonly Dictionary<(Guid User, Guid Item), Change> _changes = new();
+    // What last changed each place that was cleared since, by user and file, under _lock (a few dozen bytes a file). What
+    // changed a place there is kept with it (TrackedPosition.C), and saved: a device left paused reports its old place
+    // again right after a restart (PlaybackMonitor.Outdated; dogear-bug-restart-old-place-back, seen live). A cleared one
+    // isn't saved (a limit: after a restart, the reports of a device left paused bring its place back).
+    private readonly Dictionary<(Guid User, Guid Item), PlaceChange> _cleared = new();
 
     public ProgressStore(IApplicationPaths paths, ILogger<ProgressStore> logger)
     {
@@ -39,7 +40,7 @@ public sealed class ProgressStore : IDisposable
                 _users[user] = progress;
             }
 
-            _changes.Clear(); // of places the file hasn't
+            _cleared.Clear(); // of places the file may have
         });
     }
 
@@ -81,6 +82,7 @@ public sealed class ProgressStore : IDisposable
     /// </summary>
     public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null, DateTime? heardUtc = null, string? playedOn = null, string? page = null)
     {
+        playedOn = KeptId.Of(playedOn);
         lock (_lock)
         {
             var u = GetOrCreate(userId);
@@ -91,14 +93,14 @@ public sealed class ProgressStore : IDisposable
                 return; // a paused player keeps reporting the same position; nothing to save
             }
 
-            var p = old?.Copy() ?? new TrackedPosition();
+            var p = old?.Copy() ?? NewPlace(userId, itemId);
             p.P = positionTicks;
             p.F = finished;
             p.T = heardUtc ?? DateTime.UtcNow;
             p.Follow(key);
-            u.Items[itemId] = p;
-            var change = _changes.GetValueOrDefault((userId, itemId));
-            _changes[(userId, itemId)] = playedOn is null ? change with { ByHandAt = p.T } : change with { PlayedOn = playedOn, PlayedAt = p.T, Page = page };
+            var change = p.C ?? new PlaceChange();
+            p.C = playedOn is null ? change with { H = p.T } : change with { D = playedOn, A = p.T, G = page };
+            Put(userId, itemId, p);
             MarkDirty();
         }
     }
@@ -123,11 +125,12 @@ public sealed class ProgressStore : IDisposable
     /// </summary>
     public bool ChangedSince(Guid userId, IEnumerable<Guid> itemIds, DateTime at, string? device, bool byHand, string? page)
     {
+        device = KeptId.Of(device);
         lock (_lock)
         {
-            return itemIds.Any(id => _changes.TryGetValue((userId, id), out var c)
-                && ((c.PlayedAt > at && !c.PlayedBy(device, page))
-                    || (byHand && c.ByHandAt > at)));
+            return itemIds.Any(id => ChangeOf(userId, id) is { } c
+                && ((c.A > at && !c.PlayedBy(device, page))
+                    || (byHand && c.H > at)));
         }
     }
 
@@ -137,10 +140,10 @@ public sealed class ProgressStore : IDisposable
     /// </summary>
     public DateTime LastPlayedOn(Guid userId, IEnumerable<Guid> itemIds, string? device, string? page)
     {
+        device = KeptId.Of(device);
         lock (_lock)
         {
-            return itemIds.Select(id => _changes.GetValueOrDefault((userId, id)))
-                .Where(c => c.PlayedBy(device, page)).Select(c => c.PlayedAt).DefaultIfEmpty().Max();
+            return itemIds.Select(id => ChangeOf(userId, id) is { } c && c.PlayedBy(device, page) ? c.A : default).DefaultIfEmpty().Max();
         }
     }
 
@@ -149,7 +152,7 @@ public sealed class ProgressStore : IDisposable
     {
         lock (_lock)
         {
-            return _changes.TryGetValue((userId, itemId), out var c) && c.ByHandAt > at;
+            return ChangeOf(userId, itemId)?.H > at;
         }
     }
 
@@ -158,7 +161,7 @@ public sealed class ProgressStore : IDisposable
     {
         lock (_lock)
         {
-            return _changes.ContainsKey((userId, itemId)) && !(_users.TryGetValue(userId, out var u) && u.Items.ContainsKey(itemId));
+            return _cleared.ContainsKey((userId, itemId));
         }
     }
 
@@ -172,12 +175,12 @@ public sealed class ProgressStore : IDisposable
         {
             var u = GetOrCreate(userId);
             u.Items.TryGetValue(itemId, out var old);
-            var p = old?.Copy() ?? new TrackedPosition();
+            var p = old?.Copy() ?? NewPlace(userId, itemId);
             p.P = 0;
             p.F = false;
             p.T = heardUtc;
             p.Follow(key);
-            u.Items[itemId] = p;
+            Put(userId, itemId, p);
             MarkDirty();
         }
     }
@@ -188,18 +191,19 @@ public sealed class ProgressStore : IDisposable
     /// </summary>
     public void DateBack(Guid userId, Guid itemId, string? playedOn, DateTime? before, DateTime heardUtc)
     {
+        playedOn = KeptId.Of(playedOn);
         lock (_lock)
         {
             if (!_users.TryGetValue(userId, out var u) || !u.Items.TryGetValue(itemId, out var old) || old.T == before
-                || !_changes.TryGetValue((userId, itemId), out var change) || change.PlayedOn != playedOn || change.PlayedAt != old.T)
+                || old.C is not { } change || change.D != playedOn || change.A != old.T)
             {
                 return;
             }
 
             var p = old.Copy();
             p.T = heardUtc;
-            u.Items[itemId] = p;
-            _changes[(userId, itemId)] = change with { PlayedAt = heardUtc };
+            p.C = change with { A = heardUtc };
+            Put(userId, itemId, p);
             MarkDirty();
         }
     }
@@ -212,7 +216,7 @@ public sealed class ProgressStore : IDisposable
             var removed = false;
             foreach (var id in itemIds)
             {
-                _changes[(userId, id)] = _changes.GetValueOrDefault((userId, id)) with { ByHandAt = DateTime.UtcNow };
+                _cleared[(userId, id)] = (ChangeOf(userId, id) ?? new PlaceChange()) with { H = DateTime.UtcNow };
                 removed |= u?.Items.Remove(id) == true;
             }
 
@@ -384,18 +388,18 @@ public sealed class ProgressStore : IDisposable
         lock (_lock)
         {
             var touched = new HashSet<(Guid User, Guid Item)>();
-            var taken = new List<(Guid User, Guid To, TrackedPosition Entry, Change? Change)>();
+            var taken = new List<(Guid User, Guid To, TrackedPosition Entry)>();
             foreach (var (user, from, to, key) in moves)
             {
                 if (_users.TryGetValue(user, out var u) && u.Items.TryGetValue(from, out var entry) && entry.Key == key)
                 {
                     u.Items.Remove(from);
-                    taken.Add((user, to, entry, _changes.Remove((user, from), out var change) ? change : null));
+                    taken.Add((user, to, entry));
                     touched.Add((user, from));
                 }
             }
 
-            foreach (var (user, to, entry, change) in taken)
+            foreach (var (user, to, entry) in taken)
             {
                 var items = _users[user].Items;
                 if (items.TryGetValue(to, out var there) && there.T >= entry.T
@@ -404,16 +408,7 @@ public sealed class ProgressStore : IDisposable
                     continue;
                 }
 
-                items[to] = entry;
-                if (change is { } at)
-                {
-                    _changes[(user, to)] = at;
-                }
-                else
-                {
-                    _changes.Remove((user, to));
-                }
-
+                Put(user, to, entry);
                 touched.Add((user, to));
             }
 
@@ -610,6 +605,20 @@ public sealed class ProgressStore : IDisposable
         return u;
     }
 
+    // What last changed a file's place, or cleared it. Under _lock.
+    private PlaceChange? ChangeOf(Guid userId, Guid itemId) =>
+        _users.TryGetValue(userId, out var u) && u.Items.TryGetValue(itemId, out var p) ? p.C : _cleared.GetValueOrDefault((userId, itemId));
+
+    // The place of a file with none, which can have been cleared. Under _lock.
+    private TrackedPosition NewPlace(Guid userId, Guid itemId) => new() { C = _cleared.GetValueOrDefault((userId, itemId)) };
+
+    // Gives a file its place, which is no longer cleared. Under _lock.
+    private void Put(Guid userId, Guid itemId, TrackedPosition place)
+    {
+        GetOrCreate(userId).Items[itemId] = place;
+        _cleared.Remove((userId, itemId));
+    }
+
     private static List<Bookmark> BookmarksIn(UserProgress u, Guid book)
     {
         if (!u.Bookmarks.TryGetValue(book, out var list))
@@ -618,14 +627,5 @@ public sealed class ProgressStore : IDisposable
         }
 
         return list;
-    }
-
-    // PlayedOn (a device's id: it outlives the device's session, which ends as its connection drops), PlayedAt: the last
-    // play that changed the place; Page: that device's page, when the play named one (PlaybackMonitor.PageOf). Kept when
-    // it is changed by hand after.
-    private readonly record struct Change(string? PlayedOn, DateTime PlayedAt, DateTime ByHandAt, string? Page)
-    {
-        // Whether the play was the device's, in that page of it: another page's only when both name theirs.
-        public bool PlayedBy(string? device, string? page) => PlayedOn == device && (page is null || Page is null || Page == page);
     }
 }
