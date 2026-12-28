@@ -236,8 +236,9 @@ changes):
 - Every batch, when its review has ended (or it is a reorganize that needs none): one question to the user, "Push and
   merge?" (`docs/reviews.md` *The question at the end*). Push nothing before the yes. A release follows *Releasing*
   instead.
-- Every release, before `./build.sh --manifest --release`: a review of its own, by the same rounds, of all it ships,
-  whatever its batches' reviews read. For a first release, the whole plugin's review is this one.
+- Every release, before `./build.sh --manifest --release`: a review of its own, by the same rounds, of all it ships
+  (the plugin's changes since its last release's tag), whatever its batches' reviews read. For a first release,
+  the whole plugin's review is this one.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.

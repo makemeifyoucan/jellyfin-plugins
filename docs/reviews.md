@@ -52,8 +52,8 @@ question for all its work: "Push and merge?". Never one each for the push and th
   up.
 - For what a release will ship, the changes no round has read also go in the `release` item: the release's review still
   reads everything.
-- A release keeps its own steps (`CLAUDE.md` *Releasing*), without this question: the message with the zip says what the
-  question would.
+- A release, a first one included, keeps its own steps (`CLAUDE.md` *Releasing*), without this question: the message
+  with the zip says what the question would.
 
 ## The whole plugin's review
 
