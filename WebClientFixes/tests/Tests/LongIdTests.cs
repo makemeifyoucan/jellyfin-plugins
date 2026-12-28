@@ -1,5 +1,5 @@
 // ---------------- Ids of any length (wcf-bug-play-session-id-any-length): what late-stop keeps of play session ids and queue
-// entry names, and app-script-cache of the Android app's sign-ins
+// entry names, and app-script-cache of the Android app's sign-ins (playing-favorite's devices: Program.cs)
 using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -79,7 +79,7 @@ static class LongIdTests
     }
 
     // The longest text a service keeps in its own collections and records; what belongs to Jellyfin isn't looked into.
-    private static int LongestKept(object service) => service.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+    internal static int LongestKept(object service) => service.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
         .Select(field => field.GetValue(service)).Where(value => value is IEnumerable)
         .Select(value => Longest(value, 0)).DefaultIfEmpty().Max();
 

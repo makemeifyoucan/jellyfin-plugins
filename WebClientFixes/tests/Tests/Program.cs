@@ -3587,6 +3587,21 @@ catch (Exception)
 await brokenService.StopAsync(CancellationToken.None);
 Check("0.17.1 favorite: a lookup that fails: logged, the save goes on as Jellyfin made it", !threw && !brokenWorld.IsFavorite(listener, brokenSong) && brokenWorld.Saves.Last() == SaveReason.PlaybackFinished && favLogger.Lines.Any(l => l.Contains("could not look at a user data save", StringComparison.Ordinal)), string.Join(" | ", favLogger.Lines));
 
+// A device's id and names are the client's own text, at any length (LongIdTests).
+var longWorld = new FavoriteWorld();
+var longService = new PlayingFavoriteService(longWorld, favUserManager, favSessionManager, favLog, favLogger, favClock);
+await longService.StartAsync(CancellationToken.None);
+var longText = new string('d', 10_000);
+var longSession = new SessionInfo(favSessionManager, NullLogger.Instance) { Id = "long", UserId = listener.Id, DeviceId = longText, DeviceName = longText, Client = longText };
+favSessions.Add(longSession);
+var longSong = Guid.NewGuid();
+_ = new Playback(longWorld, listener, longSession, longSong);
+longWorld.MarkFavorite(listener, longSong, true);
+var longKept = LongIdTests.LongestKept(longService);
+Check("favorite: a device's long id and names aren't kept whole", longService.Remembered == 1 && longKept is > 0 and <= 100, $"{longService.Remembered} {longKept}");
+favSessions.Remove(longSession);
+await longService.StopAsync(CancellationToken.None);
+
 // Checking, after a Jellyfin upgrade.
 favRetire.OnStartup(new Version(12, 5, 0), cfg);
 var favChecking = S(favRetire, "playing-favorite").Mode == FixMode.Checking;

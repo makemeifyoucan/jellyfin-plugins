@@ -141,12 +141,13 @@ public class WholeImages : DispatchProxy, IDisposable
         return image.Path.StartsWith(resized + Path.DirectorySeparatorChar, StringComparison.Ordinal) && Emptied(image.Path) ? await Process().ConfigureAwait(false) : image;
     }
 
-    // Whether the file was empty, and is gone now. One look at a time: a file made again since another request's look stays.
+    // Whether the file was empty, and has to be made again: deleted here, or gone since Jellyfin found it, as another request
+    // deleted it. One look at a time: a file made again since another request's look stays.
     private bool Emptied(string file)
     {
         try
         {
-            if (new FileInfo(file) is not { Exists: true, Length: 0 })
+            if (new FileInfo(file) is { Exists: true, Length: > 0 })
             {
                 return false;
             }

@@ -747,6 +747,7 @@ raises no event. With its switch on, under a lock, for each session:
   session then shows nothing at the Start. Unless the item's own Stop came last, the fix remembers what the Start's
   event holds (the item's details, position and media source), and whichever of the two events comes second puts the
   item back. The pause state and the rest come with its next report.
+  When two Starts overlap and nothing came between their events, which item plays is unknown: neither is put back.
 - At a Stop of another item that names a play session (Jellyfin's idle check names none), after which the session
   shows nothing, it puts back what it remembered. *Stepped in* counts each item put back, for its device.
 - What it put back it takes away again at the item's own Stop (the same item, or the same play session when the Start

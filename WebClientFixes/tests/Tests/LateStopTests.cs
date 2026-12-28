@@ -230,6 +230,8 @@ static class LateStopTests
         Nothing("at the item's own Stop, not done yet as a late one was", s => { s.Start(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(First, "a"); s.Clear(Next); }); s.Stopped(Next, null); });
         Nothing("when only its own Stop, which nothing tells apart from a later play's, came before its Start was done, and another late Stop after", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => s.Stop(Next, null)); s.Stop(First, "a"); });
         Nothing("when two Starts were handled at once, and the session showed the other", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => s.Start(Third, "c")); s.Stop(First, "a"); });
+        Nothing("when the late Stop came once the later of two such Starts was done, before the other was", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Start(Third, "c"); s.Stop(First, "a"); }); });
+        Nothing("when that Stop was done last", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Start(Third, "c"); s.Clear(First); }); s.Stopped(First, "a"); });
 
         var next = world.New();
         next.Start(First, "a");

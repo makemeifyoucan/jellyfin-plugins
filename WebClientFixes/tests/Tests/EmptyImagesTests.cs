@@ -40,6 +40,10 @@ static class EmptyImagesTests
             server.Leave("left", string.Empty);
             var both = await Task.WhenAll(server.Ask("left"), server.Ask("left"));
             check("empty-images: a file left empty is made again as it is asked for, by two at once too", both.All(s => s == Whole) && server.Stepped is 1 or 2 && server.Files == "alone.webp,left.webp", $"{string.Join(", ", both)} {server.Stepped} {server.Files}");
+            server.Leave("taken", string.Empty);
+            server.Found = File.Delete;
+            sent = await server.Ask("taken");
+            check("empty-images: ...and by the one of two that finds the other has deleted it and is still making it", sent == Whole, sent);
             server.Leave("fine", "another picture");
             var made = server.Made;
             check("empty-images: a file with anything in it is sent as it is", await server.Ask("fine") == "another picture" && server.Made == made, null);
@@ -126,6 +130,9 @@ static class EmptyImagesTests
 
         public Encoding Encoder { get; } = new();
 
+        // Called once, with the next file Jellyfin finds there, before it answers with it.
+        public Action<string>? Found { get; set; }
+
         public int Made => Encoder.Made;
 
         public int Stepped => _log.Status().Single(x => x.Id == EmptyImages.FixId).Count;
@@ -147,6 +154,11 @@ static class EmptyImagesTests
 
             var options = new ImageProcessingOptions { Item = null!, Image = new ItemImageInfo { Path = original }, BackgroundColor = name };
             var (path, _, _) = await Services.GetRequiredService<IImageProcessor>().ProcessImage(options);
+            if (!File.Exists(path))
+            {
+                return "no file";
+            }
+
             using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
             return await reader.ReadToEndAsync();
         }
@@ -183,7 +195,13 @@ static class EmptyImagesTests
             var (original, file) = (options.Image.Path, Path.Combine(Resized, options.BackgroundColor + ".webp"));
             try
             {
-                if (!File.Exists(file) && Encoder.Ask() && encoder.EncodeImage(original, default, file, false, null, 90, options, ImageFormat.Webp) == original)
+                if (File.Exists(file))
+                {
+                    var found = Found;
+                    Found = null;
+                    found?.Invoke(file);
+                }
+                else if (Encoder.Ask() && encoder.EncodeImage(original, default, file, false, null, 90, options, ImageFormat.Webp) == original)
                 {
                     return (original, "image/jpeg", default);
                 }
