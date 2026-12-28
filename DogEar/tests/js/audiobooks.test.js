@@ -12839,6 +12839,17 @@ run(async () => {
         // The server answers 1.5 s after the press: what is pressed meanwhile counts, in its order.
         const slow = (t, ...presses) => presses.reduce((p, make) => p.then(() => make(t)).then(() => wait(200)), Promise.resolve());
         const SONG2 = SONG.replace(/.$/, 'e');
+        // want: SONG, another item's id, null for no book, the book's file, or (index) the queue's entry.
+        const landed = (t, want, paused, index) => {
+            if (index) {
+                return t.pm.getCurrentPlaylistIndex() === want;
+            }
+            if (want === SONG) {
+                return playsSong(t, want);
+            }
+            const right = typeof want === 'number' ? t.file() === want : playingItem(t) === want;
+            return right && (want === null || (t.player.paused() === paused && t.hub.element().paused === paused));
+        };
         for (const [what, presses, want, { at, queue, paused = false, moves, start, index } = {}] of [
             ['Next', [next], 2],
             ['Next twice', [next, next], 2, { at: 0 }],
@@ -12883,7 +12894,7 @@ run(async () => {
             const own = (t.pm.currentItem(t.own.audio) || {}).Id;
             check(`the server slow to answer, ${what}: held until it does, then made`, before === 0 && (moves == null || t.moves() === moves) && !t.toasted.includes(NOBODY)
                 && (!start || t.hub.position() < 10 * TICKS)
-                && (index ? t.pm.getCurrentPlaylistIndex() === want : want === SONG ? playsSong(t, want) : typeof want === 'string' ? playingItem(t) === want && !t.player.paused() : want === null ? playingItem(t) === null : t.file() === want && t.player.paused() === paused && t.hub.element().paused === paused),
+                && landed(t, want, paused, index),
                 Object.assign(state(t), { before, own }));
             t.w.close();
         }
