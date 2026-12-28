@@ -575,13 +575,12 @@
             // said as it is: Jellyfin is restarting or stopping, so a plan is gone but not cancelled.
             function act(request, isSo, failed) {
                 Dashboard.showLoadingMsg();
-                var restarting = false;
-                ApiClient.ajax(request).then(function () { return true; }, function (r) { restarting = !!r && r.status === 409; return false; }).then(function (done) {
+                ApiClient.ajax(request).then(function () { return null; }, function (r) { return r || {}; }).then(function (failure) {
                     refresh(true).then(function () {
                         Dashboard.hideLoadingMsg();
-                        if (restarting) {
+                        if (failure && failure.status === 409) {
                             Dashboard.alert('Jellyfin is already restarting or shutting down.');
-                        } else if (!done && !(status && isSo())) {
+                        } else if (failure && !(status && isSo())) {
                             Dashboard.alert(status ? failed : 'The server doesn\'t answer, so it isn\'t known whether that was done. Refresh shows it once it does.');
                         }
                     });

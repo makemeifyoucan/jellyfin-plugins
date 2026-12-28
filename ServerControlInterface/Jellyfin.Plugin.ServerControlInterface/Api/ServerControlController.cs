@@ -128,14 +128,22 @@ public sealed class ServerControlController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult CancelRestart([FromQuery] string? plan = null, [FromQuery] bool missed = false)
     {
-        if (missed && _restart.Plan is not { Missed: true })
+        if (missed)
+        {
+            plan = _restart.Plan is { Missed: true } gone ? gone.Id : string.Empty; // no plan's id
+        }
+
+        if (_restart.Cancel(plan))
         {
             return NoContent();
         }
 
-        return _restart.Cancel(plan) ? NoContent()
-            : _restart.IsRestarting ? Conflict(Refused)
-            : plan is not null ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
+        if (_restart.IsRestarting)
+        {
+            return Conflict(Refused);
+        }
+
+        return plan is null ? StatusCode(StatusCodes.Status404NotFound) : NoContent();
     }
 }
 
