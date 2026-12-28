@@ -877,7 +877,7 @@ Every build strips `fixes.js` as it embeds it, which needs Node.js (top README, 
 A warning fails the plugin's build, as it does every plugin's (the repository's `Directory.Build.targets`, top README);
 `-p:TreatWarningsAsErrors=false` on a plain `dotnet build` builds past one while you fix it.
 
-Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes 60
+Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes 64
 KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are on
 and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step into it
 (`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), on the page,
