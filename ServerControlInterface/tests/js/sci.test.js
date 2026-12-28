@@ -3434,10 +3434,13 @@ run(async () => {
         check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
         await shut(t);
     }
-    // ...and a request held for it stays held when the server doesn't say which start it runs, or came back without the plugin.
-    for (const [what, change, words] of [
-        ['the server not answering', server => { server.state = 'proxy502'; }, /doesn't answer, so nothing was done\. Try again/],
-        ['the plugin gone since', server => { server.noPlugin = true; }, /isn't loaded on the server/]]) {
+    // ...and a request held for it: not sent to a start without the plugin (which only the first look needs to say); sent as
+    // it was when the server doesn't say which start it runs, as Jellyfin answers it (a slow server restarts, one starting
+    // refuses).
+    for (const [what, change, words, sent] of [
+        ['the plugin gone since', server => { let asked = 0; Object.defineProperty(server, 'noPlugin', { get: () => asked++ < 2 }); }, /isn't loaded on the server/, null],
+        ['the plugin not answering', server => { server.bodySilent = true; }, null, 204],
+        ['Jellyfin starting', server => { server.state = 'starting'; }, null, 503]]) {
         const server = makeServer();
         const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
         let answered = null;
@@ -3445,8 +3448,9 @@ run(async () => {
         await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
         change(server);
         t.click(t.dialog().querySelector('[data-act="go"]'));
-        await until(() => t.dialog() && words.test(t.dialog().textContent), 500);
-        check('dialog: another\'s request held, ' + what + ': not sent, and it says so', !!t.dialog() && words.test(t.dialog().textContent) && answered === null && !server.restartRequests,
+        await until(() => (words ? t.dialog() && words.test(t.dialog().textContent) : answered), 2000);
+        check('dialog: another\'s request held, ' + what + (words ? ': not sent, and it says so' : ': sent, and answered ' + sent), (words ? !!t.dialog() && words.test(t.dialog().textContent) : !t.dialog()) &&
+            answered === sent && server.restartRequests === (sent === 204 ? 1 : 0),
             answered + ' / ' + (t.dialog() ? t.dialog().textContent : 'no dialog'));
         await shut(t);
     }

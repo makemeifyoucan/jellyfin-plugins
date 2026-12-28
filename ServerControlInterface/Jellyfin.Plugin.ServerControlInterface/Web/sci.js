@@ -2296,16 +2296,18 @@
                 letGo();
                 return;
             }
-            look().then(function (answer) { // Jellyfin's own endpoint takes a restart of any start
+            // Jellyfin's own endpoint takes a restart of any start: held back only when the server is known to run another. Any
+            // other answer says nothing of that (a slow server, a proxy), and a server still starting refuses it itself.
+            look().then(function (answer) {
                 if (!d.held) {
                     return; // cancelled meanwhile: a restart was announced
                 }
-                if (answer && answer.bootId === boot) {
-                    letGo();
-                } else if (answer && (answer.bootId || answer.without)) {
-                    sendFailed(d, 'Restart')({ status: answer.without ? 404 : 412 });
+                if (answer && answer.without) {
+                    pluginGone(d, 'Restart');
+                } else if (answer && answer.bootId && answer.bootId !== boot) {
+                    sendFailed(d, 'Restart')({ status: 412 });
                 } else {
-                    dialogFail(d, 'The server doesn\'t answer, so nothing was done. Try again once it does.');
+                    letGo();
                 }
             });
             return;
@@ -2371,8 +2373,7 @@
                         noAnswer();
                         return;
                     }
-                    OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
-                    dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+                    pluginGone(d, verb);
                 });
             } else if (!code || code > 500) {
                 noAnswer();
@@ -2382,6 +2383,11 @@
                 dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }
         };
+    }
+
+    function pluginGone(d, verb) {
+        OPT.replace = false; // Jellyfin's own button and requests are its own again
+        dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
     }
 
     function keepNotifyChoice(d) {
