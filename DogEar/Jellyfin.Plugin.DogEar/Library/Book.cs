@@ -94,6 +94,9 @@ public sealed class Book
         return (0, 0);
     }
 
+    /// <summary>The place in the book of a place in one of its files (see <see cref="Locate"/>).</summary>
+    public long PositionOf(Guid fileId, long ticks) => Files.TakeWhile(f => !f.Id.Equals(fileId)).Sum(f => f.RunTimeTicks ?? 0) + ticks;
+
     /// <summary>Orders books in reading order: by series number (unnumbered last), then by title.</summary>
     public static IOrderedEnumerable<T> InSeriesOrder<T>(IEnumerable<T> items, Func<T, Book> book) =>
         items.OrderBy(x => book(x).SeriesIndex ?? decimal.MaxValue).ThenBy(x => book(x).Title, NaturalStringComparer.Instance);

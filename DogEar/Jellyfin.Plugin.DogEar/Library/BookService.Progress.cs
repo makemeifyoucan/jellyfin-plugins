@@ -53,12 +53,18 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// The book plays on in this file, short of its end. Past the place it had when it was marked played, that listen goes
-    /// on, so the mark was a slip: its finish is taken back (audiobookshelf clears its finish then too: MediaProgress.js,
-    /// applyProgressUpdate). A finished book played again starts at its beginning, short of that place.
+    /// The book plays on in this file, short of its end. When it was marked played in this listen, the mark was a slip: its
+    /// finish is taken back (audiobookshelf clears its finish then too: MediaProgress.js, applyProgressUpdate).
     /// </summary>
-    public void PlaysOn(Book book, User user, Guid fileId, long ticks) =>
-        _listening.UndoFinishPlayedOn(user.Id, book.Id, MarkUndoWindow, (book.IndexOf(fileId), ticks));
+    public void PlaysOn(Book book, User user, Guid fileId, long ticks) => _listening.PlaysOn(user.Id, book.Id, book.PositionOf(fileId, ticks));
+
+    /// <summary>A play of the book started in this file: another listen than one it was marked played in, or not (<see cref="ListeningLog.Started"/>).</summary>
+    public void Started(Book book, User user, Guid fileId, long ticks)
+    {
+        // A resume steps back at most this far.
+        var rewind = SmartRewind.Ticks(null, DateTime.UtcNow);
+        _listening.Started(user.Id, book.Id, book.PositionOf(fileId, ticks) + rewind, MarkUndoWindow);
+    }
 
     /// <summary>
     /// A position short of the end is about to be recorded in a file that wasn't in progress. If the book is
@@ -120,7 +126,7 @@ public sealed partial class BookService
             return;
         }
 
-        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: before.IsInProgress ? (before.FileIndex, before.PositionTicks) : null);
+        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: before.IsInProgress ? before.BookPositionTicks : null);
     }
 
     /// <summary>Marks every file of the book played. <paramref name="byHand"/>: Mark played, which an early Mark unplayed takes back; false when the player played the book to its end.</summary>
@@ -169,8 +175,7 @@ public sealed partial class BookService
     /// <returns>Whether all of it was cleared (<see cref="ResetProgress"/>).</returns>
     public bool MarkUnplayed(Book book, User user)
     {
-        var now = GetResume(book, user);
-        _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow, now.IsFinished ? null : (now.FileIndex, now.PositionTicks));
+        _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow);
         return ResetProgress(book, user);
     }
 

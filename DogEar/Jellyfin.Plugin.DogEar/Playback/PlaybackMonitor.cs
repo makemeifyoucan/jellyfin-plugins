@@ -216,6 +216,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
+                _books.Started(book, u, item.Id, startedAt);
                 var over = _books.StartedPlaying(book, u, e.Session.DeviceId);
                 if (over)
                 {
