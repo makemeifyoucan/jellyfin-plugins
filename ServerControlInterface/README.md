@@ -124,8 +124,11 @@ What it doesn't cover:
   meanwhile.
 - A converted film (HLS) can still stop for good in jellyfin-web: a piece being made as Jellyfin stops is refused with an
   error. Web Client Fixes has the player ask again.
-- Behind a reverse proxy, the proxy answers for Jellyfin while it is offline, often with an error (502) that stops a
-  browser's player. In jellyfin-web, Web Client Fixes has it wait that out.
+- Behind a reverse proxy, the proxy answers for Jellyfin while it is offline, with an error (502) that stops a browser's
+  player for good if it asks just then. That is about half a second of a restart from the dashboard (with nginx and
+  Caddy, each film tried played on), but several seconds when the whole process starts again, as after `docker restart`:
+  there a high-bitrate film stopped. Nothing of this plugin runs meanwhile. In jellyfin-web, Web Client Fixes has the
+  player wait it out: the same film stood still for 6 seconds, then played on.
 - An app decides for itself whether it asks again after a lost connection. Checked: jellyfin-web in Chromium.
 - A player that asks before Jellyfin answers through the plugin (for about 0.1 seconds of a restart, longer when the whole
   process starts, as after `docker restart`) is refused as before. Web Client Fixes has jellyfin-web's players wait that
