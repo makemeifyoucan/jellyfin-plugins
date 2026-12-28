@@ -346,6 +346,25 @@ test('server-wait', async check => {
     check('refused: the film goes on in its new stream', t.pm.changes.length === 1 && t.player.streamInfo !== t.stream && appliedCount(t.w, 'server-wait') === 1, t.pm.changes.length + ' ' + appliedCount(t.w, 'server-wait'));
 });
 test('server-wait', async check => {
+    // Paused at 1:00 as its stream is refused, and taken to 1:30 before it is played again: from 1:30, not 2:30.
+    const t = await refused({ paused: true });
+    t.pm.seek(900000000, t.player);
+    t.pm.unpause(t.player);
+    await wait(1000);
+    check('refused while paused, then a seek to 1:30: Jellyfin tries again from there', t.pm.errors.length === 1 && t.pm.errors[0].ticks === 900000000, JSON.stringify(t.pm.errors));
+});
+test('server-wait', async check => {
+    // Paused at 1:00 as its stream is refused, and another film picked, which plays in the same element: from its start.
+    // (A browser's element keeps a time it is given through the next load; the fake's doesn't.)
+    const t = await refused({ paused: true }), held = t.el.currentTime, before = t.pm.streamInfos.length;
+    let time = held;
+    Object.defineProperty(t.el, 'currentTime', { configurable: true, get: () => time, set: v => { time = v; } });
+    t.pm.play({ items: [transcoded('film2')] });
+    await until(() => t.pm.streamInfos.length > before, 30000);
+    await wait(10);
+    check('refused while paused, then another film picked: that one doesn\'t start at the first one\'s place', held === 60 && time === 0, `${held} ${time}`);
+});
+test('server-wait', async check => {
     // With early-pause, which keeps a pause through Jellyfin's retry: the emptied element reads paused, and Jellyfin
     // reads its state as it is told (its timeupdate, a progress report), by then with the film's place, this fix's.
     let read = null;

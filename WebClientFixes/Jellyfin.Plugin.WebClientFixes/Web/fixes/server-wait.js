@@ -157,9 +157,10 @@ function reportRefusal(player, hls, code) {
             if (code === 404) { // refused otherwise, the server still has it, and its tuner
                 openAnew(player, stream);
             }
-        } else if (!player.currentTime()) {
+        } else if (el && !player.currentTime()) {
             // The emptied player says 0, where the retry would start and a stop would be reported (getCurrentTicks, 2272).
-            stream.transcodingOffsetTicks = Math.floor(place * 10000000);
+            // An empty element keeps a time it is given, until a stream loads in it or a seek (letPlaceGo).
+            el.currentTime = place;
         }
         if (paused && el.paused) {
             el.addEventListener('play', tell, { once: true });
@@ -595,6 +596,7 @@ function hookNextItem(pm) {
 }
 
 FIXES['server-wait'] = function () {
+    followPlaces(); // for letPlaceGo
     withPlaybackManager(hookNextItem);
     onFetchResult(holdNextItem);
     whenSet('Hls', function (Hls) { // jellyfin-web's, set the first time a page needs it (htmlVideoPlayer/plugin.js 127)
