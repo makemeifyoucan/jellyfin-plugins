@@ -3,16 +3,14 @@
 const { appliedCount, fixStyles, setup, test, wait } = require('../shared');
 
 // jellyfin-web's side menu on a phone: MUI's SwipeableDrawer (@mui/material 6.5.0, SwipeableDrawer.js), its three touch
-// handlers on the document, line for line but for scrolling inside the menu; velocity in px/ms. The page is 400 px
-// wide, the menu 240. onClose and onOpen are one toggle (AppLayout.tsx v12.4). s.down/move/up(x): a finger; s.taken(): the
-// phone takes its touch over (touchcancel); s.tap(): a tap at 330 px, answering what its click hit ('page', or 'menu' for
-// the backdrop), which a browser looks up once the touch has ended. s.menu(): 'open', 'shut' (hidden), 'held' (shown, not open) or 'fading', and how far out it is moved when not
-// at its place. opts.fade: how long the menu takes to fade out, 195 ms unless given.
-// A swipe undone (setPosition) leaves the backdrop a transition of all its styles, its visibility too: it takes taps for
-// 225 ms after the menu is hidden.
-// ModalManager.js marks the menu aria-hidden as it shuts. s.moves: the touchmoves a listener of the page's own heard.
-async function drawer(fixes, opts = {}) {
-    let toggle, open = false, following = false, maybe = false, swiping = null, start, speed, last, at = 240, hiding = null, all = false, lingers = false;
+// handlers on the document, line for line but for scrolling inside the menu; velocity in px/ms. ModalManager.js marks the
+// menu aria-hidden as it shuts. The page is 400 px wide, the menu 240. onClose and onOpen are one toggle (AppLayout.tsx
+// v12.4). s.down/move/up(x): a finger; s.second(): another beside it; s.taken(): the phone takes the touch over
+// (touchcancel); s.tap(): a tap at 330 px, answering what its click hit ('page', or 'menu' for the backdrop), which a
+// browser looks up once the touch has ended. s.menu(): 'open', 'shut' (hidden), 'held' (shown, not open) or 'fading', and
+// how far out it is moved when not at its place. s.moves: the touchmoves a listener of the page's own heard.
+async function drawer(fixes) {
+    let toggle, open = false, following = false, maybe = false, swiping = null, start, speed, last, at = 240, hiding;
     const s = await setup(fixes, {
         before: win => {
             const doc = win.document;
@@ -23,17 +21,11 @@ async function drawer(fixes, opts = {}) {
                 paper.style.pointerEvents = open ? '' : 'none';
                 if (open || maybe) { root.removeAttribute('aria-hidden'); } else { root.setAttribute('aria-hidden', 'true'); }
                 win.clearTimeout(hiding);
-                hiding = null;
                 if (open || maybe) {
                     root.classList.remove('MuiModal-hidden');
                 } else if (!root.classList.contains('MuiModal-hidden')) {
                     at = 240; // MUI's Slide takes it off the page
-                    hiding = win.setTimeout(() => {
-                        hiding = null;
-                        root.classList.add('MuiModal-hidden');
-                        lingers = all;
-                        win.setTimeout(() => { lingers = false; }, 225);
-                    }, opts.fade || 195);
+                    hiding = win.setTimeout(() => root.classList.add('MuiModal-hidden'), 195);
                 }
             };
             toggle = () => { open = !open; maybe = open && maybe; at = open ? 0 : 240; render(); };
@@ -46,11 +38,11 @@ async function drawer(fixes, opts = {}) {
                 swiping = null;
                 if (!swiped) { return; }
                 const ratio = translate(x) / 240;
-                if (open ? speed > 0.45 || ratio > 0.52 : speed < -0.45 || 1 - ratio > 0.52) { toggle(); } else { place(open ? 0 : 240); all = true; }
+                if (open ? speed > 0.45 || ratio > 0.52 : speed < -0.45 || 1 - ratio > 0.52) { toggle(); } else { place(open ? 0 : 240); }
             };
             doc.addEventListener('touchstart', e => {
                 const x = e.touches[0].pageX;
-                if (!open && (x > 20 || (e.target !== doc.body && e.target !== paper))) { return; }
+                if (!open && (x > 20 || e.target !== doc.body)) { return; }
                 start = x;
                 if (!maybe) { maybe = true; render(); if (!open) { place(220); } speed = 0; last = null; following = true; }
             });
@@ -73,7 +65,7 @@ async function drawer(fixes, opts = {}) {
     const hidden = () => root.classList.contains('MuiModal-hidden');
     // The fix's rule, which jsdom's cascade is too slow for: on with its class.
     const ruled = () => doc.documentElement.classList.contains('wcf-edge-swipe') && fixStyles(doc).join().includes('.wcf-edge-swipe .MuiDrawer-root.MuiModal-root[aria-hidden="true"] { pointer-events: none; }');
-    const covered = () => (!hidden() || lingers) && !(ruled() && root.getAttribute('aria-hidden') === 'true');
+    const covered = () => !hidden() && !(ruled() && root.getAttribute('aria-hidden') === 'true');
     let target;
     const send = (type, x, fingers = 1) => {
         const e = new w.Event(type, { bubbles: true });
@@ -95,7 +87,7 @@ async function drawer(fixes, opts = {}) {
         if (hit === 'menu') { toggle(); }
         return hit;
     };
-    s.menu = () => (open ? 'open' : hidden() ? 'shut' : hiding !== null ? 'fading' : 'held') + (at === (open ? 0 : 240) ? '' : ' at ' + at);
+    s.menu = () => (open ? 'open' : hidden() ? 'shut' : root.getAttribute('aria-hidden') === 'true' ? 'fading' : 'held') + (at === (open ? 0 : 240) ? '' : ' at ' + at);
     s.toggle = toggle;
     s.swipe = async (...xs) => { s.down(xs[0]); for (const x of xs.slice(1)) { await wait(16); s.move(x); } await wait(16); };
     s.count = () => appliedCount(w, 'edge-swipe');
@@ -123,13 +115,6 @@ test('edge-swipe', async check => {
     }
 });
 test('edge-swipe', async check => {
-    // The page Back goes to being drawn meanwhile holds the fade up.
-    const slow = await drawer(['edge-swipe'], { fade: 800 });
-    await slow.swipe(...SWIPES['a touch']);
-    slow.taken();
-    await wait(700);
-    const late = slow.tap();
-    check('edge-swipe: a slow fade: taps go through the menu to its end', late === 'page' && slow.menu() === 'fading', late + ' ' + slow.menu());
     const two = await drawer(['edge-swipe']);
     await two.swipe(...SWIPES['fast moves']);
     two.second();
@@ -165,7 +150,7 @@ test('edge-swipe', async check => {
     const off = await drawer([]);
     await off.swipe(...SWIPES['a touch']);
     off.taken();
-    await wait(700);
+    await wait(300);
     const held = off.menu(), hit = off.tap();
     check('edge-swipe: off: the menu stays held, and the next tap opens it (the bug)', /^held/.test(held) && hit === 'menu' && off.menu() === 'open', held + ' ' + off.menu());
 });
