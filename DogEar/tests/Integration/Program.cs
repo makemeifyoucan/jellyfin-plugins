@@ -9280,11 +9280,14 @@ svc.MarkFinished(creditsOut.Book, user, byHand: false); // the player reached th
 svc.MarkUnplayed(creditsOut.Book, user);
 Check("finishes: ......or to its skipped end credits", listening.TimesFinished(user.Id, creditsOut.Book.Id) == 1, listening.TimesFinished(user.Id, creditsOut.Book.Id).ToString());
 
-var fromStart = MarkedAt(3, "start1");
-Started(fromStart.File, playId: "start2");
-Raise("PlaybackProgress", Prog(fromStart.File, 0.5, playSessionId: "start2"));
-Raise("PlaybackProgress", Prog(fromStart.File, 4, playSessionId: "start2"));
-Check("finishes: ...marked early on, then played from the start past that place: the finish stays", listening.TimesFinished(user.Id, fromStart.Book.Id) == 1, listening.TimesFinished(user.Id, fromStart.Book.Id).ToString());
+foreach (var (marked, first) in new[] { (3.0, 1.0), (1.5, 0.3) }) // the first of its reports that counts
+{
+    var (fromStart, anewId) = (MarkedAt(marked, "start1-" + marked), "start2-" + marked);
+    Started(fromStart.File, playId: anewId);
+    Raise("PlaybackProgress", Prog(fromStart.File, first, playSessionId: anewId));
+    Raise("PlaybackProgress", Prog(fromStart.File, 4, playSessionId: anewId));
+    Check($"finishes: ...marked at minute {marked}, then played from the start past that place: the finish stays", listening.TimesFinished(user.Id, fromStart.Book.Id) == 1, listening.TimesFinished(user.Id, fromStart.Book.Id).ToString());
+}
 
 foreach (var (minutes, back, what) in new (double?, double, string)[] { (200, 185, "skipped back in"), (null, 0.2, "marked before its first report") })
 {

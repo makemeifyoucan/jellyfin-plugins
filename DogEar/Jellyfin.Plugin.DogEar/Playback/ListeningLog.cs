@@ -19,7 +19,8 @@ public sealed class ListeningLog : IDisposable
 
     private const string HourFormat = "yyyyMMddHH";
 
-    // The furthest a listen steps back by itself, after a pause.
+    // The furthest a listen steps back by itself, after a pause. Never more than half of the way back to its file's start
+    // (Reopened): a new listen begins there.
     private static readonly long Rewind = TimeSpan.FromSeconds(SmartRewind.MaxFixedSeconds).Ticks;
 
     private readonly object _lock = new();
@@ -185,7 +186,7 @@ public sealed class ListeningLog : IDisposable
                 return false;
             }
 
-            if (mark.From is { } from && (place.File, place.Ticks + Rewind).CompareTo(from) >= 0)
+            if (mark.From is { } from && place.CompareTo((from.File, from.Ticks - Math.Min(Rewind, from.Ticks / 2))) >= 0)
             {
                 return UndoFinish(userId, bookId, within);
             }
