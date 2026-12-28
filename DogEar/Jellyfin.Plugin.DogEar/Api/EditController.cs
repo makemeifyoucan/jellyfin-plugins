@@ -9,6 +9,7 @@ using Jellyfin.Plugin.DogEar.Metadata;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Jellyfin.Plugin.DogEar.Api;
@@ -73,7 +74,15 @@ public sealed class EditController : DogEarControllerBase
         // Streamed to the cover's kept copy as it arrives (the size limit applies while reading). Its bytes say whether it
         // is an image, and of which type. The Content-Type isn't read: a browser names a picked file by its
         // extension (an image named cover.bin isn't an image to it), and any client can name an image over text.
-        return await Books.SaveCoverAsync(book, Request.Body, ct).ConfigureAwait(false) ? Saved() : BadRequest("Send a JPEG, PNG, GIF or WebP image");
+        try
+        {
+            return await Books.SaveCoverAsync(book, Request.Body, ct).ConfigureAwait(false) ? Saved() : BadRequest("Send a JPEG, PNG, GIF or WebP image");
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            // Thrown by the read past the limit above. Left to Jellyfin, it is a 500 with no reason (seen live on 12.4).
+            return StatusCode(ex.StatusCode, "The picture is over 25 MB");
+        }
     }
 
     [HttpPost("Books/{id}/ImageUrl")]

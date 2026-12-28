@@ -11504,6 +11504,19 @@ foreach (var uploadType in new[] { "image/jpeg; charset=binary", "application/oc
 Check("cover upload endpoint: an image is saved (204) by its bytes' type, under another image's type, a type that isn't an image's, or none",
     uploads.All(u => u == "NoContentResult image/png True"), string.Join(" | ", uploads));
 
+// Over the endpoint's limit, reading the request throws, before its first byte or after many (dogear-bug-cover-too-large-no-reason).
+(uploadCover, var uploadCopies) = (overrides.Get(cutBook.Key)?.CoverFile, Directory.GetFiles(overrides.CoverDirectory).Length);
+var tooLarge = new List<string>();
+foreach (var start in new[] { Array.Empty<byte>(), Png(4, 5, 6).ToArray() })
+{
+    uploadRequest.Body = new TooLargeBody(start);
+    tooLarge.Add(await Asked(() => abandonEdits.UploadImageAsync(cutBook.Id, default), r => r is Microsoft.AspNetCore.Mvc.ObjectResult o ? $"{o.StatusCode} {o.Value}" : $"{r}"));
+}
+
+uploadRequest.Body = Stream.Null;
+Check("cover upload endpoint: a picture over the limit is refused with the reason (413), nothing kept, the cover as it was",
+    tooLarge.All(w => w == "413 The picture is over 25 MB") && overrides.Get(cutBook.Key)?.CoverFile == uploadCover && Directory.GetFiles(overrides.CoverDirectory).Length == uploadCopies, string.Join(" | ", tooLarge));
+
 // ---------- a cover download that hits HttpClient's own timeout (a TaskCanceledException, nothing cancelled): the match
 // is saved without the cover, in Identify as in the scheduled scan, which goes on to the next book; the timeout is the
 // plugin's (its sources'), set on Jellyfin's client, not that client's own 100 s
@@ -14189,6 +14202,13 @@ public sealed class ImageHosts
             };
         }
     }
+}
+
+// A request's body past the endpoint's size limit, as Kestrel reads it: what fits, then its exception.
+public sealed class TooLargeBody(byte[] start) : MemoryStream(start)
+{
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        await base.ReadAsync(buffer, cancellationToken) is > 0 and var read ? read : throw new Microsoft.AspNetCore.Http.BadHttpRequestException("Request body too large. The max request body size is 25000000 bytes.", 413);
 }
 
 public class NotFoundHandler : System.Net.Http.HttpMessageHandler
