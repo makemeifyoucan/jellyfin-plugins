@@ -506,11 +506,11 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
 
         var open = to.Files.Where(f => !files.ContainsValue(f.Id)).ToList();
         var left = was.Files.Where(f => !files.ContainsKey(f.Id)).ToList();
-        bool IsThere(LastFile file) => MayBeIn(to, file) && open.Exists(f => f.Id == file.Id);
-        var byLength = SameLengths(was, to) && !left.TrueForAll(IsThere);
+        int WhereItWas(LastFile file) => MayBeIn(to, file) ? open.FindIndex(f => f.Id == file.Id) : -1;
+        var byLength = SameLengths(was, to) && left.Exists(f => WhereItWas(f) < 0);
         foreach (var file in left)
         {
-            var at = open.FindIndex(f => byLength ? SameLength(file, f) == true : f.Id == file.Id && MayBeIn(to, file));
+            var at = byLength ? open.FindIndex(f => SameLength(file, f) == true) : WhereItWas(file);
             if (at >= 0)
             {
                 files[file.Id] = open[at].Id;
