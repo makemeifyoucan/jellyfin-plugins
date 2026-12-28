@@ -65,7 +65,7 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     /// <inheritdoc />
     public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates) =>
         _host.CoreStartupHasCompleted || !HttpMethods.IsGet(httpContext.Request.Method) || !IsOn ? Task.CompletedTask
-        : IsScriptOrStyle(httpContext.Request) || MightBeScript(httpContext.Request) ? WaitAsync(httpContext)
+        : CanWait(httpContext.Request) ? WaitAsync(httpContext)
         : Task.CompletedTask;
 
     // One of Jellyfin's own sends plugins' files too: whatever a plugin lists with its pages, by the name asked for
@@ -73,25 +73,30 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     private static bool IsPlugins(Endpoint endpoint) => endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } action
         && (!Jellyfins.Contains(action.ControllerTypeInfo.Assembly.GetName().Name) || action.ActionName == "GetDashboardConfigurationPage");
 
-    // By its ending, by what the browser says it is for (W3C Fetch Metadata, over https or to localhost), or by its Accept: the
-    // browser's for a style, jQuery's for a script (getScript).
+    // jQuery says when it asks, of the page's own server (by the value: an Android web view can put its app's name there). Of
+    // its requests only getScript's wait, which name a script and have a time in their address; JSONP's have a callback too.
+    // A script in HTML that jQuery puts in the page has neither, whatever its ending, and mustn't wait: jQuery asks for it
+    // synchronously (3.7.1, manipulation/_evalUrl.js), so the whole tab would freeze until Jellyfin is ready.
+    private static bool CanWait(HttpRequest request) => request.Headers["X-Requested-With"] == "XMLHttpRequest"
+        ? request.Headers.Accept.ToString().StartsWith("text/javascript", StringComparison.OrdinalIgnoreCase)
+            && request.Query.ContainsKey("_") && !request.Query.ContainsKey("callback")
+        : IsScriptOrStyle(request) || MightBeScript(request);
+
+    // By its ending, by what the browser says it is for (W3C Fetch Metadata, over https or to localhost), or by a style's Accept.
     private static bool IsScriptOrStyle(HttpRequest request) => HasEnding(request.Path.Value) || HasEnding(request.Query["name"])
         || request.Headers["Sec-Fetch-Dest"].ToString() is "script" or "style"
-        || request.Headers.Accept.ToString().StartsWith("text/css", StringComparison.OrdinalIgnoreCase)
-        || request.Headers.Accept.ToString().StartsWith("text/javascript", StringComparison.OrdinalIgnoreCase);
+        || request.Headers.Accept.ToString().StartsWith("text/css", StringComparison.OrdinalIgnoreCase);
 
-    // Over http, a script's Accept says that anything will do, and nothing names the page (12.4's index.html 14 has the browser
-    // leave that out). A page's own request (fetch, XMLHttpRequest) that carries no sign-in looks the same, and can wait as well, but for
-    // Server Control Interface's, which asks how the start goes. A page that keeps asking can so fill a browser's six
-    // connections to the server, and its other requests wait too until Jellyfin is ready. There is no limit on how many wait:
-    // one refused scripts, where several come from one route, or from devices behind one address. A player asks for a range.
-    // jQuery says that it asks, of the page's own server (an Android web view can put its app's name there). Its get() would
-    // run a script it is sent, but getScript is its way to load one, and says so.
+    // Where the browser doesn't say (over http, or an old one), a script's Accept says that anything will do, and nothing names
+    // the page (12.4's index.html 14 has the browser leave that out). A page's own request (fetch, XMLHttpRequest) that carries
+    // no sign-in looks the same, and can wait as well, but for Server Control Interface's, which asks how the start goes. A page
+    // that keeps asking can so fill a browser's six connections to the server, and its other requests wait too until Jellyfin is
+    // ready. There is no limit on how many wait: one refused scripts, where several come from one route, or from devices behind
+    // one address. A player asks for a range.
     private static bool MightBeScript(HttpRequest request) => request.Headers.Accept.ToString() == "*/*"
         && MightBeBrowser(request.Headers.UserAgent.ToString())
         && !request.Headers.ContainsKey("Sec-Fetch-Dest")
         && !request.Headers.ContainsKey("Range")
-        && request.Headers["X-Requested-With"] != "XMLHttpRequest" // jQuery's, below
         && !SignIns.Any(request.Headers.ContainsKey)
         && !request.Path.StartsWithSegments("/ServerControlInterface");
 
