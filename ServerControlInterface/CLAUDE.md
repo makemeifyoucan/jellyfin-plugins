@@ -14,17 +14,12 @@ The repository's `CLAUDE.md` applies in full. This file adds Server Control Inte
 As the root's *Common commands* says. The C# suite also loads `tests/js/same-code.js`, `tools/strip.js`,
 `tools/check-served.js` and `tools/check-organization.js`.
 
-## Tests on a virtual clock
+## Timing tests
 
-The JS suites but `two-copies.test.js` (it waits on real processes) run on the shared virtual clock: read the header of
-`tools/virtual-clock.js` before you write a timing test. `sci.test.js` requires it first, before jsdom, and `pages.js`
-does for the page suites.
-- Wait for the page time the code needs: a margin for a busy machine buys nothing. A check that something did *not*
-  happen still waits past the timer that would do it.
-- `new Date()` stays on real time, and page time runs minutes ahead of it: a time the page or a check compares with
-  `Date.now()` comes from `Date.now()` (`pages.js`'s `nowUtc()`).
-- Run new timing tests under each of its switches too (`VCLOCK_FLIP=1`, `VCLOCK_LATE=5`, `VCLOCK_JITTER=3`,
-  `VCLOCK_CPU=2`).
+The JS suites but `two-copies.test.js` (it waits on real processes) run on the shared virtual clock (root *Common
+commands*): `sci.test.js` requires it first, before jsdom, and `pages.js` does for the page suites. `new Date()` stays
+on real time, and page time runs minutes ahead of it: a time the page or a check compares with `Date.now()` comes from
+`Date.now()` (`pages.js`'s `nowUtc()`).
 
 ## Its code
 

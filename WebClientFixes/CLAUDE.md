@@ -47,9 +47,7 @@ checks. A fix joining a chain in the recorded list of wraps raises that budget, 
 ## When to do what
 
 - **When a live check is due** (root *When to do what*), inside the lock with Web Client Fixes alone (root *The lock*):
-  `tools/live-pages.js`, and when `fixes.js` changed the start-up check, `node tools/live-start.js --plugin
-  WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android --init-module
-  WebClientFixes/tools/live-start-init.js`.
+  `tools/live-pages.js`, and when `fixes.js` changed the start-up check (README *Build and test* has its command).
 - **Before a release:** root README *Releasing*, every step. The final check runs the new fixes' live scripts,
   `tools/live-pages.js`, the start-up check (with `--together`) and DogEar's `live-player.js` with every plugin
   installed.
