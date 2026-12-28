@@ -183,12 +183,7 @@ static class RenamedBookTests
 
         using (var s = new Shelf())
         {
-            s.Put("A", Named("one ", 0));
-            s.Put("B", Named("two ", 5000));
-            await s.Pass();
-            await s.Give("A");
-            await s.Give("B");
-            await s.Pass();
+            await s.Start("A", Named("one ", 0), "B", Named("two ", 5000));
             var (one, two) = (s.Take("A"), s.Take("B"));
             s.Put("A", two);
             s.Put("B", one);
@@ -202,24 +197,22 @@ static class RenamedBookTests
     // What else a pass can meet: another in the middle of a scan, one that has to be made again, a name used before.
     private static async Task BetweenAsync(Action<string, bool, string?> check)
     {
+        var names = new[] { ("files of their own names", "one ", "two "), ("files of the same names", "", "") };
+
         // Jellyfin couldn't answer once, and the pass is made again; also with files of the same names, whose items stay.
-        foreach (var (what, one, two) in new[] { ("files of their own names", "one ", "two "), ("files of the same names", "", "") })
+        foreach (var (what, one, two) in names)
         {
             foreach (var (first, second) in new[] { ("A", "B"), ("B", "A") })
             {
-                foreach (var fails in new[] { "an item", "the users" })
+                foreach (var (fails, tags) in new[] { ("an item", 1), ("the users", 0) })
                 {
                     using var s = new Shelf();
-                    s.Put(first, Named(one, 0));
-                    s.Put(second, Named(two, 5000));
-                    await s.Pass();
-                    var had = (await s.Give(first), await s.Give(second));
-                    await s.Pass();
+                    var had = await s.Start(first, Named(one, 0), second, Named(two, 5000));
                     s.FailItem = fails == "an item" ? s.FileId(first, 1) : null;
                     s.FailUsers = fails == "the users";
                     var (a, b) = (s.Take(first), s.Take(second));
-                    s.Put("C", b.Select(f => f.Tagged(fails == "an item" ? 1 : 0)));
-                    s.Put(second, a.Select(f => f.Tagged(fails == "an item" ? 1 : 0)));
+                    s.Put("C", b.Select(f => f.Tagged(tags)));
+                    s.Put(second, a.Select(f => f.Tagged(tags)));
                     await s.Pass();
                     s.FailItem = null;
                     s.FailUsers = false;
@@ -232,14 +225,10 @@ static class RenamedBookTests
         }
 
         // The one that takes the name waits as long as the one that had it does.
-        foreach (var (what, one, two) in new[] { ("files of their own names", "one ", "two "), ("files of the same names", "", "") })
+        foreach (var (what, one, two) in names)
         {
             using var s = new Shelf();
-            s.Put("A", Named(one, 0));
-            s.Put("B", Named(two, 5000));
-            await s.Pass();
-            var had = (await s.Give("A"), await s.Give("B"));
-            await s.Pass();
+            var had = await s.Start("A", Named(one, 0), "B", Named(two, 5000));
             var (a, b) = (s.Take("A"), s.Take("B").Select(f => f.Tagged()).ToArray());
             s.Put("C", b.Select(f => f with { Minutes = null }));
             s.Put("B", a.Select(f => f.Tagged()));
@@ -270,11 +259,7 @@ static class RenamedBookTests
         foreach (var (first, second) in new[] { ("A", "B"), ("B", "A") })
         {
             using var s = new Shelf();
-            s.Put(first, [new("one.m4b", 5_000_001, 60.6)]);
-            s.Put(second, [new("two.m4b", 6_000_001, 70.7)]);
-            await s.Pass();
-            var had = (await s.Give(first), await s.Give(second));
-            await s.Pass();
+            var had = await s.Start(first, [new("one.m4b", 5_000_001, 60.6)], second, [new("two.m4b", 6_000_001, 70.7)]);
             var (one, two) = (s.Take(first), s.Take(second));
             s.Put("C", two.Select(f => f.Tagged()));
             s.Put(second, one.Select(f => f.Tagged()));
@@ -317,7 +302,7 @@ static class RenamedBookTests
 
         using (var s = new Shelf())
         {
-            Track[] five = [new("01.mp3", 1_000_001, 10.1), new("02.mp3", 1_000_002, 20.2), new("03.mp3", 1_000_003, 30.3), new("04.mp3", 1_000_004, 40.4), new("05.mp3", 1_000_005, 50.5)];
+            Track[] five = [.. Three, new("04.mp3", 1_000_004, 40.4), new("05.mp3", 1_000_005, 50.5)];
             s.Put("Book", five);
             await s.Pass();
             s.Put("Book", [five[1] with { Name = "01.mp3" }, five[2] with { Name = "02.mp3" }, five[4]]);
@@ -670,6 +655,17 @@ static class RenamedBookTests
             Put("Book", files);
             await Pass();
             var had = await Give("Book");
+            await Pass();
+            return had;
+        }
+
+        // The same for two books.
+        public async Task<(string First, string Second)> Start(string first, Track[] files, string second, Track[] others)
+        {
+            Put(first, files);
+            Put(second, others);
+            await Pass();
+            var had = (await Give(first), await Give(second));
             await Pass();
             return had;
         }

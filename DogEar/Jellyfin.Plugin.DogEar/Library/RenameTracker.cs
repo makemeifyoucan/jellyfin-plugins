@@ -318,11 +318,14 @@ public sealed class RenameTracker : IHostedService
             return stored is null || stored == first ? first : now(id, stored)?.Key; // the first file's as a rule: no search
         }
 
+        // None while the one that was there waits: the book there now is another.
+        Book? BookAt(string path) => _went.WaitingAt(path) ? null : byPath.GetValueOrDefault(path);
+
         _store.RefreshKeys(id => files.TryGetValue(id, out var at) && !_went.WaitingFile(id) && !keyed.SeenBeingRead(at.Book) ? keyed.KeyOf(id) : null, TiedFile);
         _books.Listening.RefreshKeys(TiedFile);
         if (_overrides.RefreshKeys(
-            (path, stored) => !_went.WaitingAt(path) && byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null,
-            (path, chapters) => byPath.GetValueOrDefault(path) is not { } book || _went.WaitingAt(path) || keyed.SeenBeingRead(book) ? null
+            (path, stored) => BookAt(path) is { } book ? TiedFile(book.Id, stored) : null,
+            (path, chapters) => BookAt(path) is not { } book || keyed.SeenBeingRead(book) ? null
                 : chapters.For(book.FileKeys()) // its files, in another order perhaps
                     ?? (PlacesNow(book, chapters.Files) is { } at ? chapters.Moved(book.FileKeys(), at) : null)
                     ?? _went.Chapters(book, chapters)))
@@ -441,22 +444,23 @@ public sealed class RenameTracker : IHostedService
 
         // A book's places move together or not at all: when one has to wait, the others would take its room. So a book waits
         // for one that is being read, and one with a file that went to it waits for it in turn.
-        while (moves.RemoveAll(m => files[m.From].Book is var from && (keyed.SeenBeingRead(from) || keyed.WaitsFor(files[m.To].Book, from)) && Again(m.From, m.To)) > 0)
+        while (moves.RemoveAll(m => files[m.From].Book is var from && HasToWait(m.From, m.To, keyed.SeenBeingRead(from) || keyed.WaitsFor(files[m.To].Book, from))) > 0)
         {
         }
 
-        // What is told of a file is told once: a place that has to wait has the pass made again (WentBooks.Remember).
-        bool Again(Guid from, Guid to)
+        // Says whether a place has to wait. What is told of a file is told once, so the pass is made again then
+        // (WentBooks.Remember).
+        bool HasToWait(Guid from, Guid to, bool waits)
         {
-            _unread |= _went.File(from) == to;
-            return true;
+            _unread |= waits && _went.File(from) == to;
+            return waits;
         }
 
         foreach (var (user, item, pos) in stored.Where(p => !files.ContainsKey(p.Item)))
         {
             var key = pos.Key!; // ! : picked
             if (_went.WaitingFile(item) || (_went.File(item) ?? keyed.FindGone(key)) is not Guid target || !Gone(item)
-                || (keyed.SeenBeingRead(files[target].Book) && Again(item, target)))
+                || HasToWait(item, target, keyed.SeenBeingRead(files[target].Book)))
             {
                 continue;
             }

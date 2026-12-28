@@ -85,7 +85,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         }
 
         var missed = _missed.Values.Select(m => m.Was).ToLookup(StillThere); // one can be back
-        foreach (var was in _last.Values.Concat(missed[true]).DistinctBy(w => w.Id))
+        foreach (var was in _last.Values.Concat(missed[true].Where(w => !_last.ContainsKey(w.Id))))
         {
             if (was.Files.Exists(f => !index.ContainsKey(f.Id)) && !converted(books[was.Id]) && !beingRead(books[was.Id]))
             {
@@ -96,9 +96,12 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         Tell(missed[false].ToList(), beingRead, converted);
         PutInOrder();
         _waitingFiles.UnionWith(_waiting.SelectMany(id => WaitingBook(id).Files).Select(f => f.Id));
-        foreach (var (old, file) in _told.Select(t => (t.Key, File(t.Value) ?? t.Value)).Where(t => index.ContainsKey(t.Item2)).ToList())
+        foreach (var (old, file) in _told.Select(t => (t.Key, File(t.Value) ?? t.Value)).ToList()) // all first: the loop adds to what File reads
         {
-            _files.TryAdd(old, file);
+            if (index.ContainsKey(file))
+            {
+                _files.TryAdd(old, file);
+            }
         }
     }
 
@@ -286,7 +289,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             _last[book.Id] = new(book.Id, book.Key, book.Files.Select((f, i) => new LastFile(f.Id, f.Path, book.KeyAt(i), Length(f))).ToList(), since);
         }
 
-        foreach (var (id, _) in _missed.Where(m => _books.ContainsKey(m.Key) ? !_waiting.Contains(m.Key) : IsTold(m.Value.Was)).ToList())
+        // One whose id has a book now stays only while it waits; one that is gone, until it is told.
+        foreach (var id in _missed.Keys.Where(id => _books.ContainsKey(id) ? !_waiting.Contains(id) : _to.ContainsKey(id)).ToList())
         {
             _missed.Remove(id);
         }
