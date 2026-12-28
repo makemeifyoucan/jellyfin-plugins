@@ -80,6 +80,7 @@
     // @include fixes/home-refresh.js
     // @include fixes/app-fullscreen.js
     // @include fixes/app-links.js
+    // @include fixes/app-back.js
     // @include fixes/app-autoplay.js
     // @include fixes/app-bitrate.js
     // @include fixes/cast-rejoin.js
