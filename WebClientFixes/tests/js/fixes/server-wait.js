@@ -693,6 +693,7 @@ async function queue(items, opts = {}) {
         },
         before: win => {
             win.Loading = spinner;
+            win.ApiClient = { getUrl: path => 'http://srv/' + path };
             win.Dashboard = { alert: text => notes.push(text) };
             win.fetch = (url, init = {}) => {
                 const what = init.method === 'HEAD' ? 'stream' : /Items\?/.test(url) ? 'items' : /([^/?]+)$/.exec(url)[1];
@@ -1280,6 +1281,8 @@ test('server-wait', async check => {
 // ---------------------------------------------------------------- Play pressed while the server is away
 
 const picks = (t, id = 'picked', more) => { t.answer = 'none'; Promise.resolve(t.pm.play(Object.assign({ ids: [id], serverId: 'srv1' }, more))).then(() => { t.answer = 'played'; }, e => { t.answer = e; }); };
+const listOf = n => Array.from({ length: n }, (x, i) => (i ? 'more' + i : 'picked'));
+const playTheme = t => Promise.resolve(t.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY)));
 // Play pressed on an album or the like (over a song playing; opts.idle: with nothing playing), the server away.
 async function pressed(opts = {}, ms = 5000) {
     const t = await queue(songs(), opts);
@@ -1312,7 +1315,7 @@ test('server-wait', async check => {
     const page = await queue(songs());
     page.pm.stop();
     await wait(1000);
-    await page.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY));
+    await playTheme(page);
     page.server.status = 0;
     picks(page);
     await wait(3000);
@@ -1323,7 +1326,7 @@ test('server-wait', async check => {
     const key = await queue(songs()), stopKey = () => key.pm.stop();
     key.pm.stop();
     await wait(1000);
-    await key.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY));
+    await playTheme(key);
     key.w.document.addEventListener('keydown', stopKey);
     key.w.document.dispatchEvent(new key.w.Event('keydown'));
     await wait(1000);
@@ -1337,9 +1340,24 @@ test('server-wait', async check => {
     key.w.document.dispatchEvent(new key.w.Event('keydown'));
     await key.back(10000);
     check('play: nor once the user had stopped the theme song; their Stop key ends it', kept && key.starts[key.starts.length - 1] === 'theme' && key.answer instanceof key.w.TypeError, kept + ' ' + key.answer + ' ' + key.detail());
+    // Its menu's Stop, the theme song playing.
+    const menu = await queue(songs());
+    menu.pm.stop();
+    await wait(1000);
+    await playTheme(menu);
+    menu.server.status = 0;
+    picks(menu);
+    await wait(3000);
+    const entry = menu.w.document.body.appendChild(menu.w.document.createElement('button'));
+    entry.setAttribute('data-id', 'stopPlayback');
+    entry.click();
+    await wait(300); // the menu closes first
+    menu.pm.stop();
+    await menu.back(10000);
+    check('play: a Stop in the menu of the bar ends it, a theme song playing', menu.starts[menu.starts.length - 1] === 'theme' && menu.answer instanceof menu.w.TypeError, menu.answer + ' ' + menu.detail());
     // A theme song that never played, the queue waiting: there is none to stop.
     const none = await waiting(songs());
-    Promise.resolve(none.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY))).catch(() => {});
+    playTheme(none).catch(() => {});
     picks(none);
     await wait(3000);
     none.pm.stop();
@@ -1352,7 +1370,7 @@ test('server-wait', async check => {
     const twice = await queue(songs());
     twice.pm.stop();
     await wait(1000);
-    await twice.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY));
+    await playTheme(twice);
     await twice.pm.play({ items: [songItem('other')] });
     await wait(1000);
     twice.server.status = 0;
@@ -1370,7 +1388,7 @@ test('server-wait', async check => {
     await long.back(20000);
     check('play: given up after five minutes', long.starts.length === 1 && long.asked.length === asked && long.answer instanceof long.w.TypeError, long.detail());
     const theme = await pressed({ idle: true });
-    Promise.resolve(theme.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY))).catch(() => {});
+    playTheme(theme).catch(() => {});
     await theme.back(10000);
     check('play: a page\'s theme song doesn\'t end the wait', theme.starts[theme.starts.length - 1] === 'picked', theme.detail());
 });
@@ -1412,7 +1430,7 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // A row of a long list: its items are asked for 40 at a time, all in the play's own turn.
-    const ids = ['picked'].concat(Array.from({ length: 99 }, (x, i) => 'more' + i));
+    const ids = listOf(100);
     const t = await pressed({ options: { ids } }), notes = t.notes.length;
     await wait(60000);
     await t.back(5000);
@@ -1461,7 +1479,7 @@ test('server-wait', async check => {
     }
     // Shuffle in a big library: the server is there, and takes its time.
     const answer = { status: 200, ok: true };
-    for (const [name, takes, by, tries, ids] of [['a list', 28, 29, 2], ['a longer one', 45, 46, 3], ['one of 300', 45, 130, 27, Array.from({ length: 300 }, (x, i) => (i ? 'more' + i : 'picked'))]]) {
+    for (const [name, takes, by, tries, ids] of [['a list', 28, 29, 2], ['a longer one', 45, 46, 3], ['one of 160', 45, 46, 7, listOf(160)], ['one of 300', 45, 101, 24, listOf(300)]]) {
         const slow = await queue(songs());
         slow.server.fetch = what => new Promise(yes => { setTimeout(yes, what === 'items' ? takes * 1000 : 5, answer); });
         slow.spinner.on = true;
@@ -1492,12 +1510,19 @@ test('server-wait', async check => {
             if (init.signal) { init.signal.addEventListener('abort', () => { if (queued.includes(go)) { queued.splice(queued.indexOf(go), 1); } }); }
             next();
         });
-        picks(full, 'picked', { ids: Array.from({ length: ids }, (x, i) => (i ? 'more' + i : 'picked')) });
+        picks(full, 'picked', { ids: listOf(ids) });
         await wait(15000);
         dead = false;
         await wait(12000);
         check('play: a list of ' + ids + ' whose requests took all of the browser\'s connections: let go of, and it plays', full.starts.join() === 'song1,picked', busy + ' ' + full.detail());
     }
+    // Eight requests that hang, then a server that takes 45 s over each: the try that gets somewhere is let finish.
+    const parts = await queue(songs());
+    let sent = 0;
+    parts.server.fetch = what => (what === 'items' && ++sent <= 8 ? never() : new Promise(yes => { setTimeout(yes, what === 'items' ? 45000 : 5, answer); }));
+    picks(parts, 'picked', { ids: listOf(300) });
+    await wait(102000);
+    check('play: a try that some of the answers came to is not given up', parts.starts.join() === 'song1,picked' && !parts.notes.length, parts.detail());
     // The connection works again after 12 s: heard of by the browser, or not.
     for (const online of [false, true]) {
         const t = await queue(songs());
