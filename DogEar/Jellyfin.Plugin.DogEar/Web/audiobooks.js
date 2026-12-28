@@ -3817,32 +3817,42 @@
     // Not held: DogEar's own moves (chapters, a paused book's), which ask first themselves, and a press while a change is
     // on its way or a Play waits (waiting). dogear-bug-next-server-away.
     var PRESS_WAIT_MS = 5000;
-    var held = null; // { file, picks, planned, at, presses: the functions that make them }
+    var held = null; // { file, picks, planned, at, presses: the functions that make them }; read through holding
 
-    // Whether the press is held; make: makes it, called once the server has answered; picked: a file picked.
-    function holdPress(pm, player, make, picked) {
-        var file = playingId(), h = held;
-        if (!forOurPlayer(pm, player) || !audioEl() || fileIndexOf(file) < 0 || waiting()) {
+    // The presses held that still count, or null: anything else was asked since, another file plays, or the page is
+    // in a SyncPlay group.
+    function holding(pm) {
+        if (held && !(nothingAskedSince(held) && playingId() === held.file && forOurPlayer(pm, hub.player))) {
+            held = null;
+        }
+        return held;
+    }
+
+    // Whether the press is held; press: makes it, called again once the server has answered, marked sure (it
+    // isn't held then). picked: a file picked.
+    function holdPress(pm, player, press, picked) {
+        var file = playingId(), h = holding(pm);
+        if (press.sure || !forOurPlayer(pm, player) || !audioEl() || fileIndexOf(file) < 0 || waiting()) {
             return false;
         }
-        if (h && h.file === file && nothingAskedSince(h)) {
-            h.presses = (picked ? [] : h.presses).concat(make);
+        if (h) {
+            h.presses = (picked ? [] : h.presses).concat(press);
             return true;
         }
         if (switching()) {
             return false;
         }
-        h = held = { file: file, picks: hub.picks(), planned: state.planned, at: Date.now(), presses: [make] };
+        h = held = { file: file, picks: hub.picks(), planned: state.planned, at: Date.now(), presses: [press] };
         askElsewhere(state.detail.Book.Id, 0, function (moved, there) {
-            if (held !== h) {
+            if (holding(pm) !== h) {
                 return;
             }
             held = null;
-            if (!nothingAskedSince(h) || playingId() !== h.file || !forOurPlayer(pm, player)) {
-                return;
-            }
             if (there && elapsed(h.at) < ELSEWHERE_LATE_MS) { // not hours on, from a page the phone froze meanwhile
-                h.presses.forEach(function (press) { press(); });
+                h.presses.forEach(function (make) {
+                    make.sure = true;
+                    make();
+                });
             } else {
                 toast('No connection to the server. Press again when it is back.');
             }
@@ -3973,12 +3983,9 @@
             prevPress = false;
             var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
             var to = function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; };
-            var step = next ? 1 : -1, click = clickOf(step), sure = false; // sure: the server has answered (holdPress)
+            var step = next ? 1 : -1, click = clickOf(step);
             var pass = function (atEnd) {
-                if (!atEnd && keepMove(pm, args[0], step, click)) {
-                    return;
-                }
-                if (!atEnd && !sure && holdPress(pm, args[0], function () { sure = true; press(); })) {
+                if (!atEnd && (keepMove(pm, args[0], step, click) || holdPress(pm, args[0], press))) {
                     return;
                 }
                 // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
@@ -4019,7 +4026,7 @@
             };
             if (passingKept) {
                 passingKept = false;
-                sure = true; // the server has just answered for the file it goes on from
+                press.sure = true; // the server has just answered for the file it goes on from
                 return pass();
             }
             // jellyfin-web's own, at a file's end (onPlaybackStopped, `playbackmanager.js:3599` at 12.4), isn't the
@@ -4130,9 +4137,8 @@
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments, own = handingOver; // read now: a paused book's pick waits for the queue
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
-            var sure = false; // the server has answered (holdPress)
             var pass = function () {
-                if (!own && !sure && holdPress(pm, player, function () { sure = true; press(); }, true)) {
+                if (!own && holdPress(pm, player, press, true)) {
                     return undefined;
                 }
                 queueMoved = true;

@@ -12793,10 +12793,9 @@ run(async () => {
         // Without a player jellyfin-web's own throw: the book is gone, as the checks then say.
         const press = move => t => { try { t.pm[move](); } catch (e) { /* no player */ } };
         const next = press('nextTrack'), previous = press('previousTrack'), pickOf = i => t => pickInQueue(t, i).catch(() => {});
-        const gives = (status, responseText, gives) => () => ({ raw: { status, responseText, gives } });
         // The three-file book's second file plays. The server is away until t.up(): DogEar's question gets t.answer (NONE:
         // nothing, its own timeout), and what jellyfin-web asks for to play a file fails (down, called after each press).
-        const playing = async (answer, { queue = multiFiles.map(f => f.ItemId), at = 1 } = {}) => {
+        const playing = async (answer, { queue = MULTI_IDS, at = 1 } = {}) => {
             const counts = [];
             const t = await setup('#/home', { __own: true, __play: placedPlay, __made: jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'), countCalls(jf, 'setCurrentPlaylistItem')) });
             await t.pm.play({ items: queue.map(t.itemFor), startIndex: at });
@@ -12806,9 +12805,8 @@ run(async () => {
             t.toasted = t.toastLog();
             t.pm.hold('playbackInfo');
             let away = true;
-            const id = () => (t.hub.item() ? t.hub.item().Id : null);
             return Object.assign(t, {
-                id, file: () => multiFiles.findIndex(f => f.ItemId === id()),
+                file: () => MULTI_IDS.indexOf(playingItem(t)),
                 moves: () => counts.reduce((n, c) => n + c(), 0),
                 up: () => { away = false; t.answer = NO; t.pm.unhold('playbackInfo'); },
                 down: async ms => {
@@ -12822,7 +12820,7 @@ run(async () => {
         };
         const state = t => ({ file: t.file(), moves: t.moves(), asked: t.asked.length, toasts: t.toasted, paused: t.player.paused(), messages: t.pm.messages, stops: t.pm.stops.length });
         for (const [name, make] of [['Next', next], ['Previous', previous], ['a file picked in the queue', pickOf(2)]]) {
-            for (const [how, answer, failsIn] of [['the connection refused', NONE, 1], ['no answer at all', NONE], ['a proxy\'s 503', gives(503, '<html>')]]) {
+            for (const [how, answer, failsIn] of [['the connection refused', NONE, 1], ['no answer at all', NONE], ['a proxy\'s 503', () => ({ raw: { status: 503, responseText: '<html>' } })]]) {
                 const t = await playing(answer);
                 t.failsIn = failsIn;
                 await make(t);
@@ -12852,8 +12850,8 @@ run(async () => {
             ['a file picked, then Pause', [pickOf(2), t => t.pm.pause()], 2, { paused: true }],
             ['Next, then Stop', [next, t => { t.pm.stop(); }], null, { moves: 0 }],
             ['Next, then a song played', [next, t => { t.pm.play({ items: [t.itemFor(SONG)] }); }], null, { moves: 0 }],
-            ['Next to a song queued', [next], SONG, { at: 2, queue: multiFiles.map(f => f.ItemId).concat(SONG, SONG2) }],
-            ['Next to a song queued, then Next', [next, next], SONG, { at: 2, queue: multiFiles.map(f => f.ItemId).concat(SONG, SONG2) }],
+            ['Next to a song queued', [next], SONG, { at: 2, queue: MULTI_IDS.concat(SONG, SONG2) }],
+            ['Next to a song queued, then Next', [next, next], SONG, { at: 2, queue: MULTI_IDS.concat(SONG, SONG2) }],
             ['a file picked, then Next: the file picked, as with the server near', [pickOf(2), next], 2, { at: 0 }],
             ['Next, then into a SyncPlay group', [next, t => { t.pm.syncPlayEnabled = true; }], 1, { moves: 0 }]
         ]) {
@@ -12866,7 +12864,7 @@ run(async () => {
             await wait(6000);
             const own = (t.pm.currentItem(t.own.audio) || {}).Id;
             check(`the server slow to answer, ${what}: held until it does, then made`, before === 0 && (moves == null || t.moves() === moves) && !t.toasted.includes(NOBODY)
-                && (typeof want === 'string' ? own === want : want === null ? t.id() === null : t.file() === want && t.player.paused() === paused && t.hub.element().paused === paused),
+                && (typeof want === 'string' ? playsSong(t, want) : want === null ? playingItem(t) === null : t.file() === want && t.player.paused() === paused && t.hub.element().paused === paused),
                 Object.assign(state(t), { before, own }));
             t.w.close();
         }
