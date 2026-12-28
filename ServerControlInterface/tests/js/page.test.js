@@ -679,7 +679,7 @@ run(async () => {
         check('maintenance: a change that couldn\'t be saved is said, on and off', said.join('|') === 'Couldn\'t be <saved>.|Couldn\'t be <saved>.', said.join('|'));
     }
     {
-        // Cancel restart answered 404: no plan left to cancel (the card or another page cancelled it, or it ran), as wanted.
+        // Cancel restart answered 404 by a proxy: with the plan there still, or gone meanwhile (cancelled elsewhere), as wanted.
         const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
         const { doc, shown, errors } = await open(state, { withScript: true, ajaxFails: 404 });
         doc.querySelector('#sciCancel').click();
