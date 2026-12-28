@@ -6184,9 +6184,19 @@
     // The open menu, drawer or dialog on top of those jellyfin-web makes with MUI (its header's). MUI keeps closed ones in
     // the page: aria-hidden from the close on, MuiModal-hidden once they have faded out (@mui/material 6.5.0,
     // ModalManager.js 192, Modal.js 26).
+    // Not the side menu while it is only held ready, shut, for a swipe that may follow a touch at the screen's left edge
+    // (SwipeableDrawer.js, maybeSwiping): deaf to taps until it is open. Android takes a Back swipe over with a touchcancel,
+    // which MUI doesn't hear, so it is still held as Back comes; and jellyfin-web answers an Escape there by opening it
+    // (modern/AppLayout.tsx 12.4, 30-32, 58).
     function nativeMenu() {
-        var open = document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])');
-        return open[open.length - 1];
+        return Array.prototype.filter.call(document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])'), function (menu) {
+            var side = sideMenu(menu);
+            return !side || side.style.pointerEvents !== 'none';
+        }).pop();
+    }
+
+    function sideMenu(menu) {
+        return menu.querySelector('.MuiDrawer-paper');
     }
 
     // Back, the app's or a remote's, with such a menu open over one of DogEar's pages: it closes, as at an Escape
@@ -6196,6 +6206,13 @@
         // Not one under a dialog of Jellyfin's (its "end session?" over the cast menu): that closes first, by Jellyfin.
         var menu = topScreen() && !nativeDialog() && nativeMenu();
         if (menu) {
+            if (sideMenu(menu)) {
+                // After a Back swipe on the open side menu, MUI goes on following that touch, and the next drag on the page
+                // would pull the closed menu out again: it gets the touch's end, at the edge.
+                var end = new Event('touchend', { bubbles: true });
+                end.changedTouches = [{ pageX: 0, pageY: 0 }];
+                menu.dispatchEvent(end);
+            }
             menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         }
         return !!menu;

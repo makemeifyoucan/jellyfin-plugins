@@ -3375,6 +3375,56 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... Jellyfin's side menu, which follows touches (MUI's SwipeableDrawer.js 6.5.0): a touch at the screen's
+    // left edge holds it ready while still shut, and Android takes a Back swipe over with a touchcancel MUI doesn't hear.
+    // jellyfin-web's onClose for it is a toggle (modern/AppLayout.tsx 12.4, 30-32), so an Escape then opened it
+    // (dogear-bug-edge-swipe-opens-side-menu)
+    for (const how of ['the app\'s back', 'a remote\'s back', 'Escape']) {
+        const im = inputManager(), { w, doc } = await setup('#/home', { __deps: { inputManager: im } });
+        w.NavigationHelper = { goBack: () => { im.exits++; } };
+        await wait(1200);
+        const side = doc.body.appendChild(doc.createElement('div')), menu = { open: false, touched: false };
+        side.className = 'MuiDrawer-root MuiModal-root';
+        side.innerHTML = '<div class="MuiPaper-root MuiDrawer-paper"></div>';
+        const draw = () => {
+            const shown = menu.open || menu.touched;
+            side.classList.toggle('MuiModal-hidden', !shown);
+            if (shown) { side.removeAttribute('aria-hidden'); } else { side.setAttribute('aria-hidden', 'true'); }
+            side.firstChild.style.pointerEvents = menu.open ? '' : 'none';
+        };
+        const set = o => { Object.assign(menu, o); draw(); };
+        side.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && !side.hasAttribute('aria-hidden')) { e.stopPropagation(); set({ open: !menu.open }); }
+        });
+        doc.addEventListener('touchend', e => { if (menu.touched && e.changedTouches.length) { set({ touched: false }); } });
+        draw();
+        const back = async () => {
+            if (how === 'Escape') {
+                doc.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            } else if (how === 'the app\'s back') {
+                w.NavigationHelper.goBack();
+            } else {
+                im.back(w);
+            }
+            await wait(300);
+        };
+        const book = async () => { doc.querySelector('.abp-shelf .abp-card .cardText-first').click(); await wait(150); };
+        await book();
+        set({ touched: true });
+        await back();
+        check('the side menu held ready by a touch at the edge, ' + how + ': the page closes, the menu stays shut', !doc.querySelector('.abp-book') && !menu.open && !im.exits,
+            { pages: doc.querySelectorAll('.abp-book').length, open: menu.open, exits: im.exits });
+        if (how !== 'Escape') { // a key's own goes to the menu, which has the focus
+            set({ touched: false, open: false });
+            await book();
+            set({ open: true, touched: true });
+            await back();
+            check('... open, with a swipe on it: ' + how + ' closes it, no longer following the touch, and the page stays', !menu.open && !menu.touched
+                && doc.querySelectorAll('.abp-book').length === 1 && !im.exits, { menu, pages: doc.querySelectorAll('.abp-book').length, exits: im.exits });
+        }
+        w.close();
+    }
+
     // ---------------- ... the app's NavigationHelper coming just before one of DogEar's screens opens (no run of the 1 s
     // timer in between): its back still closes the screen first
     {
