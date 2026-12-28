@@ -17,7 +17,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// Stop only once it has ended the transcode, 1.5 seconds or more after it came (PlaystateController.cs 12.4 line 254,
 /// TranscodeManager.cs lines 240, 258), and then clears whatever its session shows (SessionManager.cs line 1137). By then
 /// the next item has started, so the dashboard and other devices show nothing playing until its next report (up to 10
-/// seconds in jellyfin-web).
+/// seconds in jellyfin-web). The Stop can also clear it between Jellyfin's showing the item and its telling these consumers
+/// of the Start (SessionManager.cs lines 776, 826): what the Start's event holds of the item is put back then.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -39,6 +40,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     // it plays nothing, only a Stop that names its play session is kept: jellyfin-web stops an item that ran out twice, and
     // one that names none could be taken for that of a later play.
     private readonly ExpiringCache<(SessionInfo Session, Guid? Item, string? PlayId), bool> _otherStops = new(TimeSpan.FromSeconds(30), 1000);
+
+    // Each session's last Stop.
+    private readonly ConditionalWeakTable<SessionInfo, LastStop> _lastStops = new();
 
     private readonly object _lock = new();
     private readonly ILogger<LateStopRepair> _logger;
@@ -73,6 +77,16 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 if (_otherStops.TryTake((session, item.Id, playId)))
                 {
                     play.GiveUp(session);
+                }
+                else if (session.NowPlayingItem is null)
+                {
+                    // Cleared since Jellyfin showed it for this Start, by a late Stop. That Stop's event puts it back, or,
+                    // when it came first (later than the Start did), this one does.
+                    play.RememberStart(eventArgs);
+                    if (_lastStops.TryGetValue(session, out var stop) && stop.AtUtc >= session.LastPlaybackCheckIn && !play.IsOf(stop))
+                    {
+                        PutBack(session, play, stop);
+                    }
                 }
                 else
                 {
@@ -131,13 +145,13 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         var playId = KeptId.Of(eventArgs.PlaySessionId);
         var stop = (session, eventArgs.Item?.Id, playId);
 
-        // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and nothing plays after it.
-        var named = !string.IsNullOrEmpty(playId);
+        var last = new LastStop(eventArgs.Item?.Id, playId, eventArgs.Item is AudioBook, DateTime.UtcNow);
         lock (_lock)
         {
+            _lastStops.AddOrUpdate(session, last);
             if (!_plays.TryGetValue(session, out var play))
             {
-                if (named)
+                if (last.Named)
                 {
                     _otherStops.Set(stop, true);
                 }
@@ -145,21 +159,27 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 return Task.CompletedTask;
             }
 
-            if (play.IsOf(eventArgs.Item, playId))
+            if (play.IsOf(last))
             {
                 Unfollow(session, null);
                 return Task.CompletedTask;
             }
 
             _otherStops.Set(stop, true);
-            if (session.NowPlayingItem is null && named && (eventArgs.Item is AudioBook || play.Item is AudioBook) && play.PutBack(session))
-            {
-                _logger.LogDebug("The late stop of {Before} cleared {Item} from the session of {Device}: put back", eventArgs.Item?.Name, play.Item.Name, session.DeviceName);
-                _ = TakeAwayUnlessReportedAsync(session);
-            }
+            PutBack(session, play, last);
         }
 
         return Task.CompletedTask;
+    }
+
+    // Shows what plays again, when the late Stop of another item cleared the session.
+    private void PutBack(SessionInfo session, Play play, LastStop stop)
+    {
+        if (session.NowPlayingItem is null && stop.Named && (stop.OfBook || play.Item is AudioBook) && play.PutBack(session))
+        {
+            _logger.LogDebug("The late stop of {Before} cleared {Item} from the session of {Device}: put back", stop.ItemId, play.Item.Name, session.DeviceName);
+            _ = TakeAwayUnlessReportedAsync(session);
+        }
     }
 
     // Jellyfin handles a request some milliseconds before its consumers. A late Stop between the two puts back an item that
@@ -199,6 +219,13 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         session.PlayState = new PlayerStateInfo();
     }
 
+    /// <summary>A Stop, as its event told it; its play session id as kept (KeptId).</summary>
+    private sealed record LastStop(Guid? ItemId, string? PlayId, bool OfBook, DateTime AtUtc)
+    {
+        // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and nothing plays after it.
+        public bool Named => !string.IsNullOrEmpty(PlayId);
+    }
+
     /// <summary>An item that started, and what its session showed of it last.</summary>
     private sealed class Play
     {
@@ -218,7 +245,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         public BaseItem Item { get; }
 
         // An app can change a play's id on the way, with its audio track say. jellyfin-web has none for an item played directly.
-        public bool IsOf(BaseItem? stopped, string? playId) => stopped?.Id == Item.Id || (!string.IsNullOrEmpty(_id) && playId == _id);
+        public bool IsOf(LastStop stop) => stop.ItemId == Item.Id || (stop.Named && stop.PlayId == _id);
 
         // Jellyfin updates the state it holds in place, and makes a new one only as it clears the session.
         public void Remember(SessionInfo session)
@@ -226,6 +253,16 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             if (!_givenUp && session.NowPlayingItem is { } shown && shown.Id == Item.Id)
             {
                 _shown = (shown, session.PlayState, session.PlaylistItemId);
+            }
+        }
+
+        // What the Start's event holds of what the session showed; its first report tells the rest. A place can be picked in an
+        // item with a length, as jellyfin-web says of it (playbackmanager.js v12.4 line 2234).
+        public void RememberStart(PlaybackStartEventArgs start)
+        {
+            if (start.MediaInfo is { } shown && shown.Id == Item.Id)
+            {
+                _shown = (shown, new PlayerStateInfo { PositionTicks = start.PlaybackPositionTicks, MediaSourceId = start.MediaSourceId, CanSeek = shown.RunTimeTicks > 0 }, null);
             }
         }
 
