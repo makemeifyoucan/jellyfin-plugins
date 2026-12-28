@@ -1,7 +1,8 @@
 # CLAUDE.md
 
-What a Claude session must do in this repository of Jellyfin plugins. The detail is in `README.md`. Before a task, read
-the sections it needs, not the whole file:
+What a Claude session must do in this repository of Jellyfin plugins. Before a review of any kind, read
+`docs/reviews.md`; before touching a player, `docs/players.md`. The rest of the detail is in `README.md`: before a task,
+read the sections it needs, not the whole file:
 - *Build*: a build fails, or you change the build or how scripts are stripped.
 - *A script in parts*: before changing or cutting up a script written as several files.
 - *Checking the plugins in a real Jellyfin*: before a live check.
@@ -105,28 +106,9 @@ happen still waits past the timer that would do it. Run a new one under each of 
   The other conversation adapts the copy rather than pasting it, or takes from it what its own fix missed. The build's
   own steps in `tools/` (the strip of the device scripts' comments, say) aren't shipped code: a plugin never writes its
   own copy of one.
-
-### Players
-
-- Web Client Fixes acts only on Jellyfin's own players; DogEar only on its own. Acting on a player is calling it,
-  changing its state or its media element, or changing how it plays.
-- Getting a player out of the way, by having playbackManager drop it as its current one, isn't acting on it (the user's
-  decision). A plugin may drop its own players (for Web Client Fixes, Jellyfin's). It may drop any other only while:
-  - that player is still the current one;
-  - and it has nothing loaded (playbackManager's `currentItem` is empty for it);
-  - and no play under way that is bound for it has reached jellyfin-web's `onPlaybackChanging`: past its stop there, a
-    play is loading its item into that player (playbackmanager.js v12.4 line 3635). A play that hasn't reached it is no
-    reason to wait: it would throw there on the empty player (line 3617), so dropping the player first lets it play.
-- Both plugins drop Jellyfin's audio player when it is left that way, and either can go first: DogEar when a book's
-  start never comes, Web Client Fixes in its stale-player fix for the Android app, which leaves other plugins' players
-  alone.
-- While its book starts, DogEar may pass on a command meant for the book (a Pause, a seek, a Stop) naming its own player
-  (which, and when: `DogEar/CLAUDE.md` *DogEar's code*).
-- Neither plugin looks for the other, and either can load first. Both keep these functions wrapped: `Events.trigger`;
-  playbackManager's `play`, `pause`, `unpause`, `playPause`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack` and
-  `setCurrentPlaylistItem`; and, in the Android app, `NativeShell`'s `updateMediaSession` and `hideMediaSession`. A
-  script wraps each at most once (DogEar has two scripts), and passes on every call it doesn't answer itself. Web Client
-  Fixes' wrappers keep the marks other plugins set on theirs (such as DogEar's `__dogearStop`), through `keepMarks`.
+- Web Client Fixes acts only on Jellyfin's own players; DogEar only on its own. Before you change what either does with
+  a player, or one of the shared functions it wraps, read `docs/players.md`: what acting is, when a player may be
+  dropped, and which functions both plugins wrap.
 
 ## The lock
 
@@ -162,7 +144,7 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 - **Fix:** the steps below. Its test goes in the same commit.
 - **Feature:** a plan in an item (problem, examples (below), Jellyfin code it relies on, commits, tests, live checks,
   effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
-- **Review fixes:** one commit per round (but see step 5 of *A batch's review, by rounds*). The message names each
+- **Review fixes:** one commit per round (but see step 5 in `docs/reviews.md`). The message names each
   behaviour change's failing test, or the probe that showed it. A new behaviour the review leads to gets a commit of its
   own.
 - **Release:** version and changelog, then the manifest (README *Releasing*).
@@ -201,7 +183,7 @@ changes):
      plugin release.
 3. **Research examples and choose** a patch, a rewrite or no fix (above). For no fix, record why (the ledger, or the
    item) and stop. Otherwise **write a test that fails on the old code** (*Common commands*).
-4. **Act only on your own players and elements** (*Players*).
+4. **Act only on your own players and elements** (`docs/players.md`).
 5. **Run the live check alone.**
 6. **Record it:** the ledger entry, a `release` item with the device steps (the release moves them to the device
    checklist), and the other plugin's copy if needed.
@@ -248,76 +230,16 @@ changes):
 **When to do what:**
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
-- Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then *A batch's review, by rounds*.
-  No release without a review of all it ships.
-- A plan, or another document outside a batch: *A document's review*, when the user asks.
-- The whole plugin: *The whole plugin's review*, before its first release, after a batch over 1,000 lines, and when the
+- Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then its review by rounds
+  (`docs/reviews.md`). No release without a review of all it ships.
+- A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
+- The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file.
   Before a first release, and after a batch over 1,000 lines, do it before the next version commit.
 - Reorganize only when no other open branch changes the same files, and never between a version commit and its manifest.
   When such a branch holds up a release, merge it if it is yours; otherwise the user chooses between waiting and
   releasing without the reorganize (it then comes before the following version commit). A first release always waits.
-
-## Reviews
-
-### A batch's review, by rounds
-
-For code, tests, tools and docs alike:
-1. **Round 1:** `/code-review xhigh` on the whole batch.
-2. **Fix** what the round found (*Findings*). The fix of an error or a gap starts with a test that fails on the reviewed
-   code, or the probe that showed the finding, or, for a statement in a document, its source read again. A missing test
-   is itself the fix; a nit's fix needs none.
-3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or step 5's last
-   commit), so that it sees that round's fixes alone, where most new errors are. Repeat steps 2 and 3 until a fix round
-   finds only nits or none.
-4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, go back to step 2.
-5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
-   fix the second round's ones there as step 2 says, then make the area plainer (not with `/simplify`) instead of
-   reviewing it again: for code, a *Simplify* commit with its pinning test first, or a probe that settles what reading
-   doesn't (named in the message); for a document, a plainer statement. Commit both before that round's other fixes. The
-   next fix round starts after them, and the final round sees them with the rest. A redesign is not this: it becomes an
-   item, or a question for the user.
-
-- **The end:** round 1 or a final round that finds only nits or none ends the review. Its nits are still fixed.
-- **The stop:** when a fourth or later round finds more than nits, fix it (with `/simplify`, as below), run no further
-  round, and the user decides what follows.
-- **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
-  fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
-  round, then a final round. After the stop, what it changes gets no round: tell the user what it changed, and any bug
-  it fixed. What `/simplify` finds is not a finding, but a bug it finds is still a fix.
-- **Added work:** work added during the review starts it again from round 1; work added after it ended gets a review of
-  its own. The review's fixes and their `/simplify` are not added work; a new behaviour the review leads to is.
-- **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
-  asks. A plugin's file sets no level.
-- **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
-  range, and the round's level as its effort.
-
-### The whole plugin's review
-
-`/code-review <level> <Folder>/`, in rounds of its own, by the same rules. In round 1 and the final round, each lane
-over 2,000 lines gets its own run, and the round is every lane's run; a fix round is one run on the fixes.
-
-### Findings
-
-- Class each: an error (a bug, or a statement that is wrong), a gap (something the change should say, decide or test and
-  doesn't) or a nit (neither). Name the classes in the round's commit message, or, with no commit, in the item or the
-  report to the user.
-- Confirm each error and gap as step 2 says, and fix it yourself, nits included. Name any that proved wrong.
-- One that isn't yours to fix (*One plugin per conversation*) goes in an item in Plugin TODOs. It then counts as a nit,
-  and while that item is open, later rounds don't file or count it again.
-- One that needs the user's decision is put to the user, and the next round waits for the answer. The change made on the
-  answer is one of the review's fixes; when the review has ended, it gets a review of its own.
-
-### A document's review
-
-For a plan, or another document outside a batch, only when the user asks:
-- A fresh reviewer each round, always on the whole document, with the round's level as its effort: round 1 `xhigh`,
-  later rounds `high`. Three rounds at most, no fix rounds, no `/simplify`, and none of a batch's steps 3 to 5.
-- Class, confirm and fix the findings as above. A round that finds only nits or none passes the document.
-- An error in the third round fails the document: report the round to the user in full, with nothing it found fixed. A
-  fix or a rewrite, and the review from round 1 that follows it, wait for the user's word. With no error, fix what it
-  found: the document has passed.
 
 ## The cloud environment
 

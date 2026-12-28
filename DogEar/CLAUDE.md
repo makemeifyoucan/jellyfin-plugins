@@ -64,7 +64,7 @@ or more.
 
 **Around Jellyfin's players**
 
-`player.js` never acts on them (root *Players*). How it behaves there, with the reasons, Jellyfin's lines and the known
+`player.js` never acts on them (`docs/players.md`). How it behaves there, with the reasons, Jellyfin's lines and the known
 limits, is in its comments. Before you change one of these, read its section, and keep the comments in step with the
 code. The open limits are in dogear-limit-stop-while-loading and dogear-limit-start-on-its-way.
 - A player left behind by a song or a video, and when DogEar has playbackManager drop it: `leftBehind` and `letGoOther`;
