@@ -15110,7 +15110,8 @@ run(async () => {
             t.w.close();
         }
         {
-            const t = await signal({ 'Audiobooks/Books/book1': at125() }), end = slowly(t, 6000);
+            const kept = at125();
+            const t = await signal({ 'Audiobooks/Books/book1': kept }), end = slowly(t, 6000);
             await addAudio(t.w, A1, 60);
             await wait(1000);
             t.pm.setPlaybackRate(1.75);
@@ -15118,9 +15119,10 @@ run(async () => {
             t.pm.stop();
             await wait(8000);
             end();
+            kept.Settings = { Speed: Number(savedOf(t, 'book1', 'Speed')) || 1.25 }; // as the server has it by now
             const b = await addAudio(t.w, A1, 60);
             await wait(3000);
-            check('... stopped before its book was known: the speed is the book\'s all the same', savedOf(t, 'book1', 'Speed') === '1.75', { rate: b.playbackRate, saved: savedOf(t, 'book1', 'Speed') });
+            check('... stopped before its book was known, and played again: the speed is the book\'s', savedOf(t, 'book1', 'Speed') === '1.75' && b.playbackRate === 1.75, { rate: b.playbackRate, saved: savedOf(t, 'book1', 'Speed') });
             t.w.close();
         }
         {
@@ -15330,6 +15332,14 @@ run(async () => {
             await addAudio(t.w, A1, 60);
             await wait(200);
             t.pm.setPlaybackRate(1.5);
+        }], ['left, played again, given another speed and stopped', async t => {
+            await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(300);
+            await addAudio(t.w, A1, 60);
+            await wait(200);
+            t.pm.setPlaybackRate(1.5);
+            await wait(200);
+            t.pm.stop();
         }]]) {
             const t = await signal({ 'Audiobooks/Books/book2': multi, 'Audiobooks/Books/book1': at125() });
             interceptGet(t, new RegExp(SLOW + A1), go => wait(5000).then(go));
@@ -15340,7 +15350,7 @@ run(async () => {
             await then(t);
             await wait(8000);
             const saved = savedOf(t, 'book1', 'Speed').split(',').pop(), rate = t.hub.element() && t.hub.element().playbackRate;
-            check(`a speed picked for a file being looked up, then ${what}: its book has it once known`, saved === (/another speed/.test(what) ? '1.5' : '1.75') && savedOf(t, 'book2', 'Speed') === '' && (!/another speed/.test(what) || rate === 1.5), { saved, rate });
+            check(`a speed picked for a file being looked up, then ${what}: its book has it once known`, saved === (/another speed/.test(what) ? '1.5' : '1.75') && savedOf(t, 'book2', 'Speed') === '' && (!/another speed$/.test(what) || rate === 1.5), { saved, rate });
             t.w.close();
         }
         for (const [what, menu] of [['a sleep timer picked over a file of no book', async t => { await pick(t.doc, '15'); }], ['+5 minutes by a shake as a file of no book is looked up', async t => {
@@ -15422,10 +15432,35 @@ run(async () => {
                 await wait(1500);
                 await t.go('#/details?id=fedc0000000000000000000000000005&serverId=srv1');
                 t.page().querySelector('.abp-chapters [data-chapter="0"]').click();
-            }, 0]]) {
+            }, 1],
+            ['another book picked in DogEar, refused', async (t, plan) => { plan.error = true; await t.go(BOOK1); t.page().querySelector('[data-act="resume"], [data-act="play"]').click(); }, 0],
+            ['played again from Jellyfin\'s page, on its way as the answer comes', async t => {
+                t.pm.hold('items');
+                wait(11000).then(() => t.pm.play({ ids: [SPLIT_IDS[0]], serverId: 'srv1' }));
+                wait(13000).then(() => { t.pm.unhold('items'); t.pm.release('items'); });
+            }, 0],
+            ['another book picked in DogEar, and Stop before it plays', async t => {
+                await t.go(BOOK1);
+                t.pm.hold('items');
+                t.page().querySelector('[data-act="resume"], [data-act="play"]').click();
+                await wait(1000);
+                t.pm.stop();
+                await wait(500);
+                t.pm.unhold('items');
+                t.pm.release('items');
+            }, 1],
+            ['another chapter, and Stop', async (t, plan) => { plan.slow = 8000; chapter(t, 0); await wait(300); t.pm.stop(); }, 0],
+            ['another chapter, Next again and another book', async (t, plan) => {
+                plan.slow = 8000;
+                chapter(t, 0);
+                await wait(300);
+                t.doc.querySelector('.abp-player [data-act="next"]').click();
+                await wait(300);
+                await addAudio(t.w, MULTI_IDS[0], 10);
+            }, 1]]) {
             // Next into skipped end credits, waiting for a chapter's start, then something else before that is answered.
-            let slow = 12000;
-            const t = await signal(Object.assign({ __cfg: CFG16, __play: p => wait(slow).then(() => p), 'Audiobooks/Locate/fedc0000000000000000000000000005': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' } }, SPLIT_ROUTES, BOOK2_HERE));
+            const plan = { slow: 12000, error: false };
+            const t = await signal(Object.assign({ __cfg: CFG16, __play: p => { const e = plan.error; return wait(plan.slow).then(() => (e ? { Error: 'gone' } : p)); }, 'Audiobooks/Locate/fedc0000000000000000000000000005': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' } }, SPLIT_ROUTES, BOOK2_HERE));
             await addAudio(t.w, SPLIT_IDS[0], 60);
             await wait(1300);
             await openQueue(t.w);
@@ -15433,11 +15468,75 @@ run(async () => {
             await wait(300);
             t.doc.querySelector('.abp-player [data-act="next"]').click();
             await wait(500);
-            slow = 0;
-            await then(t);
-            await wait(15000);
-            check(`Next into skipped end credits as a start is on its way, then ${what}: ${ends ? 'the book is marked finished' : 'it isn\'t'}`, posted(t.calls, 'Audiobooks/Books/book5/Finished').length === ends && !t.hub.element().paused,
+            plan.slow = 0;
+            await then(t, plan);
+            await wait(16000);
+            check(`Next into skipped end credits as a start is on its way, then ${what}: ${ends ? 'the book is marked finished' : 'it isn\'t'}`, posted(t.calls, 'Audiobooks/Books/book5/Finished').length === ends && !posted(t.calls, 'Audiobooks/Books/book2/Finished').length
+                && (/Stop/.test(what) ? !t.hub.item() : !t.hub.element().paused),
+                { other: posted(t.calls, 'Audiobooks/Books/book2/Finished').length, finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), said: t.toasts });
+            t.w.close();
+        }
+        {
+            // A song queued after the book, Next into its skipped end credits as a chapter's start is on its way, then another
+            // book from Jellyfin's page, still on its way as the queue is put back.
+            const t = await signal(Object.assign({ __cfg: CFG16, __play: byPlace(SPLIT) }, SPLIT_ROUTES, BOOK2_HERE));
+            await addAudio(t.w, SPLIT_IDS[0], 60);
+            await wait(1300);
+            await t.pm.queue({ items: [t.itemFor(CRED)] });
+            await openQueue(t.w);
+            const release = gateNext(t.deps, SPLIT_IDS[1]);
+            chapter(t, 1);
+            await wait(1500);
+            t.doc.querySelector('.abp-player [data-act="next"]').click();
+            await wait(500);
+            t.pm.hold('items');
+            t.pm.play({ ids: [MULTI_IDS[0]], serverId: 'srv1' });
+            await wait(300);
+            release();
+            await wait(10000);
+            t.pm.unhold('items');
+            t.pm.release('items');
+            await wait(4000);
+            check('Next into skipped end credits, a song queued, then another book from Jellyfin\'s page: the book is marked finished, and the one picked plays', posted(t.calls, 'Audiobooks/Books/book5/Finished').length === 1 && playingItem(t) === MULTI_IDS[0],
                 { finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), said: t.toasts });
+            t.w.close();
+        }
+        {
+            // A sleep timer set in the player of a book picked over a file of no book, whose start then fails.
+            const t = await signal(BOOK2_HERE);
+            interceptGet(t, new RegExp(SLOW + A1), () => Promise.reject({ status: 404 }));
+            await addAudio(t.w, A1, 60);
+            await wait(1300);
+            await t.go(BOOK1); // book2's here
+            t.pm.hold('items');
+            t.page().querySelector('[data-act="resume"], [data-act="play"]').click();
+            await wait(1000);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            for (let i = 0; i < 3; i++) {
+                await wait(9000);
+                if (t.pm.held('items')) {
+                    t.pm.release('items', new Error('no signal'));
+                }
+            }
+            const early = t.hub.element().paused;
+            await wait(15 * 60000);
+            check('a sleep timer set as a book is on its way over a file of no book, its start failed: it pauses that file', !early && playingItem(t) === A1 && t.hub.element().paused, { early, item: playingItem(t), paused: t.hub.element().paused, said: t.toasts });
+            t.w.close();
+        }
+        {
+            // A speed picked for one book after another was picked for a file still being looked up.
+            const t = await signal({ 'Audiobooks/Books/book2': multi, 'Audiobooks/Books/book1': at125() });
+            interceptGet(t, new RegExp(SLOW + A1), go => wait(6000).then(go));
+            await addAudio(t.w, A1, 60);
+            await wait(1000);
+            t.pm.setPlaybackRate(1.75);
+            await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(1300);
+            t.pm.setPlaybackRate(1.5);
+            await wait(8000);
+            const all = savedOf(t, 'book1', 'DefaultSpeed') + '|' + savedOf(t, 'book2', 'DefaultSpeed');
+            check('a speed picked for a file being looked up, then another for the next book: the last one is the default', savedOf(t, 'book1', 'Speed') === '1.75' && all === '|1.5', { all, speed: savedOf(t, 'book1', 'Speed') });
             t.w.close();
         }
         {
