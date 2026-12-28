@@ -25,7 +25,7 @@
 // many as the page has, from every page. The rest is left to Jellyfin there. So are photos and their albums (play has
 // rules of its own for them), and a SyncPlay group. Not checked: these calls are the same once play copes.
 var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for a folder (getItemsForPlayback, 150)
-var FILTERED_AT_ONCE = 6; // the items whose contents are asked for at a time
+var FILTERED_AT_ONCE = 4; // the items whose contents are asked for at a time: more would leave server-wait no connection
 var FILTERED_MIN = 10; // Shuffle: at least so many of an item's (up to 30 items make up a queue)
 var SHOW_ASKED = 100; // the episodes Jellyfin asks for of a show played in order (2018)
 var filteredPlays = 0; // plays asked for, theme media apart: one asked for later goes first
@@ -283,10 +283,10 @@ function playFiltered(pm, play, self, args, view) {
             // Jellyfin still fetches items for does.
             return undefined;
         }
-        return withPlayNumber(n, function () {
+        return ask(withPlayNumber.bind(null, n, function () {
             // Nothing found but what was handed over, or another device picked meanwhile: as Jellyfin has it.
             if (!queue.length || queue === options.items || playsHere(pm) !== here) {
-                return ask(function () { return play.apply(self, args); });
+                return play.apply(self, args);
             }
             // No startIndex added (none, or 0, as it came): to DogEar a play naming one is a pick in a list. One
             // episode alone goes on with its show's next ones, as any episode played by itself (2056).
@@ -294,7 +294,7 @@ function playFiltered(pm, play, self, args, view) {
             // Films, episodes and songs go on with the call's query: play leaves them as they are, and shuffle-order
             // judges the call by it.
             return play.call(self, copyOf(options, opened ? { items: shuffle ? shuffled(queue) : queue, queryOptions: undefined } : { items: queue }));
-        });
+        }));
     });
 }
 

@@ -57,6 +57,7 @@
 var ASK_EVERY = 2000;
 var SILENT_FOR = 15000, LOOK_EVERY = 5000; // a stream with nothing coming
 var NO_ANSWER_AFTER = 10000; // a request on a connection that died can hang for minutes; hls.js's own limit, too
+var ANSWERS_SOON = 1000;
 var passingOn = false; // an element's error handed on to jellyfin-web
 var stoodStillAt = 0; // when playback last stood still for the server
 var ANOTHER_BREAK = 90000; // so long after that, it is another time (a hidden page's timers run once a minute)
@@ -496,9 +497,9 @@ function lookAt(w) {
 var NEXT_WAITS_FOR = 300000;
 // The last move, until its request is answered: { item, player, at, drop: lets go of its request, once it is asked for
 // (in this turn), waits: its request has failed, quiet: the spinner was hidden, ask: asks again, answered: called as its
-// request is, over: a Stop came }
+// request is, over: a Stop came, albumAsked: a song's album was asked for }
 var heldMove = null;
-var loadingMove = null; // the last move, its last request answered: until its item starts, a song's next one is held as well (albumAsked)
+var loadingMove = null; // the last move, its last request answered: until its item starts, a song's next one is held as well
 var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
 // The plays on their way: { at, asked: their last turn's requests, giveUp: of those, ended: by the user, or out of time; and
 // while they are held, as heldMove's: drop, waits, quiet, ask, answered }
@@ -588,7 +589,7 @@ function asksForItem(url, item) {
 function asksForSong(method, url, move) {
     var stream = /\/Audio\/([^/?]+)\//i.exec(url), song = move.item;
     return method === 'HEAD' ? !!stream && idOf(stream[1]) === idOf(song.Id) :
-        method === 'GET' && !!song.AlbumId && !move.albumAsked && asksForItem(url, { Id: song.AlbumId }) && (move.albumAsked = true);
+        method === 'GET' && !!song.AlbumId && !move.albumAsked && asksForItem(url, { Id: song.AlbumId });
 }
 
 // At each fetch (onFetchResult): the move's request, answered once the server has answered it.
@@ -601,6 +602,7 @@ function holdNextItem(input, init, result, send) {
     if (heldMove ? method !== 'GET' || !asksForItem(input, move.item) : !asksForSong(method, input, move)) {
         return undefined;
     }
+    move.albumAsked = move.albumAsked || (!heldMove && method === 'GET');
     heldMove = move;
     loadingMove = null;
     move.waits = move.quiet = false;
@@ -714,17 +716,18 @@ function waitForAnswer(held, first, send, resolve) {
         tries++;
         listen(last = all.make());
     };
-    var askIfThere = function (there) {
+    var askIfThere = function (then) {
         var asked = last;
         serverThere(held).then(function (is) {
-            (is && asked === last ? there : heard)(asked, null);
+            (is && asked === last ? then : heard)(asked, null); // heard too when over, or asked again since: nothing
         });
     };
     var askLater = function () {
         [timer, silence].forEach(clearTimeout);
         timer = setTimeout(function () {
             ask();
-            askIfThere(giveTime);
+            clearTimeout(silence);
+            silence = setTimeout(askIfThere, ANSWERS_SOON, giveTime); // a refusal is quicker
         }, ASK_EVERY);
     };
     var refused = function (silent) {
@@ -875,8 +878,14 @@ function playPicked(pm, options, play) {
 }
 
 function startPick() {
-    var pick = { at: Date.now(), asked: [] };
+    var pick = { at: Date.now() };
     picks.push(pick);
+    return pick;
+}
+
+function newTurn(pick) {
+    pick.asked = [];
+    pick.giveUp = new window.AbortController();
     return pick;
 }
 
@@ -885,9 +894,7 @@ function pickTurn(pick, ask) {
     if (pick.ended) {
         return noAnswer();
     }
-    pick.asked = [];
-    pick.giveUp = new window.AbortController();
-    playMade = pick;
+    playMade = newTurn(pick);
     try {
         return ask();
     } finally {
@@ -913,21 +920,20 @@ function asksForItems(input, init) {
 // instant mix (playbackmanager.js 4137-4156).
 function pressAsks(input) {
     var e = window.event, on = e && e.type === 'click' && e.target.closest && e.target.closest('[data-action],.btnPlay,.btnPlayAll,.btnShuffle');
-    var action = on ? on.getAttribute('data-action') || PLAY_FROM_HERE : takeMenuEntry(PLAY_FROM_HERE);
-    return playsHere(foundPm) && (/\/InstantMix\b/i.test(input) || action === PLAY_FROM_HERE || action === true);
+    return on ? (on.getAttribute('data-action') || PLAY_FROM_HERE) === PLAY_FROM_HERE :
+        takeMenuEntry(PLAY_FROM_HERE) || /\/InstantMix\b/i.test(input);
 }
 
 // At each fetch, before it is sent.
 function noteAsking(input, init) {
     asking = null;
-    if (!asksForItems(input, init) || !foundPm) {
+    if (!foundPm || !(playMade || menuEntry || window.event || /\/InstantMix\b/i.test(input)) || !asksForItems(input, init)) {
         return undefined;
     }
     asking = playMade;
-    if (!asking && pressAsks(input)) {
+    if (!asking && pressAsks(input) && playsHere(foundPm)) {
         dropPicks();
-        asking = startPick();
-        asking.giveUp = new window.AbortController();
+        asking = newTurn(startPick());
     }
     return asking ? copyOf(init, { signal: asking.giveUp.signal }) : undefined;
 }
@@ -966,6 +972,7 @@ function holdPick(pick) {
     }).then(function (answer) {
         asked.forEach(function (a, i) { a.resolve(answer.all[i]); });
     }, function (e) {
+        picks = picks.filter(function (p) { return p !== pick; });
         asked.forEach(function (a) { a.reject(e); });
     });
 }
@@ -1010,7 +1017,9 @@ function menuClicked(e) {
 // Whether the last click was on that entry of a menu: said once.
 function takeMenuEntry(id) {
     var taken = menuEntry === id;
-    menuEntry = taken ? null : menuEntry;
+    if (taken) {
+        menuEntry = null;
+    }
     return taken;
 }
 
@@ -1103,7 +1112,9 @@ FIXES['server-wait'] = function () {
     onFetchResult(function (input, init, result, send) {
         return asking ? askedByPlay(asking, result, send) : holdNextItem(input, init, result, send);
     });
-    whenSet('NavigationHelper', hearApp);
+    if (androidApp()) {
+        whenSet('NavigationHelper', hearApp);
+    }
     whenSet('Hls', function (Hls) { // jellyfin-web's, set the first time a page needs it (htmlVideoPlayer/plugin.js 127)
         var defaults = Hls.DefaultConfig;
         if (!defaults || typeof defaults.loader !== 'function') {

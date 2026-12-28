@@ -673,7 +673,7 @@ const LIMIT = 300000;
 // a list of what the server is away for, the rest answered. asked: the ids asked for since the first
 // item; starts: the items started; notes, spinner (shown or not); said(): Jellyfin's error messages.
 async function queue(items, opts = {}) {
-    const server = { status: 200 }, asked = [], pings = [], caches = [], signals = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
+    const server = { status: 200 }, asked = [], caches = [], signals = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
         players: opts.players, app: opts.app, hls: opts.hls,
         head: url => t.w.fetch(url, { method: 'HEAD' }).then(r => (r.status < 400 ? 'audio/mpeg' : Promise.reject(r))),
@@ -692,14 +692,12 @@ async function queue(items, opts = {}) {
             };
         },
         before: win => {
-            if (opts.nav) { win.NavigationHelper = {}; }
             win.Loading = spinner;
             win.ApiClient = { getUrl: path => 'http://srv/' + path };
             win.Dashboard = { alert: text => notes.push(text) };
             win.fetch = (url, init = {}) => {
                 const what = init.method === 'HEAD' ? 'stream' : /Items\?/.test(url) ? 'items' : /([^/?]+)$/.exec(url)[1];
-                if (what === 'Ping') { pings.push(init); } else { asked.push(what); }
-                if (what !== 'Ping') { caches.push(init.cache || ''); signals.push(init.signal); }
+                if (what !== 'Ping') { asked.push(what); caches.push(init.cache || ''); signals.push(init.signal); }
                 if (what === 'State') { return new Promise(() => {}); }
                 const status = server.only && what !== 'Ping' && !server.only.includes(what) ? 200 : server.status;
                 if (server.fetch || status === 'silence') {
@@ -719,14 +717,13 @@ async function queue(items, opts = {}) {
             return options ? profile.apply(this, arguments) : ask(item.Id).then(() => item.AlbumId && ask(item.AlbumId)).then(() => profile.apply(this, arguments));
         };
     });
-    if (opts.nav) { t.w.NavigationHelper.playbackManager = t.pm; }
     t.w.Events.on(t.pm, 'playbackstart', (e, player, state) => starts.push(state.NowPlayingItem.Id));
     t.pm.play({ items });
     await until(() => starts.length);
     await wait(10);
     asked.length = caches.length = signals.length = 0;
     return Object.assign(t, {
-        server, asked, pings, caches, signals, starts, notes, spinner,
+        server, asked, caches, signals, starts, notes, spinner,
         said: () => t.pm.messages.join(),
         next: () => t.pm.nextTrack(t.pm.getCurrentPlayer()),
         previous: () => t.pm.previousTrack(t.pm.getCurrentPlayer()),
@@ -1381,7 +1378,9 @@ test('server-wait', async check => {
     await menu.back(10000);
     check('play: a Stop in the menu of the bar ends it, a theme song playing', menu.starts[menu.starts.length - 1] === 'theme' && menu.answer instanceof menu.w.TypeError, menu.answer + ' ' + menu.detail());
     // The Stop of the Android app's notification: from outside the page, so no event.
-    const app = await queue(songs(), { nav: true });
+    const app = await queue(songs(), { app: true });
+    app.w.NavigationHelper = {}; // set before its playbackManager is (NavigationPlugin.js)
+    app.w.NavigationHelper.playbackManager = app.pm;
     app.pm.stop();
     await wait(1000);
     await playTheme(app);
@@ -1518,9 +1517,7 @@ test('server-wait', async check => {
         });
         t.server.status = 0;
         t.spinner.on = true;
-        t.answer = 'none';
-        t.pm.play({ items: ['a', 'b'].map(Id => ({ Id, Type: 'MusicAlbum', IsFolder: true, ServerId: 'srv1' })), queryOptions: { ParentId: 'lib', SortBy: ['Random'] } })
-            .then(() => { t.answer = 'played'; }, e => { t.answer = e; });
+        picks(t, undefined, { ids: undefined, items: ['a', 'b'].map(Id => ({ Id, Type: 'MusicAlbum', IsFolder: true, ServerId: 'srv1' })), queryOptions: { ParentId: 'lib', SortBy: ['Random'] } });
         await wait(20000);
         return t;
     };
