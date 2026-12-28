@@ -9,30 +9,51 @@ For code, tests, tools and docs alike:
 2. **Fix** what the round found (*Findings*). The fix of an error or a gap starts with a test that fails on the reviewed
    code, or the probe that showed the finding, or, for a statement in a document, its source read again. A missing test
    is itself the fix; a nit's fix needs none.
-3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or step 5's last
-   commit), so that it sees that round's fixes alone, where most new errors are. Repeat steps 2 and 3 until a fix round
-   finds only nits or none.
-4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, go back to step 2.
+3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or, before the
+   final round, step 5's last commit), so that it sees that round's fixes alone, where most new errors are. Repeat steps
+   2 and 3 until a fix round finds only nits or none, at most three before the final round, which reads the third one's
+   fixes.
+4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, fix it (step 2), then run
+   an extra round: a fix round on those fixes. When that finds more than nits, fix it and run a second extra round, the
+   last. Run both without asking whether to.
 5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
-   fix the second round's ones there as step 2 says, then make the area plainer (not with `/simplify`) instead of
-   reviewing it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first, or a probe that settles
-   what reading doesn't (named in the message); for a document, a plainer statement. Commit both before that round's
-   other fixes. The next fix round starts after them, and the final round sees them with the rest. A redesign is not
-   this: it becomes an item, or a question for the user.
+   fix the second round's ones there as step 2 says, then replace the area with something simpler (not with
+   `/simplify`) instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
+   and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. Commit both
+   before that round's other fixes. Before the final round, the next fix round starts after them. The final round, or
+   after it the extra round, sees them with the rest. A redesign is not this: it becomes an item, or a question for the
+   user.
 
-- **The end:** round 1 or a final round that finds only nits or none ends the review. Its nits are still fixed.
-- **The stop:** when a fourth or later round finds more than nits, fix it (with `/simplify`, as below), run no further
-  round, and the user decides what follows.
+- **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
+  fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
+  that, test it, and go on.
+- **The stop:** when that round finds something serious, such as a lost place or lost edits, fix all it found as
+  after any round, then ask the user: one more round on those fixes, or go on without one? A release stops here too.
 - **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
   fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
-  round, then a final round. After the stop, what it changes gets no round: tell the user what it changed, and any bug
-  it fixed. What `/simplify` finds is not a finding, but a bug it finds is still a fix.
+  round, then a final round; once an extra round has run, only the second extra round. After that one, what it changes
+  gets no round unless the user asks for one: tell the user what it changed, and any bug it fixed. What `/simplify`
+  finds is not a finding, but a bug it finds is still a fix.
 - **Added work:** work added during the review starts it again from round 1; work added after it ended gets a review of
   its own. The review's fixes and their `/simplify` are not added work; a new behaviour the review leads to is.
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
   range, and the round's level as its effort.
+
+## The question at the end
+
+When a batch's or a whole plugin's review has ended (or the user said to go on after the stop) and the build passes, one
+question for all its work: "Push and merge?". Never one each for the push and the merge.
+- It says what the rounds found, which changes no round has read (or that there are none), and whether an area was
+  replaced with something simpler (step 5).
+- A yes covers the push, the pull request and the merge of that work. Without a yes, push nothing.
+- After a yes, ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns
+  up.
+- For what a release will ship, the changes no round has read also go in the `release` item: the release's review still
+  reads everything.
+- A release, a first one included, keeps its own steps (`CLAUDE.md` *Releasing*), without this question: the message
+  with the zip says what the question would.
 
 ## The whole plugin's review
 
@@ -57,6 +78,9 @@ For a plan, or another document outside a batch, only when the user asks:
 - A fresh reviewer each round, always on the whole document, with the round's level as its effort: round 1 `xhigh`,
   later rounds `high`. Three rounds at most, no fix rounds, no `/simplify`, and none of a batch's steps 3 to 5.
 - Class, confirm and fix the findings as above. A round that finds only nits or none passes the document.
-- An error in the third round fails the document: report the round to the user in full, with nothing it found fixed. A
-  fix or a rewrite, and the review from round 1 that follows it, wait for the user's word. With no error, fix what it
-  found: the document has passed.
+- An error in the third round fails the document. With no error, fix what it found: the document has passed.
+- A plan that failed isn't read again: test its doubtful rules in a throwaway build, in a worktree of its own whose
+  commits are never merged or pushed. Then correct the plan by what the round and the build showed, and bring it to the
+  user with both, saying which corrections no round has read.
+- Any other document that failed: report the round to the user in full, with nothing it found fixed. A fix or a rewrite,
+  and the review from round 1 that follows it, wait for the user's word.
