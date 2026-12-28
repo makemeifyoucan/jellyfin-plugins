@@ -11,7 +11,8 @@ const { appliedCount, logDetail, setup, test, wait } = require('../shared');
 // it to the menu it was sent on: only the top one takes an Escape (stopping it there), and closes if it may (stuck: no
 // onClose, the backup in progress). Closed, it is off the stack at once and MuiModal-hidden once it has faded out, 225
 // ms on; a dialog (closeAfterTransition) is off the stack only then. s.closed(): the menus closed, in order. html: what
-// a menu holds.
+// a menu holds. swipe: MUI follows a touch on the side menu until a touchend ('fling': one fast enough to close it, when
+// its onClose comes with the touchend).
 async function backSetup(fixes, opts = {}) {
     const did = [], stack = [], closed = [], leaked = [];
     const s = await setup(fixes, {
@@ -34,6 +35,11 @@ async function backSetup(fixes, opts = {}) {
                 if (!top.dialog) { off(top); }
                 win.setTimeout(() => { off(top); top.el.classList.add('MuiModal-hidden'); }, 225);
             });
+            doc.addEventListener('touchend', e => stack.filter(m => m.swipe).forEach(m => {
+                const fling = m.swipe === 'fling' && e.changedTouches[0].pageX >= 0;
+                m.swipe = null;
+                if (fling) { closed.push(m.name); off(m); m.el.firstChild.style.pointerEvents = 'none'; }
+            }));
             win.addEventListener('keydown', e => leaked.push(e.key)); // jellyfin-web's keyboardNavigation
         }
     });
@@ -44,7 +50,9 @@ async function backSetup(fixes, opts = {}) {
         el.className = 'MuiModal-root';
         el.innerHTML = o.html || '';
         doc.body.insertBefore(el, o.at ? stack.find(m => m.name === o.at).el : null);
-        stack.push(Object.assign({ name, el }, o));
+        const menu = Object.assign({ name, el }, o);
+        stack.push(menu);
+        return menu;
     };
     s.closed = () => closed.join();
     s.back = () => w.NavigationHelper.goBack(); // as the app calls it (WebappFunctionChannel.kt)
@@ -101,6 +109,16 @@ test('app-back', async check => {
     d.open('side menu', { html: '<div class="MuiPaper-root MuiDrawer-paper"></div>' });
     d.back();
     check('app-back: ...the side menu open: it closes', d.closed() === 'side menu' && !d.did.length, d.did.join());
+    // The side menu open and a Back swipe on it: MUI goes on following that touch, whose end it never heard, and the next
+    // drag on the page would pull the menu out again.
+    const w = await backSetup(['app-back']);
+    const side = w.open('side menu', { swipe: true, html: '<div class="MuiPaper-root MuiDrawer-paper"></div>' });
+    w.back();
+    check('app-back: a Back swipe on the open side menu: it closes, and MUI no longer follows the touch', w.closed() === 'side menu' && side.swipe === null && !w.did.length, `${w.closed()} ${side.swipe}`);
+    const f = await backSetup(['app-back']);
+    f.open('side menu', { swipe: 'fling', html: '<div class="MuiPaper-root MuiDrawer-paper"></div>' });
+    f.back();
+    check('app-back: ...a fast one, which closes it as the touch ends: closed once, and the page stays', f.closed() === 'side menu' && !f.did.length && appliedCount(f.w, 'app-back') === 1, f.closed() + ' ' + f.did.join());
     // The dashboard's backup or restore in progress: no Escape closes it, and Back is the way off its page.
     const p = await backSetup(['app-back']);
     p.open('progress', { dialog: true, stuck: true, html: '<span class="MuiLinearProgress-root"></span>' });

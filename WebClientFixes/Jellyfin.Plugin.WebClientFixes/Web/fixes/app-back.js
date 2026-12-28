@@ -23,23 +23,39 @@ function tookEscape(menu) {
     return taken;
 }
 
-// Whether an Escape would close it. Not the side menu while MUI holds it open for a swipe that may be starting at the
-// screen's edge, its paper deaf to taps (SwipeableDrawer.js, maybeSwiping): Android takes a Back swipe there over from
-// the page with a touchcancel, which MUI doesn't hear, and jellyfin-web answers the Escape by opening the menu
-// (AppLayout.tsx, onToggleDrawer). Nor the dashboard's backup or restore in progress (BackupProgressDialog.tsx,
-// RestoreProgressDialog.tsx), which stops the Escape but stays, for good if the server doesn't come back.
-function closesAtEscape(menu) {
-    var side = menu.querySelector('.MuiDrawer-paper');
-    return !(side && side.style.pointerEvents === 'none') && !menu.querySelector('.MuiLinearProgress-root');
+// The side menu (MUI's SwipeableDrawer.js) follows touches, and Android takes a Back swipe over from the page with a
+// touchcancel, which it doesn't hear. Closed, it may then be held open for a swipe that never came, its paper deaf to
+// taps; jellyfin-web would answer the Escape by opening it (AppLayout.tsx, onToggleDrawer), so it is passed by. Open, it
+// would go on following that touch once closed, and come out again at the next drag on the page: it gets the touch's end
+// first, which closes it by itself after a fast swipe.
+function sideMenuTook(menu, paper) {
+    var deaf = function () { return paper.style.pointerEvents === 'none'; };
+    if (deaf()) {
+        return false;
+    }
+    var end = new Event('touchend', { bubbles: true });
+    end.changedTouches = [{ pageX: 0, pageY: 0 }]; // at the edge: not far enough to close it, which the Escape does
+    menu.dispatchEvent(end);
+    return deaf() || tookEscape(menu);
 }
 
-// Whether a menu took this Back. MUI keeps a closed menu in the page, hidden once it has faded out.
+// Whether the menu took this Back. Not the dashboard's backup or restore in progress (BackupProgressDialog.tsx,
+// RestoreProgressDialog.tsx), which stops the Escape but stays, for good if the server doesn't come back.
+function tookBack(menu) {
+    var paper = menu.querySelector('.MuiDrawer-paper');
+    if (paper) {
+        return sideMenuTook(menu, paper);
+    }
+    return !menu.querySelector('.MuiLinearProgress-root') && tookEscape(menu);
+}
+
+// Whether any menu took this Back. MUI keeps a closed menu in the page, hidden once it has faded out.
 function backToMenu() {
     if (!repairing('app-back') || document.querySelector('.dialogContainer')) {
         return false;
     }
     return Array.prototype.slice.call(document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden)'))
-        .filter(closesAtEscape).reverse().some(tookEscape);
+        .reverse().some(tookBack);
 }
 
 FIXES['app-back'] = function () {
