@@ -167,7 +167,7 @@
         var el = null;
         var opts = null;          // the stream playing (jellyfin-web's streamInfo); null when nothing plays
         var startMs = 0;          // where in the file a transcode starts (0 for direct play: the file itself)
-        var playedFrom = 0;       // the place the stream loaded last started at, in ms (see playedMs)
+        var playedFrom = 0;       // where the stream loaded last started, in ms, moved along by each seek in it (see playedMs)
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there (or cutSilent's place)
         var startSeek = false;    // its seek there (goToStart's, or the browser's for #t=) is to come: not the listener's
@@ -180,7 +180,7 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {at, left, stream, end, loads, taken, play, again}: the last stream cut short, failed or at the file's end (end: see ended), when (by hub.clock; at: moved on by each ask; left, taken: see broke), how often loaded again (loadAgain), a Play since, asked for again (awaitOrRetryStream)
+        var brokenOff = null;     // {at, left, stream, end, loads, taken, play, again}: the last stream cut short, failed or at the file's end (end: see ended), when (by hub.clock; at: moved on by each ask; left, taken: see broke), the load at the break and those at the asks, in a row (loadAgain), a Play since, asked for again (awaitOrRetryStream)
         var asksOn = false;       // DogEar asks for the stream that broke off (hub.lost): the player says it plays
         var hidPause = false;     // and jellyfin-web, told so, hasn't heard of the element's pause (hub.lost)
         var failing = false;      // while jellyfin-web is told of an error (fail)
@@ -247,7 +247,8 @@
             return t + shiftMs();
         }
 
-        // How long the stream loaded last has played, in ms: 0 until it has. A seek in it moves both places (currentTime).
+        // How long the stream loaded last has played, in ms: 0 until it has. A seek isn't time
+        // played: it moves playedFrom as far (currentTime; not Plasma's slider, which moves the element alone).
         function playedMs() {
             return fileMs() - playedFrom;
         }
@@ -531,12 +532,12 @@
         // at one spot, may play converted. Only a break DogEar takes (broke): nobody else would ask again. As video.js's
         // reload-source-on-error and nup's audio-wrapper.ts do (dogear-idea-player-reloads-direct-stream).
         function loadAgain(again) {
-            var loads = brokenOff.loads || (again ? 1 : 0); // the one at the break, and the asks: that one counts made or not (a break found late)
-            if (!direct() || !brokenOff.taken || (again && loads > 2 && (opts.mediaSource || {}).SupportsTranscoding !== false)) {
+            if (!direct() || !brokenOff.taken || (again && brokenOff.loads > 2 && (opts.mediaSource || {}).SupportsTranscoding !== false)) {
                 return false;
             }
-            if (!loads || again) {
-                brokenOff.loads = loads + 1;
+            if (!brokenOff.loads || again) {
+                // 1: the load at the break, counted at an ask even when it wasn't made (a break found late: failBreak).
+                brokenOff.loads = again ? (brokenOff.loads || 1) + 1 : 1;
                 reload();
             }
             return true;
@@ -1123,7 +1124,7 @@
         self.currentTime = function (ms) {
             if (ms != null) {
                 if (opts && el) {
-                    playedFrom += ms - fileMs();
+                    playedFrom += ms - fileMs(); // before the place changes
                     pendingStartS = null;
                     seeking(ms, true);
                     el.currentTime = streamSeconds(Math.max(0, ms));

@@ -819,33 +819,23 @@ run(async () => {
             && t.pm.errors.length === 0, { kept, loads: t.loads.length, at: t.at() });
         done(t, 'direct, a break, no conversion');
     }
-    for (const played of [30, 90]) {
-        // Broken off again: after a minute played, a new break, loaded again at once; sooner, only at the next ask.
-        const t = await directPlay();
+    for (const [played, to] of [[30], [90], [70, 5], [10, 20]]) {
+        // Broken off again: after a minute played, a new break, loaded again at once; sooner, only at the next ask. A seek
+        // (to: a minute of the file) between the two isn't time played: one back hides none, and one on makes none.
+        const t = await directPlay(), from = to ? to * 60 : 690, atOnce = played >= 60;
         await t.breaks();
+        if (to) {
+            t.pm.seek(to * MIN);
+            await turns();
+        }
         t.media.advance(t.el(), played);
         await t.breaks();
         const more = t.loads.length - 1;
         t.hub.askAgain();
         await turns();
-        check(`direct, a second break ${played} s after the first: ${played < 60 ? 'loaded again at the next ask' : 'loaded again at once'}`, more === (played < 60 ? 0 : 1)
-            && t.at() === 690 + played && t.player.paused() === false && t.pm.errors.length === 0, { more, at: t.at() });
+        check(`direct, a second break ${played} s after the first${to ? `, with a seek to ${to}:00 between` : ''}: ${atOnce ? 'loaded again at once' : 'loaded again at the next ask'}`,
+            more === (atOnce ? 1 : 0) && t.at() === from + played && t.player.paused() === false && t.pm.errors.length === 0, { more, at: t.at() });
         done(t, 'direct, a second break');
-    }
-    for (const [to, played, atOnce] of [[5, 70, true], [20, 10, false]]) {
-        // A seek in the file isn't time played: neither one back, whose minute counts, nor one on, which makes none.
-        const t = await directPlay();
-        await t.breaks();
-        t.pm.seek(to * MIN);
-        await turns();
-        t.media.advance(t.el(), played);
-        await t.breaks();
-        const more = t.loads.length - 1;
-        t.hub.askAgain();
-        await turns();
-        check(`direct, a break, a seek to ${to}:00, ${played} s played, another break: ${atOnce ? 'loaded again at once' : 'loaded again at the next ask'}`, more === (atOnce ? 1 : 0)
-            && t.at() === to * 60 + played && t.player.paused() === false && t.pm.errors.length === 0, { more, at: t.at() });
-        done(t, 'direct, a break, a seek, another');
     }
     {
         // Firefox answers play() before there is sound: a file refused then is still the break, loaded again at the asks.
