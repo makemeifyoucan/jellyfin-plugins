@@ -12093,23 +12093,37 @@ Check("cover from an address: a PNG by its bytes' type, an AVIF, which Jellyfin 
 imageHosts.Type = "image/svg+xml";
 const string SvgLinked = "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [<!ENTITY ns \"http://www.w3.org/2000/svg\">]><!-- Drawn --><svg xmlns=\"&ns;\"><a href=\"https://example.org\"/></svg>";
 var svgKinds = new List<string>();
-foreach (var body in new[] { SvgLinked, "<svg width=\"9\" height=\"9\"/>", SvgLinked[..^6], "<svg><a href=\"https://example.org\"/></svg>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body))); }
+async Task SvgGives(string body) => svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body)));
+foreach (var body in new[] { SvgLinked, "<svg width=\"9\" height=\"9\"/>", SvgLinked[..^6], "<svg><a href=\"https://example.org\"/></svg>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { await SvgGives(body); }
+measureFails = new NotImplementedException(); // on a server that measures no picture too
+await SvgGives("Not found");
+measureFails = null;
 imageHosts.Type = "image/jpeg";
 Check("cover from an address: an SVG Jellyfin can't measure, or without a namespace one it can, and not one browsers don't draw (cut short, no namespace), nor a page or text labelled as one",
-    svgKinds.SequenceEqual(Enumerable.Repeat("no reason image/svg+xml", 2).Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture Jellyfin can read ", 4))), string.Join(" | ", svgKinds));
-// The temporary folder can't be used: nothing is known of the picture, so it isn't refused as none (a scan asks again).
+    svgKinds.SequenceEqual(Enumerable.Repeat("no reason image/svg+xml", 2).Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture Jellyfin can read ", 5))), string.Join(" | ", svgKinds));
+// The temporary folder can't be used, or Jellyfin fails to measure it: nothing is known of the picture, so it isn't refused
+// as none (a scan asks again).
 var tempBefore = Environment.GetEnvironmentVariable("TMPDIR");
 var notFolder = Path.Combine(tmp, "not-a-folder");
 File.WriteAllText(notFolder, "");
 Environment.SetEnvironmentVariable("TMPDIR", notFolder);
-var noTemp = await Gives(ImageHosts.Jpeg);
-System.Net.HttpStatusCode? noTempAnswer = System.Net.HttpStatusCode.OK;
-try { await covers.DownloadAsync("https://any.example.org/c.jpg", default); }
-catch (System.Net.Http.HttpRequestException ex) { noTempAnswer = ex.StatusCode; }
-catch (IOException) { }
+async Task<string> LookFails()
+{
+    var why = await Gives(ImageHosts.Jpeg);
+    try { await covers.DownloadAsync("https://any.example.org/c.jpg", default); }
+    catch (System.Net.Http.HttpRequestException ex) { why += ex.StatusCode is { } answer ? $"answered {answer}" : "no answer"; }
+    catch (Exception ex) { why += ex.GetType().Name; }
+    return why;
+}
+
+var noTemp = await LookFails();
 Environment.SetEnvironmentVariable("TMPDIR", tempBefore);
-Check("cover from an address, without a temporary folder to look at it in: 400 with the reason, and no answer about the image",
-    noTemp == "No image could be read from that address: the server couldn't use its temporary folder to look at it " && noTempAnswer is null, $"{noTemp} {noTempAnswer}");
+measureFails = new OutOfMemoryException("Out of memory");
+var noMemory = await LookFails();
+measureFails = null;
+Check("cover from an address, without a temporary folder to look at it in, or the memory: 400 with the reason, and no answer about the image",
+    noTemp.StartsWith("No image could be read from that address: the server failed to look at it (", StringComparison.Ordinal) && noTemp.EndsWith(") no answer", StringComparison.Ordinal)
+        && noMemory == "No image could be read from that address: the server failed to look at it (Out of memory) no answer", $"{noTemp} | {noMemory}");
 Check("covers from addresses: nothing left in the temporary folder", !Directory.EnumerateFiles(Path.GetTempPath(), "dogear-cover-*").Any());
 
 // A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.

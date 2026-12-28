@@ -105,7 +105,8 @@ public sealed class CoverDownloader
     }
 
     // IsPicture of a downloaded image: Jellyfin measures a file, and reads one as an SVG by its name alone. A temporary folder
-    // that is full, say, doesn't tell what the image is: that fails as a request without an answer does, to be tried again.
+    // that is full, or a server short of memory, doesn't tell what the image is: that fails as a request without an answer
+    // does, to be tried again.
     private async Task<bool> IsPictureAsync(byte[] image, string? extension, CancellationToken ct)
     {
         var folder = Path.GetTempPath();
@@ -116,9 +117,9 @@ public sealed class CoverDownloader
             await File.WriteAllBytesAsync(file, image, ct).ConfigureAwait(false);
             return IsPicture(file);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw new HttpRequestException("the server couldn't use its temporary folder to look at it", ex);
+            throw new HttpRequestException("the server failed to look at it (" + ex.Message + ")", ex);
         }
         finally
         {
@@ -137,9 +138,9 @@ public sealed class CoverDownloader
     /// Whether the file is a picture that can be shown: an AVIF or an SVG browsers draw, as Jellyfin can't measure the first,
     /// nor an SVG with a link in it or a style Skia can't read (`SkiaEncoder.cs` v12.4 lines 189-212), and sends them on as
     /// they are; or one Jellyfin can measure (line 179), and so draw itself. It reads a picture's first part alone, so one
-    /// cut short is one still.
+    /// cut short is one still. It throws when the file couldn't be read or measured (short of memory, say), which doesn't say
+    /// what it is.
     /// </summary>
-    /// <exception cref="IOException">The file couldn't be read, which doesn't say what it is; so for an <see cref="UnauthorizedAccessException"/>.</exception>
     public bool IsPicture(string file)
     {
         // Read here first: of a file it can't open, Jellyfin only says that it has no size.
@@ -154,11 +155,7 @@ public sealed class CoverDownloader
         }
         catch (NotImplementedException)
         {
-            return true; // a server without Skia (NullImageEncoder.cs line 32) measures none, and sends each as it is
-        }
-        catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException))
-        {
-            return false; // Skia couldn't make anything of it
+            return !IsNamedSvg(file); // a server without Skia (NullImageEncoder.cs line 32) measures none, and sends each as it is
         }
     }
 
@@ -170,11 +167,13 @@ public sealed class CoverDownloader
         return head.AsSpan(0, input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
     }
 
+    private static bool IsNamedSvg(string file) => file.EndsWith(".svg", StringComparison.OrdinalIgnoreCase);
+
     // An SVG browsers draw: one by its name (they get its type by that) and its namespace, and whole. So it is read to its end,
     // with the limits Jellyfin's own reading of one has (`SvgSecurityValidator.cs` v12.4 line 27).
     private static bool IsSvg(string file)
     {
-        if (!file.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+        if (!IsNamedSvg(file))
         {
             return false;
         }
