@@ -166,7 +166,7 @@ or Custom CSS that restyles Jellyfin restyles them too.
   - Jellyfin loads some of those components' styles only on demand, so DogEar carries copies (`jellyfin-fallback.css`), generated from jellyfin-web's source. It loads them only where Jellyfin's own would be, and Jellyfin's own always win once loaded. After a jellyfin-web update, run `node DogEar/tools/jellyfin-css.js <jellyfin-web>` at the repository root to make the copies again, and rebuild.
   - A new **major** Jellyfin version (13.x) will need a rebuild, like every plugin.
 - **Playback** goes through DogEar's own audio player inside jellyfin-web.
-  - The server adds the player to jellyfin-web's `config.json` as it sends it, so jellyfin-web loads it like one of its own. Nothing on disk changes.
+  - The server adds the player to jellyfin-web's `config.json` as it sends it, so jellyfin-web loads it like one of its own. Nothing on disk changes. A page opened while Jellyfin still starts waits for DogEar's scripts until Jellyfin is ready (30 s at most), instead of opening without them.
   - It plays audiobooks only; music and video stay with Jellyfin's players. jellyfin-web still keeps the queue, reports progress, and runs the now-playing bar, the lock screen and the Android notification.
   - Because DogEar's player owns the audio, the position it reports is exact, in direct play and in a transcode. It also keeps the book's speed across files, and does smart rewind however you resume.
   - In Jellyfin Desktop, DogEar asks the server only for formats the app's browser can play. The official Windows and macOS builds have no AAC, so AAC books are transcoded.

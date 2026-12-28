@@ -18,10 +18,12 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 /// <param name="files">Every file of the index, by its item.</param>
 /// <param name="lastKeys">The files as the last whole pass saw them, by item (<see cref="Remember"/>).</param>
+/// <param name="readAt">When the files were read from the index, or just before.</param>
 /// <param name="reading">The books waited for since an earlier pass, and their files' sizes then, on disk and in Jellyfin.</param>
 internal sealed class FilesByKey(
     Dictionary<Guid, (Book Book, int Index)> files,
     IReadOnlyDictionary<Guid, FilesByKey.Seen> lastKeys,
+    DateTime readAt,
     Dictionary<Guid, (DateTime Since, string Sizes)> reading)
 {
     private readonly Dictionary<long, List<(Guid Id, FileKey Key)>> _now = new();
@@ -102,14 +104,15 @@ internal sealed class FilesByKey(
         return Before(wanted, book.Id) is Guid was && SameSound(was) ? null : id;
     }
 
-    // The items of a book whose file has gone to another item since the last pass, by the key it had here.
-    public IEnumerable<(int Index, FileKey Was)> Left(Book book)
+    // The items of a book whose file has gone to another item since the last pass, by the key it had here, and when a pass
+    // last found it there.
+    public IEnumerable<(int Index, FileKey Was, DateTime SeenAt)> Left(Book book)
     {
         for (var i = 0; i < book.Files.Count; i++)
         {
-            if (Last(book.Files[i].Id)?.Key is { } was && was.Size != book.KeyAt(i)?.Size && (InBook(was, book) ?? Elsewhere(was, book)) is not null)
+            if (Last(book.Files[i].Id) is { Key: var was, SeenAt: var seenAt } && was.Size != book.KeyAt(i)?.Size && (InBook(was, book) ?? Elsewhere(was, book)) is not null)
             {
-                yield return (i, was);
+                yield return (i, was, seenAt);
             }
         }
     }
@@ -161,11 +164,9 @@ internal sealed class FilesByKey(
         foreach (var (id, key) in _now.Values.SelectMany(f => f))
         {
             var (book, index) = files[id];
-            var length = book.Files[index].RunTimeTicks;
-            var same = keys.TryGetValue(id, out var last) && last.Listed && last.Key == key && last.Length == length && last.Book == book.Id;
-            if (!same && !SeenBeingRead(book))
+            if (!SeenBeingRead(book))
             {
-                keys[id] = new Seen(key, book.Id, length, Since(id, key.Size));
+                keys[id] = new Seen(key, book.Id, book.Files[index].RunTimeTicks, Since(id, key.Size), readAt);
             }
         }
     }
@@ -268,9 +269,9 @@ internal sealed class FilesByKey(
         !bySize.TryGetValue(wanted.Size, out var bucket) ? null
             : RenameTracker.Match(inBook is { } book ? bucket.Where(f => files[f.Id].Book.Id == book).ToList() : bucket, wanted);
 
-    // A file as a pass found it: its key, its length, since when a file of that size is at its item, and whether the last
-    // pass had it.
-    public sealed record Seen(FileKey Key, Guid Book, long? Length, DateTime Since, bool Listed = true)
+    // A file as a pass found it: its key, its length, since when a file of that size is at its item, when a pass last found
+    // it so, and whether the last pass had it.
+    public sealed record Seen(FileKey Key, Guid Book, long? Length, DateTime Since, DateTime SeenAt, bool Listed = true)
     {
         // Whether the item's file is as long as it was: if its size changed, that was its tags, not another encode.
         public bool SameLength(BaseItem now) => Length is { } was && now.RunTimeTicks is { } length && Math.Abs(was - length) < TimeSpan.TicksPerSecond;

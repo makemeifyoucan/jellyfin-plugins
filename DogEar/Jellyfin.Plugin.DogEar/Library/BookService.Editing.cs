@@ -119,7 +119,9 @@ public sealed partial class BookService
         o.HasItemEdits = true;
         if (o.PutBackSince is not null)
         {
-            o.Owed |= RecordParts.Edit; // another edit: owed with the cover, if that still is, should Jellyfin not save this one
+            // Another edit: owed with the cover, if that still is, should Jellyfin not save this one. Under a mark of its
+            // own, or the cover's put-back, under way now, would settle it unwritten.
+            o.Owe(RecordParts.Edit);
         }
 
         o.Overview = Trimmed(req.Overview);
