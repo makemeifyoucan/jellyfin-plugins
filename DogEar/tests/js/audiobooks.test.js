@@ -11905,9 +11905,9 @@ run(async () => {
         await openQueue(w);
         await press(doc.querySelector('.abp-player [data-act="info"]'));
         const player1 = doc.querySelector('.abp-player');
-        await w.__t.pm.play({ items: [w.__t.itemFor('lost1')], startIndex: 0 }); // the player closes, then opens anew under the page
+        await w.__t.pm.play({ items: [w.__t.itemFor('lost1')], startIndex: 0 }); // the player closes, then another book's opens under the page
         await wait(1500);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await addAudio(w, MULTI_IDS[0], 30);
         await wait(1500);
         const again = !!top() && top().matches('.abp-book') && !!doc.querySelector('.abp-player.hide') && !player1.isConnected;
         y = 500;
@@ -12984,6 +12984,12 @@ run(async () => {
         await addAudio(w, MULTI_IDS[0], 30);
         await wait(1500);
         check('... its book gone (a file of none that DogEar knows plays), then another book there: its player at its top', gone === 'none' && look() === 'open,0', { gone, now: look() });
+        t.y(70);
+        await t.go('#/movies');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await t.back();
+        check('... left, another book started elsewhere, and Back to the player: that book\'s, at its top', look() === 'open,0' && /Project Hail Mary/.test(t.page().textContent), look());
         w.close();
     }
     const openBook2 = async doc => { // its page, from the library page

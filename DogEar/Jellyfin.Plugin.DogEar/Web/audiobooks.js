@@ -5273,11 +5273,11 @@
         var s = { key: opts.key || (opts.bound ? routeKey() : newKey('p')), kind: kind, arg: arg || null, bound: !!opts.bound };
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
         var top = topScreen(), was = places[s.key];
-        s.place = was && was.y || 0; // gone to once it has drawn (toPlace)
-        s.later = was && was.later || {}; // see laterPart
+        s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
+        s.later = was ? was.later : {}; // see laterPart
         s.view = was ? was.view : {}; // what the listener opened or picked on it: each kind of page keeps its own here
         s.parts = {};
-        s.focus = was && was.focus || null; // what had the focus in it when it last showed (noteFocus)
+        s.focus = was ? was.focus : null; // what had the focus in it when it last showed (noteFocus)
         s.kept = s.focus; // the same until it has loaded (settle), whatever has the focus meanwhile
         if (!top) {
             // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
@@ -5462,9 +5462,6 @@
             openScreen('player', null, { bound: true });
         } else if (player && (!onQueue || !state.detail)) {
             dropScreen(player, false);
-            if (onQueue) { // not left, its book gone: the next one's player opens here at its top, its list open if it was
-                places[player.key] = { view: player.view };
-            }
         }
     }
 
@@ -7868,6 +7865,10 @@
     SCREENS.player = function (s) {
         s.el.addEventListener('click', function (e) { onPlayerClick(s, e); });
         s.onShow = function () { buildPlayer(s); };
+        if (s.view.book !== state.detail.Book.Id) { // where it was is another book's: this one's at its top, the list open if it was
+            s.place = s.scroll = 0;
+            s.focus = s.kept = null;
+        }
         buildPlayer(s);
     };
 
@@ -7951,7 +7952,7 @@
             '</div>';
         fillBelowHeader(s.el, mobile);
         wireSlider(s);
-        s.bookId = b.Id;
+        s.view.book = b.Id;
         s.mode = playerMode();
         s.parts = playerParts(s.el);
         render();
@@ -8058,7 +8059,7 @@
     }
 
     function renderPlayer(s) {
-        if (!s.parts || s.bookId !== state.detail.Book.Id || s.mode !== playerMode()) {
+        if (!s.parts || s.view.book !== state.detail.Book.Id || s.mode !== playerMode()) {
             buildPlayer(s);
             return;
         }
