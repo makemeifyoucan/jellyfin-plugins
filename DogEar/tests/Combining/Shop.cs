@@ -101,7 +101,7 @@ abstract class Shop : IDisposable
         for (var i = 0; i < files.Length; i++) { await Make(paths[i], $"sine=frequency={ToneHz(i)}:duration={seconds}", files[i].Args); }
         var items = paths.Select(f => FileItem(f, seconds)).ToList();
         var rep = new Folder { Id = Guid.NewGuid(), Path = dir, Name = title };
-        return (new Book { Key = dir, Id = rep.Id, LibraryId = Library, Representative = rep, Files = items, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() }, paths);
+        return (new Book { Key = dir, Id = rep.Id, LibraryIds = [Library], Representative = rep, Files = items, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() }, paths);
     }
 
     // One of a book's made-up files: each a tone of its own. Not from 400 Hz: ffmpeg before 8.0 can take a plain mp3 of

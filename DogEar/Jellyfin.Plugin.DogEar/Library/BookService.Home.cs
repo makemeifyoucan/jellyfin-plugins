@@ -12,11 +12,8 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed partial class BookService
 {
-    /// <summary>
-    /// The user's books, each with its progress: what the home rows choose from. <paramref name="libraries"/>: the user's
-    /// library ids (<see cref="GetUserLibraryIds"/>), when the caller has them already.
-    /// </summary>
-    public List<(Book Book, ResumePoint Resume)> BooksWithProgress(User user, HashSet<Guid>? libraries = null) =>
+    /// <summary>The user's books, each with its progress: what the home rows choose from. <paramref name="libraries"/>: as for <see cref="ToSummary(Book, User, HashSet{Guid})"/>.</summary>
+    public List<(Book Book, ResumePoint Resume)> BooksWithProgress(User user, HashSet<Guid> libraries) =>
         GetVisibleBooks(user, libraries: libraries).Select(b => (b, GetResume(b, user))).ToList();
 
     /// <summary>
@@ -24,9 +21,9 @@ public sealed partial class BookService
     /// Continue Listening: books in progress, plus the next unstarted book of any series the user is part-way
     /// through (only when nothing in that series is in progress, so there is never a second card for one series).
     /// Recently Added: newest books the user has never started. Listen again: finished books, the most recently
-    /// finished first. <paramref name="libraries"/>: as there.
+    /// finished first.
     /// </summary>
-    public HomeDto GetHome(User user, IReadOnlyList<(Book Book, ResumePoint Resume)> all, int limit, HomeRows rows, HashSet<Guid>? libraries = null)
+    public HomeDto GetHome(User user, IReadOnlyList<(Book Book, ResumePoint Resume)> all, int limit, HomeRows rows, HashSet<Guid> libraries)
     {
         // Progress is needed for every book to choose; the full card (cover tag etc.) only for the ones shown.
         var home = new HomeDto();

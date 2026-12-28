@@ -142,9 +142,15 @@ public sealed class BooksController : DogEarControllerBase
         // Only the rows that are on; the user's books and progress once, for all of them.
         var config = Plugin.Config;
         var rows = new HomeRows(config.ShowHomeShelf, config.ShowNextInSeries, config.ShowRecentlyAddedShelf, config.ShowListenAgainShelf);
-        var libraries = rows.ContinueListening || rows.RecentlyAdded || rows.ListenAgain ? Books.GetUserLibraryIds(user) : null;
-        var mine = libraries is null ? null : Books.BooksWithProgress(user, libraries);
-        var home = mine is null ? new HomeDto() : Books.GetHome(user, mine, perRow, rows, libraries);
+        var home = new HomeDto();
+        List<(Book Book, Playback.ResumePoint Resume)>? mine = null;
+        if (rows.ContinueListening || rows.RecentlyAdded || rows.ListenAgain)
+        {
+            var libraries = Books.GetUserLibraryIds(user);
+            mine = Books.BooksWithProgress(user, libraries);
+            home = Books.GetHome(user, mine, perRow, rows, libraries);
+        }
+
         home.NewInSeries = _newInSeries.For(user, perRow, mine);
         try
         {
@@ -221,7 +227,7 @@ public sealed class BooksController : DogEarControllerBase
         var book = Books.Index.FindListed(itemId);
         if (book is not null && Books.CanAccess(book, user, libraryIds))
         {
-            return Ok(new LocateDto { LibraryId = Books.LibraryFor(book, user, libraryIds), BookId = book.Id, Author = book.Author, Series = book.Series });
+            return Ok(new LocateDto { LibraryId = BookService.LibraryFor(book, libraryIds), BookId = book.Id, Author = book.Author, Series = book.Series });
         }
 
         var item = _library.GetItemById(itemId);

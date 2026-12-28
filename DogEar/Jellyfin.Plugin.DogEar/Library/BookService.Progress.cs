@@ -71,9 +71,11 @@ public sealed partial class BookService
 
         // Not a new listen when the book was marked played by a slip as it played: the same one goes on, and that finish is
         // taken back (audiobookshelf clears its finish then too: MediaProgress.js, applyProgressUpdate).
+        var sameListen = _listening.UndoFinishPlayedOn(user.Id, book.Id, MarkUndoWindow);
+
         // Finished before finishes were recorded (a one-file book too): that listen counts, so this one makes it twice
         // when it ends.
-        if (!_listening.UndoFinishPlayedOn(user.Id, book.Id, MarkUndoWindow) && _listening.TimesFinished(user.Id, book.Id) == 0)
+        if (!sameListen && _listening.TimesFinished(user.Id, book.Id) == 0)
         {
             _listening.Finish(user.Id, book.Id, resume.LastActivityUtc ?? DateTime.UtcNow, book.KeyAt(0));
         }

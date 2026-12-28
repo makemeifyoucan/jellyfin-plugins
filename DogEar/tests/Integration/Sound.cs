@@ -49,7 +49,7 @@ static class Sound
 
     public static AudioBook FileItem(string path, double seconds, string? name = null) => new AudioBook { Id = Guid.NewGuid(), Path = path, Name = name ?? Path.GetFileNameWithoutExtension(path), RunTimeTicks = TimeSpan.FromSeconds(seconds).Ticks, IsInMixedFolder = name is null };
 
-    public static Book OneFileBook(AudioBook item, string dir, string title, Guid library) => new Book { Key = dir, Id = item.Id, LibraryId = library, Representative = item, Files = new[] { item }, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = new[] { FileKey.From(new FileInfo(item.Path).Length, item.Path) } };
+    public static Book OneFileBook(AudioBook item, string dir, string title, Guid library) => new Book { Key = dir, Id = item.Id, LibraryIds = [library], Representative = item, Files = new[] { item }, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = new[] { FileKey.From(new FileInfo(item.Path).Length, item.Path) } };
 
     // What a book's job has come to, once it has ended (or after a minute). It says so first, and only then deletes what
     // it leaves unfinished and lets go of its turn.

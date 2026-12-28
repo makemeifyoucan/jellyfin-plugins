@@ -133,7 +133,7 @@ static class LateStopTests
                     s.Shows == next.Name + " at 70" && s.Info.FullNowPlayingItem == next && s.Info.PlayState is { CanSeek: true, MediaSourceId: "source" }, s.Shows);
                 s.Report(next, "b", position: 80);
                 s.Stop(Third, "c");
-                check("late stop: ...and again after another late Stop, with what a report said", s.Shows == (next == Song ? "song at 80" : "next at 80"), s.Shows);
+                check("late stop: ...and again after another late Stop, with what a report said", s.Shows == next.Name + " at 80", s.Shows);
                 s.Stop(next, "b");
                 check("late stop: ...and not after its own Stop", s.Shows == "nothing", s.Shows);
             }

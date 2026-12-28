@@ -132,17 +132,18 @@ public sealed partial class BookIndex
 
             foreach (var group in groups)
             {
-                if (librariesOf.TryGetValue(group.Key, out var others))
+                if (librariesOf.TryGetValue(group.Key, out var found))
                 {
-                    others.Add(libId);
+                    found.Add(libId);
                     continue;
                 }
 
                 // The kept book keeps its item, and so its id, too: as it is saved (an edit), or as it was once Jellyfin has
                 // taken it out with the files.
                 var item = group.Key == kept?.Key ? _libraryManager.RetrieveItem(kept.Representative.Id) ?? kept.Representative : null;
-                librariesOf[group.Key] = others = new List<Guid> { libId };
-                books.Add(BookOf(others, group, item, () => folders ??= LoadFolders(libId, locations)));
+                var libraryIds = new List<Guid> { libId };
+                librariesOf[group.Key] = libraryIds;
+                books.Add(BookOf(libraryIds, group, item, () => folders ??= LoadFolders(libId, locations)));
             }
         }
 
@@ -204,7 +205,6 @@ public sealed partial class BookIndex
         {
             Key = loc.Key,
             Id = rep.Id,
-            LibraryId = libraryIds[0],
             LibraryIds = libraryIds,
             Representative = rep,
             Files = files,

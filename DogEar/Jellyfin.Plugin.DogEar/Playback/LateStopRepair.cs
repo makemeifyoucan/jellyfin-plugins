@@ -142,31 +142,26 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             return Task.CompletedTask;
         }
 
-        var playId = KeptId.Of(eventArgs.PlaySessionId);
-        var stop = (session, eventArgs.Item?.Id, playId);
-
-        var last = new LastStop(eventArgs.Item?.Id, playId, eventArgs.Item is AudioBook, DateTime.UtcNow);
+        var stop = new LastStop(eventArgs.Item?.Id, KeptId.Of(eventArgs.PlaySessionId), eventArgs.Item is AudioBook, DateTime.UtcNow);
         lock (_lock)
         {
-            _lastStops.AddOrUpdate(session, last);
-            if (!_plays.TryGetValue(session, out var play))
-            {
-                if (last.Named)
-                {
-                    _otherStops.Set(stop, true);
-                }
-
-                return Task.CompletedTask;
-            }
-
-            if (play.IsOf(last))
+            _lastStops.AddOrUpdate(session, stop);
+            _plays.TryGetValue(session, out var play);
+            if (play?.IsOf(stop) == true)
             {
                 Unfollow(session, null);
                 return Task.CompletedTask;
             }
 
-            _otherStops.Set(stop, true);
-            PutBack(session, play, last);
+            if (play is not null || stop.Named)
+            {
+                _otherStops.Set((session, stop.ItemId, stop.PlayId), true);
+            }
+
+            if (play is not null)
+            {
+                PutBack(session, play, stop);
+            }
         }
 
         return Task.CompletedTask;

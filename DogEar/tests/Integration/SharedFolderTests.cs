@@ -1,7 +1,6 @@
 // ---------------- Two libraries with a folder in common (dogear-bug-server-review-0-10-1-low, point 1)
 // Jellyfin lists the folder's items, the same ones, in both, and lets a user who can open either see them
 // (BaseItem.cs v12.4 lines 1574-1619). DogEar had each of its books twice, once per library.
-using System.Security.Claims;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Api;
@@ -18,7 +17,6 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Entities;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -97,7 +95,7 @@ static class SharedFolderTests
         using var news = new NewInSeries(new SeriesLookup(new AudibleSource(http, NullLogger<AudibleSource>.Instance), books, NullLogger<SeriesLookup>.Instance), books, users, paths, NullLogger<NewInSeries>.Instance);
         var api = new BooksController(books, users, library, Fake<IDisplayPreferencesManager>.Create(Fakes.Nothing), news, NullLogger<BooksController>.Instance)
         {
-            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("Jellyfin-UserId", user.Id.ToString("N")) }, "test")) } }
+            ControllerContext = Fakes.RequestOf(user.Id)
         };
         static T? Body<T>(ActionResult<T> answer) where T : class => (answer.Result as OkObjectResult)?.Value as T;
         string Under(Guid id) => listed.FirstOrDefault(l => l.Item.Id == id).Item?.Name ?? "none";

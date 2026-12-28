@@ -176,7 +176,7 @@ sealed class MixedFormats : Shop
         await Make(plainFiles[1], "anoisesrc=duration=3:sample_rate=44100", "-ac", "2", "-strict", "-2", "-c:a", "vorbis");
         var plainItems = plainFiles.Select(f => FileItem(f, 3)).ToList();
         var plainRep = new Folder { Id = Guid.NewGuid(), Path = plainDir, Name = "Plain" };
-        var plainBook = new Book { Key = plainDir, Id = plainRep.Id, LibraryId = Library, Representative = plainRep, Files = plainItems, Title = "Plain", FolderTitle = "Plain", Author = "Author", FolderPath = plainDir, DateAdded = DateTime.UtcNow, Keys = plainItems.Select(_ => (FileKey?)null).ToList() };
+        var plainBook = new Book { Key = plainDir, Id = plainRep.Id, LibraryIds = [Library], Representative = plainRep, Files = plainItems, Title = "Plain", FolderTitle = "Plain", Author = "Author", FolderPath = plainDir, DateAdded = DateTime.UtcNow, Keys = plainItems.Select(_ => (FileKey?)null).ToList() };
         var plainRefused = await combiner.StartAsync(plainBook, true, AudioFormat.Aac, default);
         var plainStatus = await Done(plainBook);
         Check("combine: Vorbis files whose headers name no bit rate: joined", plainRefused is null && plainStatus.State == "done", plainRefused ?? plainStatus.State + " " + plainStatus.Message);
