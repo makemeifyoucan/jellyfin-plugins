@@ -1,35 +1,61 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.WebClientFixes.Api;
+using Jellyfin.Plugin.WebClientFixes.Retirement;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
 
 /// <summary>
-/// Keeps a page opened while Jellyfin starts from running without the fixes. Jellyfin 12.4 sends jellyfin-web's own files
-/// as soon as it listens (Startup.cs 214), but refuses everything after them with 503 until its start-up tasks are done
-/// (ServerStartupMessageMiddleware.cs 40-49; ApplicationHost.cs 418-438), 2 to 3 s in the cloud container. A page opened
-/// then got index.html and a 503 for the script it names, and a browser never asks for a script again: no fix ran until
-/// the page was reloaded.
-/// So a request for the script waits here, outside Jellyfin's 503, until Jellyfin is ready. The script is deferred and
-/// comes before jellyfin-web's own (<see cref="FixesInjectionStartupFilter.Inject"/>), so the page waits with it, showing
-/// Jellyfin's logo, and a fast device no longer ends on jellyfin-web's "Server Unavailable" page, which it stays on until
-/// a reload. A device that has the script already doesn't ask for it.
+/// Keeps a page opened while Jellyfin starts from running without the fixes, or without the other plugins' scripts.
+/// <para>
+/// Jellyfin 12.4 sends jellyfin-web's own files as soon as it listens (Startup.cs 214), but refuses everything after them
+/// with 503 until its start-up tasks are done (ServerStartupMessageMiddleware.cs 40-49; ApplicationHost.cs 418-438), 2 to
+/// 3 s in the cloud container. A page opened then got index.html and a 503 for each plugin's script it names, and a
+/// browser never asks for a script again: no fix ran, nor JellyEmu, say, until the page was reloaded.
+/// </para>
+/// <para>
+/// So a request for this plugin's script waits here, outside Jellyfin's 503, until Jellyfin is ready. The script is
+/// deferred and comes before jellyfin-web's own (<see cref="FixesInjectionStartupFilter.Inject"/>), so the page waits with
+/// it, showing Jellyfin's logo, and a fast device no longer ends on jellyfin-web's "Server Unavailable" page, which it
+/// stays on until a reload. A device that has the script already doesn't ask for it.
+/// </para>
+/// <para>
+/// plugin-scripts, a fix with its own switch: so do the other plugins' scripts and styles. A stylesheet index.html links
+/// keeps the page blank meanwhile, and a script that isn't deferred the rest of it; one added by a script holds up
+/// nothing. Not checked after an upgrade: from here, outside Jellyfin's 503, only letting it happen would tell.
+/// </para>
 /// </summary>
 public sealed class ScriptAtStart : IStartupFilter
 {
+    public const string FixId = "plugin-scripts";
+
     private static readonly TimeSpan Look = TimeSpan.FromMilliseconds(100);
 
+    // Stepped in: the files of the pages an address opens during a start count once.
+    private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
+
+    // Never held: jellyfin-web's own files, which Jellyfin sends meanwhile, and those of the two plugins that answer their
+    // own at once or once ready (DogEar's ClientFilesAtStart, Server Control Interface's WaitForStart).
+    private static readonly PathString[] _notHeld = ["/web", "/Audiobooks", "/ServerControlInterface"];
+
     private readonly IServerApplicationHost _host;
+    private readonly IServerConfigurationManager _config;
     private readonly IHostApplicationLifetime _lifetime;
 
-    public ScriptAtStart(IServerApplicationHost host, IHostApplicationLifetime lifetime)
+    public ScriptAtStart(IServerApplicationHost host, IServerConfigurationManager config, IHostApplicationLifetime lifetime)
     {
         _host = host;
+        _config = config;
         _lifetime = lifetime;
     }
 
@@ -40,9 +66,12 @@ public sealed class ScriptAtStart : IStartupFilter
     {
         return app =>
         {
+            PathString baseUrl = _config.GetNetworkConfiguration().BaseUrl; // as Jellyfin takes it: once, as it starts (Startup.cs 178)
+
             // Asked of every request: once Jellyfin is ready, that one check is all.
-            app.Use((context, rest) => !_host.CoreStartupHasCompleted && IsScript(context.Request) && !Plugin.StandsAside
-                ? WaitAsync(context, rest)
+            app.Use((context, rest) => _host.CoreStartupHasCompleted || Plugin.StandsAside ? rest(context)
+                : IsScript(context.Request) ? WaitAsync(context, rest)
+                : IsOtherPlugins(context.Request, baseUrl) && Plugin.Config.FixPluginScripts && FixRetirement.ModeNow(FixId) is not null ? WaitAndCountAsync(context, rest)
                 : rest(context));
             next(app);
         };
@@ -52,16 +81,41 @@ public sealed class ScriptAtStart : IStartupFilter
     private static bool IsScript(HttpRequest request) => HttpMethods.IsGet(request.Method)
         && request.Path.Value?.EndsWith("/" + FixesInjectionStartupFilter.ScriptPath, StringComparison.OrdinalIgnoreCase) == true;
 
+    // A script or a style by its name's ending, or, where the name has none, by what the browser says it asks for: it says
+    // so over https alone (W3C Fetch Metadata), so on a home network's http address the ending is all there is.
+    private static bool IsOtherPlugins(HttpRequest request, PathString baseUrl)
+    {
+        var path = request.Path.Value ?? string.Empty;
+        return HttpMethods.IsGet(request.Method)
+            && (path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
+                || request.Headers["Sec-Fetch-Dest"].ToString() is "script" or "style")
+            && request.Path.StartsWithSegments(baseUrl, out var inJellyfin)
+            && !_notHeld.Any(own => inJellyfin.StartsWithSegments(own));
+    }
+
     // The wait ends too when the device has gone or Jellyfin stops again.
     private async Task WaitAsync(HttpContext context, RequestDelegate rest)
     {
-        using var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping);
-        enough.CancelAfter(ReadyWait);
-        while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
+        using (var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping))
         {
-            await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
+            enough.CancelAfter(ReadyWait);
+            while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
+            {
+                await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
+            }
         }
 
         await rest(context).ConfigureAwait(false);
+    }
+
+    // Counted only once a plugin has sent the file: anyone can ask for a name that ends in .js. Such a request carries no
+    // sign-in, so no device is named; the address only spaces the counts.
+    private async Task WaitAndCountAsync(HttpContext context, RequestDelegate rest)
+    {
+        await WaitAsync(context, rest).ConfigureAwait(false);
+        if (_host.CoreStartupHasCompleted && context.Response.StatusCode < StatusCodes.Status400BadRequest)
+        {
+            context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, context.Connection.RemoteIpAddress?.ToString(), null, null, null, CountEvery);
+        }
     }
 }

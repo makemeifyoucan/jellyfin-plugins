@@ -1,10 +1,14 @@
-// ---------------- A page opened while Jellyfin starts (wcf-bug-page-opened-during-start)
+// ---------------- A page opened while Jellyfin starts (wcf-bug-page-opened-during-start), and plugin-scripts
 // Every startup filter the plugin registers, as Jellyfin runs them, around a last step that answers as Jellyfin 12.4 does:
 // 503 until its start-up is done. The copy standing aside: Program.cs, among the two copies' tests.
 using System.Diagnostics;
 using Jellyfin.Plugin.WebClientFixes;
+using Jellyfin.Plugin.WebClientFixes.Api;
+using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Jellyfin.Plugin.WebClientFixes.Web;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -17,7 +21,13 @@ static class ScriptAtStartTests
 {
     private const string Script = "/WebClientFixes/fixes.js";
 
-    public static async Task Run(Action<string, bool, string?> check)
+    public static async Task Run(Action<string, bool, string?> check, Func<string, FixRetirement> retirement, Func<string, FixRetirement> retiredByJellyfin)
+    {
+        await RunOwn(check);
+        await RunOthers(check, retirement, retiredByJellyfin);
+    }
+
+    private static async Task RunOwn(Action<string, bool, string?> check)
     {
         var server = new Server();
         var held = new[] { Script, "/jellyfin/webclientfixes/fixes.js" }.Select(path => server.Get(path)).ToList();
@@ -52,6 +62,66 @@ static class ScriptAtStartTests
         check("start-up: and when Jellyfin stops", stopped.IsCompleted, Say([stopped]));
     }
 
+    // plugin-scripts: JellyEmu's two files, as its script and style are asked for, and others'.
+    private static async Task RunOthers(Action<string, bool, string?> check, Func<string, FixRetirement> retirement, Func<string, FixRetirement> retiredByJellyfin)
+    {
+        const string Other = "/jellyemu/assets/injection/bundle.js";
+        retirement(ScriptAtStart.FixId).OnStartup(new Version(12, 4, 0), Plugin.Config);
+        Plugin.Config.FixPluginScripts = true;
+        foreach (var root in new[] { string.Empty, "/jellyfin" })
+        {
+            var server = new Server(root);
+            var held = new[] { Other, "/JellyEmu/assets/injection/BUNDLE.CSS", "/HomeLoadProbe/probe.js", "/WebClientFixesToo/x.js", "/website/x.js" }.Select(path => server.Get(root + path)).ToList();
+            held.Add(server.Get(root + "/JellyfinEnhanced/script", dest: "script"));
+            held.Add(server.Get(root + "/JellyfinEnhanced/looks", dest: "style"));
+            var refused = new[] { "/web/main.js", "/WEB/themes/dark/theme.css", "/Audiobooks/Client/player.js", "/audiobooks/Client/audiobooks.css", "/ServerControlInterface/sci.js", "/System/Info/Public", "/JellyfinEnhanced/script", "/Items/js", "/x.json" }.Select(path => server.Get(root + path)).ToList();
+            refused.Add(server.Get(root + Other, "POST"));
+            refused.Add(server.Get(root + Other, "HEAD"));
+            refused.Add(server.Get(root + "/web/x", dest: "script"));
+            refused.Add(server.Get(root + "/JellyfinEnhanced/data", dest: "empty"));
+            check($"plugin-scripts: what isn't another plugin's script or style gets Jellyfin's own answer at once, Jellyfin's, DogEar's and Server Control Interface's files too (base URL \"{root}\")", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
+            await Task.Delay(300);
+            check($"plugin-scripts: other plugins' scripts and styles wait while Jellyfin starts, by their ending or by what the browser says (base URL \"{root}\")", held.All(r => !r.IsCompleted), Say(held));
+            server.Ready = true;
+            await Settle(Task.WhenAll(held));
+            check($"plugin-scripts: they are sent once Jellyfin is ready, a page's counted once (base URL \"{root}\")", held.All(r => r.IsCompletedSuccessfully && r.Result == 200) && server.Stepped == 1, $"{Say(held)} {server.Stepped}");
+            var after = server.Get(root + Other);
+            check($"plugin-scripts: nothing waits after that (base URL \"{root}\")", after.IsCompletedSuccessfully && after.Result == 200 && server.Stepped == 1, Say([after]));
+        }
+
+        var outside = new Server("/jellyfin").Get(Other);
+        check("plugin-scripts: outside the base URL, where Jellyfin has nothing, no request waits", outside.IsCompletedSuccessfully && outside.Result == 503, Say([outside]));
+
+        // Nothing sent, nothing counted: a file no plugin has, and a start that never ends.
+        var none = new Server { Then = 404 };
+        var missing = none.Get(Other);
+        none.Ready = true;
+        await Settle(missing);
+        var endless = new Server();
+        endless.Filter.ReadyWait = TimeSpan.FromMilliseconds(300);
+        var limited = endless.Get(Other);
+        await Settle(limited);
+        check("plugin-scripts: a file no plugin sends isn't counted, nor one Jellyfin refuses past the wait", missing.IsCompletedSuccessfully && missing.Result == 404 && none.Stepped == 0 && limited.IsCompletedSuccessfully && limited.Result == 503 && endless.Stepped == 0, $"{Say([missing, limited])} {none.Stepped} {endless.Stepped}");
+
+        // The bug, as Jellyfin has it.
+        Plugin.Config.FixPluginScripts = false;
+        await Left("switched off");
+        Plugin.Config.FixPluginScripts = true;
+        retiredByJellyfin(ScriptAtStart.FixId);
+        await Left("retired");
+        retirement(ScriptAtStart.FixId + "-after").OnStartup(new Version(12, 4, 0), Plugin.Config);
+
+        async Task Left(string when)
+        {
+            var server = new Server();
+            var (other, own) = (server.Get(Other), server.Get(Script));
+            check($"plugin-scripts: {when}, the bug: another plugin's script is refused; this plugin's own still waits", other.IsCompletedSuccessfully && other.Result == 503 && !own.IsCompleted, Say([other, own]));
+            server.Ready = true;
+            await Settle(own);
+            check($"plugin-scripts: {when}, nothing is counted", own.IsCompletedSuccessfully && own.Result == 200 && server.Stepped == 0, Say([own]));
+        }
+    }
+
     // Ended, or given up on: a wait that never ends fails its check.
     private static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
 
@@ -60,19 +130,23 @@ static class ScriptAtStartTests
     private sealed class Server
     {
         private readonly RequestDelegate _run;
+        private readonly IServiceProvider _services;
+        private readonly FixLog _log = new(NullLogger.Instance, null, () => "12.4");
         private volatile bool _ready;
 
-        public Server()
+        public Server(string baseUrl = "")
         {
             var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? _ready : null);
-            var services = new ServiceCollection().AddLogging().AddSingleton(host).AddSingleton<IHostApplicationLifetime>(Lifetime);
+            var services = new ServiceCollection().AddLogging().AddSingleton(host).AddSingleton<IHostApplicationLifetime>(Lifetime)
+                .AddSingleton(Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new NetworkConfiguration { BaseUrl = baseUrl } : null));
             new PluginServiceRegistrator().RegisterServices(services, host);
-            var provider = services.BuildServiceProvider();
+            services.AddSingleton(_log);
+            var provider = _services = services.BuildServiceProvider();
             var filters = provider.GetServices<IStartupFilter>().ToList();
             Filter = filters.OfType<ScriptAtStart>().Single();
             Action<IApplicationBuilder> build = app => app.Run(context =>
             {
-                context.Response.StatusCode = _ready ? 200 : 503;
+                context.Response.StatusCode = _ready ? Then : 503;
                 return Task.CompletedTask;
             });
             foreach (var filter in Enumerable.Reverse(filters))
@@ -87,15 +161,25 @@ static class ScriptAtStartTests
 
         public bool Ready { set => _ready = value; }
 
+        // What a request gets once Jellyfin is ready.
+        public int Then { get; init; } = 200;
+
+        public int Stepped => _log.Status().Single(x => x.Id == ScriptAtStart.FixId).Count;
+
         public ScriptAtStart Filter { get; }
 
         public ApplicationLifetime Lifetime { get; } = new(NullLogger<ApplicationLifetime>.Instance);
 
         // The answer's status.
-        public async Task<int> Get(string path, string method = "GET", CancellationToken gone = default)
+        public async Task<int> Get(string path, string method = "GET", string? dest = null, CancellationToken gone = default)
         {
-            var context = new DefaultHttpContext { RequestAborted = gone };
+            var context = new DefaultHttpContext { RequestAborted = gone, RequestServices = _services };
             (context.Request.Method, context.Request.Path) = (method, path);
+            if (dest is not null)
+            {
+                context.Request.Headers["Sec-Fetch-Dest"] = dest; // https alone
+            }
+
             await _run(context);
             return context.Response.StatusCode;
         }

@@ -249,6 +249,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Jellyfin sends a resized picture only once it is whole, and makes one it left empty again (jellyfin #17135).</summary>
     public bool FixEmptyImages { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether other plugins' scripts and styles, asked for while Jellyfin starts, are sent once it is ready, where Jellyfin refuses them and the page goes without until it is reloaded.</summary>
+    public bool FixPluginScripts { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, once a signed-in user's access schedule has ended, the server's refusals say so (X-Application-Error-Code: ParentalControl) and the web client signs them out with Jellyfin's "Access restricted" message, instead of showing empty pages (jellyfin #17740, jellyfin-web #4447).</summary>
     public bool FixParentalRefusal { get; set; } = true;
 
