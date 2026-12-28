@@ -14,7 +14,7 @@
  * build puts in place of the "// @include" line that names it (README *A script in parts* at the repository's root), so
  * devices get one script and everything here is in one function:
  * - fixes/shared/: what the fixes share (modes and the console, telling the server, the page, requests, waiting for
- *   jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio);
+ *   jellyfin-web's objects, playback, where a player last was, the query cache, the Chromecast player, Web Audio);
  * - fixes/<id>.js: a fix each, in the settings page's order (Android, phones, TVs, computers, every device), ending with
  *   FIXES['<id>'], the function that installs its hooks. playing-favorite, late-stop, remote-sessions,
  *   app-script-cache, sessions-hardware, library-add-scan, delete-folder, transcode-folder, cache-folder, unflagged-sound and
@@ -69,6 +69,7 @@
     // @include fixes/shared/requests.js
     // @include fixes/shared/waiting.js
     // @include fixes/shared/playback.js
+    // @include fixes/shared/last-read.js
     // @include fixes/shared/play-numbers.js
     // @include fixes/shared/query-cache.js
     // @include fixes/shared/chromecast.js
@@ -91,6 +92,7 @@
     // @include fixes/mouse-cursor.js
     // @include fixes/video-landscape.js
     // @include fixes/description-select.js
+    // @include fixes/edge-swipe.js
     // @include fixes/home-empty.js
     // @include fixes/pause-key.js
     // @include fixes/tv-header.js

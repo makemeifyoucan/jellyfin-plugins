@@ -69,6 +69,31 @@ test('reports', async check => {
     check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in, no look left', waiting === 1 && looked > 40 && sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1 && !pending(looks).length,
         `${waiting} ${looked} ${pending(looks).length} ${JSON.stringify(sent)}`);
 });
+test('reports', async check => {
+    // Hidden while a report waits for the sign-in (a signed-out tab left in the background): no look until it is shown.
+    const { w } = await setup(['wake-audio'], { apiClient: false });
+    const looks = [], sent = [];
+    noteTimers(w, looks, ms => ms >= 1000);
+    const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+    const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
+    a.className = 'mediaPlayerAudio hide';
+    ctx.createMediaElementSource(a);
+    ctx.state = 'suspended';
+    a.dispatchEvent(new w.Event('play'));
+    await wait(5000);
+    const before = looks.length;
+    hide(true);
+    await wait(60000);
+    const hiddenLooks = looks.length - before, left = pending(looks).length;
+    hide(false);
+    hide(true);
+    hide(false); // shown twice: still one look at a time
+    const shown = pending(looks).length;
+    w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push(JSON.parse(r.data)); return Promise.resolve(); } };
+    await wait(2100);
+    check('report: waiting for a sign-in, no look while the page is hidden; looked for again once shown, and sent', before > 0 && hiddenLooks === 0 && left === 0 && shown === 1 && sent.length === 1 && sent[0][0].Fix === 'wake-audio' && !pending(looks).length,
+        `${before} ${hiddenLooks} ${left} ${shown} ${pending(looks).length} ${JSON.stringify(sent)}`);
+});
 function failingServer(fixes) {
     const pm = buggyPm(), timers = [], sent = [];
     const t = { pm, timers, sent, answer: () => Promise.resolve() };

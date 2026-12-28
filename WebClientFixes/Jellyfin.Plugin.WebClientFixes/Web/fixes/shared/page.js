@@ -324,3 +324,18 @@ function layoutIs(name) {
 function routeOf(hash) {
     return String(hash || '').replace(/^#!?/, '').split('?')[0];
 }
+
+// jellyfin-web's side menu on phones (MUI's SwipeableDrawer): shut, though it may show, held for a swipe or fading out. Its
+// paper is deaf to taps until it is open.
+function sideMenuShut(menu) {
+    return menu.querySelector('.MuiDrawer-paper').style.pointerEvents === 'none';
+}
+
+// A touch event at no place (NaN), for the side menu: MUI (@mui/material 6.5.0, SwipeableDrawer.js) hears touches on
+// the document, but no touchcancel. A touchend ends the touch the menu follows, by the speed of the moves before it.
+// Every other listener on the document hears it too: a touchmove stops jellyfin-web's lyrics from following the song.
+function touchNowhere(type) {
+    var e = new Event(type);
+    e.touches = e.changedTouches = [{ pageX: NaN, clientY: NaN }];
+    document.dispatchEvent(e);
+}

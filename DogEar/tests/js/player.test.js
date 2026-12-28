@@ -122,7 +122,7 @@ async function setup(o = {}) {
         return isStatic(url) ? (items[id] ? items[id].RunTimeTicks / TICKS : 1800) : Infinity;
     };
     answerCanPlayType(w, WITH_AAC);
-    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [], ends: [], declines: !!o.declines };
+    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], sought: [], lost: [], ends: [], declines: !!o.declines };
     const hub = w.__dogearPlayer = {
         // DogEar asks for the break (rec.declines: it doesn't). ended: the file is at its end, and its server answers at once
         // (rec.away: it doesn't, until the test's own hub.askAgain).
@@ -134,6 +134,7 @@ async function setup(o = {}) {
         rateChosen: r => rec.rateChosen.push(r),
         ended: info => rec.ended.push(info),
         seeked: info => rec.seeked.push(info),
+        sought: ticks => rec.sought.push(ticks),
         log: (event, data) => rec.logs.push({ event, data }),
         ready: p => rec.ready.push(p),
         // DogEar's smart rewind settings: 3 s after 5 s away, 10 s after a minute
@@ -3193,6 +3194,10 @@ run(async () => {
         const change = t.pm.changes[0];
         check('rewind (transcode): asks jellyfin-web for a stream 10 s back', change && change.ticks === 650 * S && last(t.pm.streamInfos).playerStartPositionTicks === 650 * S, change && change.ticks);
         check('rewind (transcode): playing from there', t.hub.position() === 650 * S && t.player.paused() === false, t.hub.position());
+        check('rewind (transcode): not told as a seek of the listener\'s', t.rec.sought.length === 0, t.rec.sought);
+        t.pm.seek(20 * MIN);
+        check('a seek of jellyfin-web\'s (transcode): told as the listener\'s, with its place', t.rec.sought.join() === String(20 * MIN), t.rec.sought);
+        await turns();
         done(t, 'rewind transcode');
     }
     {

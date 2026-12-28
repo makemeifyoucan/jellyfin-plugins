@@ -66,15 +66,15 @@ public sealed partial class PlaybackMonitor : IHostedService
     // LateStopWindow. The Stop of the play before it on that device can come after the start when it was transcoded
     // (PlaystateController.cs v12.4 lines 251-258), with a play session id of its own then (lines 252-255), and isn't the
     // place (dogear-bug-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of
-    // the book there drops it. Changed under _lateStop.
+    // the book there drops it, and so does its own Stop when nobody heard it (NeverHeard). Changed under _lateStop.
     private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
 
     // The play session ids each device's book plays carried last (PlayIdsKept of them, the latest first), by user and session
-    // (whatever book it was), from starts and reports that have one: the plays before a "Play from beginning" (StartOver),
-    // so kept whether or not one is under way. More than one: tabs of one browser are one session, and a book open in another
-    // one goes on reporting; and the new play's first report can come before its start's event (a start is raised on the
-    // thread pool, a report at once: SessionManager.cs v12.4 lines 826-834, 961). Written only when one is new; older than
-    // 12 h counts as not known.
+    // (whatever book it was), from starts and reports that have one: the plays before a "Play from beginning" (StartOver)
+    // and those that go on under a new id (BookService.PlaysOnAs), so kept whether or not one is under way. More than one:
+    // tabs of one browser are one session, and a book open in another one goes on reporting; and the new play's first report
+    // can come before its start's event (a start is raised on the thread pool, a report at once: SessionManager.cs v12.4
+    // lines 826-834, 961). Written only when one is new; older than 12 h counts as not known.
     private readonly ExpiringCache<(Guid User, string Session), IReadOnlyList<string>> _playIds = new(TimeSpan.FromHours(12), 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
@@ -210,20 +210,37 @@ public sealed partial class PlaybackMonitor : IHostedService
         var page = PageOf(e.PlaySessionId);
 
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
+        var left = false;
         foreach (var u in e.Users)
         {
             lock (_lateStop)
             {
+                var start = _books.Unheard.Started(u.Id, e.Session.DeviceId, item.Id, playId, startedAt, ListeningClock());
+                if (start.Left)
+                {
+                    // Told after its Stop: nothing plays. Its Stop put back what Jellyfin has dated again now (SessionManager.cs
+                    // v12.4 lines 852-855).
+                    _books.PutBackUnheard(u, item, start.Before, dropMark: false);
+                    left |= u == e.Users[0];
+                    continue;
+                }
+
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
-                if (_books.StartedPlaying(book, u, e.Session.DeviceId))
+                if (start.AskedAt is { } askedAt)
+                {
+                    _books.PlayedAgain(u.Id, item.Id, playId, askedAt);
+                }
+
+                // Not at the start of another play asked for before it: that one's own is to come.
+                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId, startedAt))
                 {
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
 
                 NotePlayId((u.Id, e.Session.Id), playId);
 
-                FinishPrevious(book, u, e.Session, item.Id, page);
+                FinishPrevious(book, u, e.Session, item.Id, page, start.AskedAt);
                 var played = _books.PlayedInJellyfin(u, item);
                 bool? elsewhere = _store.Get(u.Id, item.Id) is null ? PlaceElsewhere(book, u, item, startedAt, played) : null;
                 if (elsewhere == true && startedAt < StartedAtBeginningTicks && !played)
@@ -234,7 +251,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
                 var picked = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
                 pick ??= picked;
-                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()));
+                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()) { Start = startedAt });
             }
 
             _reports.Set((u.Id, SessionOf(e, playId), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -247,9 +264,9 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
-        if (_books.ConsumeIntent(user.Id, item.Id, turn?.Play?.NowPlayingQueue is { Count: > 0 }) || pick?.Ticks is not null)
+        if (_books.ConsumeIntent(user.Id, item.Id, turn?.Play?.NowPlayingQueue is { Count: > 0 }) || pick?.Ticks is not null || left)
         {
-            return; // started by our own player at an exact point
+            return; // started by our own player at an exact point, or left already
         }
 
         if (startedAt > StartedAtBeginningTicks)
@@ -304,7 +321,10 @@ public sealed partial class PlaybackMonitor : IHostedService
                 return;
             }
 
-            NotePlayId((user.Id, session.Id), playId);
+            if (NotePlayId((user.Id, session.Id), playId))
+            {
+                _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId, pos);
+            }
         }
 
         var last = LastPlaceOrStanding(e, user, ref book);
@@ -317,16 +337,26 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
-        CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
-        var playedElsewhere = PlayedElsewhereSince(e, user, ref book, last);
         var page = PageOf(e.PlaySessionId);
         DateTime? playing = e.IsPaused ? null : ListeningClock();
-        if (session is not null && last is { } before)
+        if (session is not null)
         {
-            // Recorded below or not: the app's Stop can come there.
-            NotePlace((user.Id, session.Id, itemId), before with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
+            // Recorded below or not, nor heard yet: the app's Stop can come there, and its device is there (Outdated).
+            if (last is { } known)
+            {
+                NotePlace((user.Id, session.Id, itemId), known with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
+            }
+
+            var told = _books.Unheard.Reported(user.Id, session.DeviceId, itemId, playId, pos, e.IsPaused, ListeningClock());
+            _books.NoteHeard(user, itemId, told);
+            if (told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
+            {
+                return; // nothing of this play was heard yet
+            }
         }
 
+        CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
+        var playedElsewhere = PlayedElsewhereSince(e, user, ref book, last);
         var existing = _store.Get(user.Id, itemId);
         var elsewhere = StillElsewhere(book, user, e.Item, pos, existing is not null, last)
             && !TakesPlace(e, user, ref book, ref existing, last);
@@ -353,7 +383,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var finished = ResumeCalculator.AtEnd(pos, runtime);
-        if (!finished && _books.JustFinished(user.Id, itemId))
+        if (!finished && _books.JustFinished(user.Id, itemId, playId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report from before the book was marked finished
@@ -362,7 +392,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
-            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing));
+            NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing) { Start = last?.Start });
         }
     }
 
@@ -372,8 +402,9 @@ public sealed partial class PlaybackMonitor : IHostedService
     // by hand: a phone asleep reports late.
     private bool TakesPlace(PlaybackProgressEventArgs e, User user, ref Book? book, ref TrackedPosition? record, LastPlace? last)
     {
-        if (last is not { Picked: { } picked } play || e.Session is not { } session
-            || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known || ChangedSince(play, user, known, session, byHand: true, play.At))
+        if (last is not { } play || e.Session is not { } session || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known
+            || (play.Picked ?? (play.Start is { } start ? _books.TakeLatePick(user.Id, known, e.Item.Id, session.DeviceId, start)?.From : null)) is not { } picked
+            || ChangedSince(play, user, known, session, byHand: true, play.At))
         {
             return false;
         }

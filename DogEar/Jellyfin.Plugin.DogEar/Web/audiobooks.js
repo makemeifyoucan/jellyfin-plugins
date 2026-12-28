@@ -627,9 +627,9 @@
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, whether a Play after one waits
     // (and a Pause asked meanwhile), a speed picked or a skip pressed in Jellyfin's own controls, a file played to its
-    // end, how a start went, a seek landed, a Stop asked for, its diagnostics, and jellyfin-web's pluginManager handed
-    // over. Once jellyfin-web has made the player (ready), its playback events are hooked, and the settings asked for (a
-    // hidden page, which boot leaves alone).
+    // end, how a start went, a seek asked for and landed, a Stop asked for, its diagnostics, and jellyfin-web's
+    // pluginManager handed over. Once jellyfin-web has made the player (ready), its playback events are hooked, and the
+    // settings asked for (a hidden page, which boot leaves alone).
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
@@ -647,6 +647,7 @@
         hub.ended = onFileEnded;
         hub.started = onStarted;
         hub.seeked = onSeeked;
+        hub.sought = onSought;
         hub.log = diag;
         hub.plugins = addStartWatch;
         hub.stopAsked = function () {
@@ -2822,8 +2823,8 @@
 
     // Seek anywhere in the book; crosses files when needed. A file Jellyfin hasn't measured has no known end: as the book's
     // last (or only) one it holds every place from its start on; before another, those are the next one's, which starts at
-    // the same place, as the server has it (Book.Locate).
-    function seekBook(targetBookTicks) {
+    // the same place, as the server has it (Book.Locate). own: not the listener's going there (seekInFile).
+    function seekBook(targetBookTicks, own) {
         if (!state.detail) {
             return;
         }
@@ -2850,7 +2851,7 @@
         // A start of the book on its way to Jellyfin's player here, which holds another item meanwhile (a song after the
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
-            seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
+            seekInFile(targetBookTicks - start, own); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (credits >= 0 && targetBookTicks >= credits && !pauseKept()) {
             // Skipped end credits in another file: a start there would play them until the first look. Not a paused
             // book's: its start there stays paused (startMove), and the book ends at Play, as in the file playing.
@@ -2916,7 +2917,31 @@
         return sent;
     }
 
-    function seekInFile(ticks) {
+    // The listener went to another place (ticks) in a file, the one playing. No Play tells the server: just marked listened,
+    // the file would stay so (BookService.PickedAsItPlays). Not into skipped end credits: the book is finished as the player
+    // lands there, and told after that, the move would take it back.
+    function tellMoved(id, ticks) {
+        var file = fileIndexOf(id), credits = file >= 0 ? skippedCreditsStart(state.detail) : -1;
+        if (id && !(credits >= 0 && fileStart(file) + ticks >= credits - TICKS)) {
+            postPicked(id, { playing: true });
+        }
+    }
+
+    // A seek of jellyfin-web's asked for (a slider, a media key's skip, a command from another device), or the element moved
+    // by its page (Plasma's slider): the listener's, in the file playing, of whatever book. Not in a SyncPlay group.
+    function onSought(ticks) {
+        var pm = playbackManager();
+        if (pm && forOurPlayer(pm)) {
+            tellMoved(playingId(), ticks);
+        }
+    }
+
+    // own: DogEar's own move, not the listener's.
+    function seekInFile(ticks, own) {
+        var file = state.detail && state.detail.Files[place().file];
+        if (!own && file) {
+            tellMoved(file.ItemId, ticks);
+        }
         if (audioEl()) {
             if (hub.player.seekable()) {
                 expectResponse('Seek'); // the element's own seek (a transcode gets a new stream instead, with no seeked)
@@ -3449,7 +3474,7 @@
             return;
         }
         if (at && at.file === place().file && audioEl() && !planPlaced()) { // see seekBook
-            seekInFile(at.pos);
+            seekInFile(at.pos, how === 'auto');
             retargetSleep(c);
         } else {
             start.pressed = !!how;
@@ -3492,7 +3517,7 @@
             if (remoteOn() && bookPos() >= credits - 5000) {
                 remoteDo('next');
             } else if (remoteDogEar() || (pauseKept() && !there)) {
-                seekBook(credits);
+                seekBook(credits, true);
             } else {
                 creditsEnd(d);
             }
@@ -4312,14 +4337,20 @@
         hookListPick(pm);
     }
 
-    // The listener picked this item in Jellyfin's lists or queue, to play here: a file of a book so picked is the book's
-    // place from its first seconds, which one Next or Previous comes to isn't (as a chapter picked: goChapter). Not in a
-    // SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js` 12.4 lines 70-91, 249-258).
-    // Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell its type.
-    function tellPicked(pm, item) {
+    // The listener picked this item in Jellyfin's lists or queue, to play from that place on, here or on the device
+    // controlled from here (there: remotePlayer's): the server tells a play left before it loads by the place. A file of a
+    // book so picked is the book's place from its first seconds, which one Next or Previous comes to isn't (as a chapter
+    // picked: goChapter). Not in a SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js`
+    // 12.4 lines 70-91, 249-258). Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell
+    // its type.
+    function tellPicked(pm, item, from, there) {
         if (item && (!item.Id || item.Type === 'AudioBook' || item.IsFolder) && !pm.syncPlayEnabled) {
-            api.post('Picked/' + (item.Id || item)).then(null, function () { /* untold, then */ });
+            postPicked(item.Id || item, there ? { from: from, sessionId: there.id } : { from: from });
         }
+    }
+
+    function postPicked(id, query) {
+        api.post('Picked/' + id, query).then(null, function () { /* untold, then */ });
     }
 
     // A file picked in one of Jellyfin's lists, or played by itself from its page or card: a play of one item, or of a
@@ -4333,10 +4364,10 @@
             return;
         }
         pm.play = function (o) {
-            var list = o && (o.items || o.ids), at = o && o.startIndex || 0;
+            var list = o && (o.items || o.ids), at = o && o.startIndex || 0, there = remotePlayer();
             if (list && (o.startIndex != null || list.length === 1) && !o.aspectRatio && o.enableRemotePlayers !== false
-                && !(o.ids && 'mediaSourceId' in o) && playingHere()) {
-                tellPicked(pm, list[at]);
+                && !(o.ids && 'mediaSourceId' in o) && (there || playingHere())) {
+                tellPicked(pm, list[at], o.startPositionTicks || 0, there);
             }
             return play.apply(this, arguments);
         };
@@ -4367,7 +4398,8 @@
     }
 
     // A file of the paused book picked in Now Playing's queue (`playbackmanager.js` setCurrentPlaylistItem, 12.4 line
-    // 3091: jellyfin-web plays the entry from its start) is DogEar's move to that file's start, by its place in the book
+    // 3091: jellyfin-web plays the entry from its start, the one the queue was started with from where that play was to
+    // start, its playOptions, lines 668 and 2353) is DogEar's move to that file's start, by its place in the book
     // (seekBook), which keeps the Pause, as Jellyfin's Next does while the book is paused (pausedChapterNav): its opening
     // credits skipped at Play, as they come, and its skipped end credits ending the book there at Play. Only a pick for
     // DogEar's player here (Now Playing passes the player it controls: another device's goes there), outside SyncPlay
@@ -4405,7 +4437,8 @@
                 // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599), nor with the entry playing gone (above).
                 if (!own && isHere(player || currentPlayer(pm))) {
                     queueOf(pm).then(function (q) {
-                        tellPicked(pm, q && q.at >= 0 && picked(q));
+                        var entry = q && q.at >= 0 && picked(q);
+                        tellPicked(pm, entry, entry && entry.playOptions && entry.playOptions.startPositionTicks || 0);
                     });
                 }
                 return orig.apply(pm, args);
@@ -6923,7 +6956,7 @@
             state.endHandledFor = d.Book.Id; // no next book at this Stop
             stop(); // its stop report, wherever it comes, doesn't reopen the book (BookService.JustFinished)
         } else if (here && measured(d.Files[c.FileIndex])) {
-            seekBook(to);
+            seekBook(to, true);
         }
         asked.then(function () {
             toast('Listened up to ' + c.Title);

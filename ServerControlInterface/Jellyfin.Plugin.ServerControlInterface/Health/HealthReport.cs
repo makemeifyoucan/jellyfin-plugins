@@ -29,6 +29,9 @@ public sealed class HealthReport
 
     public List<TaskFailure> FailedTasks { get; set; } = new();
 
+    /// <summary>Gets or sets the scheduled tasks whose last result couldn't be read: failed or not isn't known.</summary>
+    public List<UnreadTask> UnreadTasks { get; set; } = new();
+
     /// <summary>Gets or sets a value indicating whether the log wasn't read in time (its drive or share is slow, or doesn't answer).</summary>
     public bool LogTimedOut { get; set; }
 
@@ -135,6 +138,14 @@ public sealed class TaskFailure
     public DateTime FailingSinceUtc { get; set; }
 
     public string? Error { get; set; }
+}
+
+public sealed class UnreadTask
+{
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets <see cref="TaskFailure.FailingSinceUtc"/>, if it was failing when it could last be read.</summary>
+    public DateTime? FailingSinceUtc { get; set; }
 }
 
 /// <summary>Errors of one kind in the server's log.</summary>

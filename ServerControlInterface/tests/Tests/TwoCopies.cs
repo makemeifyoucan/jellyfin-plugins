@@ -214,7 +214,7 @@ static class TwoCopies
         check("copies: standing aside, its services write nothing (no history, no stop noted, no settings copied, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
 
         // A copy that couldn't tell at start (Jellyfin hadn't given the running copy its instance yet) starts its timers, and
-        // stands aside from their first tick once it can tell: no history, no stop noted.
+        // stands aside from their first tick once it can tell: no history, no stop noted, no failing task.
         var lateDir = NewDir();
         var copyD = new PluginCopy("SCI D").LoadPlugin(typeof(Plugin).Assembly.Location);
         IPlugin? runningD = null;
@@ -223,8 +223,16 @@ static class TwoCopies
         var pluginD = NewPlugin(copyD, PathsIn(lateDir), new JellyfinXmlSerializer(), managerD, linesD);
         SettingsIn(lateDir);
         var lateBefore = Files(lateDir);
-        var (late, _) = await Host(Web(), PathsIn(lateDir), managerD, [copyD]);
+        EventHandler<TaskCompletionEventArgs>? completed = null;
+        var following = Fake<ITaskManager>.Of((m, args) =>
+        {
+            completed = m.Name == "add_TaskCompleted" ? completed + (EventHandler<TaskCompletionEventArgs>)args![0]! : completed;
+            return m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null;
+        });
+        var (late, _) = await Host(Web(), PathsIn(lateDir), managerD, [copyD], s => s.AddSingleton(following));
         runningD = pluginA; // another copy, known from now on
+        var failedTask = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name is "get_Id" or "get_Name" ? "scan" : null);
+        completed!(null, new TaskCompletionEventArgs(failedTask, new TaskResult { Status = TaskCompletionStatus.Failed, EndTimeUtc = DateTime.UtcNow }));
         await Task.Delay(1300); // past the restart service's first tick
         await late.StopAsync();
         await late.DisposeAsync();
@@ -416,7 +424,7 @@ static class TwoCopies
         _ => null
     });
 
-    // The folder of the plugin's own files (maintenance.json, history.json, stopping.json) under PathsIn's folders.
+    // The folder of the plugin's own files (maintenance.json, history.json, stopping.json, failing-tasks.json) under PathsIn's folders.
     internal static string StateFolder(string root) => Path.Combine(root, "plugins", "configurations", "ServerControlInterface");
 
     // One of the plugin's own files, written as given (its folder made).

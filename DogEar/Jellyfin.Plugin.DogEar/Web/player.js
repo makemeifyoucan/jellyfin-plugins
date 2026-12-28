@@ -320,6 +320,7 @@
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
                 if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
+                if (!startSeek && !seekOnItsWay()) { tellDogEar('sought', Math.floor(fileMs() * TICKS_PER_MS)); }
                 startSeek = false;
                 if (brokenOff && brokenOff.end && brokenOff.stream === opts && !el.ended) {
                     brokenOff = null; // back from a file's end that waited for the server (see ended): it plays on from there
@@ -475,9 +476,8 @@
         // - an empty retry: the file's end;
         // - any other new stream, of a break DogEar takes (broke: the file has played here, and its page asks): the
         //   connection's doing, whatever the element calls it. Chromium reports a stream cut off or refused as it starts
-        //   as not supported (seen live). Answered, jellyfin-web would retry at once, twice, and then stop the book
-        //   (playbackmanager.js 12.4 lines 1817 and 3512-3529). So it is a break, noted here when the element's error
-        //   hasn't yet (onError), and DogEar asks again.
+        //   as not supported (seen live). Answered, jellyfin-web would retry at once, twice, then stop the book
+        //   (playbackmanager.js 12.4 lines 1817, 3512-3529). So it is a break, noted here if not yet: DogEar asks again.
         function endedOrBroke(streamInfo, name) {
             if (emptyRetry(name)) {
                 self.isChangingStream = false; // or jellyfin-web lets the stop go unheard
@@ -765,7 +765,7 @@
             if (self.seekable()) {
                 self.currentTime(ms);
             } else {
-                deps.playbackManager.seek(Math.floor(ms * TICKS_PER_MS), self);
+                deps.playbackManager.seek(Math.floor(ms * TICKS_PER_MS), self, true); // true: DogEar's own (watchSeeks)
             }
         }
 
@@ -837,7 +837,7 @@
             if (typeof seek !== 'function') {
                 return;
             }
-            pm.seek = function (ticks, player) {
+            pm.seek = function (ticks, player, own) {
                 var t = Number(ticks), args = arguments;
                 // Naming none, or the left-behind player (seekMs names the current one itself, 4019-4022) with a place
                 // past 0: seekPercent works its place out from that empty player's length, 0 (4011-4017), and that seek
@@ -848,6 +848,7 @@
                 }
                 if (opts && isFinite(t) && (player || pm._currentPlayer) === self) {
                     seeking(t / TICKS_PER_MS);
+                    if (!own) { tellDogEar('sought', t); }
                 }
                 return seek.apply(this, args);
             };
@@ -2497,9 +2498,8 @@
         // Jellyfin's Pause and Play go to the player named or the current one (12.4 lines 4088-4118). While this player's
         // file is on its way, none is current, or Jellyfin's own with nothing loaded (leftBehind), and the Pause is lost.
         // It is passed on naming this player then: kept as between two files before play() arrives, the element paused
-        // while the file loads. So, once play() has come, are a skip (3974-3995) and a seek (watchSeeks). Not a speed:
-        // audiobooks.js puts the book's saved speed back once it knows the file (applySavedSound), a limit.
-        // [name, the player's argument, whether it waits for the file's play()]
+        // while the file loads. So, once play() has come, are a skip (3974-3995) and a seek (watchSeeks). Not a speed, a
+        // limit: applySavedSound puts the book's back. [name, the player's argument, whether it waits for the file's play()]
         var PASSED_ON = [['pause', 0], ['unpause', 0], ['playPause', 0], ['fastForward', 0, true], ['rewind', 0, true]];
         function watchPause(pm) {
             PASSED_ON.forEach(function (w) {

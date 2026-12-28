@@ -142,14 +142,13 @@ function postChecked(body, key, as, tries) {
 // again; an answer of 4xx is final (a fix this server doesn't know, a sign-in it refused). as: the user whose word it
 // is, if it is one's. The server takes it as the word of whoever is signed in as it is sent, and jellyfin-web signs
 // out and in without a page load (utils/dashboard.js logout): with someone else signed in, it isn't sent (again).
-var unsent = [];
+var unsent = [], signInTimer = null, looksOnceShown = false;
 
 function post(path, body, done, as) {
     var c = window.ApiClient, sent = null;
     if (!c || typeof c.ajax !== 'function' || !c.accessToken || !c.accessToken()) {
-        if (unsent.push([path, body, done, as]) === 1) {
-            setTimeout(postUnsent, 2000);
-        }
+        unsent.push([path, body, done, as]);
+        lookForSignIn();
         return;
     }
     if (as && as !== signedInUser()) {
@@ -166,7 +165,23 @@ function post(path, body, done, as) {
     }
 }
 
+// Every 2 s while a report waits, but not while the page is hidden: a signed-out tab can stay in the background for
+// days. Looked for again once it is shown.
+function lookForSignIn() {
+    if (!looksOnceShown) {
+        looksOnceShown = true;
+        onVisible(lookForSignIn);
+    }
+    if (unsent.length && !signInTimer && !document.hidden) {
+        signInTimer = setTimeout(postUnsent, 2000);
+    }
+}
+
 function postUnsent() {
+    signInTimer = null;
+    if (document.hidden) {
+        return;
+    }
     var waiting = unsent;
     unsent = [];
     waiting.forEach(function (u) { post(u[0], u[1], u[2], u[3]); });
@@ -211,6 +226,10 @@ function written(address, whole) {
     } catch (e) { /* as it is */ }
     return a.toLowerCase();
 }
+
+// What a server that is up answers at once, to anyone. Not /System/Ping or /System/Info/Public: a Jellyfin still starting
+// answers one or the other while it refuses the rest (ServerStartupMessageMiddleware.cs v12.4 38-39, SetupServer.cs 160).
+var SERVER_THERE = 'QuickConnect/Enabled';
 
 // The part of an address after the server's (lower case, from its first '/'), or null for one elsewhere. A WebSocket
 // address counts as the http(s) one. href: a URL's own href, written already.

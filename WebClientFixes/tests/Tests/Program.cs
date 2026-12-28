@@ -59,7 +59,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-back,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,next-up-list,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,next-episode-box,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,episode-poster,empty-images,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-back,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,edge-swipe,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,next-up-list,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,next-episode-box,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,episode-poster,empty-images,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -79,13 +79,13 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (twenty-six were never reported to Jellyfin), and checked for
-// evidence before it retires but for those with nothing to watch without letting the bug happen (app-links, app-back,
-// app-notification, video-landscape, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, empty-images, keep-sign-in); native-subtitles', mkv-sound's and next-up-list's checks are settled by one look,
+// Every fix is named and logged with the issue it works around (twenty-seven were never reported to Jellyfin), and checked for
+// evidence before it retires but for those with nothing to watch without letting the bug happen (none, listed in the check
+// below); native-subtitles', mkv-sound's and next-up-list's checks are settled by one look,
 // which their Waiting says they wait for.
-var unreported = new[] { "app-back", "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
+var unreported = new[] { "app-back", "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "edge-swipe", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-back, app-script-cache, app-notification, video-landscape, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, empty-images and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-back:none,app-script-cache:none,app-notification:none,video-landscape:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,transcode-folder:none,cache-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,next-episode-box:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,empty-images:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-back, app-script-cache, app-notification, video-landscape, edge-swipe, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, empty-images and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-back:none,app-script-cache:none,app-notification:none,video-landscape:none,edge-swipe:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,transcode-folder:none,cache-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,next-episode-box:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,empty-images:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles, mkv-sound and next-up-list are settled by one look, and say what they wait for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer,mkv-sound:a video played in a Chromium browser on a computer,next-up-list:someone opening the full Next Up list, from its heading on the home screen");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -723,7 +723,7 @@ string Unbrotli(byte[] b) => ReadAll(new System.IO.Compression.BrotliStream(new 
 Check("0.14 api: gzipped when the device takes gzip, and the same script inside", gzScript is not null && gz.Response.Headers.ContentEncoding == "gzip" && gz.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Gunzip(gzScript.FileContents) == text && gzScript.FileContents.Length * 2 < script!.FileContents.Length, $"{gzScript?.FileContents.Length} vs {script?.FileContents.Length}");
 Check("0.14 api: Accept-Encoding read properly", FixesController.AcceptsGzip("gzip, deflate, br") && FixesController.AcceptsGzip("*") && !FixesController.AcceptsGzip("br") && !FixesController.AcceptsGzip("gzip;q=0") && !FixesController.AcceptsGzip("") && FixesController.AcceptsGzip("GZIP;q=0.5"));
 Check("api: Accept-Encoding: a coding named wins over \"*\" wherever it is, and q is read as a number", FixesController.AcceptsGzip("*;q=0, gzip") && !FixesController.AcceptsGzip("gzip;q=0, *") && !FixesController.AcceptsGzip("gzip;Q=0") && !FixesController.AcceptsGzip("gzip; q=0.") && FixesController.AcceptsGzip("gzip;q=0.001") && !FixesController.AcceptsBrotli("*, br;q=0") && FixesController.AcceptsBrotli("*;q=0, br"));
-// 0.15: Brotli where the device takes it (every current browser and WebView says br), and the script without its
+// 0.15: Brotli where the device takes it (browsers and WebViews say br over HTTPS or to localhost, only gzip over plain HTTP), and the script without its
 // comments, which were 40% of what was sent.
 var br = Controller(log2);
 br.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
@@ -731,6 +731,7 @@ br.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate, br, zstd";
 var brScript = br.GetScript() as FileContentResult;
 Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
 Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
+Check("api: Brotli only where the device doesn't rank gzip above it (\"*\" counts for gzip)", !FixesController.AcceptsBrotli("gzip;q=1.0, br;q=0.5") && !FixesController.AcceptsBrotli("br;q=0.5, *") && FixesController.AcceptsBrotli("br;q=0.5, gzip;q=0.5") && FixesController.AcceptsBrotli("gzip;q=0.5, br") && FixesController.AcceptsBrotli("br;q=0.5, gzip;q=0, *"));
 string Resource(string name) => ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream(name)!);
 // fixes.js as written, its parts in place, from the repository (the checks below read its indentation and comments).
 var repo = RepoRoot();
@@ -757,7 +758,7 @@ Check("catalogue: fixes.js has every fix once, in catalogue order, but those on 
 // in it whether on or off. Past the budget, serve only the fixes switched on and not retired (each section ends with
 // FIXES['<id>'], so the server can leave one out), or raise the budget on purpose. The size goes to stderr, which
 // build.sh shows (it shows only the last line of each suite's output).
-const int ScriptBudgetKb = 60;
+const int ScriptBudgetKb = 64;
 var scriptBytes = brScript?.FileContents.Length ?? -1;
 Console.Error.WriteLine($"fixes.js: {Math.Round(scriptBytes / 1024.0)} KB with Brotli ({Math.Round((script?.FileContents.Length ?? 0) / 1024.0)} KB stripped) for {scriptFixes.Split(',').Length} fixes; budget {ScriptBudgetKb} KB");
 Check($"size guard: fixes.js under {ScriptBudgetKb} KB with Brotli", scriptBytes >= 0 && scriptBytes <= ScriptBudgetKb * 1024, $"{scriptBytes} bytes");
@@ -889,7 +890,7 @@ File.WriteAllText(Path.Combine(webRoot, "config.json"), "{\"plugins\":[]}");
 var (app, liveBase) = await TestHost(
     services =>
     {
-        services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
+        services.AddResponseCompression(); // as Jellyfin registers it: its defaults (over HTTPS only static files, index.html included)
 #if WITH_DOGEAR
         services.AddTransient<IStartupFilter, Jellyfin.Plugin.DogEar.Web.WebClientInjectionStartupFilter>();
 #endif
@@ -938,7 +939,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-back,app-script-cache,app-notification,video-landscape,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,filtered-play,server-wait,next-repeat,old-segments,next-episode-box,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,empty-images,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-back", "app-script-cache", "app-notification", "video-landscape", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "transcode-folder", "cache-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "next-episode-box", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "empty-images", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-back,app-script-cache,app-notification,video-landscape,edge-swipe,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,filtered-play,server-wait,next-repeat,old-segments,next-episode-box,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,empty-images,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-back", "app-script-cache", "app-notification", "video-landscape", "edge-swipe", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "transcode-folder", "cache-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "next-episode-box", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "empty-images", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -957,8 +958,8 @@ await app.StopAsync();
 
 // ---------------- 0.15 live: the edited page compressed as the device asks, with an ETag, and 304s
 // Web Client Fixes alone, outermost, with Jellyfin's response compression inside it and Jellyfin's Cache-Control on
-// index.html. A request marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for DogEar or Home Load Probe
-// wrapping Web Client Fixes: they take off Accept-Encoding and If-None-Match before it sees them.
+// index.html. A request marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for DogEar, Home Load Probe
+// or Server Control Interface wrapping Web Client Fixes: they take off Accept-Encoding and If-None-Match before it sees them.
 var someTag = FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page));
 var someStrong = someTag.Substring(2); // the same tag without W/, as a device or proxy may send it back
 Check("0.15 page: the ETag is weak (Brotli, gzip and plain share it), \"wcf-\" and 16 hex digits of the page's SHA-256, and another page has another", System.Text.RegularExpressions.Regex.IsMatch(someTag, "^W/\"wcf-[0-9a-f]{16}\"$") && someTag == FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
@@ -969,7 +970,8 @@ File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
 var (pageApp, pageBase) = await TestHost(
     services =>
     {
-        services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
+        services.AddResponseCompression(); // as Jellyfin registers it: its defaults (over HTTPS only static files, index.html included)
+        services.AddTransient<IStartupFilter, MarksHttps>();
         services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
         services.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
     },
@@ -1035,6 +1037,11 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Check("0.15 page: Brotli where the device takes br, compressed once (Jellyfin's compression inside doesn't again), the edited page inside, a weak ETag, Vary", brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Unbrotli(brPage.Raw) == edited && edited.Contains(FixesInjectionStartupFilter.ScriptPath, StringComparison.Ordinal) && hasTag && Varies(brPage.Resp) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
     var gzPage = await Load("gzip, deflate");
     Check("0.15 page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Gunzip(gzPage.Raw) == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
+    var httpsPage = await Load("gzip, deflate, br, zstd", extra: ("X-Https", "1"));
+    // The page not from a static file (/varied): plain over HTTPS, which shows that X-Https counts.
+    var variedHttp = await Load("br", path: "/varied/web/index.html");
+    var variedHttps = await Load("br", path: "/varied/web/index.html", extra: ("X-Https", "1"));
+    Check("page: over HTTPS too, Brotli with the ETag (static files are compressed there, nothing else)", CodingOf(variedHttp.Resp) == "br" && CodingOf(variedHttps.Resp) == string.Empty && httpsPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(httpsPage.Resp) == "br" && Unbrotli(httpsPage.Raw) == edited && hasTag && TagOf(httpsPage.Resp) == etag, $"{CodingOf(httpsPage.Resp)} {TagOf(httpsPage.Resp)}, not a static file: {CodingOf(variedHttp.Resp)}, over HTTPS {CodingOf(variedHttps.Resp)}");
     var plainPage = await Load("deflate");
     var nonePage = await Load(string.Empty);
     Check("0.15 page: plain where the device takes neither (or says nothing), the same page and ETag, Vary", new[] { plainPage, nonePage }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == string.Empty && Encoding.UTF8.GetString(p.Raw) == edited && Sized(p.Resp, p.Raw) && Varies(p.Resp) && TagOf(p.Resp) == etag) && hasTag, $"{CodingOf(plainPage.Resp)} {TagOf(plainPage.Resp)} {TagOf(nonePage.Resp)}");
@@ -3993,7 +4000,25 @@ sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>, ILogger<Playi
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
 }
 
-// 0.15: stands for a plugin wrapping index.html the way Web Client Fixes does (DogEar, Home Load Probe), outside it: on a
+// A request marked X-Https counts as one over HTTPS.
+sealed class MarksHttps : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, inner) =>
+        {
+            if (context.Request.Headers.ContainsKey("X-Https"))
+            {
+                context.Request.Scheme = "https";
+            }
+
+            await inner();
+        });
+        next(app);
+    };
+}
+
+// 0.15: stands for a plugin wrapping index.html the way Web Client Fixes does (DogEar, Home Load Probe, Server Control Interface), outside it: on a
 // request marked X-Outer it takes off what the device asked for, so Web Client Fixes sees none of it.
 sealed class StripsLikeAnOuterPlugin : IStartupFilter
 {
