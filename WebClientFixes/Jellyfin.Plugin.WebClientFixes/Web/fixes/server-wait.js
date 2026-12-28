@@ -497,8 +497,8 @@ function lookAt(w) {
 var NEXT_WAITS_FOR = 300000;
 // The last move, until its request is answered: { item, player, at, drop: lets go of its request, once it is asked for
 // (in this turn), waits: its request has failed, quiet: the spinner was hidden, ask: asks again, answered: called as its
-// request is, over: a Stop came, albumAsked: a song's album was asked for, refusals: with
-// the server there }
+// request is, over: a Stop came, albumAsked: a song's album was asked for, refusals: in
+// a row, the server there }
 var heldMove = null;
 var loadingMove = null; // the last move, its last request answered: until its item starts, a song's next one is held as well
 var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
@@ -695,20 +695,25 @@ function serverThere(held) {
     });
 }
 
-// Whether a refusal is for Jellyfin: a proxy's can be of this request alone (one that takes the server longer than the proxy
-// waits). So it is at the second one in a row with the server there.
-function refusedThere(held, status) {
+// Whether a try that has ended so is to be waited on (a promise). A proxy's refusal can be of this request alone (one that
+// takes the server longer than the proxy waits), so the second one in a row with the server there is Jellyfin's.
+function stillAway(held, status) {
     if (!status) {
         held.refusals = 0;
     }
-    return !status || !serverIsAway(status) ? Promise.resolve(false) : serverThere(held).then(function (is) {
-        var refusal = is && ++held.refusals > 1;
-        held.waits = held.waits || refusal; // heard as a late answer is
-        return refusal;
+    if (!status || !serverIsAway(status)) {
+        return Promise.resolve(!status);
+    }
+    return serverThere(held).then(function (is) {
+        if (!is || ++held.refusals < 2) {
+            return true;
+        }
+        held.waits = true; // heard as a late answer is
+        return false;
     });
 }
 
-// Jellyfin has a message for the queue's item, and none for a play.
+// What is said as a wait ends, here and in outOfTime: Jellyfin has a message for the queue's item, and none for a play.
 function answerLate(held, tries, refusal) {
     if (!refusal) {
         applied('server-wait', 'waited for the server to answer with ' + (held.item ? 'the next item' : 'what was picked') + ', asked ' + tries + ' times');
@@ -730,7 +735,7 @@ function outOfTime(held) {
 // the server is there is asked by itself (SERVER_THERE): once the request has had ten seconds, and beside each try after a
 // refusal. If not, that is a refusal. If it is, the request has its time, from the last part of it that came, and is then
 // made again, on a connection that works, for twice as long. An answer still counts if it comes, from the first or the
-// last two tries. What a proxy refuses with the server there: refusedThere.
+// last two tries. What a proxy refuses with the server there: stillAway.
 function waitForAnswer(held, first, send, resolve) {
     var isPick = !held.item, last = first, tries = 1, patience = NO_ANSWER_AFTER, timer = null, silence = null, all = triesOf(held, first, send);
     var end = function (answer) {
@@ -750,7 +755,7 @@ function waitForAnswer(held, first, send, resolve) {
     var askIfThere = function (then) {
         var asked = last;
         serverThere(held).then(function (is) {
-            (is && asked === last ? then : heard)(asked, null); // heard too when over, or asked again since: nothing
+            (is && asked === last ? then : heard)(asked, null, true); // heard too when over, or asked again since: nothing
         });
     };
     var askLater = function () {
@@ -768,8 +773,7 @@ function waitForAnswer(held, first, send, resolve) {
         held.ask = ask;
         askLater();
     };
-    var heard = function (asked, status, refusal) { // refusal: for Jellyfin
-        var away = serverIsAway(status) && !refusal;
+    var heard = function (asked, status, away) {
         if (!last || (away && asked !== last)) {
             return; // over, or asked again since
         }
@@ -785,7 +789,7 @@ function waitForAnswer(held, first, send, resolve) {
         } else if (!held.waits) {
             end(asked);
         } else if (isPick || !attempt('the queue', queueMovedOn, [foundPm, held])) {
-            answerLate(held, tries, refusal);
+            answerLate(held, tries, serverIsAway(status)); // refused: Jellyfin's now
             end(asked);
         }
     };
@@ -801,7 +805,7 @@ function waitForAnswer(held, first, send, resolve) {
         giveTime();
         answerStatus(asked).then(function (status) {
             if (last && (status || (asked === last && !all.givenUp(asked)))) {
-                refusedThere(held, status).then(heard.bind(null, asked, status));
+                stillAway(held, status).then(heard.bind(null, asked, status));
             }
         });
     };

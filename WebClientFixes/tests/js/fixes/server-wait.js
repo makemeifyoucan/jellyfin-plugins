@@ -1590,11 +1590,10 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // Jellyfin as it starts: its ping is answered, the rest refused.
-    const fine = { status: 200, ok: true };
     for (const [name, press] of [['the next song', t => t.next()], ['a Play', t => picks(t)], ['a filtered Shuffle', null]]) {
         const t = press ? await queue(songs()) : await filteredShuffle(1000);
         let up = false;
-        t.server.fetch = what => Promise.resolve(up || what === 'Ping' ? fine : { status: 503, ok: false });
+        t.server.fetch = what => fetched(up || what === 'Ping' ? 200 : 503);
         if (press) { press(t); }
         await wait(20000);
         const waits = t.starts.length === 1 && !t.said() && t.notes.join('|') === NOTE;
@@ -1603,10 +1602,10 @@ test('server-wait', async check => {
         check('a server still starting: ' + name + ' waits, and plays', waits && t.starts.length === 2 && !t.said() && !t.pm.errors.length, waits + ' ' + t.detail());
     }
     // Refused in passing with the server there, then away, then refused once more as it returns.
-    for (const [name, gone] of [['away', () => Promise.reject(new Error('no'))], ['silent', () => new Promise(() => {})]]) {
+    for (const [name, gone] of [['away', 0], ['silent', 'silence']]) {
         const t = await queue(songs());
         let refuse = 1, away = false;
-        t.server.fetch = what => (away ? gone() : Promise.resolve(what === 'song2' && refuse-- > 0 ? { status: 502, ok: false } : fine));
+        t.server.fetch = what => fetched(away ? gone : what === 'song2' && refuse-- > 0 ? 502 : 200);
         t.next();
         await wait(100);
         away = true;
@@ -1619,19 +1618,18 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // The next song refused by a proxy each time, as a pick is on its way, or once it is out of the queue.
-    const gone = { status: 502, ok: false }, fine = { status: 200, ok: true };
     const t = await queue(songs());
-    t.server.fetch = what => new Promise(yes => { setTimeout(yes, what === 'items' ? 9000 : 5, what === 'song2' ? gone : fine); });
+    t.server.fetch = what => wait(what === 'items' ? 9000 : 5).then(() => fetched(what === 'song2' ? 502 : 200));
     t.next();
     await wait(1000);
     picks(t);
     await wait(20000);
     check('next: refused each time as a pick is on its way: the pick plays, no error', t.starts.join() === 'song1,picked' && !t.said(), t.detail());
     const out = await queue(songs());
-    out.server.fetch = what => Promise.resolve(what === 'song2' ? gone : fine);
+    out.server.fetch = what => fetched(what === 'song2' ? 502 : 200);
     out.next();
     await wait(1000);
-    out.pm._playQueueManager.removeFromPlaylist([out.pm._playQueueManager.getPlaylist()[1].PlaylistItemId]);
+    out.pm.removeFromPlaylist([out.pm._playQueueManager.getPlaylist()[1].PlaylistItemId]);
     await wait(5000);
     check('next: refused each time, and taken out of the queue: the one after it plays', out.starts.join() === 'song1,song3' && !out.said(), out.detail());
 });
