@@ -8,6 +8,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -22,6 +23,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService<RetirementService>();
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ScriptAtStart>();
+        serviceCollection.AddSingleton<MatcherPolicy, PluginScripts>(); // plugin-scripts: in Jellyfin's routing
         serviceCollection.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
         // app-script-cache's sign-ins: one instance, fed by session events, read by the startup filter's requests.

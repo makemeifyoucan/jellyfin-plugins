@@ -21,7 +21,7 @@
  *   empty-images and plugin-scripts have none: they work on the server alone
  *   (Web/PlayingFavorite.cs, Web/LateStop.cs, Web/RemoteSessions.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
  *   Web/LibraryAddScan.cs, Web/DeleteFolder.cs, Web/TranscodeFolder.cs, Web/CacheFolder.cs, Web/UnflaggedSound.cs,
- *   Web/EmptyImages.cs, Web/ScriptAtStart.cs).
+ *   Web/EmptyImages.cs, Web/PluginScripts.cs).
  * Then the start calls the functions of the fixes that are on, each on its own so one failing can't stop the others.
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one

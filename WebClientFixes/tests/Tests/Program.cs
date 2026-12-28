@@ -3107,7 +3107,10 @@ await using (var rsProvider = rsLacking.BuildServiceProvider())
 await EmptyImagesTests.Run((name, ok, detail) => Check(name, ok, detail), id => Retirement(id), id => RetiredByJellyfin(id));
 
 // ---------------- the script asked for while Jellyfin starts
-await ScriptAtStartTests.Run((name, ok, detail) => Check(name, ok, detail), id => Retirement(id), id => RetiredByJellyfin(id));
+await ScriptAtStartTests.Run((name, ok, detail) => Check(name, ok, detail));
+
+// ---------------- plugin-scripts on the server: another plugin's script asked for while Jellyfin starts
+await PluginScriptsTests.Run((name, ok, detail) => Check(name, ok, detail), id => Retirement(id), id => RetiredByJellyfin(id));
 
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
@@ -3843,7 +3846,7 @@ Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, Dicti
         services.AddSingleton(Fake<ISessionManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<IUserDataManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
-        services.AddSingleton(Fake<MediaBrowser.Controller.Configuration.IServerConfigurationManager>.Of((m, a) => m.Name == "GetConfiguration" ? new MediaBrowser.Common.Net.NetworkConfiguration() : Subscriptions(heard)(m, a)));
+        services.AddSingleton(Fake<MediaBrowser.Controller.Configuration.IServerConfigurationManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of(Subscriptions(heard)));
         services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Of((_, _) => null));
         services.AddSingleton(Fake<ILibraryManager>.Of((_, _) => null)).AddSingleton(new Emby.Naming.Common.NamingOptions());
@@ -3887,7 +3890,7 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     var ownScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js");
     var readyPage = await copiesHttp.GetStringAsync(bothBase + "/web/index.html");
     Check("start-up: a page sent while Jellyfin starts names the script by an address no device keeps, so that every device asks for it and waits; one sent later by its version's",
-        startingBody.Contains("src=\"../WebClientFixes/fixes.js\" data-f=", StringComparison.Ordinal) && starting.Headers.ETag?.Tag != bothPage.Headers.ETag?.Tag && ownScript.StatusCode == HttpStatusCode.OK && ownScript.Headers.CacheControl?.ToString() == "no-cache" && readyPage == bothBody, startingBody);
+        startingBody.Contains("src=\"../WebClientFixes/fixes.js\" data-v=\"", StringComparison.Ordinal) && starting.Headers.ETag?.Tag != bothPage.Headers.ETag?.Tag && ownScript.StatusCode == HttpStatusCode.OK && ownScript.Headers.CacheControl?.ToString() == "no-cache" && readyPage == bothBody, startingBody);
     CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "NamedConfigurationUpdating:1,SessionActivity:1,SessionStarted:1,TaskExecuting:2,UserDataSaved:1");
     // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
     var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
