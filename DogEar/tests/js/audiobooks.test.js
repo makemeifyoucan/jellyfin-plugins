@@ -9,7 +9,7 @@ const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('../../../tools/fake-jellyfin');
+const { installFakeMedia, makePlaybackManager, makeDeps, makePluginManager, eventsOf } = require('../../../tools/fake-jellyfin');
 const { checks } = require('../../../tools/checks');
 const { ownPlayers, leftEmpty, playsSong } = require('./own-players');
 
@@ -585,6 +585,17 @@ const inputManager = () => {
             if (!im.listeners || at.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) im.exits++;
         } };
     return im;
+};
+
+// Back by one of its three ways: 'Escape' (pressed at the target), 'the app\'s back' or 'a remote\'s back'.
+const pressBack = (how, w, im, target) => {
+    if (how === 'Escape') {
+        target.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    } else if (how === 'the app\'s back') {
+        w.NavigationHelper.goBack();
+    } else {
+        im.back(w);
+    }
 };
 
 // Requests whose address matches re go through answer(go), go sending them on.
@@ -3337,13 +3348,7 @@ run(async () => {
         const menu = muiMenu(), closed = () => menu.getAttribute('aria-hidden') === 'true';
         muiMenu();
         const back = async () => {
-            if (how === 'Escape') {
-                (closed() ? doc.body : menu.querySelector('li')).dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-            } else if (how === 'the app\'s back') {
-                w.NavigationHelper.goBack();
-            } else {
-                im.back(w);
-            }
+            pressBack(how, w, im, closed() ? doc.body : menu.querySelector('li'));
             await wait(100);
         };
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
@@ -3371,6 +3376,49 @@ run(async () => {
             menu.open();
             await back();
             check('... over Jellyfin\'s own page: left to Jellyfin', !closed() && im.exits === 1, { closed: closed(), exits: im.exits });
+        }
+        w.close();
+    }
+
+    // ---------------- ... Jellyfin's side menu, which follows touches (MUI's SwipeableDrawer.js 6.5.0): a touch at the screen's
+    // left edge holds it ready while still shut, and Android takes a Back swipe over with a touchcancel MUI doesn't hear.
+    // jellyfin-web's onClose for it is a toggle (modern/AppLayout.tsx 12.4, 30-32), so an Escape then opened it
+    // (dogear-bug-edge-swipe-opens-side-menu)
+    for (const how of ['the app\'s back', 'a remote\'s back', 'Escape']) {
+        const im = inputManager(), { w, doc } = await setup('#/home', { __deps: { inputManager: im } });
+        w.NavigationHelper = { goBack: () => { im.exits++; } };
+        await wait(1200);
+        const side = doc.body.appendChild(doc.createElement('div')), menu = { open: false, touched: false };
+        side.className = 'MuiDrawer-root MuiModal-root';
+        side.innerHTML = '<div class="MuiPaper-root MuiDrawer-paper"></div>';
+        const draw = () => {
+            const shown = menu.open || menu.touched;
+            side.classList.toggle('MuiModal-hidden', !shown);
+            if (shown) { side.removeAttribute('aria-hidden'); } else { side.setAttribute('aria-hidden', 'true'); }
+            side.firstChild.style.pointerEvents = menu.open ? '' : 'none';
+        };
+        const set = o => { Object.assign(menu, o); draw(); };
+        side.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && !side.hasAttribute('aria-hidden')) { e.stopPropagation(); set({ open: !menu.open }); }
+        });
+        doc.addEventListener('touchend', e => { if (menu.touched && e.changedTouches.length) { set({ touched: false }); } });
+        draw();
+        const back = async () => {
+            pressBack(how, w, im, doc.body);
+            await wait(300);
+        };
+        const book = async () => { doc.querySelector('.abp-shelf .abp-card .cardText-first').click(); await wait(150); };
+        await book();
+        set({ touched: true });
+        await back();
+        check('the side menu held ready by a touch at the edge, ' + how + ': the page closes, the menu stays shut', !doc.querySelector('.abp-book') && !menu.open && !im.exits,
+            { pages: doc.querySelectorAll('.abp-book').length, open: menu.open, exits: im.exits });
+        if (how !== 'Escape') { // a key's own goes to the menu, which has the focus
+            await book();
+            set({ open: true, touched: true });
+            await back();
+            check('... open, with a swipe on it: ' + how + ' closes it, no longer following the touch, and the page stays', !menu.open && !menu.touched
+                && doc.querySelectorAll('.abp-book').length === 1 && !im.exits, { menu, pages: doc.querySelectorAll('.abp-book').length, exits: im.exits });
         }
         w.close();
     }
@@ -12826,6 +12874,116 @@ run(async () => {
             w.close();
         }
     }
+    // ---------------- jellyfin-web's connection test before a play: none for a light file of a book
+    // (dogear-bug-first-play-bitrate-test)
+    {
+        // A page away from the server's network, with settings saved for it (AUTO, MAX). t.asks logs what a play asks of
+        // appSettings, and is told: 'test' or 'no test', then the limit read. bitrates: those of book2's files (null: one
+        // not known). The server's network (jellyfin-apiclient's getEndpointInfo) is known, or asked for by each who asks
+        // until o.network answers.
+        const AUTO = 'enableautobitratebitrate-Audio-false', MAX = 'maxbitrate-Audio-false';
+        const page = async (bitrates, saved, o = {}) => {
+            const asks = [];
+            let settings = null, plugins = null, api = null, known = o.network ? null : { IsInNetwork: false };
+            const t = await setup('#/details?id=' + BOOK2_PAGE, Object.assign({
+                __own: true,
+                __items: Object.fromEntries(MULTI_IDS.map((id, i) => [id, { RunTimeTicks: 5 * MIN, MediaSources: [{ Id: id, Bitrate: bitrates[i] }] }])),
+                __before: d => { plugins = makePluginManager(d.defaultView); },
+                __pm: { inNetwork: false, bandwidth: 4000000, get pluginManager() { return plugins; } },
+                __made: (pm, deps) => {
+                    settings = deps.appSettings;
+                    Object.entries(saved).forEach(([key, value]) => settings.set(key, value));
+                    api = Object.assign(deps.ServerConnections.getApiClient('srv1'), { getEndpointInfo: async () => known || (known = await o.network()) });
+                }
+            }, BOOK2_LOCATE));
+            for (const [name, say] of [['enableAutomaticBitrateDetection', auto => (auto ? 'test' : 'no test')], ['maxStreamingBitrate', limit => 'limit ' + limit]]) {
+                const asked = settings[name];
+                settings[name] = function (inNetwork, type, value) {
+                    const told = asked.apply(this, arguments);
+                    if (value === undefined) {
+                        asks.push(say(told));
+                    }
+                    return told;
+                };
+            }
+            // as player.js hands it over once jellyfin-web registers the player (player.test.js)
+            t.hub.plugins({ loadPlugin: module => module.then(m => plugins.register(new m.default())) });
+            await turns();
+            const savedNow = () => JSON.stringify(Object.fromEntries([AUTO, MAX].filter(k => settings.get(k) !== null).map(k => [k, settings.get(k)])));
+            return Object.assign(t, { asks, plugins, api, settings, savedNow });
+        };
+        const LIGHT = [64000, 64000, 64000], NONE = ['no test', 'limit 150000000'], TEST = ['test'];
+        const start = t => t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        const song = t => t.pm.play({ items: [t.itemFor(SONG)] }), queueSong = t => t.pm.queue({ items: [t.itemFor(SONG)] });
+        const next = t => t.pm.nextTrack(), previous = t => t.pm.previousTrack(), ends = t => playToEnd(t.w, t.hub.element(), 300);
+        const card = t => t.pm.play({ ids: [MULTI_IDS[1]] });
+        // what a new stream of the file playing takes for its limit (changeStream, playbackmanager.js 12.4 line 1741)
+        const newStream = t => t.pm.getMaxStreamingBitrate();
+        // From one of Jellyfin's lists (a playlist: shortcuts.js 12.4 playAllFromHere) the items come without their sources.
+        const listed = t => t.pm.play({ items: MULTI_IDS.map(id => Object.assign(t.itemFor(id), { MediaSources: undefined })) });
+        // each step with what its play asks
+        for (const [what, bitrates, steps, saved = {}] of [
+            ['a light book, Next, Previous, a file\'s end and a pick in the queue: none', LIGHT, [[start, NONE], [next, NONE], [previous, NONE], [ends, NONE], [t => pickInQueue(t, 2), NONE]]],
+            ['a light book\'s file played from Jellyfin\'s own page: none', LIGHT, [[card, NONE]]],
+            ['a new stream of a light file (a seek in a converted one): the start\'s limit, not an old one saved', LIGHT, [[start, NONE], [newStream, []]], { [MAX]: '64000' }],
+            ['a light book\'s files played from a list without their sources: the test', LIGHT, [[listed, TEST], [next, TEST]]],
+            ['by each file, 500 kbps still light: the test for the heavier alone', [500000, 500001, 64000], [[start, NONE], [next, TEST], [next, NONE]]],
+            ['a file with no bitrate known: the test', [null, 64000, 64000], [[start, TEST], [next, NONE]]],
+            ['a quality set by hand: that one', LIGHT, [[start, ['no test', 'limit 64000']]], { [AUTO]: 'false', [MAX]: '64000' }],
+            ['a song after a light book, played or queued: the test', LIGHT, [[start, NONE], [queueSong, []], [next, NONE], [next, NONE], [next, TEST], [start, NONE], [song, TEST]]]
+        ]) {
+            const t = await page(bitrates, saved), got = [];
+            await waitFor(() => t.doc.querySelector('.abp-book [data-act="resume"]'));
+            for (const [step] of steps) {
+                t.asks.length = 0;
+                await step(t);
+                await wait(1500);
+                got.push(t.asks.join());
+            }
+            check('the connection test: ' + what, got.join(' | ') === steps.map(s => s[1].join()).join(' | '), got.join(' | '));
+            const tested = got.includes('test');
+            check('... the settings saved are the listener\'s, or a test\'s answer', t.savedNow() === JSON.stringify(tested ? { [MAX]: '4000000' } : saved), t.savedNow());
+            t.w.close();
+        }
+        // Two plays at once on a page that doesn't know the server's network yet: each asks for it, and reads its own
+        // note. As playInternal does (12.4 lines 2400-2407 and 2606-2633), which the fake has without that request.
+        for (const [what, ids, want] of [
+            ['two taps on a light file: neither has the test', [0, 0], ['no test 150000000', 'no test 150000000']],
+            ['a song, then a light file: the test is the song\'s', [SONG, 0], ['test', 'no test 150000000']],
+            ['a light file, then a song: the test is the song\'s', [0, SONG], ['no test 150000000', 'test']],
+            ['a light file, then a heavy one: the test is the heavy one\'s', [0, 1], ['no test 150000000', 'test']]
+        ]) {
+            for (const order of ['', ', the second answered first']) {
+                const answers = [], t = await page([64000, 900000, 64000], {}, { network: () => new Promise(resolve => answers.push(() => resolve({ IsInNetwork: false }))) });
+                const plays = ids.map(id => {
+                    const item = t.itemFor(id === SONG ? SONG : MULTI_IDS[id]);
+                    return t.plugins.ofType('preplayintercept')[0].intercept({ item }).then(() => t.api.getEndpointInfo())
+                        .then(() => (t.settings.enableAutomaticBitrateDetection(false, 'Audio') ? 'test' : 'no test ' + t.settings.maxStreamingBitrate(false, 'Audio')));
+                });
+                await turns();
+                while (answers.length) {
+                    answers[order ? 'pop' : 'shift']()();
+                    await turns();
+                }
+                const got = await Promise.all(plays);
+                check('the connection test: ' + what + order, got.join() === want.join(), got.join());
+                t.w.close();
+            }
+        }
+        // The server away: DogEar learns nothing, and the play goes on as Jellyfin's.
+        {
+            const t = await page(LIGHT, {}, { network: () => Promise.reject(new Error('away')) });
+            const passed = await t.plugins.ofType('preplayintercept')[0].intercept({ item: t.itemFor(MULTI_IDS[0]) }).then(() => true, () => false);
+            check('the connection test: the server away: the play isn\'t refused, and has the test', passed && t.settings.enableAutomaticBitrateDetection(false, 'Audio') === true);
+            t.w.close();
+        }
+        // A play DogEar can't judge (another plugin's wrapper of getCurrentPlayer throwing) goes on, with the test.
+        const t = await page(LIGHT, {});
+        t.pm.getCurrentPlayer = () => { throw new Error('a wrapper failed'); };
+        const passed = await t.plugins.ofType('preplayintercept')[0].intercept({ item: t.itemFor(MULTI_IDS[0]) }).then(() => true, () => false);
+        check('the connection test: an error of DogEar\'s doesn\'t refuse the play', passed);
+        t.w.close();
+    }
     // ---------------- Next, Previous or a file picked in the queue while the server is away: the press waits for DogEar's
     // server, and the file playing goes on without an answer (dogear-bug-next-server-away)
     {
@@ -19437,6 +19595,7 @@ run(async () => {
             __made: (made, deps) => {
                 watch(made, 'playbackManager');
                 watch(deps.appRouter, 'appRouter');
+                watch(deps.appSettings, 'appSettings', ['get', 'set', 'enableAutomaticBitrateDetection', 'maxStreamingBitrate']);
                 watch(Object.getPrototypeOf(deps.ServerConnections.getApiClient('srv1')), 'ApiClient.prototype', ['stopActiveEncodings']);
             }
         });
@@ -19500,6 +19659,8 @@ run(async () => {
             'audiobooks.js: the now-playing bar\'s slider.getBubbleText', 'audiobooks.js: the now-playing bar\'s slider.setBufferedRanges',
             'audiobooks.js: navigator.mediaSession.metadata',
             'audiobooks.js: NativeShell.updateMediaSession', 'audiobooks.js: NativeShell.hideMediaSession',
+            // the connection's test before a play, which a light file doesn't need
+            'audiobooks.js: appSettings.enableAutomaticBitrateDetection', 'audiobooks.js: appSettings.maxStreamingBitrate',
             // the Android app's back closes DogEar's screens first; Jellyfin's router changes pages
             'audiobooks.js: NavigationHelper.goBack', 'audiobooks.js: history.pushState', 'audiobooks.js: history.replaceState'
         ];

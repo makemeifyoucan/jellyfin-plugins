@@ -69,18 +69,11 @@ public sealed partial class TranscodeFolder : IHostedService
     {
         services.AddSingleton<TranscodeFolder>();
         services.AddHostedService(sp => sp.GetRequiredService<TranscodeFolder>());
-        for (var i = 0; i < services.Count; i++)
+        OwnService.Replace<ITranscodeManager>(services, (sp, own) =>
         {
-            if (services[i] is { IsKeyedService: false, Lifetime: ServiceLifetime.Singleton } own && own.ServiceType == typeof(ITranscodeManager)
-                && (own.ImplementationType is { } made ? sp => ActivatorUtilities.CreateInstance(sp, made) : own.ImplementationFactory) is { } make)
-            {
-                services[i] = ServiceDescriptor.Singleton(typeof(ITranscodeManager), sp =>
-                {
-                    sp.GetRequiredService<TranscodeFolder>().Look();
-                    return make(sp);
-                });
-            }
-        }
+            sp.GetRequiredService<TranscodeFolder>().Look();
+            return own();
+        });
     }
 
     /// <summary>The folder of Jellyfin's own in a folder that holds other files.</summary>

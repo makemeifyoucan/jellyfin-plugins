@@ -149,6 +149,66 @@ static class LateStopTests
         check("late-stop: taken away as well when the tick had written before the Start (a limit)", wroteFirst.Shows == "nothing", wroteFirst.Shows);
 
 
+        // Jellyfin showed the next item, then a late Stop cleared it before Jellyfin told the listeners of its Start: put
+        // back at whichever event comes last, from what the Start's holds.
+        foreach (var (before, next) in new (BaseItem, BaseItem)[] { (First, Next), (Film, Next), (First, Film) })
+        {
+            foreach (var stopFirst in new[] { true, false })
+            {
+                var (s, counted) = (world.New(), world.Stepped);
+                s.Start(before, "a");
+                s.Start(next, "b", position: 70, beforeListeners: () =>
+                {
+                    s.Clear(before);
+                    if (stopFirst)
+                    {
+                        s.Stopped(before, "a");
+                    }
+                });
+                if (!stopFirst)
+                {
+                    s.Stopped(before, "a");
+                }
+
+                check($"late-stop: {next.Name} after {before.Name}, cleared before its Start was done, is put back and counted, the {(stopFirst ? "Stop" : "Start")}'s event first",
+                    s.Shows == next.Name + " at 70" && s.Info.FullNowPlayingItem == next && s.Info.PlayState is { CanSeek: true, MediaSourceId: "source" } && world.Stepped == counted + 1, $"{s.Shows} {world.Stepped - counted}");
+                s.Report(next, "b", position: 80);
+                s.Stop(Third, "c");
+                check("late-stop: ...and again after another late Stop, with what a report said", s.Shows == next.Name + " at 80", s.Shows);
+                s.Stop(next, "b");
+                check("late-stop: ...and not after its own Stop", s.Shows == "nothing", s.Shows);
+            }
+        }
+
+        Back("when it is a third item, whose Start wasn't done yet", "third", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeListeners: () => s.Stop(First, "a")); });
+
+        Back("when two items' late Stops came before its Start was done", "next", s => { s.Start(First, "a"); s.Start(Third, "s"); s.Start(Next, "b", beforeListeners: () => { s.Stop(First, "a"); s.Stop(Third, "s"); }); });
+        Back("when Jellyfin's idle check stopped the item before too, after its late Stop", "next", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Stop(First, "a"); s.Stop(First, null); }); });
+
+        // Two Starts handled at once, both cleared by the late Stop before the listeners heard of either.
+        foreach (var (then, what) in new[] { (Third, "another item's"), (Next, "the same item's, sent twice") })
+        {
+            var s = world.New();
+            s.Start(First, "a");
+            s.Update(Next, 0, false, true);
+            var shown = s.Info.NowPlayingItem;
+            s.Start(then, "c", beforeListeners: () =>
+            {
+                s.Stop(First, "a");
+                s.Started(Next, "b", shown, 0);
+            });
+            check($"late-stop: of two Starts handled at once, the last one heard is put back: {what}", s.Shows == then.Name + " at 0", s.Shows);
+        }
+
+        // A limit: the earlier of the two is heard last. Nothing Jellyfin keeps tells which was shown last, so it shows
+        // until its own Stop or the next report.
+        var swapped = world.New();
+        swapped.Start(First, "a");
+        swapped.Start(Next, "b", beforeListeners: () => { swapped.Start(Third, "c"); swapped.Stop(First, "a"); });
+        var wrong = swapped.Shows;
+        swapped.Stop(Next, "b");
+        check("late-stop: heard the other way round, the item skipped shows until its own Stop (a limit)", wrong == "next at 0" && swapped.Shows == "nothing", $"{wrong}, {swapped.Shows}");
+
         var (one, other) = (world.New(), world.New());
         one.Start(First, "a");
         other.Start(Third, "c");
@@ -183,13 +243,21 @@ static class LateStopTests
         Nothing("when the next two items' Stops were each handled before their Starts", s => { s.Start(First, "a"); s.Stop(Next, "b"); s.Start(Next, "b"); s.Stop(Third, "c"); s.Start(Third, "c"); s.Stop(First, "a"); });
         Nothing("when a late report came before such a Stop", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(First, "a"); s.Stop(Third, "c"); s.Start(Third, "c"); s.Stop(First, "a"); });
         Nothing("when a report of a third item isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c", beforeListeners: () => s.Stop(First, "a")); });
-        Nothing("when a third item's Start isn't done yet", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeListeners: () => s.Stop(First, "a")); });
         Nothing("at a Stop without a play id (Jellyfin's idle check)", s => { s.Start(Next, "b"); s.Stop(First, null); });
         Nothing("when another item was reported since the Start", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Report(Third, "c"); s.Stop(First, "a"); });
         Nothing("at a Stop of an item that had no Start", s => { s.Start(First, "a"); s.Report(Next, "b"); s.Stop(Next, "b"); });
         Nothing("when nothing had started", s => s.Stop(First, "a"));
         Nothing("when the item that started isn't in the library", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(null, "c"); s.Stop(First, "a"); });
-        Nothing("when the session was cleared before the Start was done", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => s.Stop(First, "a")); s.Stop(Third, "s"); });
+        // Cleared before the Start was done, but not by another item's late Stop alone.
+        Nothing("when a Stop with the play id of what starts came before the Start was done", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => s.Stop(First, "b")); });
+        Nothing("when a Stop without a play id did (Jellyfin's idle check)", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => s.Stop(First, null)); });
+        Nothing("when the item's own Stop did, after a late one", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Stop(First, "a"); s.Stop(Next, "b"); }); });
+        Nothing("when that Stop had no play id", s => { s.Start(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(First, "a"); s.Stop(Next, null); }); });
+        Nothing("when only its own Stop, not done yet, cleared it: the one before had stopped in time", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => s.Clear(Next)); });
+        Nothing("when its own Stop did, and then another's: after an item that ran out, nothing is followed", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(Next, null); s.Stop(First, "a"); }); });
+        Nothing("when a Stop that names neither an item nor a play came too: it can be the item's own", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Stop(First, "a"); s.Stopped(null, null); }); });
+        Nothing("at the item's own Stop, not done yet as a late one was", s => { s.Start(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(First, "a"); s.Clear(Next); }); s.Stopped(Next, null); });
+        Nothing("when only its own Stop, which nothing tells apart from a later play's, came before its Start was done, and another late Stop after", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => s.Stop(Next, null)); s.Stop(First, "a"); });
         Nothing("when two Starts were handled at once, and the session showed the other", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => s.Start(Third, "c")); s.Stop(First, "a"); });
 
         var next = world.New();
@@ -238,6 +306,17 @@ static class LateStopTests
         reported.Report(Next, "b", position: 62);
         pausedLater.Report(Next, "b", position: 63, paused: true);
         restarted.Start(Next, "b2");
+        // The late Stop handled between Jellyfin's part of a Start and its listeners: of the same item's next Start, then of
+        // another item's, put back from what the Start's event holds.
+        var restarting = world.New();
+        restarting.Start(First, "a");
+        restarting.Start(Next, "b");
+        restarting.Start(Next, "b2", beforeListeners: () => restarting.Stop(First, "a"));
+        var whileRestarting = restarting.Shows;
+        var early = world.New();
+        early.Start(First, "a");
+        early.Start(Next, "b", beforeListeners: () => early.Stop(First, "a"));
+        var earlyFirst = early.Shows;
         other.Start(Third, "c");
         revived.Info.NowPlayingItem = new BaseItemDto { Id = Next.Id, Name = Next.Name }; // Jellyfin's own, not what was put back
         var atFirst = gone.Shows;
@@ -246,8 +325,10 @@ static class LateStopTests
         twice.Stop(Third, "s"); // a second late Stop: put back again, with a wait of its own
         await Task.Delay((Limit / 2) + TimeSpan.FromMilliseconds(60));
         var twiceThen = twice.Shows;
-        SpinWait.SpinUntil(() => gone.Shows == "nothing" && ticking.Shows == "nothing" && twice.Shows == "nothing", 3000);
+        SpinWait.SpinUntil(() => gone.Shows == "nothing" && ticking.Shows == "nothing" && twice.Shows == "nothing" && restarting.Shows == "nothing" && early.Shows == "nothing", 3000);
         check("late-stop: an item put back whose app sends no report is taken away again", atFirst == "next at 60" && gone.Shows == "nothing" && gone.Info.PlayState.PositionTicks is null && gone.Info.FullNowPlayingItem is null, $"{atFirst}, {gone.Shows}");
+        check("late-stop: so is one put back as it was starting again", whileRestarting == "next at 0" && restarting.Shows == "nothing", $"{whileRestarting}, {restarting.Shows}");
+        check("late-stop: so is one cleared before its Start was done", earlyFirst == "next at 0" && early.Shows == "nothing", $"{earlyFirst}, {early.Shows}");
         check("late-stop: Jellyfin's own ticks between reports aren't a report", ticking.Shows == "nothing", ticking.Shows);
         check("late-stop: put back twice, it waits for a report from the second time on", twiceThen == "next at 64" && twice.Shows == "nothing", $"{twiceThen}, {twice.Shows}");
         check("late-stop: an item its app reported again stays", reported.Shows == "next at 62" && pausedLater.Shows == "next at 63 paused" && during.Shows == "next at 66", $"{reported.Shows}, {pausedLater.Shows}, {during.Shows}");
@@ -378,6 +459,12 @@ static class LateStopTests
         var bug = LateStop("tv");
         check("late-stop: checking, an item that had to be put back is the bug (on until the next upgrade), and it is put back and counted", State().Mode == FixMode.Active && State().Reason!.Contains("on tv: Jellyfin handled an item's Stop after the next item's Start", StringComparison.Ordinal) && bug.Shows == "next at 0" && world.Stepped == stepped + 1, $"{State().Mode} {State().Reason} | {bug.Shows}");
 
+        retire.OnStartup(new Version(12, 5, 1), cfg);
+        var starting = world.New("tv");
+        starting.Start(First, "a");
+        starting.Start(Next, "b", beforeListeners: () => starting.Stop(First, "a"));
+        check("late-stop: checking, so is one put back at its Start", State().Mode == FixMode.Active && State().Reason!.Contains("on tv: Jellyfin handled", StringComparison.Ordinal) && starting.Shows == "next at 0", $"{State().Mode} {State().Reason} | {starting.Shows}");
+
         // Watching (off, after clean passes on a Jellyfin that handles the Stop first).
         retire.OnStartup(new Version(12, 6, 0), cfg);
         foreach (var device in new[] { "d1", "d2", "d3", "d4", "d1" })
@@ -412,7 +499,7 @@ static class LateStopTests
 
     // A server with late-stop among its listeners (one instance for the three, as the plugin registers it), the transcodes
     // Jellyfin lists there, and, with otherFirst given, another plugin's listener before or after it.
-    private sealed class World : IDisposable
+    internal sealed class World : IDisposable
     {
         private readonly ServiceProvider _server;
         private readonly Dictionary<string, TranscodingJob> _jobs = new();
@@ -499,7 +586,7 @@ static class LateStopTests
     // UpdateNowPlayingItem 382-460, RemoveNowPlayingItem 466-478, OnPlaybackStopped 1062-1174), then awaits the
     // server's listeners in their order, as EventManager does. stopFirst: a Jellyfin that handles the Stop before it
     // ends the play's transcode; otherwise the transcode is ended first, as 12.4 does.
-    private sealed class Session(IServiceProvider server, World world, string device)
+    internal sealed class Session(IServiceProvider server, World world, string device)
     {
         public SessionInfo Info { get; } = new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance) { Id = "late", DeviceId = "id-" + device, DeviceName = device, Client = "Jellyfin Web" };
 
@@ -508,9 +595,14 @@ static class LateStopTests
         public void Start(BaseItem? item, string? id, long position = 0, Action? beforeListeners = null)
         {
             Update(item, position, false, true);
+            var shown = Info.NowPlayingItem;
             beforeListeners?.Invoke();
-            Publish(new PlaybackStartEventArgs { Session = Info, Item = item, PlaySessionId = id });
+            Started(item, id, shown, position);
         }
+
+        // A Start's second part: Jellyfin tells the listeners.
+        public void Started(BaseItem? item, string? id, BaseItemDto? shown, long position) =>
+            Publish(new PlaybackStartEventArgs { Session = Info, Item = item, MediaInfo = shown, MediaSourceId = "source", PlaybackPositionTicks = position, PlaySessionId = id });
 
         public void Report(BaseItem item, string? id, long position = 0, bool paused = false, bool automated = false, Action? beforeListeners = null)
         {
@@ -526,22 +618,31 @@ static class LateStopTests
                 world.End(id);
             }
 
-            Info.PlaylistItemId = "entry of " + item.Name;
-            Info.NowPlayingItem = null;
-            Info.FullNowPlayingItem = null;
-            Info.PlayState = new PlayerStateInfo();
+            Clear(item);
             beforeListeners?.Invoke();
-            Publish(new PlaybackStopEventArgs { Session = Info, Item = item, PlaySessionId = id });
+            Stopped(item, id);
             if (stopFirst)
             {
                 world.End(id);
             }
         }
 
+        // A Stop's first part: Jellyfin clears the session.
+        public void Clear(BaseItem item)
+        {
+            Info.PlaylistItemId = "entry of " + item.Name;
+            Info.NowPlayingItem = null;
+            Info.FullNowPlayingItem = null;
+            Info.PlayState = new PlayerStateInfo();
+        }
+
+        // Its second: Jellyfin tells the listeners.
+        public void Stopped(BaseItem? item, string? id) => Publish(new PlaybackStopEventArgs { Session = Info, Item = item, PlaySessionId = id });
+
         public void Update(BaseItem? item, long position, bool paused, bool fromApp)
         {
             Info.FullNowPlayingItem = item;
-            Info.NowPlayingItem = item is null ? null : Info.NowPlayingItem is { } current && current.Id == item.Id ? current : new BaseItemDto { Id = item.Id, Name = item.Name };
+            Info.NowPlayingItem = item is null ? null : Info.NowPlayingItem is { } current && current.Id == item.Id ? current : new BaseItemDto { Id = item.Id, Name = item.Name, RunTimeTicks = TimeSpan.TicksPerHour };
             Info.PlayState.PositionTicks = position;
             Info.PlayState.IsPaused = paused;
             Info.PlaylistItemId = "entry of " + item?.Name;
@@ -560,7 +661,7 @@ static class LateStopTests
 
     // Another plugin that puts back what a late Stop cleared, in the plainest way: what each session showed at its last
     // Start, when a Stop of another item leaves the session showing nothing. It takes nothing away.
-    private sealed class OtherPlugin : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>, IEventConsumer<PlaybackStopEventArgs>
+    internal sealed class OtherPlugin : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>, IEventConsumer<PlaybackStopEventArgs>
     {
         private readonly Dictionary<SessionInfo, (BaseItem Item, BaseItemDto Shown, PlayerStateInfo State)> _started = new();
 
