@@ -5835,6 +5835,21 @@ await svc.EditAsync(TagBook(), TagSave(r => r.Overview = "Plain & on\ntwo lines"
 Check("... a plain one sent back as a text box gives it: kept as it was", tagFolder.Overview == "Plain &amp; on\r\ntwo lines ", $"[{tagFolder.Overview}]");
 await svc.EditAsync(TagBook(), TagSave(r => r.Overview = "Best & newer."), default);
 Check("... changed in the dialog: what was typed", tagFolder.Overview == "Best & newer.", $"[{tagFolder.Overview}]");
+(tagFolder.Overview, tagFolder.LockedFields) = ("<p>One\u2028two</p>", Array.Empty<MetadataField>());
+index.Invalidate();
+await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
+Check("... one with a line separator in it, sent back as shown: its HTML kept", tagFolder.Overview == "<p>One\u2028two</p>", $"[{tagFolder.Overview}]");
+// Emptied in Jellyfin's own editor, which stores "" (ItemUpdateController.cs 12.4, 252).
+overrides.Set(tagDir, new BookOverride());
+(tagFolder.Overview, tagFolder.LockedFields, tagParts[0].Overview) = (string.Empty, Array.Empty<MetadataField>(), null);
+index.Invalidate();
+await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
+tagParts[0].Overview = "Later, from the file.";
+index.Invalidate();
+Check("... shown empty and sent back so: none, so that what the files are given later shows", tagFolder.Overview is null && svc.OverviewOf(TagBook()) == "Later, from the file.", $"[{tagFolder.Overview ?? "none"}] [{svc.OverviewOf(TagBook())}]");
+overrides.Set(tagDir, new BookOverride());
+(tagFolder.Overview, tagFolder.LockedFields, tagParts[0].Overview) = (null, Array.Empty<MetadataField>(), "<p><b>Best</b> &amp; new.</p>");
+index.Invalidate();
 await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = ("  ", Array.Empty<string>())), default);
 // Renamed: Jellyfin makes the folder and its files again, with the files' tags, and the edit follows.
 var tagNewDir = $"{Root}/Tag Author/Tagged (2020)";
