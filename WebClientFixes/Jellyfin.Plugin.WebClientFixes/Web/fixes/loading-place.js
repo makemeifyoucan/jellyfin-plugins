@@ -157,9 +157,11 @@ FIXES['loading-place'] = function () {
         if (loadingPlayer(player) && player.streamInfo) {
             var notes = placeNotes(player);
             notes.played = true;
-            if (notes.opening) {
-                notes.opening.__wcfPlayed = true; // (openedPlace)
-            }
+            notes.openings.forEach(function (opened) {
+                if (opened) {
+                    opened.__wcfPlayed = true; // (openedPlace)
+                }
+            });
         }
         return dispatch();
     });

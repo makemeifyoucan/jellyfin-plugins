@@ -51,8 +51,10 @@ function playsElsewhere(player, read) {
     }
     setTimeout(function () {
         if (player.streamInfo === stream && !stream.ended) {
+            var place = placeOf(player);
+            placeNotes(player).sent = null;
             tellSent(player, read);
-            foundPm.seek(placeOf(player), player);
+            foundPm.seek(place, player);
         }
     }, 0);
     return true;
@@ -93,6 +95,7 @@ function hookStreamChanges(pm) {
                 // Where it is now, if it plays: the last state read can be a quarter of a second old.
                 attempt('playbackManager.' + name, noteRead, [{ PositionTicks: readOwn(timeTicks, player), IsPaused: player.paused() }, player]);
                 player.__wcfTimeRead = null;
+                placeNotes(player).sought = false; // what is sought from now on, this change's start doesn't know of
                 var result = method.apply(this, arguments);
                 // A quality change reads the time later (it asks the server first, 1410), a track's at once, or it reloads
                 // nothing.

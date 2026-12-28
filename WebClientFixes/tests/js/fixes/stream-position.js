@@ -87,6 +87,13 @@ test('stream-position', async check => {
     check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.reads().join() === AT_826 + ',' + AT_826 && !checks(t.posts).length && !appliedCount(t.w, 'stream-position'), checksOf(t));
 });
 test('stream-position', async check => {
+    // A film of 10:00 at 9:20: Forward (30 s) three times while the first press's part is awaited, then Rewind (10 s).
+    const t = await streamChanges('f=stream-position');
+    t.media.advance(t.elem, 54);
+    hangs(t, () => { for (let i = 0; i < 3; i++) { t.pm.seekRelative(300000000, t.player); } t.pm.seekRelative(-100000000, t.player); });
+    check('stream-position: Forward pressed past the end while a seek is awaited, then Rewind: 10 s before the end', t.pm.nativeSeeks.slice(-1)[0] === 5900000000, t.pm.nativeSeeks.join());
+});
+test('stream-position', async check => {
     // The first change made while the film's first stream loads, opened at 5:00: Jellyfin reads 0:00.
     const opened = async (f, start = 3000000000) => { const t = await streamChanges(f, { loading: true, start }); await t.change(() => t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, t.player)); return t; };
     const [on, off, checked, beginning] = await Promise.all([opened('f=stream-position'), opened('f='), opened('f=&c=stream-position'), opened('f=&c=stream-position', 0)]);
@@ -170,10 +177,12 @@ async function restarted(f, { before, during, live }) {
     const t = await streamChanges(f, { hls: true });
     if (live) { t.pm.currentItem(t.player).Type = 'TvChannel'; }
     await bitrate(t);
-    if (before) { before(t); await t.position(); }
+    if (before) { before(t); await settle(); t.position(); }
     await t.reload();
     if (during) { during(t); await settle(); }
     const seeks = t.pm.nativeSeeks.length, el = t.doc.querySelector('video'), start = t.player.streamInfo.playerStartPositionTicks;
+    const read = t.pm.getPlayerState; // read twice each time: on a busy page a second read comes before any timer
+    t.pm.getPlayerState = function () { read.apply(this, arguments); return read.apply(this, arguments); };
     t.manifests(); await t.plays(); el.currentTime = AT_826 / 10000000; await turns();
     t.media.advance(el, 1); await settle(); await wait(10);
     return { start, again: t.pm.nativeSeeks.slice(seeks).join(), counted: appliedCount(t.w, 'stream-position') };
@@ -190,7 +199,9 @@ test('stream-position', async check => {
     // 9:00 sought at once after the change was asked for, the film playing there before the server has answered it. And
     // the film 5 s on by then: as Jellyfin has it.
     const runs = [['f=stream-position', { before: toNine }], ['f=', { before: toNine }], ['f=stream-position', { before: t => { t.media.advance(t.elem, 5); } }]];
-    const [on, off, played] = await Promise.all(runs.map(a => restarted(...a)));
+    runs.push(['f=stream-position', { before: t => { t.pm.pause(t.player); t.pm.seekRelative(-100000000, t.player); } }]);
+    const [on, off, played, rewound] = await Promise.all(runs.map(a => restarted(...a)));
+    check('stream-position: ...paused, Rewind (10 s) pressed then: it starts at 8:16', rewound.start === AT_826 - 100000000, String(rewound.start));
     check('stream-position: 9:00 sought after a change was asked for: the new stream starts there, counted; off, at 8:26', on.start === NINE && on.counted === 1 && off.start === AT_826, `${on.start} ${on.counted} | ${off.start}`);
     check('stream-position: ...a film 5 s on by then: as Jellyfin has it', played.start === AT_826 && played.again === '' && !played.counted, `${played.start} ${played.again}`);
 });

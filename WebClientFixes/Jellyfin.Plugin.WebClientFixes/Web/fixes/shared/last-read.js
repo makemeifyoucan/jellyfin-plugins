@@ -29,10 +29,11 @@ function loadingPlayer(player) {
 // The notes of the play a player holding a stream is at. They are the stream's, and a change's stream gets those of the
 // one before (handedOver): a play kept from starting (next-stop, skipped-load, stream-stop) has its own, and the stream
 // put back on the player still has its.
-// - item; opening: its playOptions, noted now: a new press of Resume gives the item its own while this one plays (2353);
+// - item; openings: its playOptions, noted now: a new press of Resume gives the item its own while this one plays (2353);
 // - stream: the one last noted at its place, none before; ticks: the place, noted there or sought to; paused;
-// - sought: ticks is by a seek not known to have landed; asked, askedAt: the ticks of one that asked the server for a
-//   stream of its own, still to come, and when;
+// - sought: a seek was made since the last change was asked for, or since stream was first at its place;
+// - asked, askedAt: the ticks of a seek that asked the server for a stream of its own, still to come, and when;
+// - sent: the stream about to be sent to the item's place (stream-position);
 // - loading-place's: played, once the player has said 'playing' for the item; atZero, once a report may have taken its
 //   place to 0:00.
 function placeNotes(player) {
@@ -41,11 +42,8 @@ function placeNotes(player) {
     return player.__wcfNotes;
 }
 
-function newNotes(stream, notes) {
-    notes = notes || {};
-    notes.item = stream.item;
-    notes.opening = stream.item && stream.item.playOptions;
-    return notes;
+function newNotes(stream) {
+    return { item: stream.item, openings: [(stream.item || {}).playOptions] };
 }
 
 // Those of an item that has been at its place, in this stream or one before; else null.
@@ -72,7 +70,8 @@ function timeTicks(player) {
 
 // Whether the item of a player holding a stream is at its place there, so that the player's time and pause are its own:
 // - the stream has started (a change's is marked so once its play is answered, 1815; before that the element can hold
-//   the old one still, with the new one's offset), and is not to give way to one a seek asked for (noteSeek);
+//   the old one still, with the new one's offset), and isn't about to be sent elsewhere, nor to give way to one a seek
+//   asked for (noteSeek);
 // - the element of one of jellyfin-web's players has something of it, no error, and no seek under way: not one a Pause
 //   made Jellyfin take for started, nor one whose file was refused, which Chromium pauses, nor one that waits for the
 //   part sought to, whose player gives the old time until then (htmlVideoPlayer/plugin.js v12.4 1987-2000);
@@ -80,7 +79,7 @@ function timeTicks(player) {
 //   above 0 yet: it is still to go to its place.
 function streamLoaded(player) {
     var stream = player.streamInfo, notes = placeNotes(player), el = null;
-    if (!stream.started || (notes.asked !== undefined && Date.now() - notes.askedAt < SEEK_ANSWERED)) {
+    if (!stream.started || notes.sent === stream || (notes.asked !== undefined && Date.now() - notes.askedAt < SEEK_ANSWERED)) {
         return false;
     }
     if (webPlayer(player)) {
@@ -116,13 +115,20 @@ function farFromPlace(player, ticks) {
 // late start of the first makes that stream the player's again (3370), the second's playing.
 function handedOver(stream, play, player) {
     var notes = player.__wcfNotes;
-    if (!notes || !isReload(stream) || notes.item !== stream.item) {
-        var again = notes && streamItem(notes) && streamItem(notes) === streamItem(stream) && !notes.played && notes.ticks === undefined;
-        notes = newNotes(stream, again ? notes : null);
+    // By its Id: each pick fetches the item anew.
+    var same = !!notes && (notes.item === stream.item || (!!streamItem(notes) && streamItem(notes) === streamItem(stream)));
+    if (same && isReload(stream)) {
+        if (startOf(stream) === notes.asked) {
+            notes.ticks = withinItem(stream, notes.asked);
+            notes.asked = undefined;
+        }
+    } else {
+        if (same && !notes.played && notes.ticks === undefined) {
+            notes.openings.push(stream.item.playOptions);
+        } else {
+            notes = newNotes(stream);
+        }
         letPlaceGo(player);
-    } else if (startOf(stream) === notes.asked) {
-        notes.ticks = notes.asked;
-        notes.asked = undefined;
     }
     stream.__wcfNotes = player.__wcfNotes = notes;
     handedFns.forEach(function (fn) {
@@ -151,15 +157,23 @@ function noteRead(play, player) {
     if (!streamLoaded(player)) {
         return !!notes.stream;
     }
-    var elsewhere = notes.stream !== stream && farFromPlace(player, play.PositionTicks);
-    notes.stream = stream;
-    if (elsewhere && onStartedElsewhere && onStartedElsewhere(player, play.PositionTicks)) {
-        return true;
+    if (notes.stream !== stream) {
+        var elsewhere = farFromPlace(player, play.PositionTicks);
+        notes.stream = stream;
+        notes.sought = false;
+        if (elsewhere && onStartedElsewhere && onStartedElsewhere(player, play.PositionTicks)) {
+            notes.sent = stream;
+            return true;
+        }
     }
     notes.ticks = play.PositionTicks;
     notes.paused = play.IsPaused;
-    notes.sought = false;
     return false;
+}
+
+// ticks, no further than the end of a stream's item: the element stops there.
+function withinItem(stream, ticks) {
+    return Math.min(ticks, (stream.item || {}).RunTimeTicks || ticks);
 }
 
 // playbackManager.seek(ticks, player), done: every seek (seekPercent, seekRelative, the OSD's slider) goes through it.
@@ -168,7 +182,7 @@ function noteRead(play, player) {
 function noteSeek(player, ticks) {
     if (loadingPlayer(player) && player.streamInfo) {
         var notes = placeNotes(player);
-        notes.ticks = ticks;
+        notes.ticks = withinItem(player.streamInfo, ticks);
         notes.sought = true;
         notes.asked = /\.m3u8/i.test(player.streamInfo.url) || !player.seekable || player.seekable() ? undefined : ticks;
         notes.askedAt = Date.now();

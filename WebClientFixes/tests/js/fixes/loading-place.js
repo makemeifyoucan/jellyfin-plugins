@@ -481,6 +481,19 @@ test('loading-place', async check => {
     check('loading-place: a film resumed twice over nothing, both streams handed over, the second\'s playing, gone back to its beginning: stopped at 0:00, nothing counted or judged', /(^|,)0$/.test(stopped) && untold(t), `stopped at ${stopped} counted ${appliedCount(t.w, 'loading-place')} checks ${checksOf(t)}`);
 });
 test('loading-place', async check => {
+    // A film picked twice, each pick fetching the item for itself, and the first pick's answer the last to come:
+    // skipped-load keeps that play from starting. Left at 1:40, as its new quality loads.
+    const t = await firstStop('f=loading-place,skipped-load', { slow: true, film: true, registered: true });
+    await t.pick(filmItem('film1')); t.pm.unhold('playbackInfo'); t.pm.play({ items: [filmItem('film1')] });
+    await until(() => t.element(), 30000); await followed();
+    await t.fetched(); await t.arrive(); await until(() => t.plays(), 30000);
+    t.media.advance(t.element(), 100); await followed();
+    t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, t.video); await until(() => t.loading().length > 0, 30000);
+    t.pm.play({ items: [songItem('song9')] }); await until(() => t.pm.reports.some(r => r.kind === 'stopped'), 30000);
+    const stopped = t.pm.reports.filter(r => r.kind === 'stopped').map(stopOf).join();
+    check('loading-place: a film picked twice, the first pick\'s play the later one and kept from starting, left as its new quality loads: at 1:40, not failed', stopped === '1000000000', stopped);
+});
+test('loading-place', async check => {
     // Queued first, resumed at 5:00 and played to its end (its place on the server cleared), then picked again from the
     // queue: Jellyfin opens the same item object, its UserData and place as they were at first (playbackmanager.js
     // v12.4 3100). Stopped as it loads: marked failed, so the server keeps what it has, the played mark and no place.
