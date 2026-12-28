@@ -20,7 +20,8 @@
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs ·
- *              pages [opening each kind, the player on its route, and a page's content loaded] ·
+ *              pages [opening each kind, the player on its route, and a page's content loaded ·
+ *              what failed to load, asked for again] ·
  *              dialogs [the focus, and a dialog closed · menus, confirm, prompt and forms ·
  *              Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions ·
@@ -105,7 +106,7 @@
     var shelfLoading = false;  // or 'again': asked for meanwhile (refreshShelf)
     var earlyHome = null;      // {at, promise (null once failed)}: the home rows, asked for together with the settings when a load starts on home
     var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
-    var shelfFailed = null;    // {at, wait}: the rows' last request failed: asked again after wait ms (refreshShelf)
+    var shelfFailed = null;    // the rows' last request failed (failedNow)
     var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
 
     // ================================================================== playback
@@ -5294,6 +5295,9 @@
         if (later[key]) {
             part.show(later[key]);
         }
+        if (s.fromCopy) {
+            return; // asked for once the page's own answer has come
+        }
         newestLoad(part, api.get(path, query)).then(function (answer) {
             if (later === s.later && part.key === key) {
                 part.show(JSON.stringify(answer || []));
@@ -5482,6 +5486,7 @@
             forgetUnknown();
         }
         pageHref = location.href;
+        routeFailed = null;
         // Each through safely: one that throws (another script's broken DOM) leaves the rest to close, and the page
         // change still reported, so that its route runs (pageChecks, popstate, hashchange); the next call sees the same
         // page and reports none.
@@ -5623,8 +5628,21 @@
 
     // What a page shows in box when its answer failed. Opened again, its place (s.place) and what had the focus there
     // (s.kept) are kept for a later answer, here or when it is opened once more.
+    // While it is asked for again (s.failed) there is a button to ask at once, left as it is by the next failure: it can
+    // have the focus.
     function drawFailed(s, box, what) {
-        box.innerHTML = emptyHtml('Could not load ' + what + '.');
+        var text = 'Could not load ' + what + '.', button = box.querySelector('.abp-again');
+        if (!s.failed || !button || box.textContent.indexOf(text) !== 0) {
+            box.innerHTML = emptyHtml(text + (s.failed ? '<p><button type="button" class="raised emby-button abp-again"><span>Try again</span></button></p>' : ''));
+            button = box.querySelector('.abp-again');
+            if (button) {
+                button.addEventListener('click', function (e) {
+                    e.stopPropagation(); // not the page's own (its other clicks)
+                    spinner(true);
+                    s.again();
+                });
+            }
+        }
         s.settled = true;
         focusPage(s);
     }
@@ -5669,7 +5687,7 @@
                 if (isTvLayout()) {
                     window.scrollTo(0, top.scroll || 0); // before it draws (focusPage goes by what is in view), and after
                 }
-                if (top.stale) {
+                if (top.refresh && (top.stale || top.failed)) {
                     top.stale = false;
                     top.refresh();
                 }
@@ -5767,14 +5785,29 @@
         return '<div class="padded-left padded-right abp-empty">' + html + '</div>';
     }
 
-    // Loads a page's content with Jellyfin's spinner, and draws it unless the page was closed meanwhile.
+    // Loads a page's content with Jellyfin's spinner, and draws it unless the page was closed meanwhile. A page opened
+    // again (Back) shows at once what it last showed (s.later, as its parts do: laterPart), with no spinner.
     function loadScreen(s, request, draw, what) {
-        spinner(true);
+        var later = s.later;
+        function show(data) {
+            redraw(s.el, function () { draw(s, data); });
+            settle(s);
+        }
+        if (later.page && !s.loads) {
+            s.loads = s.drawn = 1;
+            s.fromCopy = true;
+            show(later.page);
+            s.fromCopy = false;
+        } else if (!s.failed) {
+            spinner(true);
+        }
         return newestLoad(s, request).then(function (data) {
             spinner(false);
             if (!s.closed) {
-                redraw(s.el, function () { draw(s, data); });
-                settle(s);
+                if (later === s.later) { // for the user who asked (forgetUser)
+                    later.page = data;
+                }
+                show(data);
             }
         }, function (err) {
             spinner(false);
@@ -5785,12 +5818,15 @@
     }
 
     // A failed load of a page that has drawn (a refresh after a change, the narrators for a search) leaves what it shows,
-    // and says so. Not when the server says it is gone (a book deleted): the page goes.
+    // and says so once, however often it is asked for again. Not when the server says it is gone (a book deleted): the
+    // page goes.
     function keptDrawn(s, err, what) {
         if (!s.drawn || notFound(err)) {
             return false;
         }
-        toast('Could not refresh ' + what);
+        if (s.failed.first) {
+            toast('Could not refresh ' + what);
+        }
         return true;
     }
 
@@ -5799,15 +5835,61 @@
     // one is on its way, the page keeps what it shows.
     function newestLoad(s, request) {
         var n = s.loads = (s.loads || 0) + 1, never = new Promise(function () {});
+        asking(s.failed);
         return request.then(function (data) {
             if (n < s.drawn) {
                 return never;
             }
             s.drawn = n;
+            s.failed = null;
             return data;
         }, function (err) {
-            return n === s.loads ? Promise.reject(err) : never;
+            if (n !== s.loads) {
+                return never;
+            }
+            s.failed = notFound(err) ? null : failedNow(s.failed, 30000);
+            return Promise.reject(err);
         });
+    }
+
+    // ---- what failed to load, asked for again
+
+    // A request that failed (no signal, the server restarting) is made again while what it is for shows (askFailed, each
+    // second, so never on a hidden page): 1 s after the failure, then 2, 4... up to `most` ms, as TanStack Query, which
+    // jellyfin-web asks with, doubles its waits; and at once, from 1 s on again, when the device is back online. What the
+    // server says isn't there (404) isn't asked for again.
+    // failedNow: the record of a failure, before: that of the failure before it. {at, wait, first: none before it, onlines:
+    // how often the device had come back online by then, asked: on its way again}
+    var onlines = 0;
+    window.addEventListener('online', function () { onlines++; });
+
+    function failedNow(before, most) {
+        return { at: Date.now(), wait: before && before.onlines === onlines ? Math.min(before.wait * 2, most) : 1000, first: !before, onlines: onlines, asked: false };
+    }
+
+    // Whether to ask again now for what failed (f: its record, null when nothing did).
+    function due(f) {
+        return !!f && (f.onlines !== onlines || (!f.asked && elapsed(f.at) > f.wait));
+    }
+
+    function asking(f) {
+        if (f) {
+            f.onlines = onlines;
+            f.asked = true;
+        }
+    }
+
+    var routeFailed = null; // the item of the address Jellyfin shows couldn't be asked about (takeOver)
+
+    function askFailed() {
+        var top = topScreen();
+        if (top && due(top.failed)) {
+            top.again(); // the load that failed: each kind of page keeps its own there
+        }
+        if (due(routeFailed)) {
+            asking(routeFailed);
+            takeOver();
+        }
     }
 
     // ------------------------------------------------------------------ dialogs
@@ -7117,9 +7199,9 @@
             }
             placeShelf();
         }, function () {
-            // Refused (a server restarting) or not sent (a weak signal): asked again in 1 s, 2, 4... up to the poll's 5
-            // minutes, as TanStack Query, which jellyfin-web asks with, doubles its waits from 1 s.
-            shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 1000 };
+            // Refused (a server restarting) or not sent (a weak signal): asked again (eachSecond), the waits up to the
+            // poll's 5 minutes.
+            shelfFailed = failedNow(shelfFailed, 300000);
             shelfLoaded();
         });
     }
@@ -7274,7 +7356,7 @@
     // among its types, so the plugin adds an "Audiobooks" row in its markup, directly after Jellyfin's "Books" row.
 
     var FAVORITES_LIMIT = 20; // Jellyfin's favourites rows show 20 items
-    var favLoading = false, favVisible = false; // favLoading: as shelfLoading
+    var favLoading = false, favVisible = false, favFailed = null; // favLoading, favFailed: as shelfLoading, shelfFailed
 
     function favoritesTab() {
         return shown('.homePage #favoritesTab .sections');
@@ -7289,8 +7371,10 @@
             return;
         }
         favLoading = true;
+        asking(favFailed);
         var forUser = knownUser;
         api.get('Books', { filter: 'favorites' }).then(function (books) {
+            favFailed = null;
             favLoaded();
             if (knownUser !== forUser) {
                 return;
@@ -7302,7 +7386,10 @@
             fillShelf('fav', L('HeaderAudioBooks', 'Audiobooks'), books.slice(0, FAVORITES_LIMIT), 'favorites');
             placeFavorites();
             measureShelves();
-        }, favLoaded);
+        }, function () {
+            favFailed = failedNow(favFailed, 30000);
+            favLoaded();
+        });
     }
 
     function favLoaded() {
@@ -7336,12 +7423,12 @@
         }
     }
 
-    // Like Jellyfin's rows, the row refreshes each time the tab is shown.
+    // Like Jellyfin's rows, the row refreshes each time the tab is shown, and again after a failure.
     // Only home has the tab (Jellyfin keeps the home page, hidden, under other pages).
     function watchFavorites() {
         measureShelves();
         var tab = isHome() ? favoritesTab() : null, shown = !!tab;
-        if (shown && !favVisible) {
+        if (shown && (!favVisible || due(favFailed))) {
             refreshFavorites();
         }
         favVisible = shown;
@@ -7430,15 +7517,15 @@
     SCREENS.book = function (s) {
         var id = s.arg.id;
         s.books = {};
-        var load = function (force) {
-            return loadScreen(s, loadDetail(id, force), drawBook, 'this book');
-        };
-        s.refresh = function () {
-            return load(true);
+        s.refresh = s.again = function () {
+            return loadScreen(s, loadDetail(id, true), drawBook, 'this book');
         };
         s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
         wireCards(s.el, function (bid) { return s.books[bid]; });
-        load(true);
+        if (!s.later.page && detailIs(id)) {
+            s.later.page = state.detail; // the book in the player (Go to book): its details are here
+        }
+        s.refresh();
     };
 
     function drawBook(s, d) {
@@ -7701,7 +7788,7 @@
         var load = function () {
             return loadScreen(s, api.get('Books', seriesQuery(name, author)), function (sc, books) { drawSeries(sc, sortSeries(books)); }, 'this series');
         };
-        s.refresh = load;
+        s.refresh = s.again = load;
         wireCards(s.el, function (id) { return s.books[id]; });
         s.el.addEventListener('click', function (e) {
             var act = e.target.closest('[data-act]');
@@ -7884,7 +7971,9 @@
         if (people) {
             q.people = true;
         }
+        s.again = function () { return loadBrowser(s, people); };
         return newestLoad(s, api.get('Books', q)).then(function (books) {
+            spinner(false); // Try again's (drawFailed)
             if (s.closed) {
                 return;
             }
@@ -7897,6 +7986,7 @@
             lib.withPeople = lib.withPeople || lib.narrators;
             drawBrowser(s);
         }, function (err) {
+            spinner(false);
             if (s.closed) {
                 return;
             }
@@ -8155,6 +8245,7 @@
         s.el.addEventListener('pointerleave', function () { showDayTip(s, null); });
         s.el.addEventListener('focusin', function (e) { showDayTip(s, e.target.closest('.abp-day')); });
         s.el.addEventListener('focusout', function () { showDayTip(s, null); });
+        s.again = load;
         s.onShow = load; // back from a book: the time listened since counts
         load();
     };
@@ -9371,8 +9462,9 @@
     // With "Open audiobooks in the plugin" off, Jellyfin's own pages stay; a book's page gets two more of its round
     // buttons: listen (resume) and chapters. Called on each route and DOM change (and each second, for a page shown
     // again by a class change), so they go in once the page's button bar is there, and again if it is drawn anew.
-    // detailAsk: {id, bar, book, at, stale}: the page last asked about, and when; no book while asking, or when it isn't
-    // one's page; stale once the listener's progress has changed since (hookLiveUpdates), for "Listen" to become "Resume".
+    // detailAsk: {id, bar, book, at, stale, failed}: the page last asked about, and when; no book while asking, or when it
+    // isn't one's page; stale once the listener's progress has changed since (hookLiveUpdates), for "Listen" to become
+    // "Resume"; failed: the server couldn't be asked (failedNow).
     var detailAsk = null;
 
     function detailButtons() {
@@ -9393,7 +9485,7 @@
             return;
         }
         var ask = detailAsk, same = ask && ask.id === id && ask.bar === bar;
-        if (same && !(ask.stale && elapsed(ask.at) >= LIVE_GAP)) {
+        if (same && !(ask.stale && elapsed(ask.at) >= LIVE_GAP) && !due(ask.failed)) {
             if (ask.book && !bar.querySelector('.abp-detail-primary')) {
                 addDetailButtons(bar, id, ask.book); // the bar drawn anew
             }
@@ -9402,9 +9494,11 @@
         if (!same) {
             bar.querySelectorAll('.abp-detail-btn').forEach(function (n) { n.remove(); });
         }
-        ask = detailAsk = { id: id, bar: bar, book: same ? ask.book : undefined, at: Date.now() };
+        ask = detailAsk = { id: id, bar: bar, book: same ? ask.book : undefined, at: Date.now(), failed: same ? ask.failed : null };
+        asking(ask.failed);
         // The book's card carries its progress, which is all the buttons need (no chapter list).
         resolveBook(normId(id)).then(function (book) {
+            ask.failed = book === null ? failedNow(ask.failed, 30000) : null;
             if (book !== null) { // no answer: what the buttons show stays
                 ask.book = book;
             }
@@ -9459,6 +9553,8 @@
         return parent ? normId(parent[1]) : null;
     }
 
+    // Where in DogEar an item belongs; false when it is in no audiobook library (remembered), null when the server
+    // couldn't be asked.
     function locate(id) {
         if (locateCache[id] !== undefined) {
             return Promise.resolve(locateCache[id]);
@@ -9473,9 +9569,10 @@
             return r;
         }, function (err) {
             if (notFound(err)) {
-                cache[id] = false; // not in an audiobook library; a failed request is asked again next time
+                cache[id] = false;
+                return false;
             }
-            return false;
+            return null;
         });
     }
 
@@ -9512,6 +9609,7 @@
             if (location.href !== href) {
                 return;
             }
+            routeFailed = loc === null ? failedNow(routeFailed, 30000) : null;
             if (!loc) {
                 if (!screens.length) {
                     document.documentElement.classList.remove('abp-cover');
@@ -10128,10 +10226,11 @@
             safely('favorites', watchFavorites); // tab switches only change classes, which the DOM observer doesn't see
             safely('book buttons', detailButtons);
             safely('way back', countWayBack);
+            safely('failed page', askFailed);
             // Live updates keep the rows current; polling is the fallback for when the connection is down, and a failed
             // request is asked again sooner (refreshShelf). Not while one is on its way: it would be asked again at its end.
             if (isHome() && !shelfLoading && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)
-                || (shelfFailed && elapsed(shelfFailed.at) > shelfFailed.wait))) {
+                || due(shelfFailed))) {
                 refreshShelf();
             }
         }
