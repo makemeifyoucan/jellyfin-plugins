@@ -23,7 +23,7 @@ const HTTP_TS = { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video',
 
 async function streamChanges(fixes, opts = {}) {
     const t = await jellyfinPlayback(fixes, {
-        pm: { hold: ['changeInfo', 'stopEncoding'] }, profile: opts.http ? HTTP_TS : null, hls: opts.hls, tv: opts.tv, head: opts.song && opts.hls ? () => Promise.resolve('application/x-mpegurl') : undefined,
+        pm: { hold: ['changeInfo', 'stopEncoding'] }, registered: !!opts.loading, profile: opts.http ? HTTP_TS : null, hls: opts.hls, tv: opts.tv, head: opts.song && opts.hls ? () => Promise.resolve('application/x-mpegurl') : undefined,
         updateVideoUrl: opts.updateVideoUrl,
         before: win => {
             if (opts.speed) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed); }
@@ -68,9 +68,14 @@ async function streamChanges(fixes, opts = {}) {
         if (ok) { t.media.metadata(el, 600); } else { t.media.fail(el, 4); } // 4: the source refused, so the play rejects
         await elementTurns();
     };
+    // hls.js gives up on the stream, as at a 500 for one of its pieces: the element is emptied, back at 0 a turn later
+    const givesUp = () => change(() => {
+        t.Hls.instances[t.Hls.instances.length - 1].fail({ type: 'networkError', fatal: true, response: { code: 500 } });
+        video.dispatchEvent(new t.w.Event('timeupdate'));
+    });
     const ownTime = () => Object.getPrototypeOf(player).currentTime.call(player);
     const position = () => t.pm.getPlayerState(player).PlayState.PositionTicks;
-    return Object.assign(t, { player, elem: video, ownPlay, sets, change, reload, plays, ownTime, position, reads: () => t.pm.changes.map(c => c.ticks) });
+    return Object.assign(t, { player, elem: video, ownPlay, sets, change, reload, plays, givesUp, ownTime, position, reads: () => t.pm.changes.map(c => c.ticks) });
 }
 
 const bitrate = t => t.change(() => t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }));

@@ -6,25 +6,52 @@
 // takes the source off the element). jellyfin-web keeps neither the place nor the pause: its reports read the player
 // (playbackmanager.js v12.4 2202 and 2209), and so does the next change (2272).
 // Here each state playbackManager reads (getPlayerState: at every timeupdate, pause and unpause, 3762, about four a
-// second while an item plays) is noted on its player while its stream is loaded (below): player.__wcfLast, { stream,
-// ticks, paused }. It is an item's from its first stream on: a new handing over forgets it (handedOver), and one of
-// another item is no answer. A seek moves it (noteSeek).
-// Three fixes read it while nothing is loaded: loading-place for the place of a report, stream-position for that of a
-// change, early-pause for whether a change's stream is to come paused.
+// second while an item plays) is noted while the item is at its place there (streamLoaded), on the notes of that play
+// of the item (placeNotes). A seek moves the place at once (noteSeek). While the player isn't at its place, the notes
+// say where the item is and whether it is paused (placeOf): loading-place reports it, stream-position has the player
+// answer it, stream-stop stops there, and early-pause has a change's stream come paused by it.
 
 // The players whose code says 'playing' (jellyfin-web's and Jellyfin Desktop's mpv ones).
 var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
-var lastReadHooked = false, onStateRead = null; // onStateRead(state, player, last, args, current): loading-place's look at each state
+var POSITION_NEAR = 100000000; // 10 s: a time read this near a place is it
+var SOUGHT_NEAR = 20000000; // 2 s: for one sought to
+var SEEK_ANSWERED = 30000; // a seek's own stream not here by then: the one playing counts again
+var placesFollowed = false;
+var onStateRead = null; // onStateRead(state, player, away, args, current): loading-place's look at each state
+var onStartedElsewhere = null; // onStartedElsewhere(player, read): stream-position's, for a stream first at its place
+var handedFns = []; // fn(stream, player) as a player is handed a stream
 var readingOwn = false; // the player's own time is asked for, not stream-position's answer
 
 function loadingPlayer(player) {
     return !!player && LOADING_PLAYERS.indexOf(player.id) >= 0;
 }
 
-// What was last noted of the item player has: null for none, or another item's.
+// The notes of the play a player holding a stream is at. They are the stream's, and a change's stream gets those of the
+// one before (handedOver): a play kept from starting (next-stop, skipped-load, stream-stop) has its own, and the stream
+// put back on the player still has its.
+// - item; opening: its playOptions, noted now: a new press of Resume gives the item its own while this one plays (2353);
+// - stream: the one last noted at its place, none before; ticks: the place, noted there or sought to; paused;
+// - sought: ticks is by a seek not known to have landed; asked, askedAt: the ticks of one that asked the server for a
+//   stream of its own, still to come, and when;
+// - loading-place's: played, once the player has said 'playing' for the item; atZero, once a report may have taken its
+//   place to 0:00.
+function placeNotes(player) {
+    var stream = player.streamInfo;
+    player.__wcfNotes = stream.__wcfNotes = stream.__wcfNotes || newNotes(stream);
+    return player.__wcfNotes;
+}
+
+function newNotes(stream, notes) {
+    notes = notes || {};
+    notes.item = stream.item;
+    notes.opening = stream.item && stream.item.playOptions;
+    return notes;
+}
+
+// Those of an item that has been at its place, in this stream or one before; else null.
 function lastOf(player) {
-    var last = player.__wcfLast, stream = player.streamInfo;
-    return last && stream && last.stream.item === stream.item ? last : null;
+    var notes = player.streamInfo ? placeNotes(player) : null;
+    return notes && notes.stream ? notes : null;
 }
 
 // read(player), by the player's own time.
@@ -43,21 +70,27 @@ function timeTicks(player) {
     return Math.floor(10000 * (Number(player.currentTime()) || 0)) + (player.streamInfo.transcodingOffsetTicks || 0);
 }
 
-function ownTicks(player) {
-    return readOwn(timeTicks, player);
-}
-
-// Whether player, holding a stream, has it loaded, so that its time and its pause are the item's:
+// Whether the item of a player holding a stream is at its place there, so that the player's time and pause are its own:
 // - the stream has started (a change's is marked so once its play is answered, 1815; before that the element can hold
-//   the old one still, with the new one's offset);
-// - its element, of jellyfin-web's players, has something of it and no error: not one a Pause made Jellyfin take for
-//   started, nor one whose file was refused, which Chromium pauses;
+//   the old one still, with the new one's offset), and is not to give way to one a seek asked for (noteSeek);
+// - the element of one of jellyfin-web's players has something of it, no error, and no seek under way: not one a Pause
+//   made Jellyfin take for started, nor one whose file was refused, which Chromium pauses, nor one that waits for the
+//   part sought to, whose player gives the old time until then (htmlVideoPlayer/plugin.js v12.4 1987-2000);
 // - it is above 0, or at its beginning: at 0, knowing how long the item is. Not a change's stream that hasn't been
 //   above 0 yet: it is still to go to its place.
 function streamLoaded(player) {
-    var stream = player.streamInfo, el = webPlayer(player) && loadElement(player), last = lastOf(player);
-    return !!stream.started && (el ? el.readyState > 0 && !el.error : !webPlayer(player)) &&
-        (ownTicks(player) > 0 || ((!isReload(stream) || (!!last && last.stream === stream)) && !!player.duration()));
+    var stream = player.streamInfo, notes = placeNotes(player), el = null;
+    if (!stream.started || (notes.asked !== undefined && Date.now() - notes.askedAt < SEEK_ANSWERED)) {
+        return false;
+    }
+    if (webPlayer(player)) {
+        el = player._mediaElement || loadElement(player); // the audio player's own, spared a search of the page
+        if (!el || !el.readyState || el.error || el.seeking) {
+            return false;
+        }
+    }
+    return (el || { currentTime: player.currentTime() }).currentTime > 0 ||
+        ((!isReload(stream) || notes.stream === stream) && !!player.duration());
 }
 
 // Where a stream was asked to start.
@@ -65,65 +98,103 @@ function startOf(stream) {
     return stream.playerStartPositionTicks || stream.transcodingOffsetTicks || 0;
 }
 
-// Where the item of a player with nothing loaded is: where it last was, else where its first stream is to start, or was
-// sought to since.
+// Where the item of a player that isn't at its place is: where it last was, or was sought to since, else where its first
+// stream is to start.
 function placeOf(player) {
-    var stream = player.streamInfo, last = lastOf(player);
-    return last ? last.ticks : stream.__wcfSought === undefined ? startOf(stream) : stream.__wcfSought;
+    var ticks = placeNotes(player).ticks;
+    return ticks === undefined ? startOf(player.streamInfo) : ticks;
 }
 
-// player is handed a stream (the play handlers of the fixes that read it): another item's, which forgets what was noted,
-// or the one a seek asked for (changeStream, of a stream the player can't seek in), which starts there. The old stream
-// plays on until then, and is noted.
-function handedOver(player, stream) {
-    var last = player.__wcfLast;
-    if (!isReload(stream)) {
-        player.__wcfLast = null;
-    } else if (last && last.stream.__wcfSought === startOf(stream)) {
-        last.ticks = startOf(stream);
+// Whether ticks is another place than the one noted for the item of a player.
+function farFromPlace(player, ticks) {
+    var notes = placeNotes(player);
+    return notes.ticks !== undefined && Math.abs(ticks - notes.ticks) > (notes.sought ? SOUGHT_NEAR : POSITION_NEAR);
+}
+
+// A player's play, before any fix's: a change's stream goes on with the notes of the play it changes; the one a seek
+// asked for, known by its start, is at that place. So does the same item picked twice before either loads: Jellyfin's
+// late start of the first makes that stream the player's again (3370), the second's playing.
+function handedOver(stream, play, player) {
+    var notes = player.__wcfNotes;
+    if (!notes || !isReload(stream) || notes.item !== stream.item) {
+        var again = notes && streamItem(notes) && streamItem(notes) === streamItem(stream) && !notes.played && notes.ticks === undefined;
+        notes = newNotes(stream, again ? notes : null);
+        letPlaceGo(player);
+    } else if (startOf(stream) === notes.asked) {
+        notes.ticks = notes.asked;
+        notes.asked = undefined;
+    }
+    stream.__wcfNotes = player.__wcfNotes = notes;
+    handedFns.forEach(function (fn) {
+        fn(stream, player);
+    });
+    return play();
+}
+
+// Another item's stream handed to a player whose element is empty: a time given to that element (a seek made while
+// nothing was loaded, server-wait's reportRefusal) isn't that item's to start from. Chromium starts there whatever
+// loads next, over a start in its address too.
+function letPlaceGo(player) {
+    var el = webPlayer(player) && (repairing('stream-position') || repairing('server-wait')) && loadElement(player);
+    if (el && !el.readyState && el.currentTime) {
+        el.currentTime = 0;
     }
 }
 
-// A state read from player: noted, answering null, or, with nothing loaded, what was last noted (null for none). A
-// stream that has ended is left out: Jellyfin reads it again as the next item is picked, the player emptied.
+// A state read from player: noted if its item is at its place. Answers whether it isn't, and was before.
+// A stream that has ended is left out: Jellyfin reads it again as the next item is picked, the player emptied.
 function noteRead(play, player) {
     if (!play || !loadingPlayer(player) || !player.streamInfo || streamEnded(player)) {
-        return null;
+        return false;
     }
+    var stream = player.streamInfo, notes = placeNotes(player);
     if (!streamLoaded(player)) {
-        return lastOf(player);
+        return !!notes.stream;
     }
-    player.__wcfLast = { stream: player.streamInfo, ticks: play.PositionTicks, paused: play.IsPaused };
-    return null;
+    var elsewhere = notes.stream !== stream && farFromPlace(player, play.PositionTicks);
+    notes.stream = stream;
+    if (elsewhere && onStartedElsewhere && onStartedElsewhere(player, play.PositionTicks)) {
+        return true;
+    }
+    notes.ticks = play.PositionTicks;
+    notes.paused = play.IsPaused;
+    notes.sought = false;
+    return false;
 }
 
-// playbackManager.seek(ticks, player), done: with nothing loaded the item is there from now on. A loaded one is there
-// already, or once the stream it is given comes (handedOver).
+// playbackManager.seek(ticks, player), done: every seek (seekPercent, seekRelative, the OSD's slider) goes through it.
+// One the player can't make itself (canPlayerSeek, 1691) asks the server for a stream from there, the old one playing
+// on until it comes.
 function noteSeek(player, ticks) {
-    var stream = loadingPlayer(player) && player.streamInfo, last = stream && lastOf(player);
-    if (!stream) {
-        return;
+    if (loadingPlayer(player) && player.streamInfo) {
+        var notes = placeNotes(player);
+        notes.ticks = ticks;
+        notes.sought = true;
+        notes.asked = /\.m3u8/i.test(player.streamInfo.url) || !player.seekable || player.seekable() ? undefined : ticks;
+        notes.askedAt = Date.now();
     }
-    var loaded = streamLoaded(player);
-    if (last && !loaded) {
-        last.ticks = ticks;
-    }
-    stream.__wcfSought = loaded && Math.abs(ownTicks(player) - ticks) < 10000000 ? undefined : ticks;
 }
 
-function noteReads(pm) {
-    if (lastReadHooked) {
+// Called as each fix that reads a place starts.
+function followPlaces() {
+    if (placesFollowed) {
         return;
     }
-    lastReadHooked = true;
-    afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-        var current = currentPlayer(pm), player = args[0] || current, last = noteRead(state && state.PlayState, player);
-        if (onStateRead) {
-            onStateRead(state, player, last, args, current);
+    placesFollowed = true;
+    withPlaybackManager(function (pm) {
+        afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
+            var current = currentPlayer(pm), player = args[0] || current, away = noteRead(state && state.PlayState, player);
+            if (onStateRead) {
+                onStateRead(state, player, away, args, current);
+            }
+        }, 'playbackManager.getPlayerState');
+        afterMethod(pm, 'seek', null, function (self, args) {
+            noteSeek(args[1] || currentPlayer(pm), Math.max(0, parseInt(args[0], 10) || 0)); // as changeStream reads them
+        }, 'playbackManager.seek');
+    });
+    onEachPlayer(function (player) {
+        if (loadingPlayer(player)) {
+            onPlay(player, '__wcfHanded', handedOver, true);
         }
-    }, 'playbackManager.getPlayerState');
-    // Every seek (seekPercent, seekRelative, the OSD's slider) goes through it.
-    afterMethod(pm, 'seek', null, function (self, args) {
-        noteSeek(args[1] || currentPlayer(pm), Math.max(0, args[0]));
-    }, 'playbackManager.seek');
+    });
 }

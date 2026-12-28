@@ -33,41 +33,26 @@
 //   session it hasn't heard from in five minutes (655-661), not marked Failed, takes an item with none for played
 //   (1195-1197). Seen live on 12.4: a film marked played 10 minutes after a progress report with none.
 // Left as Jellyfin reads it:
-// - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
-//   place before the item plays, an item that plays;
-// - an item that has played since its player was handed it, at 0 with something loaded: the user may have gone back to
-//   its beginning;
+// - a position above 0 of an item that hasn't played: a conversion that starts at the place itself
+//   (transcodingOffsetTicks), the browser at the place before the item plays;
+// - an item that has played, its player at its place, 0 included: the user may have gone back to its beginning;
 // - an item the server keeps no place for (BaseItem.cs v12.4 206: only videos, Video.cs 63, and audiobooks,
 //   AudioBook.cs 16): a song's report changes nothing there either way;
 // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does, jellyfin-web's and mpv's).
 // An item that has played is lost the same way when it is left while a change's stream loads (its quality, sound or
 // burned-in subtitles, the retry after an error), and with no change at all when hls.js gives up on a converted film
 // whose pieces fail: Jellyfin reports 0:00 by itself then. Both seen live on 12.4 with no plugin. There the page knows
-// the place better than the server: where the player last was with something loaded (shared/last-read.js). A state read
-// with nothing loaded gets that place, and isn't marked Failed. Not where the new stream starts, which is where the
-// item was asked to go on and can be old by then. A Stop there reaches Jellyfin by stream-stop alone, and is reported
-// at that place too.
+// the place better than the server (shared/last-read.js): where the player last was, or was sought to since, a seek
+// that still waits for its part included. A state read then gets that place, and isn't marked Failed. Not where the
+// new stream starts, which is where the item was asked to go on and can be old by then. A Stop there reaches Jellyfin
+// by stream-stop alone, and is reported at that place too.
 // Judged at a stop alone, and only for an item opened at a place (its playOptions' start: a change made before
 // anything loaded has its stream start at 0 wherever the item was opened), where a Jellyfin that handled this would
 // read that place: read at 0 is the bug, read at a place with the player itself still at 0 a clean pass (with the
-// player there too, it may be the browser's doing, as today). An item that has played, stopped with nothing loaded: read
-// at 0 though it was further on is the bug, read at a place while a change's stream loads and the player is still at 0
-// a clean pass. Counted at each stop, unless a progress report may have taken the item to 0:00 before it. Watching, the
-// bug is only told, and the fix is on from then on.
-
-// A player handed an item (above): not played, until the player says 'playing'. A player the page had before the fixes
-// has its play wrapped only at its first start (onEachPlayer): its first item is one it hasn't played either.
-// A change's stream (isReload) is of the item the player has, and is no new handing over: an item that still loads
-// loads on.
-function handedItem(stream, play, player) {
-    if (!isReload(stream)) {
-        player.__wcfItemPlayed = player.__wcfItemAtZero = false;
-        // Noted now: a new press of Resume gives the item its own options while this stream loads or plays (2353).
-        player.__wcfOpening = stream.item && stream.item.playOptions;
-    }
-    handedOver(player, stream);
-    return play();
-}
+// player there too, it may be the browser's doing, as today). An item that has played, stopped before the player is at
+// its place again: read over 10 s off is the bug, read there with the player itself still at 0 a clean pass. Counted
+// at each stop, unless a progress report may have taken the item to 0:00 before it. Watching, the bug is only told,
+// and the fix is on from then on.
 
 // The item player was handed, of a kind the server keeps a place for (above); else null.
 function placedItem(player) {
@@ -89,45 +74,53 @@ function openedPlace(stream) {
     return data.PlaybackPositionTicks || 0;
 }
 
-// Each state read (noteReads). last: where the player last was, for one read with nothing loaded. args: getPlayerState's;
+// Each state read (noteRead). away: the item isn't at its place in the player, and was before. args: getPlayerState's;
 // naming its item, the read is the start report's. current: the current player, another device's when the item is being
 // moved there.
-function loadingState(state, player, last, args, current) {
+function loadingState(state, player, away, args, current) {
     var play = state && state.PlayState, item = play && placedItem(player);
     if (!item) {
         return;
     }
-    var stream = player.streamInfo, played = player.__wcfItemPlayed;
-    // Judged: opened at a place or, once it has played, a change's stream loading.
-    var judged = played ? isReload(stream) && !stream.started : !!item.playOptions && item.playOptions.startPositionTicks > 0;
-    // What Jellyfin read. Not stream-position's answer for the player's time: a stop of an item that hasn't played is
-    // still to be marked failed.
-    var own = ownTicks(player), ticks = timeTicks(player) === own ? play.PositionTicks : own;
-    if (ticks > 0) {
-        if (judged && !own) {
+    var stream = player.streamInfo, notes = placeNotes(player), played = notes.played;
+    if (played && !away) {
+        return; // at its place, as at nearly every read
+    }
+    var own = readOwn(timeTicks, player);
+    if (!played && own > 0) {
+        return;
+    }
+    // What Jellyfin read: not stream-position's answer for the player's time.
+    var ticks = (timeTicks(player) === own ? play.PositionTicks : own) || 0;
+    var fixed = repairing('loading-place');
+    if (played) {
+        if (fixed) {
+            play.PositionTicks = notes.ticks;
+        }
+        if (Math.abs(ticks - notes.ticks) > POSITION_NEAR) {
+            state.__wcfLoading = { bug: true, at: notes.ticks, was: ticks, counted: fixed };
+        } else if (!own && notes.ticks > POSITION_NEAR) {
             state.__wcfLoading = { clean: true };
         }
         return;
     }
-    if (played) {
-        if (last && last.ticks > 0) {
-            state.__wcfLoading = { bug: true, at: last.ticks, counted: repairing('loading-place') };
-            if (repairing('loading-place')) {
-                play.PositionTicks = last.ticks;
-            }
+    var judged = !!item.playOptions && item.playOptions.startPositionTicks > 0; // opened at a place
+    if (ticks > 0) {
+        if (judged) {
+            state.__wcfLoading = { clean: true };
         }
         return;
     }
     var named = !!args[1], moved = !!current && !current.isLocalPlayer;
     // 0, or NaN from a player already torn down
     var read = state.__wcfLoading = { bug: judged };
-    if (repairing('loading-place')) {
+    if (fixed) {
         play.Failed = true;
         play.PositionTicks = named || moved || stream.started ? openedPlace(stream) : null; // null: only a stop report (above)
         if (stream.started && play.PositionTicks === 0) { // a progress report may have said so: the place is gone
-            player.__wcfItemAtZero = true;
+            notes.atZero = true;
         }
-        read.counted = !player.__wcfItemAtZero;
+        read.counted = !notes.atZero;
     }
 }
 
@@ -141,35 +134,31 @@ function loadingStop(e, info) {
         evidence('loading-place', 'clean', 'Jellyfin kept the place of an item stopped while it loaded');
         return;
     }
+    var changed = read.at !== undefined; // an item that had played
     if (read.bug) {
-        bug('loading-place', (read.at ? 'an item stopped at ' + clock(read.at) + ' while a new stream of it' : 'an item opened at a place and stopped while it') + ' loaded: Jellyfin read 0:00');
+        bug('loading-place', changed ? 'an item stopped at ' + clock(read.at) + ' while more of it loaded: Jellyfin read ' + clock(read.was) :
+            'an item opened at a place and stopped while it loaded: Jellyfin read 0:00');
     }
     if (read.counted) {
-        applied('loading-place', read.at ? 'reported an item stopped while a new stream of it loaded where it was, at ' + clock(read.at) :
+        applied('loading-place', changed ? 'reported an item stopped while more of it loaded where it was, at ' + clock(read.at) :
             'reported an item stopped while it loaded as failed: its place stays as the server has it');
     }
 }
 
 function hookLoadingPlace(pm) {
-    onStateRead = loadingState;
-    noteReads(pm);
     onPlaybackEvent(pm, 'playbackstop', loadingStop);
 }
 
 FIXES['loading-place'] = function () {
+    onStateRead = loadingState;
+    followPlaces();
     withPlaybackManager(hookLoadingPlace);
-    onEachPlayer(function (player) {
-        if (loadingPlayer(player)) {
-            onPlay(player, '__wcfHandedItem', handedItem);
-        }
-    });
     onTrigger('playing', function (player, args, dispatch) {
-        if (loadingPlayer(player)) {
-            // None noted: its first item, on a player the page had before the fixes (handedItem).
-            var item = player.streamInfo && player.streamInfo.item, opened = player.__wcfOpening || (item && item.playOptions);
-            player.__wcfItemPlayed = true;
-            if (opened) {
-                opened.__wcfPlayed = true; // (openedPlace)
+        if (loadingPlayer(player) && player.streamInfo) {
+            var notes = placeNotes(player);
+            notes.played = true;
+            if (notes.opening) {
+                notes.opening.__wcfPlayed = true; // (openedPlace)
             }
         }
         return dispatch();

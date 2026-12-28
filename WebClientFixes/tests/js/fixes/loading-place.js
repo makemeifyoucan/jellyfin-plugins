@@ -1,7 +1,7 @@
 // ================================================================ loading-place (not reported)
 'use strict';
 const {
-    appliedCount, AT_826, checksOf, filmItem, firstStop, followed, quiet, songItem, streamStops, test, until
+    appliedCount, AT_826, checksOf, filmItem, firstStop, followed, nextStops, quiet, songItem, streamStops, test, until
 } = require('../shared');
 
 // A 10-minute item with a saved place at 5:00, opened there over another one that plays (Jellyfin's bug: over nothing,
@@ -196,13 +196,52 @@ test('loading-place', async check => {
 test('loading-place', async check => {
     // Gone back to the beginning while a change's stream loads, or by a seek that has the film converted anew from there
     // (a stream that isn't HLS): 0:00 is the user's.
-    const [sought, anew] = await Promise.all([{}, { http: true }].map(o => streamStops('f=&c=loading-place', o)));
-    await sought.change(); await sought.info(); await sought.encodings();
+    const sought = await changedAndLeft('f=&c=loading-place', { leaves: false }), anew = await streamStops('f=&c=loading-place', { http: true });
     sought.pm.seek(0); await followed();
     anew.pm.seek(0); await followed(); await anew.info(); await anew.encodings();
     for (const t of [sought, anew]) { await t.elsewhere(); await followed(); }
-    check('loading-place: 0:00 sought while a change\'s stream loads, then another item picked: at 0:00, nothing counted or judged', sought.stopped().join() === '0' && untold(sought), `${sought.stopped()} ${toldOf(sought)}`);
+    const stopped = await changedAndLeft('f=loading-place,stream-stop', { leaves: false });
+    stopped.pm.seek(0); await followed(); await stopped.stop(); await followed();
+    check('loading-place: with stream-stop, 0:00 sought while a change\'s stream loads, then Stop: at 0:00', stopped.stopped() === '0' && !appliedCount(stopped.w, 'loading-place') && quiet(stopped), stopped.told());
+    check('loading-place: 0:00 sought while a change\'s stream loads, then another item picked: at 0:00, nothing counted or judged', sought.stopped() === '0' && untold(sought), sought.told());
     check('loading-place: ...a seek to 0:00 that loads the film anew, another picked meanwhile: the same', anew.stopped().join() === '0' && untold(anew), `${anew.stopped()} ${toldOf(anew)}`);
+});
+test('loading-place', async check => {
+    // Gone back to 0:00, then played to 8:26, and changed twice, Jellyfin having the second change's stream start at 0
+    // (stream-position off): the seek was carried out long before.
+    const t = await streamStops('f=loading-place');
+    t.pm.seek(0); await followed(); t.media.advance(t.elem, AT_826 / 10000000);
+    for (let i = 0; i < 2; i++) { await t.change(); await t.info(); await t.encodings(); }
+    await t.elsewhere(); await followed();
+    check('loading-place: a film gone back to 0:00 and played to 8:26, left while a second change\'s stream loads: at 8:26', t.pm.changes.slice(-1)[0].ticks === 0 && t.stopped().join() === String(AT_826), `${t.pm.changes.map(c => c.ticks)} ${t.stopped()}`);
+});
+test('loading-place', async check => {
+    // An episode ends, Stop is pressed while the next one is asked for, and a film picked, which plays for 100 s: the next
+    // episode's play comes then, and next-stop keeps it from starting. The film's quality is changed and it is left.
+    const t = await nextStops('f=loading-place,next-stop', 'video'), film = filmItem('picked');
+    await t.ends(); await t.user(); await t.stop();
+    t.pm.unhold('playbackInfo'); await t.pick(film); await t.load();
+    const el = t.loading()[0] || t.elements().filter(v => v.isConnected).pop();
+    t.media.advance(el, 100);
+    const plays = t.video.plays;
+    await t.fetch(); await followed();
+    const kept = t.pm.currentItem(t.video).Id === 'picked' && t.video.plays === plays;
+    t.media.advance(el, 1);
+    t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, t.video); await followed(); await until(() => t.loading().length > 0, 30000);
+    await t.pick(songItem('song9')); await followed();
+    const stopped = t.pm.reports.filter(r => r.kind === 'stopped' && r.ItemId === 'picked').map(stopOf).join();
+    check('loading-place: a film left as its new quality loads, the play of an episode stopped before having come while it played: at 1:41, not failed', kept && stopped === '1010000000' && appliedCount(t.w, 'loading-place') === 1, `kept ${kept} stopped ${stopped} ${checksOf(t)}`);
+});
+test('loading-place', async check => {
+    // Left while a seek still waits for its part of the film, the player giving the time before it: at the place sought to.
+    const [on, off] = await Promise.all(['f=&c=loading-place', 'f='].map(async f => {
+        const t = await streamStops(f);
+        Object.defineProperty(t.elem, 'seeking', { get: () => true });
+        Object.defineProperty(t.elem, 'currentTime', { get: () => 540, set() {} });
+        t.pm.seek(5400000000); await t.elsewhere(); await followed();
+        return t;
+    }));
+    check('loading-place: a film sought from 8:26 to 9:00, left while that hangs: at 9:00, counted; off, at 8:26', on.stopped().join() === '5400000000' && appliedCount(on.w, 'loading-place') === 1 && checksOf(on) === 'loading-place:bug' && off.stopped().join() === String(AT_826), `${on.stopped()} ${toldOf(on)} | ${off.stopped()}`);
 });
 test('loading-place', async check => {
     // With stream-position, a film's quality changed while its file first loads, the server not answering yet. chapter:
@@ -223,8 +262,7 @@ test('loading-place', async check => {
     // another stream. What is reported meanwhile, and the stop as another item is picked, is at the place.
     const [on, off] = await Promise.all(['f=loading-place', 'f='].map(async f => {
         const t = await streamStops(f, { hls: true });
-        t.Hls.instances[t.Hls.instances.length - 1].fail({ type: 'networkError', fatal: true, response: { code: 500 } });
-        t.elem.dispatchEvent(new t.w.Event('timeupdate')); // the emptied element's, back at 0
+        await t.givesUp();
         await followed();
         t.pm.progress(); await followed();
         t.reported = t.progress().slice(-1)[0];

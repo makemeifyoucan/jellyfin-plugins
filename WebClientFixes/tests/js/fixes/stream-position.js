@@ -2,7 +2,7 @@
 'use strict';
 const {
     appliedCount, AT_826, audioTrack, bitrate, checks, checksOf, logDetail, settle, streamChanges, test, transcoded,
-    until, wait
+    turns, until, wait
 } = require('../shared');
 
 const PLAYED_ON = AT_826 / 10000 + 20000; // the player's time, in ms, 20 s on from the kept position
@@ -121,15 +121,114 @@ test('stream-position', async check => {
     const [on, off] = await Promise.all(['f=stream-position', 'f='].map(async f => {
         const t = await streamChanges(f, { hls: true });
         await t.position();
-        await t.change(() => t.Hls.instances[t.Hls.instances.length - 1].fail({ type: 'networkError', fatal: true, response: { code: 500 } }));
-        await t.change(() => t.elem.dispatchEvent(new t.w.Event('timeupdate'))); // the emptied element's, back at 0
+        await t.givesUp();
         await bitrate(t);
         return t;
     }));
     check('stream-position: a converted film\'s pieces failing, then its quality changed: at 8:26; off, at 0:00', on.reads().slice(-1)[0] === AT_826 && off.reads().slice(-1)[0] === 0, `${on.reads()} | ${off.reads()}`);
 });
-// A kept position applies only to its own change's reload (bug review). Each case: the later change during a reload
-// reads what Jellyfin reads, as there is nothing right to keep.
+// A seek whose part of the film is still awaited: the element is at the place sought to, and says no more.
+const hangs = (t, seek) => {
+    let time = t.elem.currentTime;
+    Object.defineProperty(t.elem, 'seeking', { get: () => true });
+    Object.defineProperty(t.elem, 'currentTime', { get: () => time, set(v) { time = v; } });
+    seek();
+};
+test('stream-position', async check => {
+    // The player gives the time before the seek until its part is there (htmlVideoPlayer/plugin.js 1987): the quality
+    // lowered because it hangs, or hls.js giving up on it, the film goes on where it was sought to.
+    const [sought, off, failed] = await Promise.all(['f=stream-position', 'f=', 'f=stream-position'].map(f => streamChanges(f, { hls: true })));
+    for (const t of [sought, off, failed]) { hangs(t, () => t.pm.seek(5400000000, t.player)); }
+    await bitrate(sought); await sought.reload();
+    await bitrate(off);
+    await failed.change(() => failed.w.Events.trigger(failed.player, 'error', [{ type: 'SERVER_ERROR' }]));
+    check('stream-position: a film sought to 9:00, its quality changed while that hangs: from 9:00, counted; off, from 8:26', sought.reads().join() === '5400000000' && appliedCount(sought.w, 'stream-position') === 1 && off.reads().join() === String(AT_826), `${sought.reads()} ${appliedCount(sought.w, 'stream-position')} | ${off.reads()}`);
+    check('stream-position: ...its stream failing meanwhile: Jellyfin\'s retry from 9:00', failed.reads().join() === '5400000000', failed.reads().join());
+});
+test('stream-position', async check => {
+    // Skips of 30 s while a change's stream loads (HLS: the element is asked), and while a film opened at 5:00 first loads.
+    const skips = async (f, o) => { const t = await streamChanges(f, o); if (!o.loading) { await bitrate(t); await t.reload(); } t.pm.seekRelative(300000000, t.player); t.pm.seekRelative(300000000, t.player); await settle(); return t.pm.nativeSeeks.join(); };
+    const [change, first, off] = await Promise.all([skips('f=stream-position', {}), skips('f=stream-position', { loading: true, start: 3000000000 }), skips('f=', {})]);
+    check('stream-position: two skips of 30 s while a change\'s stream loads: to 9:26; off, to 1:00', change === '5360000000,5660000000' && off === '300000000,600000000', `${change} | ${off}`);
+    check('stream-position: ...while a film opened at 5:00 first loads: to 6:00', first === '3300000000,3600000000', first);
+});
+test('stream-position', async check => {
+    // Rewind (10 s, Jellyfin's default) pressed three times while the first press's part is awaited; and in a film
+    // converted anew by each seek (not HLS), before the server answers the first, begun 5 s before.
+    const press = t => { for (let i = 0; i < 3; i++) { t.pm.seekRelative(-100000000, t.player); } };
+    const [hls, http, off] = await Promise.all([['f=stream-position'], ['f=stream-position', { http: true, start: AT_826 - 50000000 }], ['f=']].map(a => streamChanges(...a)));
+    hangs(hls, () => press(hls)); press(http); await settle(); hangs(off, () => press(off));
+    check('stream-position: Rewind pressed three times while the first press\'s part is awaited: 30 s back; off, 10 s', hls.pm.nativeSeeks.join() === '4960000000,4860000000,4760000000' && off.pm.nativeSeeks.join() === '4960000000,4960000000,4960000000', `${hls.pm.nativeSeeks} | ${off.pm.nativeSeeks}`);
+    check('stream-position: ...each press having the film converted anew, from before its stream\'s start: the same', http.reads().join() === '4960000000,4860000000,4760000000', http.reads().join());
+    // The server never answers: 30 s later the film's own time counts again.
+    await wait(31000); http.media.advance(http.elem, 20); await http.position();
+    check('stream-position: ...the server never answering: after 30 s the player\'s own time again', http.player.currentTime() === http.ownTime(), `${http.player.currentTime()} ${http.ownTime()}`);
+});
+// The quality changed at 8:26, before() then and during() as the new stream loads, which starts at 8:26 whatever was sought
+// since (hls.js's start). Answers where it was told to start, and the seeks made once it plays.
+async function restarted(f, { before, during, live }) {
+    const t = await streamChanges(f, { hls: true });
+    if (live) { t.pm.currentItem(t.player).Type = 'TvChannel'; }
+    await bitrate(t);
+    if (before) { before(t); await t.position(); }
+    await t.reload();
+    if (during) { during(t); await settle(); }
+    const seeks = t.pm.nativeSeeks.length, el = t.doc.querySelector('video'), start = t.player.streamInfo.playerStartPositionTicks;
+    t.manifests(); await t.plays(); el.currentTime = AT_826 / 10000000; await turns();
+    t.media.advance(el, 1); await settle(); await wait(10);
+    return { start, again: t.pm.nativeSeeks.slice(seeks).join(), counted: appliedCount(t.w, 'stream-position') };
+}
+const NINE = 5400000000, toNine = t => { t.pm.seek(NINE, t.player); };
+test('stream-position', async check => {
+    const runs = [['f=stream-position', { during: toNine }], ['f=', { during: toNine }], ['f=stream-position', { during: toNine, live: true }], ['f=stream-position', { during: t => { t.pm.seekRelative(100000000, t.player); } }]];
+    const [on, off, live, skip] = await Promise.all(runs.map(a => restarted(...a)));
+    check('stream-position: a seek to 9:00 while a stream loads that starts at 8:26 all the same: made again once it plays, counted', on.again === String(NINE) && on.counted === 1, `${on.again} ${on.counted}`);
+    check('stream-position: ...off: lost (Jellyfin\'s bug); a Live TV channel: left to Jellyfin', off.again === '' && live.again === '', `${off.again} | ${live.again}`);
+    check('stream-position: ...a skip of 10 s: the same', skip.again === '5160000000', skip.again);
+});
+test('stream-position', async check => {
+    // 9:00 sought at once after the change was asked for, the film playing there before the server has answered it. And
+    // the film 5 s on by then: as Jellyfin has it.
+    const runs = [['f=stream-position', { before: toNine }], ['f=', { before: toNine }], ['f=stream-position', { before: t => { t.media.advance(t.elem, 5); } }]];
+    const [on, off, played] = await Promise.all(runs.map(a => restarted(...a)));
+    check('stream-position: 9:00 sought after a change was asked for: the new stream starts there, counted; off, at 8:26', on.start === NINE && on.counted === 1 && off.start === AT_826, `${on.start} ${on.counted} | ${off.start}`);
+    check('stream-position: ...a film 5 s on by then: as Jellyfin has it', played.start === AT_826 && played.again === '' && !played.counted, `${played.start} ${played.again}`);
+});
+test('stream-position', async check => {
+    // Seeks that each have the film converted anew (not HLS), their streams told by their start: one that comes after
+    // 31 s isn't undone, and one behind a change's stream, or behind another seek's, isn't made again.
+    const [slow, behind, two] = await Promise.all([1, 2, 3].map(() => streamChanges('f=stream-position', { http: true })));
+    await slow.change(() => slow.pm.seek(1200000000, slow.player));
+    await wait(31000); slow.media.advance(slow.elem, 31); await slow.reload(); await slow.plays();
+    await bitrate(behind); await behind.change(() => toNine(behind));
+    await two.change(() => two.pm.seek(1200000000, two.player)); await two.change(() => two.pm.seek(3000000000, two.player));
+    for (const t of [behind, two]) { await t.reload(); await t.plays(); t.media.advance(t.elem, 1); await wait(10); await t.reload(); await t.plays(); }
+    for (const t of [slow, behind, two]) { t.media.advance(t.elem, 1); await wait(10); }
+    check('stream-position: a seek\'s own stream after 31 s: not sent back', slow.reads().join() === '1200000000', slow.reads().join());
+    check('stream-position: ...behind the stream of a change made before it, or of another seek: not asked for again', behind.reads().join() === `${AT_826},${NINE}` && two.reads().join() === '1200000000,3000000000', `${behind.reads()} | ${two.reads()}`);
+});
+test('stream-position', async check => {
+    // A Live TV channel, 8:26 in, its quality changed twice: the second new stream isn't asked to start 8:26 in.
+    const t = await streamChanges('f=&c=stream-position');
+    t.pm.currentItem(t.player).Type = 'TvChannel';
+    await bitrate(t); await t.reload(); await audioTrack(t);
+    check('stream-position: a Live TV channel changed again while its new stream loads: left to Jellyfin, nothing counted or judged', t.reads()[1] === 0 && !appliedCount(t.w, 'stream-position') && !checksOf(t), `${t.reads()} ${checksOf(t)}`);
+});
+test('stream-position', async check => {
+    // Watching: the bug told, and the fix on from then on: the stream Jellyfin asked for at 0:00 starts at 8:26 too.
+    const t = await streamChanges('f=&c=&w=stream-position');
+    await bitrate(t); await t.reload(); await audioTrack(t); await t.reload();
+    check('stream-position: watching: a second change read at 0:00, the bug told, its stream sent to 8:26, counted once', t.reads()[1] === 0 && t.player.streamInfo.playerStartPositionTicks === AT_826 && appliedCount(t.w, 'stream-position') === 1 && checksOf(t) === 'stream-position:bug', `${t.reads()} ${t.player.streamInfo.playerStartPositionTicks} ${appliedCount(t.w, 'stream-position')} ${checksOf(t)}`);
+});
+test('stream-position', async check => {
+    // On its own: a film played to 8:26, picked again from its beginning, its quality changed as it loads: from there.
+    const t = await streamChanges('f=stream-position'), before = t.pm.streamInfos.length;
+    t.pm.play({ items: [t.pm.currentItem(t.player)], startPositionTicks: 0 });
+    await until(() => t.pm.streamInfos.length > before, 30000); await settle();
+    await t.change(() => t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, t.player));
+    check('stream-position: a film picked again from its beginning, its quality changed as it loads: from 0:00', t.reads().join() === '0' && !appliedCount(t.w, 'stream-position'), t.reads().join());
+});
+// The place is the item's as it is by then (bug review): not an earlier change's, nor another video's.
 test('stream-position', async check => {
     // A change that reloads nothing (a text subtitle), then 20 s later a reload of the same video for another reason
     // (the element failing: playbackManager's retry), which starts where the film was by then: a change while that one
@@ -156,7 +255,7 @@ test('stream-position', async check => {
     await until(() => t.pm.streamInfos.length > before);
     await settle();
     await bitrate(t);
-    check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.streamInfos[before].item.Id === 'film2' && t.reads().join() === '0' && !appliedCount(t.w, 'stream-position'), t.reads().join());
+    check('0.15 stream-position: another video\'s reload doesn\'t take the first one\'s place', t.pm.streamInfos[before].item.Id === 'film2' && t.reads().join() === '1' && !appliedCount(t.w, 'stream-position'), t.reads().join());
 });
 test('stream-position', async check => {
     // A change, then a seek elsewhere before it settles: the seek's position wins over the kept one. A transcode
@@ -166,7 +265,7 @@ test('stream-position', async check => {
     await t.change(() => t.pm.seek(3000000000));
     await t.reload();
     await bitrate(t);
-    check('0.15 stream-position: a seek drops the kept position', t.reads().join() === '3000000000,3000000000' && !appliedCount(t.w, 'stream-position'), t.reads().join());
+    check('0.15 stream-position: a change after a seek starts where the seek went', t.reads().join() === '3000000000,3000000000' && !appliedCount(t.w, 'stream-position'), t.reads().join());
 });
 test('stream-position', async check => {
     // A change on a stream that isn't HLS and started at 5:00: playbackManager hands the player the new stream (its
@@ -224,7 +323,7 @@ test('stream-position', async check => {
     await wait(20000);
     t.media.advance(t.elem, 20); // played on for 20 s
     await audioTrack(t);
-    check('0.15 stream-position: a change that reloaded nothing leaves no kept position behind', t.reads()[1] === AT_826 + 200000000 && t.player.currentTime() === t.ownTime(), t.reads().join());
+    check('0.15 stream-position: after a change that reloaded nothing, a later one starts where the video is by then', t.reads()[1] === AT_826 + 200000000 && t.player.currentTime() === t.ownTime(), t.reads().join());
 });
 test('stream-position', async check => {
     const t = await streamChanges('f=&c=stream-position');

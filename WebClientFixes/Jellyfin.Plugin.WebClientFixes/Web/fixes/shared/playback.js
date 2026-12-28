@@ -221,6 +221,11 @@ function liveStream(streamInfo) {
     return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
 }
 
+// Whether an item is a Live TV channel (playbackmanager.js v12.4 2680), whose stream the server may have opened.
+function channel(item) {
+    return !!item && (item.Type === 'TvChannel' || item.Type === 'LiveTvChannel');
+}
+
 // Whether playbackManager has marked the stream player holds as ended (playbackmanager.js v12.4 line 3569): from an
 // item's end, or a Stop, until that player is given another stream or let go.
 function streamEnded(player) {

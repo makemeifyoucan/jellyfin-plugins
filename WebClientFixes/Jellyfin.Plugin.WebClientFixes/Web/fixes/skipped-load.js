@@ -283,11 +283,6 @@ function playChosen(n, item) {
     }
 }
 
-// A Live TV channel (2680): its stream, which the server may have opened (liveStream), isn't withheld.
-function channel(item) {
-    return !!item && (item.Type === 'TvChannel' || item.Type === 'LiveTvChannel');
-}
-
 function tellOlder() {
     applied('skipped-load', 'kept an item from playing: another was picked after it');
 }

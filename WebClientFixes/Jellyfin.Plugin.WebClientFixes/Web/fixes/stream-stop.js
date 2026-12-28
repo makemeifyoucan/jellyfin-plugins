@@ -15,8 +15,8 @@
 // player itself: getPlayerData returns the player), it was set aside. The flag is cleared and that 'stopped' handed to
 // Jellyfin again, still within its dispatch: the player isn't torn down yet (its stop destroys it after), so
 // onPlaybackStopped reads it as at any stop, and stops it: the stop report, playbackstop, the cleared queue. While the
-// new stream loads and Jellyfin reads 0, the report is at where it starts (playerStartPositionTicks): the server would
-// keep the 0 as the resume point. A position above 0 stands: a seek made since, the old stream playing on until the
+// new stream loads and Jellyfin reads 0, the report is at where the item was (placeOf, shared/last-read.js): the server
+// would keep the 0 as the resume point. A position above 0 stands: a seek made since, the old stream playing on until the
 // element has the new one. A state loading-place has marked failed (the item hasn't played yet) is left as it is:
 // the server leaves that stop out, and its plugins are to hear no position for it. That play's answer is withheld
 // from Jellyfin, and the player's own destroy tears it down if it plays after all. The video player's destroy can't
@@ -75,20 +75,19 @@ function userStopped(player, changing, before, dispatch) {
         return;
     }
     player.isChangingStream = false;
-    var start = reload && reload.streamInfo.playerStartPositionTicks;
     var again = function () {
         try {
             dispatch();
         } catch (e) { /* a listener of Jellyfin's failing: its own error, not the fix's; the stop carried out or not */ }
     };
     try {
-        if (typeof start === 'number') {
+        if (reload) {
             whileSwapped(foundPm, 'getPlayerState', function (own) {
                 return function (p) {
                     var state = own.apply(this, arguments);
                     var play = p === player && state && state.PlayState;
                     if (play && !(play.PositionTicks > 0) && !play.Failed) { // else read right, or loading-place's
-                        play.PositionTicks = start;
+                        play.PositionTicks = placeOf(player);
                     }
                     return state;
                 };
@@ -261,5 +260,6 @@ function hookStops(pm) {
 }
 
 FIXES['stream-stop'] = function () {
+    followPlaces();
     withPlaybackManager(hookStops);
 };
