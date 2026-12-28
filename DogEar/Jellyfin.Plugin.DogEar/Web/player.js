@@ -27,8 +27,9 @@
  * the one wrapper of Events.trigger, then five parts (marked "// ===="), some in sections (marked "// ----"). The first
  * three are the player's constructor (DogEarPlayer) and share its state; the other two are outside it.
  *   the player          (its state first) where it is in the file · the element · smart rewind ·
- *                       a file's end, a stop, an error · how a start went · speed and volume · where a seek lands ·
- *                       what jellyfin-web asks of a player, and its controls · the voice boost's sound path
+ *                       a file's end, a stop, an error · a stream gone silent · how a start went · speed and volume ·
+ *                       where a seek lands · what jellyfin-web asks of a player · a play and its stream ·
+ *                       what jellyfin-web asks of a player: its controls · the voice boost's sound path
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
  *                       the newest start wins · a start given up on · a stop between two items ·
@@ -166,8 +167,9 @@
         var el = null;
         var opts = null;          // the stream playing (jellyfin-web's streamInfo); null when nothing plays
         var startMs = 0;          // where in the file a transcode starts (0 for direct play: the file itself)
+        var playedFrom = 0;       // where the stream loaded last started, in ms, moved along by each seek in it (see playedMs)
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
-        var pendingStartS = null; // direct play: the start position, until the element has gone there
+        var pendingStartS = null; // direct play: the start position, until the element has gone there (or cutSilent's place)
         var startSeek = false;    // its seek there (goToStart's, or the browser's for #t=) is to come: not the listener's
         var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
@@ -178,7 +180,7 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {at, left, stream, taken, play, again}: the last stream cut short or failed, when (by hub.clock; at: moved on by each ask; left, taken: see broke), a Play since, asked for again (awaitOrRetryStream)
+        var brokenOff = null;     // {at, left, stream, end, loads, taken, play, again}: the last stream cut short, failed or at the file's end (end: see ended), when (by hub.clock; at: moved on by each ask; left, taken: see broke), the load at the break and those at the asks, in a row (loadAgain), a Play since, asked for again (awaitOrRetryStream)
         var asksOn = false;       // DogEar asks for the stream that broke off (hub.lost): the player says it plays
         var hidPause = false;     // and jellyfin-web, told so, hasn't heard of the element's pause (hub.lost)
         var failing = false;      // while jellyfin-web is told of an error (fail)
@@ -245,6 +247,12 @@
             return t + shiftMs();
         }
 
+        // How long the stream loaded last has played, in ms: 0 until it has. A seek isn't time
+        // played: it moves playedFrom as far (currentTime; not Plasma's slider, which moves the element alone).
+        function playedMs() {
+            return fileMs() - playedFrom;
+        }
+
         // How far the stream's clock is behind the file's, in ms: a transcode's relative clock starts at 0, not at startMs.
         function shiftMs() {
             return absolute || startMs === 0 ? 0 : startMs;
@@ -279,6 +287,9 @@
             el.addEventListener('durationchange', goToStart);
             el.addEventListener('playing', function () {
                 heard = true;
+                if (brokenOff) {
+                    brokenOff.left = 0; // the sound is back: a later break is a new one (broke)
+                }
                 goToStart();
                 routeForApp();
                 fire('playing');
@@ -304,11 +315,18 @@
                 announceToPlasma();
                 rewindAfterPause();
                 hidPause = false;
+                watchSilence();
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
                 if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
                 startSeek = false;
+                if (brokenOff && brokenOff.end && brokenOff.stream === opts && !el.ended) {
+                    brokenOff = null; // back from a file's end that waited for the server (see ended): it plays on from there
+                    if (!startPaused) {
+                        playOn();
+                    }
+                }
             });
             el.addEventListener('seeked', function () {
                 var s = seekTo;
@@ -317,7 +335,9 @@
                     landed(s, fileMs());
                 }
             });
-            el.addEventListener('waiting', function () { fire('waiting'); });
+            el.addEventListener('waiting', function () { watchSilence(); fire('waiting'); });
+            el.addEventListener('stalled', watchSilence);
+            el.addEventListener('progress', function () { fed = true; });
             el.addEventListener('ended', ended);
             el.addEventListener('error', onError);
             return el;
@@ -393,10 +413,19 @@
                 return;
             }
             cutShort = null;
-            // Played to its end: reported as the whole file, wherever the stream's last reading was.
-            var endMs = full && rt > 0 ? rt : at;
-            tellDogEar('ended', { itemId: (opts.item || {}).Id, full: full, ticks: endMs * TICKS_PER_MS });
-            stopped(endMs);
+            // Played to its end: reported as the whole file, wherever the stream's last reading was. jellyfin-web asks the
+            // server once for what comes next, and refused, drops the book (playbackmanager.js 12.4 lines 3210-3233,
+            // 2436-2452). So the end is a break too, told to jellyfin-web once DogEar's server has answered
+            // (awaitOrRetryStream), or at once when DogEar doesn't ask (dogear-bug-queue-ends-server-away).
+            var end = { full: full, ms: full && rt > 0 ? rt : at };
+            if (!broke(end)) {
+                tellEnd(end);
+            }
+        }
+
+        function tellEnd(end) {
+            tellDogEar('ended', { itemId: (opts.item || {}).Id, full: end.full, ticks: end.ms * TICKS_PER_MS });
+            stopped(end.ms);
         }
 
         // How much the retry of a stream cut short played before a place (ms; Infinity: this stream is no retry).
@@ -422,22 +451,24 @@
         // for it again by itself (hub.streamLost), once the file has played. jellyfin-web counts its two retries in the
         // stream's URL (onPlaybackError, playbackmanager.js 12.4 lines 3507-3512), hours apart in a long file: a stream
         // that played a minute first counts from none again (uncounted), so that jellyfin-web answers its break at once,
-        // whatever the failure.
-        function broke() {
-            var at = placeMs();
+        // whatever the failure. end: the stream didn't break off, the file is over ({full, ms}: see ended). Answers taken.
+        function broke(end) {
             // left: when the sound stopped, by hub.clock as every time here: at the listener's Pause, for a book that
-            // stands paused. A new stream that fails before it starts leaves that as it was; one that starts ends it
-            // (started). A place picked since doesn't move it: DogEar's own seeks (the smart rewind, a credits skip)
+            // stands paused. A new stream that fails before it plays leaves that as it was; one that plays ends it
+            // (element). A place picked since doesn't move it: DogEar's own seeks (the smart rewind, a credits skip)
             // come as the listener's do, and a question cut short by one would miss a move elsewhere.
-            var now = hub.clock();
-            brokenOff = { at: now, stream: opts, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
-            if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
+            var now = hub.clock(), since = silenced || now, last = brokenOff || {}, played = playedMs();
+            // loads: in a row. A stream that played a minute ends the row, and so does another one than the last (a place
+            // picked meanwhile brings it) that played at all.
+            var loads = played >= (last.stream === opts ? 60000 : 1000) ? 0 : last.loads || 0;
+            brokenOff = { at: now, stream: opts, end: end, loads: loads, left: last.left || (startPaused && leftAt) || since };
+            if (!end && played >= 60000) {
                 uncounted();
             }
             // taken: the break is DogEar's (its answer): it asks for it, or, the book paused, a Play will. One that
             // isn't (a SyncPlay group, a book it doesn't follow, no page) is jellyfin-web's alone, as without this
             // player's asking.
-            brokenOff.taken = heard && !!tellDogEar('streamLost', brokenOff.left);
+            return (brokenOff.taken = heard && !!tellDogEar('streamLost', { left: brokenOff.left, at: since, ended: !!end }));
         }
 
         // A new stream whose start failed (name: its play()'s error) with no failure to answer jellyfin-web with:
@@ -475,9 +506,15 @@
 
         // A break told to jellyfin-web, which answers with a new stream from there, or, its two retries used up (their
         // second mark is in the stream's URL, unless it played a minute: broke), by stopping the book. So that one isn't
-        // told when DogEar takes the break (broke): DogEar asks instead, some seconds on and a few times at most, and
-        // an ask (again: DogEar's, or a Play's) starts the retries over.
+        // told when DogEar takes the break: DogEar asks instead, some seconds on and a few times at most, and an ask
+        // (again: DogEar's, or a Play's) starts the retries over.
         function failBreak(again) {
+            if (!again && brokenOff.taken && silenced && hub.clock() - silenced > SILENT_LOOKS_STARTING * SILENCE_LOOK_MS + 60000) {
+                return; // found over a minute late (a page frozen in a silence): DogEar asks first whether the book went on elsewhere
+            }
+            if (loadAgain(again)) {
+                return;
+            }
             if (/AllowAudioStreamCopy=false/i.test(opts.url)) {
                 if (again) {
                     uncounted();
@@ -486,6 +523,50 @@
                 }
             }
             fail('NETWORK_ERROR');
+        }
+
+        // A direct play's break, answered here: its address is loaded again from where it broke off, and jellyfin-web isn't
+        // told, whose retry always asks for a conversion (playbackmanager.js 12.4 line 3519), or stops the book of a user
+        // who may not convert (lines 3484-3487). At once at the first break, or after a minute played; then at each ask.
+        // The third ask in a row goes to jellyfin-web's conversion, where there is one: a file the server refuses, or cuts
+        // at one spot, may play converted. Only a break DogEar takes (broke): nobody else would ask again. As video.js's
+        // reload-source-on-error and nup's audio-wrapper.ts do (dogear-idea-player-reloads-direct-stream).
+        function loadAgain(again) {
+            if (!direct() || !brokenOff.taken || (again && brokenOff.loads > 2 && (opts.mediaSource || {}).SupportsTranscoding !== false)) {
+                return false;
+            }
+            if (!brokenOff.loads || again) {
+                // 1: the load at the break, counted at an ask even when it wasn't made (a break found late: failBreak).
+                brokenOff.loads = again ? (brokenOff.loads || 1) + 1 : 1;
+                reload();
+            }
+            return true;
+        }
+
+        function reload() {
+            var stream = opts, start = startsAsked, ms = placeMs(), cut = brokenOff;
+            log('the same file again', { s: Math.round(ms / 100) / 10, loads: brokenOff.loads });
+            stream.playerStartPositionTicks = Math.floor(ms * TICKS_PER_MS);
+            var loaded = load(stream, true);
+            landHere(stream);
+            loaded.play.then(function () {
+                if (loaded.stands()) {
+                    loaded.started();
+                    tellStart(stream, 'started', start);
+                }
+            }, function (e) {
+                var name = nameOf(e);
+                if (!loaded.stands()) {
+                    return; // stopped, or loaded once more
+                }
+                if (name === 'notallowederror' || name === 'aborterror') {
+                    startBlocked(stream, name, start, loaded.started);
+                } else if (name === 'mediadecodeerror') {
+                    fail('MEDIA_DECODE_ERROR'); // the file's matter, not the connection's
+                } else if (brokenOff === cut ? !broke() : !brokenOff.taken) { // a break again, noted by onError if that came first
+                    fail('NETWORK_ERROR'); // DogEar doesn't ask any more (a SyncPlay group joined since)
+                }
+            });
         }
 
         // Told to jellyfin-web, which asks for a new stream from currentTime(), or, as 0 is no place to it, from where the
@@ -539,7 +620,7 @@
         }
 
         function onError() {
-            var code = el.error ? el.error.code : 0;
+            var code = el.error ? (silenced ? 2 : el.error.code) : 0; // cutSilent's doing: the connection's
             if (!opts || code === 1 || !code) {
                 return; // nothing plays, aborted for a new source, or no code
             }
@@ -562,11 +643,56 @@
             }
             log('error', { code: code, msg: el.error && el.error.message });
             broke();
-            if (code === 2) {
+            if (code === 2 || (code === 4 && brokenOff.loads)) { // loaded again, and refused: some browsers answer play() first
                 failBreak();
             } else {
                 fail(code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED');
             }
+        }
+
+        // ---- a stream gone silent
+
+        // A connection can go silent without closing (a router that vanishes): the element then waits for good, with no
+        // error, also once the network is back (seen live in Chromium and Firefox). It says 'waiting' as it runs dry
+        // (Firefox not always, its readyState still 4) and 'stalled' once, after 3 s with no data. From either on, or a
+        // Play, it is looked at every 5 s until it moves on with data coming, or none needed. Asking for data
+        // (networkState 2), getting none and standing still for 15 s, or a minute as a conversion starts (ffmpeg can be
+        // that slow), its source is taken away: it fails, a break as any other (onError). Not in a SyncPlay group, where
+        // jellyfin-web answers a break by stopping the book. dogear-bug-silent-connection.
+        var SILENCE_LOOK_MS = 5000, SILENT_LOOKS = 3, SILENT_LOOKS_STARTING = 12;
+        var fed = false;      // data came since the last look
+        var watching = 0;     // the next look's timer
+        var silenced = 0;     // the source was taken away: when the sound stopped, by hub.clock
+
+        function watchSilence() {
+            if (!opts || !heard || startPaused || watching) {
+                return;
+            }
+            var at = el.currentTime, stoodAt = hub.clock(), looks = 0;
+            fed = false;
+            watching = setTimeout(function look() {
+                var moved = el.currentTime !== at, asks = el.networkState === 2;
+                var over = !opts || startPaused || el.error || el.ended || (watchedPm || {}).syncPlayEnabled || (moved && (fed || !asks));
+                looks = moved || fed || !asks ? 0 : looks + 1;
+                at = el.currentTime;
+                if (!looks) {
+                    stoodAt = hub.clock(); // it stands still since
+                }
+                fed = false;
+                var silent = !over && looks >= (direct() || playedMs() >= 1000 ? SILENT_LOOKS : SILENT_LOOKS_STARTING);
+                watching = over || silent ? 0 : setTimeout(look, SILENCE_LOOK_MS);
+                if (silent) {
+                    cutSilent(stoodAt);
+                }
+            }, SILENCE_LOOK_MS);
+        }
+
+        function cutSilent(stoodAt) {
+            var ms = fileMs();
+            log('stream silent', { s: Math.round(ms / 100) / 10, started: errorsLive });
+            silenced = stoodAt;
+            pendingStartS = ms / 1000; // the element is at 0 from here on
+            el.src = 'data:,'; // no source at all would give no error
         }
 
         // ---- how a start went
@@ -628,7 +754,7 @@
         // stream is on its way, the old one running out or failing is no end of the file, nor an error (waitsForSeek). A
         // seek's stream that comes once a newer seek has landed isn't played (staleChange).
         var SEEK_LANDS_MS = 15000;
-        var changesAsked = [], seeksMade = 0; // changes asked, all live and the last 20 old: {item, ms, n, retry, old, own}
+        var changesAsked = [], seeksMade = 0; // changes asked, all live and the last 20 old: {item, ms, n, retry, old}
 
         // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
         function seekFile(ticks) {
@@ -750,9 +876,8 @@
                 noteComing(item);
             }
             if (options && opts) {
-                // own: asked of a file played directly, so with the play's own id, which jellyfin-web has just read
-                // (line 1723): see isChangingStream
-                changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry, own: !(heldNow && heldNow.playSessionId) });
+                watchStops(item);
+                changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
                 // a live note stays until superseded: its stream can come after 20 newer notes (a slow server)
                 var olds = 0;
                 changesAsked = changesAsked.reverse().filter(function (c) { return !c.old || ++olds <= 20; }).reverse();
@@ -770,37 +895,11 @@
             configurable: true,
             enumerable: true,
             get: function () {
-                if (noStop) {
-                    noStop = false;
-                    return null;
-                }
                 return heldNow;
             },
             set: function (v) {
                 heldBefore = heldNow;
                 heldNow = v;
-                noStop = false; // see isChangingStream: only the look that follows its write is told there is none
-            }
-        });
-
-        // Whether jellyfin-web is changing this player's stream, which it writes here (lines 1788, 1809, 1815). A stream
-        // with a play session id it changes only once the server has answered a request to stop the play's transcodes,
-        // and it asks again after (lines 1790-1797); a request that fails leaves the change undone (line 1791 has no
-        // handler). A file played directly has no transcode to stop, and had no such request before its play had an id
-        // (playSessionId, below). So as jellyfin-web sets this, its next look at the stream this player holds, which is
-        // whether there is one to stop a transcode for (line 1790), is told there is none when that stream is a direct
-        // play's: the new stream is set at once, as it was. So too while a change asked of a direct play is still live
-        // (changesAsked): another's stream, a transcode, can have come before it, and it brings the play's own id.
-        // This rests on line 1788 being jellyfin-web's only write of true, with the look at 1790 right after it: compare
-        // both on a new Jellyfin version. A write of the stream before that look ends it, so no other reader is told.
-        var changing, noStop = false;
-        Object.defineProperty(self, 'isChangingStream', {
-            configurable: true,
-            enumerable: true,
-            get: function () { return changing; },
-            set: function (v) {
-                changing = v;
-                noStop = v === true && !!heldNow && (!heldNow.playSessionId || changesAsked.some(function (c) { return !c.old && c.own; }));
             }
         });
 
@@ -810,11 +909,28 @@
         // file's next start, that names this page. Two tabs of one browser are one device to Jellyfin, and one session,
         // and the server tells by it which tab a report is from (PlaybackMonitor's PageOf), so that a tab left paused
         // doesn't take back the place another tab reached (dogear-bug-two-tabs-same-book). It is no transcode's id:
-        // isChangingStream, above, keeps a change of such a play's stream as it was without one.
+        // watchStops answers jellyfin-web's request to stop it.
         var playMade = null;
         self.playSessionId = function () {
             return heldNow ? heldNow.playSessionId || playMade : null;
         };
+
+        // jellyfin-web's request to stop a play's transcodes, before a change of its stream and after (playbackmanager.js
+        // 12.4 lines 1788-1797): one by the id of a file played directly here is answered at once, with none sent. Such a
+        // file has no transcode to stop, and a request that fails leaves the change undone (line 1791 has no handler).
+        // Wrapped on the prototype of jellyfin-web's own client (line 1735), before the first change.
+        var stopsOf = null; // that prototype, once wrapped
+        function watchStops(item) {
+            var connections = deps.ServerConnections, client = connections && item && connections.getApiClient(item);
+            var proto = client && Object.getPrototypeOf(client), stop = proto && proto.stopActiveEncodings;
+            if (typeof stop !== 'function' || stopsOf === proto) {
+                return;
+            }
+            stopsOf = proto;
+            proto.stopActiveEncodings = function (id) {
+                return /^dogear-/.test(id) ? Promise.resolve() : stop.apply(this, arguments);
+            };
+        }
 
         function fileAsked(streamInfo) {
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
@@ -828,31 +944,55 @@
             afterOther = !!leftBehind(watchedPm);
         }
 
+        // ---- a play and its stream
+
         self.play = function (streamInfo) {
-            if (streamChange(streamInfo) && staleChange(streamInfo)) {
+            var change = streamChange(streamInfo);
+            if (change && staleChange(streamInfo)) {
                 self.streamInfo = heldBefore; // jellyfin-web set it before play(): given back, so it reports nothing for it
                 return Promise.resolve();
             }
-            var m = streamChange(streamInfo) ? {} : startOf(streamInfo.item, streamInfo.playerStartPositionTicks || 0, true, streamInfo.aspectRatio);
+            var m = change ? {} : startOf(streamInfo.item, streamInfo.playerStartPositionTicks || 0, true, streamInfo.aspectRatio);
             if (overtaken(streamInfo) || lateStart(streamInfo, m) || loses(streamInfo, m)) {
                 return unanswered(streamInfo); // a Stop overtook it, DogEar gave up on it, or it lost to another start
             }
-            var a = element();
-            if (!streamChange(streamInfo)) {
+            element();
+            if (!change) {
                 fileAsked(streamInfo);
             }
+            var start = startsAsked, loaded = load(streamInfo, change);
+            fileOf(streamInfo.item).coming = false;
+            landHere(streamInfo);
+            return loaded.play.then(function () {
+                var over = losesLate(streamInfo, start);
+                loaded.started();
+                return over || (emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start));
+            }, function (e) {
+                return losesLate(streamInfo, start) || startFailed(streamInfo, start, e, loaded.started);
+            });
+        };
+
+        // A stream set on the element and played from its start, or left paused; more: another stream of the file here, or
+        // the same again (loadAgain). play: how its play() went (startPaused: at once); started: to be called once it
+        // has; stands: whether it is still the stream loaded last.
+        var loadNumber = 0;
+        function load(streamInfo, more) {
+            var a = element(), mine = ++loadNumber;
+            heard = heard && more; // a new file's hasn't been
+            startAsleep = streamInfo; // DogEar is told should it start into a sound path that stays asleep (watchSleep)
+            watching = clearTimeout(watching);
+            silenced = 0;
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
             var startTicks = streamInfo.playerStartPositionTicks || 0;
-            startMs = transcode ? startTicks / TICKS_PER_MS : 0;
+            playedFrom = startTicks / TICKS_PER_MS;
+            startMs = transcode ? playedFrom : 0;
             absolute = null;
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
             startSeek = pendingStartS >= 0.5;
             finalAt = null;
-            rewinds = streamChange(streamInfo) && startPaused && rewinds; // kept paused: its break goes on
+            rewinds = more && startPaused && rewinds; // kept paused: its break goes on
             errorsLive = false;
-            streamStarting(streamInfo);
-            var start = startsAsked;
             log('play', { item: streamInfo.item && streamInfo.item.Id, method: streamInfo.playMethod, startS: Math.round(startTicks / TICKS) });
             // As Jellyfin's own player: CORS for the server's files, so Web Audio can read them (the sound path), and none
             // for a remote site, which may not allow it. Once the element is routed, media fetched without CORS would be
@@ -871,8 +1011,7 @@
             a.src = streamInfo.url + (pendingStartS ? '#t=' + pendingStartS : '');
             applyRate();
             applyVolume();
-            var p = startsPaused(streamChange(streamInfo)) ? null : a.play();
-            fileOf(streamInfo.item).coming = false;
+            var p = startsPaused(more) ? null : a.play();
             var failed = new Promise(function (resolve, reject) {
                 failStart = function (code) {
                     var e = new Error('media error ' + code);
@@ -880,41 +1019,40 @@
                     reject(e);
                 };
             });
-            var started = function () {
-                if (opts === streamInfo) {
-                    errorsLive = true;
-                    failStart = null;
-                    if (brokenOff) {
-                        brokenOff.left = 0; // the sound is back: a later break is a new one (broke)
+            var stands = function () { return opts === streamInfo && mine === loadNumber; };
+            return {
+                play: Promise.race([p && p.then ? p.catch(function (e) {
+                    if (silenced) {
+                        return failed; // the element's error follows (onError)
                     }
-                    hub.giveUp(startNumber); // see "a start given up on"
+                    throw e;
+                }) : Promise.resolve(), failed]),
+                stands: stands,
+                started: function () {
+                    if (stands()) {
+                        errorsLive = true;
+                        failStart = null;
+                        hub.giveUp(startNumber); // see "a start given up on"
+                    }
                 }
             };
-            // A seek on its way, or a late one, lands with jellyfin-web's new stream from there, once that is set up
-            // (DogEar reads the place); another change of the file's stream (an older seek's, a retry) leaves it be.
-            var seek = seekTo;
-            if (seek && Math.abs(startTicks / TICKS_PER_MS - seek.ms) < 1000) {
+        }
+
+        // A seek on its way, or a late one, lands with a new stream from there, once that is set up (DogEar reads the place);
+        // another change of the file's stream (an older seek's, a retry) leaves it be.
+        function landHere(streamInfo) {
+            var seek = seekTo, ms = (streamInfo.playerStartPositionTicks || 0) / TICKS_PER_MS;
+            if (seek && Math.abs(ms - seek.ms) < 1000) {
                 seekTo = null;
-                landed(seek, startTicks / TICKS_PER_MS);
+                landed(seek, ms);
             }
-            return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
-                var over = losesLate(streamInfo, start);
-                started();
-                return over || (emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start));
-            }, function (e) {
-                return losesLate(streamInfo, start) || startFailed(streamInfo, start, e, started);
-            });
-        };
+        }
 
         // A stream's play() was refused, interrupted or failed: the answer play() gives jellyfin-web.
         function startFailed(streamInfo, start, e, started) {
-            var name = ((e && e.name) || '').toLowerCase(), held = opts === streamInfo;
+            var name = nameOf(e), held = opts === streamInfo;
             if (name === 'notallowederror' || name === 'aborterror') {
-                started();
-                if (name === 'notallowederror' && held) {
-                    startAtTap(streamInfo);
-                }
-                tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', start);
+                startBlocked(streamInfo, name, start, started);
                 // Blocked until a tap (the listener can press play), or replaced by a newer source; or a Stop overtook it
                 // as it loaded ("a stop between two items").
                 return name === 'aborterror' && emptied(streamInfo) ? unanswered(streamInfo) : undefined;
@@ -927,6 +1065,18 @@
             }
             tellStart(streamInfo, 'failed', start);
             throw e;
+        }
+
+        function startBlocked(streamInfo, name, start, started) {
+            started();
+            if (name === 'notallowederror' && opts === streamInfo) {
+                startAtTap(streamInfo);
+            }
+            tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', start);
+        }
+
+        function nameOf(e) {
+            return ((e && e.name) || '').toLowerCase();
         }
 
         function otherOrigin(url) {
@@ -975,7 +1125,8 @@
         // it (its getCurrentTicks). Set: a place in the file (its changeStream, only when seekable()).
         self.currentTime = function (ms) {
             if (ms != null) {
-                if (opts && el) {
+                if (opts && el && isFinite(ms)) { // a remote client's Seek can name no place
+                    playedFrom += ms - fileMs(); // before the place changes
                     pendingStartS = null;
                     seeking(ms, true);
                     el.currentTime = streamSeconds(Math.max(0, ms));
@@ -1047,19 +1198,27 @@
         // unless a Pause, a Stop or a new stream came meanwhile. DogEar's own ask (byDogEar: hub.askAgain) is made as
         // it comes, once its server has answered. Each is jellyfin-web's next retry (a stream the device can't play as
         // first sent, a copy, is then converted in full), and the one after its two starts them over (failBreak).
+        // A file at its end that waited for the server (see ended), with no place picked since: jellyfin-web is told of the
+        // end at DogEar's ask. A Play has DogEar ask its server again.
         function awaitOrRetryStream(byDogEar) {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {
                 return self.isChangingStream || (!!seek && (!!seekOnItsWay() || seek.held === opts));
             }
             var asked = seek && seek.at >= cut.at ? seek : cut, wait = asked.at + SEEK_LANDS_MS - hub.clock();
+            if (cut.end && asked === cut) {
+                if (byDogEar || !broke(cut.end)) {
+                    tellEnd(cut.end);
+                }
+                return true;
+            }
             if (byDogEar || wait <= 0) {
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
                 cut.again = true; // see ended
                 failBreak(true);
                 if (!byDogEar) {
-                    cut.taken = !!tellDogEar('streamLost', cut.left); // should this ask fail too
+                    cut.taken = !!tellDogEar('streamLost', { left: cut.left, at: cut.at }); // should this ask fail too
                 }
             } else if (!cut.play) {
                 cut.play = setTimeout(function () {
@@ -1101,7 +1260,7 @@
         // While DogEar asks for a stream that broke off, the book is shown as playing: a press on any control is then
         // a Pause, which ends the asking and keeps the book quiet (dogear-bug-broken-stream-silent).
         function asking() {
-            return asksOn && hub.brokeOff();
+            return (asksOn || (silenced && !el.error)) && hub.brokeOff(); // or is about to: the failure of a silent one is to come
         }
 
         self.paused = function () {
@@ -1302,13 +1461,6 @@
             sleepWakes = 0;
             wakeTook = false;
             wakeRest = rest;
-        }
-
-        // A stream starting (play): a new file's hasn't been heard; and DogEar is told should it start into a sound path
-        // that stays asleep.
-        function streamStarting(streamInfo) {
-            heard = heard && streamChange(streamInfo);
-            startAsleep = streamInfo;
         }
 
         function asleep() {
@@ -2546,8 +2698,9 @@
             return direct() ? Math.floor(elementSeconds() * TICKS) : 0;
         };
 
-        // Whether the stream playing ran out or failed, not paused by the listener: the element says paused all the same.
-        hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
+        // Whether the stream playing ran out (at the file's end too, while that waits: see ended), failed or was taken away
+        // (cutSilent), not paused by the listener: the element says paused all the same.
+        hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error || silenced); };
         // DogEar's asking for a stream that broke off (audiobooks.js, "a stream that broke off"): whether it is on (lost,
         // told to jellyfin-web as a Play or a Pause when that changes what it was told last), and each ask (askAgain).
         // What it was told last is what paused() answers, except for a pause the asking hid (hidPause) that stands
