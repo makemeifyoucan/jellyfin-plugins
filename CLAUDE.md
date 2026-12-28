@@ -233,6 +233,8 @@ changes):
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then its review by rounds
   (`docs/reviews.md`). No release without a review of all it ships.
+- Every batch, when its review has ended: one question to the user, "Push and merge?" (`docs/reviews.md` *The question
+  at the end*). Push nothing before the yes.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.

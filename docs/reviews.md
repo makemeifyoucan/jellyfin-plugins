@@ -11,28 +11,43 @@ For code, tests, tools and docs alike:
    is itself the fix; a nit's fix needs none.
 3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or step 5's last
    commit), so that it sees that round's fixes alone, where most new errors are. Repeat steps 2 and 3 until a fix round
-   finds only nits or none.
-4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, go back to step 2.
+   finds only nits or none, three fix rounds at most: the final round reads the third one's fixes.
+4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, fix it, then run an extra
+   round: a fix round on those fixes. When that finds more than nits, fix it and run a second extra round, the last.
+   Ask the user before neither.
 5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
-   fix the second round's ones there as step 2 says, then make the area plainer (not with `/simplify`) instead of
-   reviewing it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first, or a probe that settles
-   what reading doesn't (named in the message); for a document, a plainer statement. Commit both before that round's
-   other fixes. The next fix round starts after them, and the final round sees them with the rest. A redesign is not
-   this: it becomes an item, or a question for the user.
+   fix the second round's ones there as step 2 says, then replace the area with something simpler (not with
+   `/simplify`) instead of reviewing it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
+   or a probe that settles what reading doesn't (named in the message); for a document, a plainer statement. Commit both
+   before that round's other fixes. The next fix round starts after them, and the final round, if still to come, sees
+   them with the rest. A redesign is not this: it becomes an item, or a question for the user.
 
-- **The end:** round 1 or a final round that finds only nits or none ends the review. Its nits are still fixed.
-- **The stop:** when a fourth or later round finds more than nits, fix it (with `/simplify`, as below), run no further
-  round, and the user decides what follows.
+- **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
+  fixed. The second extra round ends it even when it finds more, unless that is serious: fix it, test it, and go on.
+- **The stop:** when the second extra round finds something serious, such as a lost place or lost edits, fix it, run no
+  further round, and the user decides what follows.
 - **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
   fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
-  round, then a final round. After the stop, what it changes gets no round: tell the user what it changed, and any bug
-  it fixed. What `/simplify` finds is not a finding, but a bug it finds is still a fix.
+  round, then a final round; once an extra round has run, only the second extra round. After that one, what it changes
+  gets no round: tell the user what it changed, and any bug it fixed. What `/simplify` finds is not a finding, but a bug
+  it finds is still a fix.
 - **Added work:** work added during the review starts it again from round 1; work added after it ended gets a review of
   its own. The review's fixes and their `/simplify` are not added work; a new behaviour the review leads to is.
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
   range, and the round's level as its effort.
+
+## The question at the end
+
+One question per job, when its review has ended and its build passes: "Push and merge?". Never one each for a further
+round, the push and the merge.
+- It says what the rounds found, which fixes no round has read (or that there are none), and whether an area was replaced
+  with something simpler (step 5).
+- A yes covers the push, the pull request and the merge of that work. Without a yes, push nothing.
+- Ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns up.
+- The fixes no round has read also go in the job's `release` item: the release's review still reads everything.
+- A release keeps its own steps (`CLAUDE.md` *Releasing*).
 
 ## The whole plugin's review
 
@@ -57,6 +72,8 @@ For a plan, or another document outside a batch, only when the user asks:
 - A fresh reviewer each round, always on the whole document, with the round's level as its effort: round 1 `xhigh`,
   later rounds `high`. Three rounds at most, no fix rounds, no `/simplify`, and none of a batch's steps 3 to 5.
 - Class, confirm and fix the findings as above. A round that finds only nits or none passes the document.
-- An error in the third round fails the document: report the round to the user in full, with nothing it found fixed. A
-  fix or a rewrite, and the review from round 1 that follows it, wait for the user's word. With no error, fix what it
-  found: the document has passed.
+- An error in the third round fails the document. With no error, fix what it found: the document has passed.
+- A plan that failed isn't read again: test its doubtful rules in a throwaway build (never pushed), then bring the user
+  the plan with what the build showed.
+- Any other document that failed: report the round to the user in full, with nothing it found fixed. A fix or a rewrite,
+  and the review from round 1 that follows it, wait for the user's word.
