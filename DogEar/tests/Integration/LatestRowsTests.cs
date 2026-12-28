@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Latest = Jellyfin.Api.Controllers.UserLibraryController;
 
 static class LatestRowsTests
 {
@@ -64,9 +65,11 @@ static class LatestRowsTests
         await app.StartAsync();
         using var http = new HttpClient();
         var asked = 0; // requests that reached Jellyfin's action
-        Jellyfin.Api.Controllers.UserLibraryController.Newest = limit =>
+        var askedFor = 0; // how many the last of them asked for
+        Latest.Newest = limit =>
         {
             asked++;
+            askedFor = limit;
             return items.Take(limit).Select(i => new BaseItemDto { Id = i.Id, Name = i.Name, Type = i.GetBaseItemKind() });
         };
 
@@ -108,28 +111,22 @@ static class LatestRowsTests
             }
 
             // Kinds asked for by name.
-            var askedFor = 0;
-            var newest = Jellyfin.Api.Controllers.UserLibraryController.Newest;
-            Jellyfin.Api.Controllers.UserLibraryController.Newest = limit => newest(askedFor = limit);
             asked = 0;
             await Get("/Items/Latest?limit=4&includeItemTypes=Movie&includeItemTypes=AudioBook");
-            check("latest: books dropped, Jellyfin is asked for more until there are as many as wanted", askedFor == 2500 && asked == 5, $"{askedFor} {asked}");
+            check("latest: books dropped, Jellyfin is asked for more until there are as many as wanted", askedFor == 2500 && asked == 4, $"{askedFor} {asked}");
             asked = 0;
             var byName = (Of: await Get("/Items/Latest?limit=2&includeItemTypes=AudioBook&parentId=" + books), All: await Get("/Items/Latest?limit=2&includeItemTypes=AudioBook&includeItemTypes=Book"));
             check("latest: an app that asks for audiobooks or ebooks by name, and nothing else, gets Jellyfin's own answer",
                 byName.Of.SequenceEqual(new[] { "Part 1", "Part 2" }) && byName.All.SequenceEqual(byName.Of) && asked == 2, $"{Say(byName.Of)} {Say(byName.All)} {asked}");
-            Jellyfin.Api.Controllers.UserLibraryController.Newest = limit =>
-            {
-                asked++;
-                return items.Take(3).Select(i => new BaseItemDto { Id = i.Id, Name = i.Name, Type = i.GetBaseItemKind() });
-            };
+            var newest = Latest.Newest;
+            Latest.Newest = limit => newest(Math.Min(limit, 3));
             asked = 0;
             var only = await Get("/Items/Latest");
             check("latest: nothing but books on the server: an empty answer, and Jellyfin asked once more at most", only.Length == 0 && asked == 2, $"{Say(only)} {asked}");
-            Jellyfin.Api.Controllers.UserLibraryController.Newest = limit => throw new InvalidOperationException("Jellyfin's own error");
+            Latest.Newest = limit => throw new InvalidOperationException("Jellyfin's own error");
             var error = await Get("/Items/Latest");
             check("latest: an error of Jellyfin's stays one", error.Length == 1 && error[0].StartsWith("InternalServerError", StringComparison.Ordinal), Say(error));
-            Jellyfin.Api.Controllers.UserLibraryController.Newest = newest;
+            Latest.Newest = newest;
 
             var beside = await Get($"/Items/{books}/Intros?parentId={books}");
             check("latest: Jellyfin's other actions aren't touched", beside.Length == 1 && beside[0] == "Part 1", Say(beside));

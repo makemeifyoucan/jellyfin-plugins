@@ -21,8 +21,8 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed class LatestRows : IAsyncActionFilter
 {
-    // Jellyfin is asked for more, five times as many each time, while books take the places of other items: each file of a
-    // book is an item, so a few new books can be all of its newest. Asked for this many, it isn't asked again.
+    // Jellyfin is asked for more, five times as many each time (100 at least), while books take the places of other items:
+    // each file of a book is an item, so a few new books can be all of its newest. This many are the most it is asked for.
     private const int Most = 2500;
 
     // The kinds of item a Books library can hold: others are never looked up.
@@ -54,20 +54,15 @@ public sealed class LatestRows : IAsyncActionFilter
             return;
         }
 
-        if (context.ActionArguments.TryGetValue("parentId", out var given) && given is Guid parent && parent != Guid.Empty)
+        var parent = context.ActionArguments.TryGetValue("parentId", out var given) && given is Guid id ? id : Guid.Empty;
+        if (libraries.Any(l => l.Id == parent))
         {
-            if (libraries.Any(l => l.Id == parent))
-            {
-                context.Result = new OkObjectResult(Array.Empty<BaseItemDto>());
-                return;
-            }
-
-            await next().ConfigureAwait(false);
+            context.Result = new OkObjectResult(Array.Empty<BaseItemDto>());
             return;
         }
 
         var done = await next().ConfigureAwait(false);
-        if (done.Result is ObjectResult { Value: IEnumerable<BaseItemDto> items } answer)
+        if (parent == Guid.Empty && done.Result is ObjectResult { Value: IEnumerable<BaseItemDto> items } answer)
         {
             answer.Value = WithoutBooks(context, items.ToArray());
         }
@@ -80,22 +75,23 @@ public sealed class LatestRows : IAsyncActionFilter
     // The items that aren't books, as many as the request wants where Jellyfin has them.
     private BaseItemDto[] WithoutBooks(ActionExecutingContext context, BaseItemDto[] items)
     {
-        var kept = items.Where(i => !IsBook(i)).ToArray();
+        var kept = NotBooks(items);
         if (Limit(context) is not (> 0 and var limit))
         {
             return kept;
         }
 
-        for (var ask = limit; kept.Length < limit && kept.Length < items.Length && ask < Most;)
+        var ask = limit;
+        while (kept.Length < limit && kept.Length < items.Length && ask < Most)
         {
-            ask *= 5;
+            ask = Math.Clamp(ask * 5, 100, Most);
             if (Ask(context, ask) is not { } more || more.Length <= items.Length)
             {
                 break; // Jellyfin has no others
             }
 
             items = more;
-            kept = items.Where(i => !IsBook(i)).ToArray();
+            kept = NotBooks(items);
         }
 
         return kept.Take(limit).ToArray();
@@ -124,6 +120,8 @@ public sealed class LatestRows : IAsyncActionFilter
         (context.ActionArguments.TryGetValue("limit", out var given)
             ? given
             : context.ActionDescriptor.Parameters.OfType<ControllerParameterDescriptor>().FirstOrDefault(p => p.Name == "limit")?.ParameterInfo.DefaultValue) as int?;
+
+    private BaseItemDto[] NotBooks(BaseItemDto[] items) => items.Where(i => !IsBook(i)).ToArray();
 
     // By RootOf, not IsManagedPath: that one takes any path for a book's while the library list can't be read.
     private bool IsBook(BaseItemDto item) => Kinds.Contains(item.Type) && _library.GetItemById(item.Id)?.Path is { Length: > 0 } path && _index.RootOf(path) is not null;
