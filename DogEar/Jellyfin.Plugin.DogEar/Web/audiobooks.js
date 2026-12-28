@@ -423,7 +423,7 @@
         if (out && !out.done && (!force || out.fresh)) {
             return out.p;
         }
-        // The maps of the user who asked: an answer that arrives after someone else signed in goes nowhere (forgetUser).
+        // The maps of the user who asked: an answer that arrives after someone else signed in fails (forgetUser).
         var cache = detailCache, pending = detailPending;
         out = pending[bookId] = out || { n: 0, k: 0 };
         var k = ++out.k;
@@ -443,12 +443,14 @@
         };
         var asked = Date.now();
         var p = out.p = api.get('Books/' + bookId).then(function (d) {
+            if (pending !== detailPending) {
+                throw new Error('asked for by a user signed out since');
+            }
+            d.Served = d.Settings;
             if (newest()) {
                 cache[bookId] = { t: Date.now(), detail: d };
                 detailArrived(bookId, d);
-                if (pending === detailPending) { // the user who asked (forgetUser); the cache is emptied by live updates too
-                    sleepPrefsArrived(d, asked);
-                }
+                sleepPrefsArrived(d, asked);
             }
             if (!later()) {
                 out.got = { k: k, d: d };
@@ -523,17 +525,36 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
-    // {book, at, saved, changes}: the book whose settings were last changed here, when the server answered the save
-    // (Infinity until then: details asked for meanwhile may not hold the change), whether it took it, and what was
-    // changed, with what it hadn't taken before: that goes with the next save. saveSettings, planAnswered.
+    // {book, at}: the book whose settings were last changed here, and when the server answered the save (Infinity until
+    // then: details asked for meanwhile may not hold the change). saveSettings, planAnswered.
     var settingsChanged = null;
 
+    // d.Settings: as they are here; d.Served: as the server last had them (loadDetail). They differ while a save hasn't
+    // gone through, or for good when it failed.
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
-        var was = settingsChanged, unsaved = was && was.book === d.Book.Id && !was.saved ? was.changes : null;
-        var c = settingsChanged = { book: d.Book.Id, at: Infinity, saved: false, changes: Object.assign({}, unsaved, changes) };
-        api.post('Books/' + d.Book.Id + '/Settings', null, c.changes).then(function () { c.saved = true; }, function () { diag('settings not saved', c.changes); })
-            .then(function () { c.at = Date.now(); });
+        var c = settingsChanged = { book: d.Book.Id, at: Infinity };
+        api.post('Books/' + d.Book.Id + '/Settings', null, changes).then(function () {
+            var now = detailIs(d.Book.Id) ? state.detail : d;
+            now.Served = Object.assign({}, now.Served, changes);
+        }, function () { diag('settings not saved', changes); }).then(function () { c.at = Date.now(); });
+    }
+
+    // Newer details (d) of the book loaded here: another device's change is followed, a setting the server still has as it
+    // last was stays as it is here (one whose save failed).
+    function followSettings(d) {
+        var here = state.detail, was = here.Served || {}, now = d.Served || {};
+        d.Settings = Object.assign({}, now);
+        Object.keys(here.Settings || {}).forEach(function (key) {
+            if (now[key] === was[key]) {
+                d.Settings[key] = here.Settings[key];
+            }
+        });
+    }
+
+    function keepSettings(d) {
+        d.Settings = state.detail.Settings;
+        d.Served = state.detail.Served;
     }
 
     // ------------------------------------------------------------------ following the player
@@ -2305,10 +2326,10 @@
                 return true; // sent all the same: the book is shown once it plays (look)
             }
             // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
-            // answered by then, may not be in these details: it stays. Nor is one whose save failed.
+            // answered by then, may not be in these details: it stays.
             var c = settingsChanged;
-            if (c && c.book === d.Book.Id && detailIs(c.book)) {
-                d.Settings = c.at > start.pressedAt ? state.detail.Settings : c.saved ? d.Settings : Object.assign({}, d.Settings, c.changes);
+            if (detailIs(d.Book.Id)) {
+                (c && c.at > start.pressedAt && c.book === d.Book.Id ? keepSettings : followSettings)(d);
             }
             showDetail(d);
             state.fileIndex = plan.StartIndex || 0;
@@ -3149,7 +3170,7 @@
         // the listener went back from it: no new stream is to come.
         if (lost && (askedSince(lost) || hub.player.paused() || (lost.ended && !hub.brokeOff()))) {
             endLost();
-        } else if (lost && hub.brokeOff() && hub.clock() - lost.at > LOST_MS) {
+        } else if (lost && hub.brokeOff() && hub.clock() - lost.at > LOST_MS && !startUnanswered()) {
             endLost(true);
         }
         return lost;
@@ -7059,7 +7080,7 @@
                 if (detailIs(id)) {
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
-                    fresh.Settings = state.detail.Settings;
+                    keepSettings(fresh);
                     showAgain(fresh);
                     render();
                     tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
@@ -7553,7 +7574,7 @@
         };
         s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
         wireCards(s.el, function (bid) { return s.books[bid]; });
-        if (!s.later.page && detailIs(id) && state.detail !== lastUsers) {
+        if (!s.later.page && detailIs(id)) {
             s.later.page = JSON.stringify(state.detail); // the book in the player (Go to book): its details are here
         }
         s.refresh();
@@ -9870,8 +9891,6 @@
 
     // Someone else signed in without the page reloading (Jellyfin's sign out and in): nothing kept for the last user
     // may show, not the cached books, the rows, nor where their items lead.
-    var lastUsers = null; // the details of the book a former user left playing: never shown as this one's page
-
     function forgetUser() {
         clearTimeout(configRetry.timer);
         configRetry = { ms: 1000, timer: null };
@@ -9901,15 +9920,18 @@
             // user's control of it and its book go. No bye: the new user's token would send it for the last user's watch.
             leaveRemote(true);
         }
-        // The last user's book goes too, with what was theirs in it (speed, a credits chapter picked, the sleep timer),
-        // unless it plays here: a file of it the new user plays from Jellyfin's pages is looked up as theirs.
-        lastUsers = state.detail;
+        // The last user's book goes too, with what was theirs in it (speed, a credits chapter picked, bookmarks), and the
+        // sleep timer unless it plays on here: the player's file is looked up again as this user's (look).
         if (!state.itemId) {
-            state.detail = null;
-            state.creditsAllowed = null;
             clearSleep();
-            render();
         }
+        state.detail = null;
+        state.creditsAllowed = null;
+        state.itemId = null;
+        state.resolving = null;
+        settingsChanged = null;
+        render();
+        tickSoon();
         earlyHome = null;
         shelfAt = 0;
         shelfFailed = null;

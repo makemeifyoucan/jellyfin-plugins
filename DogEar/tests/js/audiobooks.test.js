@@ -4584,6 +4584,18 @@ run(async () => {
                 { paused: t.player.paused() });
             t.w.close();
         }
+        {
+            // A skip into the next file just before the five minutes are over, its answer slow to come: its file plays.
+            const t = await brokenOff(NONE, { at: 290, screen: true });
+            await wait(4 * 60000 + 58000); // its looks: at 5 and 15 s, then every 15
+            const on = t.hub.brokeOff();
+            intercept(t, /\/Books\/book2\/Play(\?|$)/, go => wait(18000).then(go).then(p => Object.assign(p, { StartIndex: 2, StartPositionTicks: 20 * TICKS })));
+            t.player.fastForward();
+            await wait(24000);
+            check('a stream broke off, a skip into the next file as the five minutes run out, answered after them: that file plays', on === true && playingItem(t) === MULTI_IDS[2] && !t.player.paused() && !t.a.paused,
+                { on, item: playingItem(t), paused: t.player.paused(), toasts: t.toasts() });
+            t.w.close();
+        }
         for (const [what, press] of [['a headset\'s skip', t => t.player.fastForward()], ['DogEar\'s own skip', t => t.doc.querySelector('.abp-player [data-act="fwd"]').click()]]) {
             // A skip into the next file while the stream is away: its start gets no answer for some seconds, then fails.
             // The book goes on by itself all the same, from where it was.
@@ -5252,7 +5264,6 @@ run(async () => {
         {
             // A speed picked here whose save got no answer: the server's details, which come with the Play, don't know it.
             const t = await paused(YES, { audio: true }), ajax = t.w.ApiClient.ajax;
-            t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { Speed: 1 } });
             t.w.ApiClient.ajax = req => (/\/Settings$/.test(req.url) ? OFFLINE() : ajax(req));
             t.pm.setPlaybackRate(1.5);
             await wait(100);
@@ -5261,11 +5272,13 @@ run(async () => {
             await wait(3500);
             const started = posted(t.calls, 'Audiobooks/Books/book2/Play').length;
             check('a speed picked here whose save failed, then a start in the same file: it stays', started === 1 && t.a.playbackRate === 1.5 && !t.player.paused(), { started, rate: t.a.playbackRate });
-            await openQueue(t.w);
-            t.doc.querySelector('.abp-player [data-act="boost"]').click();
-            await wait(100);
-            const saves = posted(t.calls, 'Audiobooks/Books/book2/Settings').map(c => JSON.stringify(c.body)).join();
-            check('...and goes with the next save', saves === '{"Speed":1.5,"DefaultSpeed":1.5,"Boost":true}', saves);
+            await wait(31000);
+            t.pm.pause();
+            t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { Speed: 1.25 } });
+            await wait(31000);
+            t.pm.unpause();
+            await wait(3500);
+            check('...until another device changes it: then it is followed', t.a.playbackRate === 1.25 && !t.player.paused(), { rate: t.a.playbackRate, plays: posted(t.calls, 'Audiobooks/Books/book2/Play').length });
             t.w.close();
         }
         for (const [name, answer] of [['nothing elsewhere', NO], ['no answer in time', () => null], ['an answer that isn\'t DogEar\'s', () => '<html>']]) {
@@ -14729,16 +14742,45 @@ run(async () => {
             check('the playing book\'s page with no signal: shown from the player\'s details', t.page().classList.contains('abp-book') && t.page().querySelectorAll('.abp-chapters [data-chapter]').length === 3, t.text().slice(0, 60));
             t.w.close();
         }
-        {
-            // ... but not to another user, signed in while the last one's book is still in the player.
-            const t = await signal();
+        const OWN = f => Object.assign({}, single, { Overview: 'The first user\'s.', Settings: { Speed: 1.5 } }, f);
+        for (const down of [false, true]) {
+            // Another user signs in, the last one's book still in the player: it goes on as this one's, at their speed. With
+            // no signal then, nothing of the last one's shows on the book's page (a copy of the player's details).
+            const t = await signal({ 'Audiobooks/Books/book1': OWN() });
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            const was = a.playbackRate;
+            t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 1 } });
+            t.fail = down ? B1 : null;
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(2500);
+            if (down) {
+                await t.go(BOOK1);
+                check('another user signed in, the last one\'s book in the player, no signal: its page shows nothing of theirs', was === 1.5 && !!t.again() && !/first user/.test(t.text()), t.text().slice(0, 60));
+            } else {
+                check('another user signed in, the last one\'s book in the player: it plays on, at this one\'s speed', was === 1.5 && a.playbackRate === 1 && !a.paused, { was, rate: a.playbackRate });
+            }
+            t.w.close();
+        }
+        for (const [what, sel, details] of [['a favourite set', 'favorite', OWN()],
+            ['Played tapped on a finished book', 'played', OWN({ Book: Object.assign({}, single.Book, { Progress: Object.assign({}, single.Book.Progress, { IsFinished: true }) }) })]]) {
+            // ... nor an answer still on its way to the last one: neither shown nor acted on.
+            const t = await signal({ 'Audiobooks/Books/book1': details });
             await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
             await wait(1300);
-            t.w.ApiClient.getCurrentUserId = () => 'user2';
-            await wait(1500);
-            t.fail = B1;
             await t.go(BOOK1);
-            check('the page of a book the last user left in the player, with no signal: nothing of theirs shows', !!t.page() && !t.page().querySelector('.abp-chapters') && !!t.again(), t.text().slice(0, 60));
+            const end = interceptGet(t, /\/Books\/book1$/, go => { const answer = go(); return wait(4000).then(() => answer); });
+            t.page().querySelector(`[data-act="${sel}"]`).click();
+            await wait(300);
+            end();
+            t.fail = B1;
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(5000);
+            await t.go('#/movies');
+            await t.go(BOOK1);
+            const cleared = t.calls.filter(c => c.type === 'DELETE' && /Progress$/.test(c.path)).length;
+            check(`${what}, another user signed in before its answer came: nothing of the first one\'s shows, and nothing of the second one\'s is cleared`, !!t.again() && !/first user/.test(t.text()) && cleared === 0,
+                { text: t.text().slice(0, 60), cleared });
             t.w.close();
         }
         {
