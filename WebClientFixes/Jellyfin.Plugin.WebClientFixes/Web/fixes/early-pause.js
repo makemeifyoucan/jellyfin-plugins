@@ -35,7 +35,7 @@
 //    reports that start all the same (2777) and may retry. That player is remembered: until a retry succeeds, or
 //    rule 1 or 2 applies, it has no item in hand, and its retry's success is rule 4's start.
 // 6. A change's stream (isReload) of an item that has played comes as the item was: paused when its player was last
-//    read paused with something loaded (shared/last-read.js), or by a command since, else playing. Its play() is
+//    read paused with its stream loaded (shared/last-read.js), or by a command since, else playing. Its play() is
 //    rule 4's with that in place of pauseWanted. Not player.paused() as the stream is handed over: a player whose
 //    stream failed reads paused by itself.
 // A player has an item in hand when it is one of Jellyfin's two web players, its stream hasn't ended and has either
@@ -104,9 +104,7 @@ function noteCommand(pm, paused) {
 // Rules 4 to 6, at each play of one of Jellyfin's two web players: Jellyfin's own answer to the play comes after
 // this one, added to the same promise later.
 function earlyPausePlay(streamInfo, play, player) {
-    if (!isReload(streamInfo)) {
-        player.__wcfLast = null; // another item's (shared/last-read.js)
-    }
+    handedOver(player, streamInfo);
     var last = lastOf(player), result = play(); // last: only for a change's stream, of an item that has played
     if (!result || typeof result.then !== 'function') {
         return result;

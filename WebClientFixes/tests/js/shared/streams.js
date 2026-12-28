@@ -110,7 +110,7 @@ async function speedChanges(fixes, opts = {}) {
 // opts.song: a song on the audio player (which fades out for a stop, but on a TV, opts.tv) instead of the film
 // (with opts.hls, a converted song); opts.other: the film on
 // another plugin's player; opts.hls: a browser playing HLS through hls.js, a playlist's answer waiting for plays();
-// opts.unannounced: the film's first stream still loading; opts.start, opts.speed, opts.parts(player): as
+// opts.unannounced: the film's first stream still loading; opts.start, opts.speed, opts.http, opts.parts(player): as
 // streamChanges'. opts.early: the stop comes as the player's play has just been handed the stream, before the element
 // has its source (encodings() only arms it, stop() does both): the load carries on, on the element the stop took
 // out of the page (htmlVideoPlayer/plugin.js v12.4 lines 516-520, 654-663).
@@ -128,7 +128,7 @@ async function streamStops(fixes, opts = {}) {
     let destroyed = 0, win = null, stops = 0, early = false, set = false, waits = null;
     const t = await streamChanges(fixes, {
         updateVideoUrl: () => (waits ? new Promise(go => { waits.push(go); }) : Promise.resolve()),
-        hls: opts.hls, start: opts.start, tv: opts.tv, speed: opts.speed, other: opts.other, song: opts.song, loading: opts.unannounced,
+        hls: opts.hls, http: opts.http, start: opts.start, tv: opts.tv, speed: opts.speed, other: opts.other, song: opts.song, loading: opts.unannounced,
         before: w => { win = w; },
         parts: player => {
             const play = player.play, destroy = player.destroy;

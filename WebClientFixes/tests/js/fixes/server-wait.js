@@ -141,6 +141,16 @@ test('server-wait', async check => {
     check('element: a film paused meanwhile stays paused, at its place', t.reloads() === 1 && t.el.paused && !t.el.autoplay && t.el.currentTime === 60, [t.reloads(), t.el.paused, t.el.autoplay, t.el.currentTime].join());
 });
 test('server-wait', async check => {
+    // With early-pause: the file, loaded again, is refused, which pauses the element. Jellyfin's retry plays on.
+    const t = await playing([503, 200], { film: true, fixes: ['server-wait', 'early-pause'] });
+    t.pm.getPlayerState(t.video); // as it plays
+    t.media.fails = { [t.el.src]: 4 };
+    t.media.fail(t.el, 2);
+    await until(() => t.pm.changes.length > 0, 30000);
+    await wait(1000);
+    check('element, with early-pause: a film that played, its file refused once the server is back: Jellyfin\'s retry plays', t.pm.changes.length === 1 && !t.video.paused() && !appliedCount(t.w, 'early-pause'), `${t.pm.changes.length} ${t.video.paused()} ${appliedCount(t.w, 'early-pause')}`);
+});
+test('server-wait', async check => {
     // The server on another address behind a proxy that wants its cookie (jellyfin-web's includeCorsCredentials).
     const t = await playing([503, 200]);
     t.el.crossOrigin = 'use-credentials';

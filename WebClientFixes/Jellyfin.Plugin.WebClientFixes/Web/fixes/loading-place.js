@@ -64,8 +64,8 @@ function handedItem(stream, play, player) {
         player.__wcfItemPlayed = player.__wcfItemAtZero = false;
         // Noted now: a new press of Resume gives the item its own options while this stream loads or plays (2353).
         player.__wcfOpening = stream.item && stream.item.playOptions;
-        player.__wcfLast = null; // (shared/last-read.js)
     }
+    handedOver(player, stream);
     return play();
 }
 
@@ -100,8 +100,11 @@ function loadingState(state, player, last, args, current) {
     var stream = player.streamInfo, played = player.__wcfItemPlayed;
     // Judged: opened at a place or, once it has played, a change's stream loading.
     var judged = played ? isReload(stream) && !stream.started : !!item.playOptions && item.playOptions.startPositionTicks > 0;
-    if (play.PositionTicks > 0) {
-        if (judged && !player.currentTime() && !stream.transcodingOffsetTicks) {
+    // What Jellyfin read. Not stream-position's answer for the player's time: a stop of an item that hasn't played is
+    // still to be marked failed.
+    var own = ownTicks(player), ticks = timeTicks(player) === own ? play.PositionTicks : own;
+    if (ticks > 0) {
+        if (judged && !own) {
             state.__wcfLoading = { clean: true };
         }
         return;

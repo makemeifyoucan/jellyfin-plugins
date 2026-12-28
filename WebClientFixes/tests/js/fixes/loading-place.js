@@ -194,6 +194,31 @@ test('loading-place', async check => {
     check('loading-place: paused while the new stream loads: reported at 8:26 then, and as it is left', meanwhile === AT_826 && paused.stopped() === String(AT_826), `${meanwhile} ${paused.told()}`);
 });
 test('loading-place', async check => {
+    // Gone back to the beginning while a change's stream loads, or by a seek that has the film converted anew from there
+    // (a stream that isn't HLS): 0:00 is the user's.
+    const [sought, anew] = await Promise.all([{}, { http: true }].map(o => streamStops('f=&c=loading-place', o)));
+    await sought.change(); await sought.info(); await sought.encodings();
+    sought.pm.seek(0); await followed();
+    anew.pm.seek(0); await followed(); await anew.info(); await anew.encodings();
+    for (const t of [sought, anew]) { await t.elsewhere(); await followed(); }
+    check('loading-place: 0:00 sought while a change\'s stream loads, then another item picked: at 0:00, nothing counted or judged', sought.stopped().join() === '0' && untold(sought), `${sought.stopped()} ${toldOf(sought)}`);
+    check('loading-place: ...a seek to 0:00 that loads the film anew, another picked meanwhile: the same', anew.stopped().join() === '0' && untold(anew), `${anew.stopped()} ${toldOf(anew)}`);
+});
+test('loading-place', async check => {
+    // With stream-position, a film's quality changed while its file first loads, the server not answering yet. chapter:
+    // opened at a chapter at 2:00, its saved place at 5:00, and stopped. picked: another film picked, and stopped as it
+    // loads: not reported at the first one's place.
+    const TWO_MINUTES = 1200000000, asked = async t => { t.pm.hold('changeInfo'); t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); await until(() => t.pm.held('changeInfo') > 0, 30000); };
+    const [chapter, picked] = await Promise.all([{ start: TWO_MINUTES }, {}].map(o => loadingAt('f=loading-place,stream-position,stream-stop', o)));
+    await asked(chapter);
+    await chapter.pm.stop(); await followed();
+    await asked(picked);
+    await picked.pick(filmItem('third')); await picked.loads(); await picked.pm.stop(); await followed();
+    const third = picked.pm.reports.filter(r => r.kind === 'stopped' && r.ItemId === 'third').map(stopOf).join();
+    check('loading-place: with stream-position, a film opened at a chapter, its quality changed as it loads, then stopped: no position and failed', chapter.stopped() === LEFT && sound(chapter), chapter.told());
+    check('loading-place: ...another film picked meanwhile, and stopped as it loads: no place of the first one\'s', third === LEFT && sound(picked), `${third} ${picked.told()}`);
+});
+test('loading-place', async check => {
     // A converted film whose pieces fail: hls.js gives up, which empties the element, and Jellyfin asks the server for
     // another stream. What is reported meanwhile, and the stop as another item is picked, is at the place.
     const [on, off] = await Promise.all(['f=loading-place', 'f='].map(async f => {

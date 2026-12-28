@@ -327,6 +327,21 @@ test('early-pause', async check => {
     check('early-pause: a paused film\'s quality changed, Next as its new stream loads: the next film plays', picked.pm.starts.join() === 'film1 playing,film2 playing' && !picked.video.quiet && picked.count() === 0, `${picked.pm.starts} ${picked.count()}`);
 });
 test('early-pause', async check => {
+    // With stream-position, a text subtitle picked while a film opened at 1:00 first loads, and then its play refused,
+    // which leaves the element paused: Jellyfin's retry plays.
+    const r = await earlyPauses(['early-pause', 'stream-position']), film = r.film(1);
+    r.pm.play({ items: [film], startPositionTicks: 600000000 });
+    await r.fetch();
+    r.pm.setSubtitleStreamIndex(-1, r.video);
+    r.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, r.video);
+    const back = r.retried();
+    await r.load('fail');
+    r.pm.getPlayerState(r.video);
+    const after = r.video.quiet;
+    await back; await r.load();
+    check('early-pause: with stream-position, a film changed as it first loads, then refused: the retry plays, nothing counted', after && !r.video.quiet && r.count() === 0, `${after} ${r.video.quiet} ${r.count()}`);
+});
+test('early-pause', async check => {
     // Another plugin's wrappers of the three commands (marked, as DogEar's are), put on before the fix's or after:
     // each runs, the marks stay on top, the command goes on to Jellyfin with its answer, and the Pause counts.
     const wrapped = async how => {
