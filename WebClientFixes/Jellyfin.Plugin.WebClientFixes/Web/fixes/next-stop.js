@@ -415,7 +415,7 @@ function stopInMove(m, p, run) {
 // let go of for the picks (letGoPlayer), whose item had: its 'stopped' is, and a Stop naming it, the now-playing bar's, is
 // one of these too. Something picked after the Stop has a higher number, and plays.
 // jellyfin-web's own stop of its theme media is never taken for one: the first stop naming no player that it may owe is
-// answered before (themeOwed). Where the user's own came first, naming none and on another page than the theme's, with the
+// answered before (themeOwed). Where the user's own came first, naming none once another page has been shown (themeLeft), with the
 // theme as the last thing played, jellyfin-web's comes later, and ends an item picked since that still loads.
 // Left to Jellyfin, the Stop lost as without the fix:
 // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay

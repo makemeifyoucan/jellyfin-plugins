@@ -333,7 +333,8 @@ test('loading-place', async check => {
         check('loading-place: ...the second press made after the first\'s stream reached its player: the same', taken(t), `first ${t.first}; ${t.told()}`);
     }
     check('loading-place: ...and once the queue\'s stream has played: it plays on, and is stopped where it is', played[0].stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES}` && !appliedCount(played[0].w, 'loading-place') && sound(played[0]), played[0].told());
-    for (const t of played.slice(1)) {
+    {
+        const t = played[1];
         check('loading-place: ...next-stop\'s numbers alone: that one stopped where it is, the press\'s own stream, stopped while it loads, with no position and failed', t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},${LEFT}` && appliedCount(t.w, 'loading-place') === 1 && sound(t), t.told());
     }
     check('loading-place: ...no fix that numbers the plays on: the queue\'s stream the same', alone.first === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT} counted 1` && sound(alone), `first ${alone.first}; ${alone.told()}`);

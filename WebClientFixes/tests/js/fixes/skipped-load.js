@@ -606,16 +606,15 @@ test('skipped-load', async check => {
     await introAlone.pick(film1); await until(() => introAlone.now() === 'filmintro', 9000); await followed();
     check('skipped-load: a film with an intro alone: the intro plays, handed no number', introAlone.sounding() === 'filmintro' && introAlone.ratios() === 'undefined' && !introAlone.counted() && !introAlone.failed(), introAlone.detail() + ' ' + introAlone.ratios());
 });
-// A queue whose first song plays, and the element heard.
+// A queue whose first song plays.
 const queued = async (songs, fixes = 'f=skipped-load') => { const t = await skips(fixes); await t.pick(songs[0], { items: songs.map(s => Object.assign({}, s)) }); await until(() => t.now() === songs[0].Id, 9000); await followed(); return t; };
-const playing = t => t.elements().find(el => el.getAttribute('src') && !el.paused);
 test('skipped-load', async check => {
     // Round 2: Next, or the queue's own next song as one ends, held up; a film picked after it plays, and isn't stopped for
     // it. late: the film picked before Jellyfin has asked for that song (it asks for the user first, 3594).
     const heldUp = async how => {
         const t = await queued([song1, song2]), { pm } = t, gate = how === 'late' ? 'user' : 'precheck';
         pm.hold(gate);
-        if (how === 'next') { pm.nextTrack(t.audio); } else { t.media.finish(playing(t)); }
+        if (how === 'next') { pm.nextTrack(t.audio); } else { t.media.finish(t.audio._mediaElement); }
         await until(() => pm.held(gate) > 0, 9000); pm.unhold(gate);
         await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
         pm.release(gate); await followed(); await wait(3000);
@@ -642,7 +641,7 @@ test('skipped-load', async check => {
     // A song ended, the next one being fetched: an entry clicked then, or a film picked, plays alone, and a film after both.
     const between = async (...picks) => {
         const t = await queued([song1, song2, song3]), { pm } = t;
-        pm.hold('playbackInfo'); t.media.finish(playing(t)); await until(() => pm.held('playbackInfo') > 0, 9000); await followed(); pm.unhold('playbackInfo');
+        pm.hold('playbackInfo'); t.media.finish(t.audio._mediaElement); await until(() => pm.held('playbackInfo') > 0, 9000); await followed(); pm.unhold('playbackInfo');
         for (const p of picks) {
             if (p === 'entry') { pm.setCurrentPlaylistItem(pm.playlist[2].PlaylistItemId); await wait(picks.length > 1 ? 0 : 3000); } else { await t.pick(p); }
         }
@@ -650,6 +649,17 @@ test('skipped-load', async check => {
         return t;
     };
     const [entry, film, both] = await Promise.all([between('entry'), between(film1), between('entry', film1)]);
+    // The same, a film picked then, and the server refusing it, the song come or refused before: nothing plays, and the queue and the now-playing bar are let go of.
+    const neither = async (first, song) => {
+        const t = await queued([song1, song2]), { pm } = t, refuse = () => { pm.release('playbackInfo', new Error('refused')); return followed(); };
+        pm.hold('playbackInfo'); t.media.finish(t.audio._mediaElement); await until(() => pm.held('playbackInfo') > 0, 9000); await followed();
+        await t.pickHeld('info', film1); await wait(1500);
+        if (song === 'come') { await t.info(); } else { await refuse(); }
+        await wait(500); await refuse(); await wait(1500);
+        return t;
+    };
+    const gone = await Promise.all([neither('song', 'come'), neither('song', 'refused')]);
+    check('skipped-load: ...a film picked then, and refused by the server, the song come or refused before it: nothing plays, the queue let go of', gone.every(t => !t.sounding() && !t.now() && !t.pm.getCurrentPlayer() && !t.pm.playlist.length && !t.failed()), gone.map(t => `queue ${t.pm.playlist.length} ${t.detail()}`).join(' | '));
     check('skipped-load: a song ended and the next one being fetched, a queue entry clicked, or a film picked, or both: the last one plays alone', entry.sounding() === 'song3' && entry.now() === 'song3' && [film, both].every(t => t.sounding() === 'film1' && t.now() === 'film1' && !t.failed()), [entry, film, both].map(t => t.detail()).join(' | '));
 });
 test('skipped-load', async check => {
@@ -662,10 +672,7 @@ test('skipped-load', async check => {
     // Next, the coming song being fetched (the audio player current with no stream), then a film: the film plays alone,
     // the press's song older. Without the fix the film is lost (Jellyfin's).
     const next = async fixes => {
-        const t = await skips(fixes);
-        t.media.defaultDuration = 180;
-        t.pm.play({ items: [Object.assign({}, song1), Object.assign({}, song2)], fullscreen: true }).catch(() => {});
-        await until(() => t.now() === 'song1', 9000); await followed();
+        const t = await queued([song1, song2], fixes);
         t.pm.hold('playbackInfo'); t.pm.nextTrack(); await wait(3000); t.pm.unhold('playbackInfo');
         await t.ask(film1); await t.info(); await wait(1500);
         return t;
@@ -704,11 +711,10 @@ test('skipped-load', async check => {
     // The song playing ends as a film is fetched: the next one, Jellyfin's own doing, isn't the user's press. And a trailer
     // from the web, with no Id, whose end Jellyfin doesn't mark (playbackmanager.js v12.4 3563).
     for (const trailer of [false, true]) {
-        const own = await skips('f=skipped-load');
-        await own.pick(song1, { items: [song1, song2].map(s => Object.assign({}, s)) }); await until(() => own.now() === 'song1', 9000); await followed();
+        const own = await queued([song1, song2]);
         if (trailer) { own.audio.streamInfo.item = Object.assign({}, own.audio.streamInfo.item, { Id: undefined, ServerId: undefined }); } // the fake plays none
         own.pm.hold('precheck'); await own.ask(film1); own.pm.unhold('precheck');
-        own.media.finish(own.elements().find(el => el.getAttribute('src') && !el.paused)); await until(() => own.now() === 'song2', 9000); await followed();
+        own.media.finish(own.audio._mediaElement); await until(() => own.now() === 'song2', 9000); await followed();
         own.pm.release('precheck'); await followed(); await wait(3000);
         check(`skipped-load: a ${trailer ? 'web trailer' : 'song'} ending into the next one as a film is fetched: the film plays all the same`, own.sounding() === 'film1' && own.now() === 'film1' && !own.failed(), own.detail());
     }

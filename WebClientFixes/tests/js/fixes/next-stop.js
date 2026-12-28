@@ -2,7 +2,7 @@
 'use strict';
 const {
     appliedCount, appliedDetails, cachedView, checks, checksOf, filmItem, firesEmpty, firstStop, followed, heldBeforeAsked, introFilm, introTwice,
-    letOn, liveChannels, modeOf, newQuality, nextStopDetail, nextStops, quiet, sheetHeld, songItem, test, THEME_PLAY, unanswered, until, viewDefaults, viewKey, wait
+    letOn, liveChannels, modeOf, newQuality, nextStopDetail, nextStops, quiet, sheetHeld, songItem, test, THEME_PLAY, unanswered, until, viewDefaults, viewEvent, viewKey, wait
 } = require('../shared');
 
 test('next-stop', async check => {
@@ -958,7 +958,7 @@ test('next-stop', async check => {
     check('next-stop: a first play that failed, then a Stop, then a song picked: it plays, nothing counted', failed.startedItems() === 'song2' && !appliedCount(failed.w, 'next-stop'), failed.detail());
 });
 // The theme's page left: jellyfin-web's own stop of the theme, naming no player, comes once another page is shown.
-const show = (t, options = {}) => t.w.document.body.dispatchEvent(new t.w.CustomEvent('viewshow', { bubbles: true, detail: { params: {}, options } }));
+const show = (t, options = {}) => viewEvent(t.w.document.body, 'viewshow', { params: {}, options });
 const leave = t => { show(t); return t.stop ? t.stop() : t.pm.stop(); };
 test('next-stop', async check => {
     // jellyfin-web's theme media stops by itself, naming no player (themeMediaPlayer's stopIfPlaying), on a page with
