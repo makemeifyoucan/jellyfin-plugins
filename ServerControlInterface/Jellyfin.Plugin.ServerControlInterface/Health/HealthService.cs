@@ -63,7 +63,8 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly MaintenanceService _maintenance;
     private readonly ILogger<HealthService> _logger;
     private readonly object _storageLock = new();
-    private readonly Dictionary<string, DateTime> _failingSince = new(); // by task id (HealthRules.FailedTasks); its own lock
+    private readonly string _failingPath;
+    private readonly Dictionary<string, DateTime> _failingSince; // by task id (HealthRules.FailedTasks); its own lock
     private Task<List<FolderLine>>? _storage;
     private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
     private int _watching; // 1 while the alerts' check runs
@@ -91,6 +92,9 @@ public sealed class HealthService : IHostedService, IDisposable
         _restart = restart;
         _maintenance = maintenance;
         _logger = logger;
+        // Kept through a restart: Jellyfin has only a task's last run, so a dismissed alert would come back as a new one.
+        _failingPath = Path.Combine(Plugin.StateFolder(paths), "failing-tasks.json");
+        _failingSince = JsonStateFile.Read<Dictionary<string, DateTime>>(_failingPath, logger, "each failing task is told again") ?? new();
     }
 
     /// <summary>
@@ -335,7 +339,7 @@ public sealed class HealthService : IHostedService, IDisposable
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
-            FailedTasks = FailedTasks()
+            FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, (TaskResult?)t.LastExecutionResult)))
         };
 
         // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
@@ -403,20 +407,22 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
-    private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e)
-    {
-        lock (_failingSince)
-        {
-            HealthRules.FailedTasks([(e.Task.Id, e.Task.Name, e.Result)], _failingSince);
-        }
-    }
+    private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e) => FailedTasks([(e.Task.Id, e.Task.Name, e.Result)]);
 
-    // The page's check and the alerts' can run at once: the runs are read under the lock too, so neither goes by older ones.
-    private List<TaskFailure> FailedTasks()
+    // The page's check and the alerts' can run at once: the runs are read under the lock too (tasks is read there), so
+    // neither goes by older ones. Written only when a task starts or stops failing.
+    private List<TaskFailure> FailedTasks(IEnumerable<(string Id, string Name, TaskResult? Last)> tasks)
     {
         lock (_failingSince)
         {
-            return HealthRules.FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, (TaskResult?)t.LastExecutionResult)), _failingSince);
+            var before = _failingSince.Keys.ToHashSet();
+            var failed = HealthRules.FailedTasks(tasks, _failingSince);
+            if (!before.SetEquals(_failingSince.Keys))
+            {
+                JsonStateFile.Write(_failingPath, _failingSince, _logger);
+            }
+
+            return failed;
         }
     }
 

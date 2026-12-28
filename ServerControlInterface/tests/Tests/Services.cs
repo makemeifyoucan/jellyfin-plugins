@@ -554,7 +554,7 @@ static class Services
         TaskResult? lastRun = null;
         var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => lastRun, _ => null });
         EventHandler<TaskCompletionEventArgs>? completed = null;
-        var following = Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, tasks: Fake<ITaskManager>.Of((m, args) =>
+        HealthService Follow() => Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, tasks: Fake<ITaskManager>.Of((m, args) =>
         {
             switch (m.Name)
             {
@@ -565,6 +565,7 @@ static class Services
 
             return null;
         }));
+        var following = Follow();
         void Run(TaskCompletionStatus status)
         {
             lastRun = new TaskResult { Status = status, EndTimeUtc = (lastRun?.EndTimeUtc ?? now).AddMinutes(1) };
@@ -590,6 +591,20 @@ static class Services
         check("alerts: a task that succeeds and fails again between two checks is told again, one that goes on failing isn't",
             firstAlert is not null && goingOn == firstAlert && afterSuccess is not null && afterSuccess != firstAlert, $"{firstAlert} {goingOn} {afterSuccess}");
         check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null, null);
+        // Jellyfin restarts, keeping only the last run: the next failure is the one already told, until the task succeeds.
+        Run(TaskCompletionStatus.Failed); // one more, not followed, so the last run isn't the one that began it
+        following = Follow();
+        var afterRestart = await TaskAlertAsync();
+        await following.StartAsync(CancellationToken.None);
+        Run(TaskCompletionStatus.Completed);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        var failedSince = await TaskAlertAsync();
+        following.Dispose();
+        check("alerts: a task that goes on failing through a restart of Jellyfin isn't told again, one that succeeded before it is",
+            afterRestart == afterSuccess && failedSince is not null && failedSince != afterSuccess, $"{afterSuccess} {afterRestart} {failedSince}");
         // The storage asked for once a check: counted, whether the check every few minutes ran shows.
         var storageLooks = 0;
         var countingStorage = Fake<ISystemManager>.Of((m, _) =>
@@ -774,9 +789,9 @@ static class Services
         var shown = (planned?.Value as PlanLine)?.Id;
         var other = ((serverApi.Restart(new RestartRequest { Mode = "countdown", Minutes = 10 }) as OkObjectResult)?.Value as PlanLine)?.Id;
         var (stale, stays) = (api(shown), restart.Plan?.Id == other);
-        var (own, gone, none) = (api(other), restart.Plan is null, api(null));
-        check("api: cancelling a plan by its id leaves another that took its place (404), and cancels that by its own", !string.IsNullOrEmpty(shown) && stale == 404 && stays && own == 204 && gone && none == 404,
-            $"{shown}: {stale}, stays: {stays}; {other}: {own}, gone: {gone}; none: {none}");
+        var (own, left, none) = (api(other), restart.Plan is null, api(null));
+        check("api: cancelling a plan by its id leaves another that took its place (404), and cancels that by its own", !string.IsNullOrEmpty(shown) && stale == 404 && stays && own == 204 && left && none == 404,
+            $"{shown}: {stale}, stays: {stays}; {other}: {own}, gone: {left}; none: {none}");
         // A page from before Jellyfin restarted asks for a restart: of the start it was shown, not of this one.
         var refused = new[] { "now", "idle" }.Select(m => (serverApi.Restart(new RestartRequest { Mode = m, BootId = "another start" }) as StatusCodeResult)?.StatusCode).ToList();
         check("api: a restart asked of another start than this one isn't made or planned (412)", refused.All(c => c == 412) && restart.Plan is null, string.Join(", ", refused));

@@ -208,7 +208,7 @@ problem*, the first three findings, **Dismiss** (those shown; the rest come up) 
 finding stays quiet on that device until it changes (a disk from low to full, a task that fails again after it
 succeeded, another unclean start), or until that device hasn't had it from the server for a day: gone for a day and
 back, or a day without a look at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet, and so
-does a task that goes on failing, except that a restart of Jellyfin can show it once more. While a drive or share
+does a task that goes on failing, through a restart of Jellyfin too. While a drive or share
 doesn't answer, the card keeps what the last check that reached it found, marked as from an earlier check. Not in it: a
 plugin waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own,
 but a change to it that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the
@@ -409,7 +409,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   first and 16 MB in all; the page says so, and when the newest entry it read was written, not whether every error is
   there: a log can end or change its format without a trace. The health alerts' findings, each with a key that changes
   only when the finding does, go to the dashboard's pages in `Status`, which they ask for every 5 minutes; a device
-  keeps the keys it dismissed in its local storage.
+  keeps the keys it dismissed in its local storage. When each failing task began to fail, which Jellyfin doesn't keep, is
+  in `plugins/configurations/ServerControlInterface/failing-tasks.json`.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
   for a newer version of itself. An update is installed by Jellyfin's own installer (`Packages/Installed`), for that
