@@ -261,6 +261,9 @@ function playAsked(n) {
 
 // Rules 7 and 8, as a player is chosen for play n, which may be older with another plugin's mark.
 function playChosen(n, item) {
+    if (!n) {
+        return;
+    }
     var fetched = playPending() && !channelPlays[newestPlay]; // the play before this one: olderPlay makes this one the newest
     if (!playsHere(foundPm) || olderPlay(n)) {
         return;

@@ -19,6 +19,9 @@
 //   report before streamInfo.started (3398, 3780), and the start report's read names its item (3388). It gets no
 //   position, for the server's plugins: they are told of a stop with its position but not that it failed
 //   (1159-1173), and take one with none for a failed start (DogEar's reads it so).
+// - Read as another device is made the current player, it is what jellyfin-web plays there: from its position, or 0:00
+//   with none (remotecontrolautoplay.js 5-24; the current player is the new one by then, playbackmanager.js 966). It gets
+//   the saved place the item was opened at (openedPlace), and so does the stop that follows here.
 // - Otherwise a start or progress report too: a play answered before the item plays (Jellyfin Desktop's players, a play
 //   the browser refused, a file that failed to load, whose play Jellyfin reports as started, 2774-2782), and the start
 //   reported after a Stop for the load it ended (from a player torn down, so read with no position at all; no
@@ -81,8 +84,8 @@ function openedPlace(stream) {
     return data.PlaybackPositionTicks || 0;
 }
 
-// named: the read names its item (the start report's).
-function loadingState(state, player, named) {
+// named: the read names its item (the start report's). moved: another device's player is the current one.
+function loadingState(state, player, named, moved) {
     var play = state && state.PlayState, item = play && unplayedItem(player);
     if (!item) {
         return;
@@ -99,7 +102,7 @@ function loadingState(state, player, named) {
     if (repairing('loading-place')) {
         var stream = player.streamInfo;
         play.Failed = true;
-        play.PositionTicks = named || stream.started ? openedPlace(stream) : null; // null: only a stop report (above)
+        play.PositionTicks = named || moved || stream.started ? openedPlace(stream) : null; // null: only a stop report (above)
         if (stream.started && play.PositionTicks === 0) { // a progress report may have said so: the place is gone
             player.__wcfItemAtZero = true;
         }
@@ -127,7 +130,8 @@ function loadingStop(e, info) {
 
 function hookLoadingPlace(pm) {
     afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-        loadingState(state, args[0] || currentPlayer(pm), !!args[1]);
+        var current = currentPlayer(pm);
+        loadingState(state, args[0] || current, !!args[1], !!current && !current.isLocalPlayer);
     }, 'playbackManager.getPlayerState');
     onPlaybackEvent(pm, 'playbackstop', loadingStop);
 }

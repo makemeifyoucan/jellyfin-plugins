@@ -111,7 +111,7 @@ public sealed partial class BookService
         var detail = new BookDetailDto { Book = ToSummary(book, user, rp) };
         var rep = book.Representative;
 
-        detail.Overview = OverviewOf(book);
+        detail.Overview = Metadata.TextMatch.PlainText(OverviewOf(book));
         detail.Genres = detail.Book.Genres;
         detail.ProviderIds = new Dictionary<string, string>(rep.ProviderIds ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
 

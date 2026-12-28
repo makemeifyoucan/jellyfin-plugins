@@ -1,3 +1,10 @@
+/*
+ * What several fixes share about playback:
+ *   shared: playback: playbackManager, its players, media elements
+ *   playback: playbackManager and its events
+ *   playback: Jellyfin's players and media elements
+ *   playback: hooks into plays and events
+ */
 // ================================================================== shared: playback: playbackManager, its players, media elements
 // ------------------------------------------------------------------ playback: playbackManager and its events
 
@@ -232,6 +239,19 @@ function usersNext(pm, player) {
     return p;
 }
 
+// The queue's item that Next, Previous or a queue entry goes on to: method, playbackManager's, and its first argument
+// (the player, or the entry).
+function queueItemAsked(pm, method, asked) {
+    var queue = pm._playQueueManager;
+    if (method === 'setCurrentPlaylistItem') {
+        return queue.getPlaylist().filter(function (i) { return i.PlaylistItemId === asked; })[0];
+    }
+    if (method === 'nextTrack') {
+        return ((fixing('next-repeat') && nextOnRepeat(pm, asked)) || queue.getNextItemInfo() || {}).item;
+    }
+    return queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
+}
+
 // The item a stream plays (its Id), if it has one.
 function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
@@ -431,6 +451,15 @@ function answerUnless(result, withheld) {
 function listening(obj, type) {
     var list = obj && obj._callbacks && obj._callbacks[type];
     return !!list && list.length > 0;
+}
+
+// Hands Jellyfin a player's 'stopped', which its own stop didn't fire (it holds nothing), as at playbackManager's own stop:
+// nothing next (4070). onPlaybackStopped (3534-3594) empties the queue and lets the player go.
+function tellStopped(pm, player) {
+    pm._playNextAfterEnded = false;
+    try {
+        window.Events.trigger(player, 'stopped', [{ src: null }]);
+    } catch (e) { /* Jellyfin's stop failed part way: as far as it got (the queue reset, playbackstop sent) */ }
 }
 
 // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events

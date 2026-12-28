@@ -63,7 +63,7 @@ public sealed partial class BookService
             Series = book.Series,
             SeriesIndex = book.SeriesIndex,
             Year = book.Year,
-            Overview = OverviewOf(book),
+            Overview = Metadata.TextMatch.PlainText(OverviewOf(book)),
             Genres = GenresOf(book),
             Publisher = owed is null ? rep.Studios?.FirstOrDefault() : owed.Publisher,
             Narrators = !rep.SupportsPeople ? o?.Narrators ?? Array.Empty<string>()
@@ -99,11 +99,14 @@ public sealed partial class BookService
     // Saves the edit with the plugin, so a rename or a conversion puts it back (ReapplyAsync), and returns it.
     private BookOverride RecordEdit(Book book, EditRequest req)
     {
+        // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
+        // renders that, and a combine writes it to the tag.
+        var overview = Metadata.TextMatch.FromPlainText(req.Overview, OverviewOf(book));
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
-        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req))!; // never null: Edited returns it
+        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview))!; // never null: Edited returns it
     }
 
-    private static BookOverride Edited(BookOverride o, Book book, EditRequest req)
+    private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview)
     {
         // Each layout field is kept only where it differs from what the folders give, so a later rename of the author's
         // or the series' folder still shows: the edit dialog sends them all, whatever was changed. A record that pinned
@@ -131,7 +134,7 @@ public sealed partial class BookService
             o.Owe(RecordParts.Edit);
         }
 
-        o.Overview = Trimmed(req.Overview);
+        o.Overview = overview;
         o.Genres = Names(req.Genres);
         // Emptied, what the book's files give stays empty; left empty on a book whose files give none, what they are
         // given later still shows (as the year above).

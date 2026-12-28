@@ -17,7 +17,8 @@
  *              next, previous and seeks by chapter [a Next or Previous while the last one's file comes · the hooks] ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
- *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs · pages ·
+ *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs ·
+ *              pages [opening each kind, the player on its route, and a page's content loaded] ·
  *              dialogs [the focus, and a dialog closed · menus, confirm, prompt and forms ·
  *              Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions ·
@@ -5097,11 +5098,30 @@
     var pageHref = location.href;   // the page the open plugin pages belong to
     var nativeScroll = 0;   // where Jellyfin's page under them was
     var nativeFocus = null; // and, in the TV layout, what had the focus there (noteFocus)
-    var places = {};        // where a closed page was, by its key: {y, focus, under and underFocus (nativeScroll and nativeFocus then), later (laterPart)}, for Back/Forward
-    var nativePushState = window.history.pushState;
+    // Where a closed page was, by its key, for Back/Forward: {y, focus, later (laterPart), view (openScreen), under and
+    // underFocus (nativeScroll and nativeFocus then)}. The newest 50: a page can stay open for days, and each book of a
+    // series keeps that series' list (later).
+    var places = {}, PLACES = 50;
+    var nativePushState = window.history.pushState, nativeReplaceState = window.history.replaceState;
 
     function newKey(prefix) {
         return prefix + Date.now().toString(36) + (++itemSeq);
+    }
+
+    // The key of a page that stands in for a route: its history entry's, so that Back and Forward find where it was
+    // (places), and a link to the same address opens it anew. jellyfin-web's router keeps one in each entry it makes
+    // (@remix-run/router 1.23.3, router.cjs.js 362-368), which the entries of DogEar's pages over it copy (pushEntry).
+    // An entry made by a plain link has none: marked here.
+    function routeKey() {
+        var st = window.history.state || {}, key = st.key || (st.usr && st.usr.abpRoute);
+        if (!key) {
+            key = newKey('e');
+            try {
+                // idx: null, as the router reads an entry of no state (449-454).
+                nativeReplaceState.call(window.history, Object.assign({ idx: null }, st, { usr: Object.assign({}, st.usr, { abpRoute: key }) }), '');
+            } catch (e) { /* no mark: Back opens the page anew */ }
+        }
+        return 'r' + key;
     }
 
     function historyChain() {
@@ -5151,6 +5171,13 @@
 
     // After Back/Forward: close what this entry doesn't have, reopen what it has. moved: it came from another address.
     function syncHistory(moved) {
+        // The route's page stays open from one entry of its address to another (a link to it, pressed again, replaces the
+        // entry under a new key): it is the new one's.
+        screens.forEach(function (s) {
+            if (s.bound) {
+                s.key = routeKey();
+            }
+        });
         var chain = historyChain();
         var has = {};
         chain.forEach(function (c) { has[c.key] = true; });
@@ -5161,7 +5188,7 @@
                 safely('page change', function () { dropDialog(d); });
             }
         });
-        screens.slice().reverse().forEach(function (s) {
+        screens.slice().forEach(function (s) { // from the bottom, as in onLocation
             if (!s.bound && !has[s.key]) {
                 safely('page change', function () { dropScreen(s, true); });
             }
@@ -5186,7 +5213,9 @@
         // change still reported, so that its route runs (pageChecks, popstate, hashchange); the next call sees the same
         // page and reports none.
         dialogs.slice().reverse().forEach(function (d) { safely('page change', function () { dropDialog(d); }); });
-        screens.slice().reverse().forEach(function (s) { safely('page change', function () { dropScreen(s, false); }); });
+        // From the bottom: from the top, each page underneath showed as the one over it went, and drew or asked for its
+        // book again, only to close.
+        screens.slice().forEach(function (s) { safely('page change', function () { dropScreen(s, false); }); });
         if (cfg) {
             safely('take over', takeOver);
         }
@@ -5251,11 +5280,12 @@
     function openScreen(kind, arg, opts) {
         safely('android hooks', hookAndroid); // the app's back closes it (see hookAndroid)
         opts = opts || {};
-        var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
-        s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
-        var top = topScreen(), was = opts.replay && places[s.key];
+        var s = { key: opts.key || (opts.bound ? routeKey() : newKey('p')), kind: kind, arg: arg || null, bound: !!opts.bound };
+        s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '"></div>');
+        var top = topScreen(), was = places[s.key];
         s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
         s.later = was ? was.later : {}; // see laterPart
+        s.view = was ? was.view : {}; // what the listener opened or picked on it: each kind of page keeps its own here
         s.parts = {};
         s.focus = was ? was.focus : null; // what had the focus in it when it last showed (noteFocus)
         s.kept = s.focus; // the same until it has loaded (settle), whatever has the focus meanwhile
@@ -5277,6 +5307,7 @@
         if (s.bound && top) {
             // The route's page goes underneath anything opened on top of it.
             s.el.classList.add('hide');
+            s.scroll = s.place; // gone to as it shows
             screens.unshift(s);
         } else {
             if (top) {
@@ -5305,6 +5336,18 @@
         s.place = 0;
     }
 
+    // jellyfin-web scrolls to the top as it shows a page of its own (libraryMenu.js 12.4, 815-818, on document): one that
+    // comes under a page of DogEar's, slower than it, took that page from its place.
+    function keepPlace() {
+        var y = null;
+        window.addEventListener('pageshow', function () { y = topScreen() ? window.scrollY : null; }, true);
+        window.addEventListener('pageshow', function () {
+            if (y !== null && window.scrollY !== y) {
+                window.scrollTo(0, y);
+            }
+        });
+    }
+
     // What a page shows in box when its answer failed. Opened again, its place (s.place) and what had the focus there
     // (s.kept) are kept for a later answer, here or when it is opened once more.
     function drawFailed(s, box, what) {
@@ -5326,16 +5369,17 @@
         if (i < 0) {
             return;
         }
-        if (!s.bound) { // a route's page isn't reopened under its key
-            var onTop = topScreen() === s;
-            places[s.key] = {
-                y: s.place || (onTop ? window.scrollY : s.scroll) || 0,
-                focus: forgetNode(s.kept || (onTop && pageFocus(s.el)) || s.focus),
-                under: nativeScroll,
-                underFocus: forgetNode(nativeFocus),
-                later: s.later
-            };
-        }
+        var onTop = topScreen() === s;
+        delete places[s.key]; // closed again, it is the newest
+        places[s.key] = {
+            y: s.place || (onTop ? window.scrollY : s.scroll) || 0,
+            focus: forgetNode(s.kept || (onTop && pageFocus(s.el)) || s.focus),
+            under: nativeScroll,
+            underFocus: forgetNode(nativeFocus),
+            later: s.later,
+            view: s.view
+        };
+        Object.keys(places).slice(0, -PLACES).forEach(function (key) { delete places[key]; });
         screens.splice(i, 1);
         s.closed = true;
         if (s.onClose) {
@@ -5383,6 +5427,8 @@
         });
         checkOverview(el);
     }
+
+    // ---- opening each kind, the player on its route, and a page's content loaded
 
     // Opens a page, or brings up the open one of the same kind and argument.
     function showScreen(kind, arg) {
@@ -5562,6 +5608,23 @@
             first.tabIndex = -1;
         }
         first.focus();
+    }
+
+    // A dialog open before its content has come (Edit metadata, Combine): what request answers is drawn in it, unless it was
+    // closed meanwhile; failed, box says so (why). In the TV layout it had only its header's Back to give the focus to: on
+    // to its first control, unless the focus has left Back.
+    function fillDialog(d, box, request, draw, why) {
+        return request.then(function (answer) {
+            if (d.closed || d.closing) {
+                return;
+            }
+            draw(answer);
+            if (isTvLayout() && document.activeElement === d.el.querySelector('.btnCancel')) {
+                focusFirst([firstControl(d.el)]);
+            }
+        }, function () {
+            box.innerHTML = '<p class="fieldDescription">' + why + '</p>';
+        });
     }
 
     // ---- the focus, and a dialog closed
@@ -5948,7 +6011,31 @@
 
     // A dialog of Jellyfin's own (its confirm, say) is closed by Jellyfin, not taken for one of ours.
     function nativeDialogOpen() {
-        return !!document.querySelector('.dialogContainer:not(.abp-ui)');
+        return !!(nativeDialog() || nativeMenu());
+    }
+
+    function nativeDialog() {
+        return document.querySelector('.dialogContainer:not(.abp-ui)');
+    }
+
+    // The open menu, drawer or dialog on top of those jellyfin-web makes with MUI (its header's). MUI keeps closed ones in
+    // the page: aria-hidden from the close on, MuiModal-hidden once they have faded out (@mui/material 6.5.0,
+    // ModalManager.js 192, Modal.js 26).
+    function nativeMenu() {
+        var open = document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])');
+        return open[open.length - 1];
+    }
+
+    // Back, the app's or a remote's, with such a menu open over one of DogEar's pages: it closes, as at an Escape
+    // (useModal.js 105-126). Left to Jellyfin, which doesn't know these menus (appRouter.js 12.4, 124-133: canGoBack),
+    // Back left the page with the menu open or, with home under the page, the app. Returns whether there was one.
+    function closeNativeMenu() {
+        // Not one under a dialog of Jellyfin's (its "end session?" over the cast menu): that closes first, by Jellyfin.
+        var menu = topScreen() && !nativeDialog() && nativeMenu();
+        if (menu) {
+            menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        }
+        return !!menu;
     }
 
     // Escape in a field typed in leaves the field: closing would lose the typing (a second Escape closes).
@@ -5986,7 +6073,7 @@
         if (input && typeof input.on === 'function' && !hookBack.done) {
             hookBack.done = true;
             input.on(document, function (e) {
-                if (e.detail.command === 'back' && goBack(document.activeElement)) {
+                if (e.detail.command === 'back' && (closeNativeMenu() || goBack(document.activeElement))) {
                     e.preventDefault();
                 }
             });
@@ -6005,7 +6092,7 @@
             nav.__abpBack = true;
             var originalBack = nav.goBack;
             nav.goBack = function () {
-                if (closeTop()) {
+                if (closeNativeMenu() || closeTop()) {
                     return;
                 }
                 return originalBack.apply(nav, arguments);
@@ -7044,18 +7131,24 @@
         }).join('') + '</div>';
     }
 
-    function overviewHtml(text) {
+    // open: the listener has it opened (s.view.overview).
+    function overviewHtml(text, open) {
         if (!text) {
             return '';
         }
-        return '<div class="detailSectionContent"><p class="overview detail-clamp-text"><bdi>' + esc(text).replace(/\n/g, '<br>') + '</bdi></p>' +
-            '<div class="overview-controls"><a href="#" class="overview-expand emby-button hide" data-act="overview">' + esc(L('ShowMore', 'Show more')) + '</a></div></div>';
+        return '<div class="detailSectionContent"><p class="overview' + (open ? '' : ' detail-clamp-text') + '"><bdi>' + esc(text).replace(/\n/g, '<br>') + '</bdi></p>' +
+            '<div class="overview-controls"><a href="#" class="overview-expand emby-button' + (open ? '' : ' hide') + '" data-act="overview">' + esc(overviewLink(open)) + '</a></div></div>';
     }
 
-    // As Jellyfin does: "Show more" only when the clamped overview actually overflows.
+    function overviewLink(open) {
+        return open ? L('ShowLess', 'Show less') : L('ShowMore', 'Show more');
+    }
+
+    // As Jellyfin does: "Show more" only when the clamped overview actually overflows. An open one overflows nothing, and
+    // keeps its "Show less".
     function checkOverview(page) {
         var ov = page.querySelector('.overview'), btn = page.querySelector('.overview-expand');
-        if (ov && btn) {
+        if (ov && btn && ov.classList.contains('detail-clamp-text')) {
             btn.classList.toggle('hide', Math.abs(ov.scrollHeight - ov.offsetHeight) <= 2);
         }
     }
@@ -7081,7 +7174,7 @@
         var started = isStarted(b), finished = isFinished(b);
         var narrators = d.People.filter(function (x) { return x.Role === 'Narrator'; });
         var people = d.People.filter(function (x) { return x.Id; });
-        var content = overviewHtml(d.Overview) +
+        var content = overviewHtml(d.Overview, s.view.overview) +
             detailsGroup([
                 b.Author ? { label: L('Author', 'Author'), value: b.Author.split(/\s*[,&]\s*/).map(function (a) { return linkButton('author', a, a); }).join(', ') } : null,
                 b.Series ? { label: L('Series', 'Series'), value: linkButton('series', seriesLine(b)) } : null,
@@ -7175,9 +7268,8 @@
             case 'series':
             case 'author': openBookLink(act.getAttribute('data-act'), b, act.getAttribute('data-arg')); break;
             case 'overview':
-                var ov = s.el.querySelector('.overview');
-                var clamped = ov.classList.toggle('detail-clamp-text');
-                act.textContent = clamped ? L('ShowMore', 'Show more') : L('ShowLess', 'Show less');
+                s.view.overview = !s.el.querySelector('.overview').classList.toggle('detail-clamp-text');
+                act.textContent = overviewLink(s.view.overview);
                 break;
         }
     }
@@ -7459,15 +7551,9 @@
     // buttons on the right, then the cards; here in collapsible groups (author, series, …) that are remembered.
     SCREENS.browser = function (s) {
         var opts = s.arg || {};
-        var st = s.view = {
-            group: opts.group || store('browser.group') || 'author',
-            mode: opts.mode || 'all',
-            search: opts.search || '',
-            all: [],
-            withPeople: false,
-            shownKeys: [],
-            groups: {}
-        };
+        // What is picked, as it was left. Collapsed while searching: searchShut (collapse).
+        var st = s.view = Object.assign({ group: store('browser.group') || 'author', mode: opts.mode || 'all', search: opts.search || '' }, s.view);
+        var lib = s.lib = { all: [], withPeople: false, shownKeys: [], groups: {} };
         if (!nameOf(GROUPS, st.group)) {
             st.group = 'author';
         }
@@ -7484,19 +7570,19 @@
             }, 150);
         });
         wireCards(s.el, function (id) {
-            for (var i = 0; i < st.all.length; i++) {
-                if (st.all[i].Id === id) {
-                    return st.all[i];
+            for (var i = 0; i < lib.all.length; i++) {
+                if (lib.all[i].Id === id) {
+                    return lib.all[i];
                 }
             }
             return null;
         });
         s.el.addEventListener('click', function (e) { browserClick(s, e); });
         s.refresh = function () {
-            return loadBrowser(s, st.withPeople);
+            return loadBrowser(s, lib.withPeople);
         };
-        st.withPeople = st.group === 'narrator' || !!st.search;
-        loadBrowser(s, st.withPeople);
+        lib.withPeople = st.group === 'narrator' || !!st.search;
+        loadBrowser(s, lib.withPeople);
     };
 
     function browserToolbarHtml(st) {
@@ -7519,7 +7605,7 @@
 
     // The library's books, people: with their narrators.
     function loadBrowser(s, people) {
-        var st = s.view, opts = s.arg || {};
+        var st = s.view, lib = s.lib, opts = s.arg || {};
         var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
         if (people) {
             q.people = true;
@@ -7532,18 +7618,18 @@
                 // What a search looks in, lower-cased once per load rather than on every key typed.
                 b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
             });
-            st.all = books;
-            st.narrators = !!people; // what is shown has them; withPeople: they are there or asked for
-            st.withPeople = st.withPeople || st.narrators;
+            lib.all = books;
+            lib.narrators = !!people; // what is shown has them; withPeople: they are there or asked for
+            lib.withPeople = lib.withPeople || lib.narrators;
             drawBrowser(s);
         }, function (err) {
             if (s.closed) {
                 return;
             }
-            st.withPeople = !!st.narrators; // else asked for again at the next draw
+            lib.withPeople = !!lib.narrators; // else asked for again at the next draw
             if (keptDrawn(s, err, 'audiobooks')) {
                 // What was drawn meanwhile without the narrators, where they are what is asked for, would be wrong.
-                if (people && !st.narrators && (st.group === 'narrator' || s.el.querySelector('.abp-groups .abp-empty'))) {
+                if (people && !lib.narrators && (st.group === 'narrator' || s.el.querySelector('.abp-groups .abp-empty'))) {
                     drawFailed(s, s.el.querySelector('.abp-groups'), 'the narrators');
                 }
                 return;
@@ -7565,13 +7651,10 @@
     }
 
     function drawGroups(s) {
-        var st = s.view, wrap = s.el.querySelector('.abp-groups');
+        var st = s.view, lib = s.lib, wrap = s.el.querySelector('.abp-groups');
         var qtext = searchText(st);
-        if (store('browser.group') !== st.group) {
-            store('browser.group', st.group); // written when it changes, not on every keystroke
-        }
-        if ((st.group === 'narrator' || qtext) && !st.withPeople) {
-            st.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
+        if ((st.group === 'narrator' || qtext) && !lib.withPeople) {
+            lib.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
             loadBrowser(s, true);
         }
         s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
@@ -7579,7 +7662,7 @@
         if (!s.drawn) {
             return; // no answer yet (newestLoad): the library isn't known to be empty
         }
-        var list = st.all.filter(function (b) {
+        var list = lib.all.filter(function (b) {
             if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
             if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
             if (st.mode === 'finished' && !isFinished(b)) { return false; }
@@ -7591,12 +7674,12 @@
         }
         var count = s.el.querySelector('.abp-count');
         count.textContent = list.length;
-        count.classList.toggle('hide', !st.all.length);
+        count.classList.toggle('hide', !lib.all.length);
         if (!list.length) {
-            wrap.innerHTML = emptyHtml(st.all.length
+            wrap.innerHTML = emptyHtml(lib.all.length
                 ? 'Nothing matches.'
                 : 'No audiobooks found. Books need to be in a library with content type “Books”.');
-            st.shownKeys = [];
+            lib.shownKeys = [];
             return;
         }
         // No prototype: an author, series, narrator or genre named "constructor" or "__proto__" is a group like any
@@ -7614,8 +7697,8 @@
         if (st.mode !== 'recent' || st.group !== 'title') {
             order.sort(compareNames);
         }
-        st.shownKeys = order;
-        st.groups = groups;
+        lib.shownKeys = order;
+        lib.groups = groups;
         var collapsed = {};
         collapsedNow(st).forEach(function (k) { collapsed['g' + k] = true; });
         wrap.innerHTML = order.map(function (k) {
@@ -7631,7 +7714,7 @@
     }
 
     function setGroupOpen(s, btn, open) {
-        var st = s.view;
+        var st = s.view, lib = s.lib;
         var key = btn.getAttribute('data-group');
         collapse(st, [key], !open);
         var box = btn.closest('.abp-group');
@@ -7641,11 +7724,11 @@
         chev.classList.toggle('expand_more', open);
         chev.classList.toggle('chevron_right', !open);
         // Collapsed groups hold no cards.
-        box.querySelector('.abp-grid').innerHTML = open ? gridCards(st.groups[key] || []) : '';
+        box.querySelector('.abp-grid').innerHTML = open ? gridCards(lib.groups[key] || []) : '';
     }
 
     function browserClick(s, e) {
-        var st = s.view;
+        var st = s.view, lib = s.lib;
         if (e.target.closest('.card')) {
             return;
         }
@@ -7663,6 +7746,9 @@
             actionSheet({ anchor: anchor, items: list.map(function (o) { return { id: o.id, name: o.name, selected: o.id === st[field] }; }) }).then(function (id) {
                 if (id) {
                     st[field] = id;
+                    if (field === 'group') {
+                        store('browser.group', id); // for the library pages opened from now on
+                    }
                     drawBrowser(s);
                 }
             });
@@ -7684,7 +7770,7 @@
             case 'expand-all':
             case 'collapse-all':
                 // The groups shown (those a filter or a search hides keep their state).
-                collapse(st, st.shownKeys, act.getAttribute('data-act') === 'collapse-all');
+                collapse(st, lib.shownKeys, act.getAttribute('data-act') === 'collapse-all');
                 drawBrowser(s);
                 break;
             case 'stats':
@@ -7815,6 +7901,10 @@
     SCREENS.player = function (s) {
         s.el.addEventListener('click', function (e) { onPlayerClick(s, e); });
         s.onShow = function () { buildPlayer(s); };
+        if (s.view.book !== state.detail.Book.Id) { // where it was is another book's: this one's at its top, the list open if it was
+            s.place = s.scroll = 0;
+            s.focus = s.kept = null;
+        }
         buildPlayer(s);
     };
 
@@ -7893,12 +7983,12 @@
                         : '<div class="playlistSectionButton flex align-items-right justify-content-flex-end focuscontainer-x">') +
                         '<button type="button" class="btnToggleContextMenu paper-icon-button-light" data-act="more" title="' + esc(L('ButtonMore', 'More')) + '">' + icon('more_vert') + '</button>' +
                     '</div>' +
-                    '<div class="playlist itemsContainer vertical-list nowPlayingPlaylist abp-chapter-list' + (mobile ? ' hide' : '') + '"></div>' +
+                    '<div class="playlist itemsContainer vertical-list nowPlayingPlaylist abp-chapter-list' + (mobile && !s.view.list ? ' hide' : '') + '"></div>' +
                 '</div>' +
             '</div>';
         fillBelowHeader(s.el, mobile);
         wireSlider(s);
-        s.bookId = b.Id;
+        s.view.book = b.Id;
         s.mode = playerMode();
         s.parts = playerParts(s.el);
         render();
@@ -8005,7 +8095,7 @@
     }
 
     function renderPlayer(s) {
-        if (!s.parts || s.bookId !== state.detail.Book.Id || s.mode !== playerMode()) {
+        if (!s.parts || s.view.book !== state.detail.Book.Id || s.mode !== playerMode()) {
             buildPlayer(s);
             return;
         }
@@ -8127,7 +8217,7 @@
             case 'playlist':
                 var list = s.el.querySelector('.abp-chapter-list');
                 if (isMobileLayout()) {
-                    list.classList.toggle('hide');
+                    s.view.list = !list.classList.toggle('hide');
                 } else {
                     list.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
@@ -8661,77 +8751,81 @@
         return !v ? null : (whole ? /^\d+$/ : /^\d+(\.\d+)?$/).test(v) ? Number(v) : NaN;
     }
 
+    // Open before its fields have come, as Combine's: opened by the answer, it came up over whatever showed by then, and
+    // once for each press.
     function openEdit(book) {
-        spinner(true);
-        return api.get('Books/' + book.Id + '/Edit').then(function (e) {
-            spinner(false);
-            var d = formDialog(L('EditMetadata', 'Edit metadata'), editFormHtml(book, e), 'abp-edit');
-            var form = d.el.querySelector('form');
-            var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
-            var picked = coverChoice(d, book);
-            form.addEventListener('submit', function (ev) {
-                ev.preventDefault();
-                var seriesIndex = typedNumber(f('SeriesIndex')), year = typedNumber(f('Year'), true);
-                if (isNaN(seriesIndex) || isNaN(year)) {
-                    toast(isNaN(seriesIndex) ? 'The book number must be a number, like 2 or 2.5' : 'The year must be a number, like 2019');
-                    f(isNaN(seriesIndex) ? 'SeriesIndex' : 'Year').focus();
-                    return;
+        var d = formDialog(L('EditMetadata', 'Edit metadata'), '<div class="fieldDescription">Loading…</div>', 'abp-edit');
+        var box = d.el.querySelector('.dialog-content-centered');
+        return fillDialog(d, box, api.get('Books/' + book.Id + '/Edit'), function (e) {
+            box.innerHTML = editFormHtml(book, e);
+            wireEdit(d, book, e);
+        }, 'Could not load this book for editing (admins only).');
+    }
+
+    // The edit dialog's cover and its Save (e: the server's Edit answer).
+    function wireEdit(d, book, e) {
+        var form = d.el.querySelector('form');
+        var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
+        var picked = coverChoice(d, book);
+        form.addEventListener('submit', function (ev) {
+            ev.preventDefault();
+            var seriesIndex = typedNumber(f('SeriesIndex')), year = typedNumber(f('Year'), true);
+            if (isNaN(seriesIndex) || isNaN(year)) {
+                toast(isNaN(seriesIndex) ? 'The book number must be a number, like 2 or 2.5' : 'The year must be a number, like 2019');
+                f(isNaN(seriesIndex) ? 'SeriesIndex' : 'Year').focus();
+                return;
+            }
+            var body = {
+                Title: f('Title').value.trim() || null,
+                Author: f('Author').value.trim() || null,
+                Series: f('Series').value.trim(),
+                SeriesIndex: seriesIndex,
+                Year: year || null,
+                Publisher: f('Publisher').value.trim() || null,
+                Narrators: typedNames(f('Narrators'), e.Narrators, /[,;&]/),
+                Genres: typedNames(f('Genres'), e.Genres, ','),
+                Asin: f('Asin').value.trim() || null,
+                Overview: f('Overview').value
+            };
+            // While a Save runs nothing more is picked or typed for the cover: read once, above the requests, a
+            // later choice was never sent, though the dialog showed it and closed saying Saved.
+            var saveBtn = form.querySelector('[type=submit]');
+            // A disabled control loses the focus (Save pressed, Enter in the address): back on it afterwards.
+            var had = document.activeElement;
+            var saving = function (on) {
+                saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on;
+                if (!on && form.contains(had) && !form.contains(document.activeElement)) {
+                    had.focus();
                 }
-                var body = {
-                    Title: f('Title').value.trim() || null,
-                    Author: f('Author').value.trim() || null,
-                    Series: f('Series').value.trim(),
-                    SeriesIndex: seriesIndex,
-                    Year: year || null,
-                    Publisher: f('Publisher').value.trim() || null,
-                    Narrators: typedNames(f('Narrators'), e.Narrators, /[,;&]/),
-                    Genres: typedNames(f('Genres'), e.Genres, ','),
-                    Asin: f('Asin').value.trim() || null,
-                    Overview: f('Overview').value
-                };
-                // While a Save runs nothing more is picked or typed for the cover: read once, above the requests, a
-                // later choice was never sent, though the dialog showed it and closed saying Saved.
-                var saveBtn = form.querySelector('[type=submit]');
-                // A disabled control loses the focus (Save pressed, Enter in the address): back on it afterwards.
-                var had = document.activeElement;
-                var saving = function (on) {
-                    saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on;
-                    if (!on && form.contains(had) && !form.contains(document.activeElement)) {
-                        had.focus();
-                    }
-                };
-                saving(true);
-                var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
-                // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
-                Promise.resolve().then(function () {
-                    return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
-                        : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
-                }).then(function () {
-                    if (coverFile || url) {
-                        coverSaved = true;
-                        picked.saved(); // not sent again by the next Save: the server would write a second copy
-                    }
-                }, function (e) { return e || 1; }).then(function (coverFailed) {
-                    return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
-                        detailCache = {}; // its title, series and author show on other books' pages too
-                        if (coverFailed) saving(false); else closeDialog(d);
-                        bookChanged(book.Id);
-                        return coverFailed ? toastWhy(coverFailed, 'Saved, but not the cover', true) : toast('Saved');
-                    });
-                }).then(null, function (err) {
-                    saving(false);
-                    if (!coverSaved) {
-                        return toastWhy(err, 'Could not save changes');
-                    }
-                    // The server has the new cover: the pages show it, though the fields weren't saved.
-                    detailCache = {};
+            };
+            saving(true);
+            var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
+            // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
+            Promise.resolve().then(function () {
+                return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
+                    : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
+            }).then(function () {
+                if (coverFile || url) {
+                    coverSaved = true;
+                    picked.saved(); // not sent again by the next Save: the server would write a second copy
+                }
+            }, function (e) { return e || 1; }).then(function (coverFailed) {
+                return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
+                    detailCache = {}; // its title, series and author show on other books' pages too
+                    if (coverFailed) saving(false); else closeDialog(d);
                     bookChanged(book.Id);
-                    return toastWhy(err, 'Cover saved, but not the other changes', true);
+                    return coverFailed ? toastWhy(coverFailed, 'Saved, but not the cover', true) : toast('Saved');
                 });
+            }).then(null, function (err) {
+                saving(false);
+                if (!coverSaved) {
+                    return toastWhy(err, 'Could not save changes');
+                }
+                // The server has the new cover: the pages show it, though the fields weren't saved.
+                detailCache = {};
+                bookChanged(book.Id);
+                return toastWhy(err, 'Cover saved, but not the other changes', true);
             });
-        }, function () {
-            spinner(false);
-            toast('Could not load this book for editing (admins only).');
         });
     }
 
@@ -8973,9 +9067,7 @@
                 });
             }
         });
-        api.get('Books/' + book.Id + '/Combine').then(show, function () {
-            box.innerHTML = '<p class="fieldDescription">Could not load the files of this book.</p>';
-        });
+        fillDialog(d, box, api.get('Books/' + book.Id + '/Combine'), show, 'Could not load the files of this book.');
         return d;
     }
 
@@ -9230,10 +9322,10 @@
     // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it. Its section has no class
     // of its own (homesections.js at 12.4 names sections by their place), only its row's data-monitor
     // (sections/resume.ts:18 at 12.4): an engine with no :has() (old TVs, Chrome before 105) hides it by script
-    // (hideNativeRows).
+    // (hideNativeRows). With DogEar's row off, Jellyfin's stays: home would list nothing being heard.
     var NATIVE_ROWS = '.itemsContainer[data-monitor="audioplayback,markplayed"]', rowsByScript = false;
     function nativeRowsCss() {
-        if (cfg.HideNativeContinueListening) {
+        if (cfg.HideNativeContinueListening && cfg.ShowHomeShelf) {
             addStyle('abp-native-rows-css', '.homeSectionsContainer > .verticalSection:has(' + NATIVE_ROWS + '){display:none !important}');
             rowsByScript = !(window.CSS && CSS.supports && CSS.supports('selector(:has(a))'));
         }
@@ -9593,6 +9685,7 @@
             }
         });
         document.addEventListener('viewshow', function () { setTimeout(onRoute, 50); }, true);
+        keepPlace();
         window.addEventListener('resize', function () {
             document.querySelectorAll('.abp-shelf, .emby-scroller-container.abp-series-row, .abp-people').forEach(function (sh) {
                 if (sh.isConnected) {
