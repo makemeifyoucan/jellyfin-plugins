@@ -1,4 +1,3 @@
-using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.DogEar.Combine;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -52,7 +51,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService<PlaybackMonitor>();
         serviceCollection.AddSingleton<LibraryIntegration>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<LibraryIntegration>());
-        serviceCollection.AddScoped<IEventConsumer<UserCreatedEventArgs>, NewUserConsumer>();
+        LatestRows.AddTo(serviceCollection);
         serviceCollection.AddSingleton<RenameTracker>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<RenameTracker>());
         serviceCollection.AddSingleton<NewBookWatcher>();

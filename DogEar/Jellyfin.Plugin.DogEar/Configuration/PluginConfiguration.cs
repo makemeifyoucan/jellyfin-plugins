@@ -77,15 +77,16 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Jellyfin's own Continue Listening row is hidden (ours replaces it).</summary>
     public bool HideNativeContinueListening { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether audiobook libraries are excluded from Jellyfin's Recently Added rows for every user.</summary>
+    /// <summary>Gets or sets a value indicating whether audiobook libraries are kept out of Jellyfin's Recently Added rows for every user (Library.LatestRows).</summary>
     public bool HideNativeRecentlyAdded { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether opening an audiobook library opens the audiobook browser.</summary>
     public bool OpenLibrariesInBrowser { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets, per user, the audiobook libraries this plugin added to their "exclude from latest" list: only those
-    /// are taken out again (a library the user excluded themselves stays excluded).
+    /// Gets or sets, per user, the audiobook libraries versions up to 0.12 added to their "exclude from latest" list, and
+    /// that aren't taken out again yet (Library.LibraryIntegration): a library the user excluded themselves isn't on it, and
+    /// stays excluded. Nothing is added to it now.
     /// </summary>
     public UserExclusions[] ExcludedForUsers { get; set; } = Array.Empty<UserExclusions>();
 
@@ -139,7 +140,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool UseAudibleChapters { get; set; }
 }
 
-/// <summary>The audiobook libraries the plugin added to one user's "exclude from latest" list.</summary>
+/// <summary>The audiobook libraries versions up to 0.12 added to one user's "exclude from latest" list.</summary>
 public class UserExclusions
 {
     public Guid UserId { get; set; }
