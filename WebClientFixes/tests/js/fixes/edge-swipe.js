@@ -1,6 +1,6 @@
 // ================================================================ edge-swipe (not reported)
 'use strict';
-const { appliedCount, checksOf, modeOf, setup, test, wait } = require('../shared');
+const { appliedCount, checksOf, fixStyles, modeOf, setup, test, wait } = require('../shared');
 
 // jellyfin-web's side menu on a phone: MUI's SwipeableDrawer (@mui/material 6.5.0, SwipeableDrawer.js), its three touch
 // handlers on the document, line for line but for scrolling inside the menu; velocity in px/ms. The page is 400 px
@@ -12,7 +12,7 @@ const { appliedCount, checksOf, modeOf, setup, test, wait } = require('../shared
 // 225 ms after the menu is hidden.
 // opts.fixed: a MUI that hears the touchcancel (its pull request #50294).
 async function drawer(fixes, opts = {}) {
-    let open = false, following = false, maybe = false, swiping = null, start, speed, last, at = 240, hiding = null, all = false, lingers = false;
+    let toggle, open = false, following = false, maybe = false, swiping = null, start, speed, last, at = 240, hiding = null, all = false, lingers = false;
     const s = await setup(fixes, {
         before: win => {
             const doc = win.document;
@@ -35,7 +35,7 @@ async function drawer(fixes, opts = {}) {
                     }, opts.fade || 195);
                 }
             };
-            const toggle = () => { open = !open; maybe = open && maybe; at = open ? 0 : 240; render(); };
+            toggle = () => { open = !open; maybe = open && maybe; at = open ? 0 : 240; render(); };
             const translate = x => Math.min(Math.max(open ? start - x : 240 + start - x, 0), 240);
             const end = x => {
                 if (!following) { return; }
@@ -67,12 +67,13 @@ async function drawer(fixes, opts = {}) {
             doc.addEventListener('touchend', e => end(e.changedTouches[0].pageX));
             if (opts.fixed) { doc.addEventListener('touchcancel', () => { swiping = null; end(0); place(open ? 0 : 240); }); }
             render();
-            win.toggleMenu = toggle;
         }
     });
     const { w, doc } = s, root = doc.querySelector('.MuiDrawer-root');
     const hidden = () => root.classList.contains('MuiModal-hidden');
-    const covered = () => (!hidden() || lingers) && root.style.pointerEvents !== 'none';
+    // The fix's rule, which jsdom's cascade is too slow for: on with its class, while the paper is deaf.
+    const ruled = () => doc.documentElement.classList.contains('wcf-edge-swipe') && fixStyles(doc).join().includes('.wcf-edge-swipe .MuiDrawer-root.MuiModal-root:has(> .MuiDrawer-paper[style*="pointer-events: none"]) { pointer-events: none; }');
+    const covered = () => (!hidden() || lingers) && !(ruled() && root.lastChild.style.cssText.includes('pointer-events: none'));
     let target;
     const send = (type, x) => {
         const e = new w.Event(type, { bubbles: true });
@@ -88,11 +89,11 @@ async function drawer(fixes, opts = {}) {
         const hit = covered() ? 'menu' : 'page';
         s.down(330);
         s.up(330);
-        if (hit === 'menu') { w.toggleMenu(); }
+        if (hit === 'menu') { toggle(); }
         return hit;
     };
     s.menu = () => (open ? 'open' : hidden() ? 'shut' : hiding !== null ? 'fading' : 'held') + (at === (open ? 0 : 240) ? '' : ' at ' + at);
-    s.toggle = () => w.toggleMenu();
+    s.toggle = toggle;
     s.swipe = async (...xs) => { s.down(xs[0]); for (const x of xs.slice(1)) { await wait(16); s.move(x); } await wait(16); };
     s.count = () => appliedCount(w, 'edge-swipe');
     return s;
@@ -111,7 +112,7 @@ test('edge-swipe', async check => {
         const later = [];
         for (let i = 0; i < 12; i++) { await wait(50); later.push(s.tap()); }
         check(`edge-swipe: ...and every one after it`, later.every(hit => hit === 'page') && s.menu() === 'shut' && s.count() === 1, later.join() + ' ' + s.menu());
-        await s.swipe(5, 60, 120, 180, 220);
+        await s.swipe(...SWIPES['moves past half of it']);
         s.up(220);
         const tapped = s.tap();
         check(`edge-swipe: ...a swipe then opens the menu, which takes taps again`, tapped === 'menu' && s.count() === 1, tapped);
@@ -133,6 +134,15 @@ test('edge-swipe', async check => {
         check(`edge-swipe: the menu open, ${name} taken over: it goes back to its place, open and taking taps`, s.menu() === 'open' && s.tap() === 'menu' && !s.count(), s.menu());
         await wait(300);
     }
+    s.toggle();
+    const closed = s.tap(), twice = s.tap();
+    check('edge-swipe: two taps beside the open menu: it closes, and the second reaches the page', closed === 'menu' && twice === 'page' && s.menu() === 'fading', twice + ' ' + s.menu());
+    await wait(300);
+    s.down(5);
+    s.up(5);
+    const beside = s.tap();
+    check('edge-swipe: a tap at the edge, then one on the page while the menu fades out: the page has it', beside === 'page' && s.menu() === 'fading', beside + ' ' + s.menu());
+    await wait(300);
     s.taken();
     check('edge-swipe: a touch taken over with the menu hidden: nothing done', s.menu() === 'shut' && !s.count(), s.menu());
     s.doc.querySelector('.MuiDrawer-root').remove();
