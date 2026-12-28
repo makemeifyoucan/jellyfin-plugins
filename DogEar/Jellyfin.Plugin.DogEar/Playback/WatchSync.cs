@@ -71,8 +71,9 @@ public static class WatchSync
     /// Marks an item that replaced a favourite (a book converted, combined or renamed) a favourite too. Saved even when
     /// Jellyfin has it as one already: Jellyfin gives a new item what it kept of a removed one with the same tags without
     /// raising UserDataSaved (ItemPersistenceService.ReattachUserDataAsync, v12.4 line 221), so WatchState hears of it here.
+    /// False: Jellyfin couldn't save it.
     /// </summary>
-    public static void PushFavorite(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item) =>
+    public static bool PushFavorite(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item) =>
         Update(users, userData, live, logger, userId, item, "favourite mark", ud => ud.IsFavorite = true);
 
     /// <summary>

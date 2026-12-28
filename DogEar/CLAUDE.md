@@ -141,6 +141,9 @@ comments at the names.
   blocking the controls, was turned down (dogear-limit-start-on-its-way, case 13). A further Next or Previous is kept
   (`audiobooks.js`, *a Next or Previous while the last one's file comes*). What DogEar's own controls do then is another
   matter, in the comments at `startMove` and `setRate`.
+- ***A press held until the server answers*** (`audiobooks.js`, the section of that name): one record (`held`) with a
+  count, one rule (`pressStands`), and a Pause takes the press back. Making several held presses one after the other,
+  adding them up over the queue, and going on paused were each tried in review: each lost or misplaced presses.
 - **Each file on its way has its own note** (`filesAsked`, whose comment says what ends it). Another file's start
   doesn't end it, as nothing cancels the first: tried in review, that lost a Pause.
 

@@ -47,6 +47,7 @@ public sealed partial class M4bCombiner
             book = Unchanged(book); // it may have waited its turn for hours
             status.State = "running";
             status.Message = "Reading the files";
+            var firstFile = _books.FirstFileNarrators(book); // now, when a failed read costs nothing yet
             (outputs, var startOf) = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
 
             // A name nobody can know, and closed to others: the temporary folder is every local user's. That
@@ -64,7 +65,7 @@ public sealed partial class M4bCombiner
             await VerifyAsync(book, outputs, format, ct).ConfigureAwait(false);
             outputs.ForEach(o => ToDisk(o.Partial));
             book = Unchanged(book); // files can be added to it while hours of it are encoded, or the book edited or matched
-            Commit(book, folder, oneFile, outputs, startOf, job, ref keepRecord);
+            Commit(book, folder, oneFile, outputs, startOf, firstFile, job, ref keepRecord);
             status.Message = outputs.Count > 1 ? "Adding the new files to the library" : "Adding the new file to the library";
             var listed = await MoveNowAsync(book, job, ct).ConfigureAwait(false);
             status.State = "done";
@@ -229,7 +230,7 @@ public sealed partial class M4bCombiner
     // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so the book is
     // left as it was (the new files are then deleted with the other leftovers). <paramref name="keepRecord"/> is set when
     // an original couldn't be put back: the job's record stays for the next start.
-    private void Commit(Book book, string folder, bool oneFile, List<Output> outputs, Func<int, long> startOf, RunningJob job, ref bool keepRecord)
+    private void Commit(Book book, string folder, bool oneFile, List<Output> outputs, Func<int, long> startOf, (string? Match, string[] Narrators) firstFile, RunningJob job, ref bool keepRecord)
     {
         // A listener is looked for once the migration is recorded, just before the files move: recording it reads every
         // user's place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
@@ -241,7 +242,7 @@ public sealed partial class M4bCombiner
         job.Migration = Guid.NewGuid();
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        RecordMigration(book, newPaths, job.Migration, startOf);
+        RecordMigration(book, newPaths, job.Migration, startOf, firstFile);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -438,7 +439,8 @@ public sealed partial class M4bCombiner
 
     // The book's tags; title is the book's, or a file's own when the book keeps its files. MP3's ID3 tags have no
     // place for the m4b ones that mark an audiobook and its series. The description and genres are the ones the book's page
-    // shows (BookService.OverviewOf); where files give them, only sources do, the files the new one is made from.
+    // shows (BookService.OverviewOf), and so are the narrators; where files give them, only sources do, the files the new one is made
+    // from. Narrators Jellyfin can't give now end the job here, before anything is made: the new file would never have them.
     private Dictionary<string, string?> Tags(Book book, AudioFormat format, string? fileTitle, IReadOnlyList<BaseItem> sources)
     {
         var overview = _books.OverviewOf(book, sources);
@@ -448,7 +450,7 @@ public sealed partial class M4bCombiner
             ["album"] = book.Title,
             ["artist"] = book.Author,
             ["album_artist"] = book.Author,
-            ["composer"] = string.Join(BetweenValues, _books.NarratorsOf(book)),
+            ["composer"] = string.Join(BetweenValues, _books.ReadNarrators(book, sources)),
             ["genre"] = string.Join(BetweenValues, _books.GenresOf(book, sources)),
             ["date"] = book.Year?.ToString(CultureInfo.InvariantCulture),
             ["comment"] = overview

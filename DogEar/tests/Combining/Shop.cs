@@ -39,6 +39,7 @@ abstract class Shop : IDisposable
     protected readonly string work = Directory.CreateTempSubdirectory("abp-combine-test").FullName;
     protected readonly User user = new("listener", "Default", "Default");
     protected readonly Dictionary<Guid, IReadOnlyList<ChapterInfo>> chapters = new(); // Jellyfin's, of each file
+    protected readonly Dictionary<Guid, string[]?> narrators = new(); // Jellyfin's, of each file; null: they can't be read
     protected readonly ProgressStore store;
     protected readonly BookOverrides overrides;
     protected readonly M4bCombiner combiner;
@@ -50,7 +51,8 @@ abstract class Shop : IDisposable
     {
         var paths = Paths();
         var userData = new Dictionary<(Guid, Guid), UserItemData>();
-        var library = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetVirtualFolders" ? new List<VirtualFolderInfo>() : m.Name == "GetItemList" ? new List<BaseItem>() : Nothing(m, a));
+        var library = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetVirtualFolders" ? new List<VirtualFolderInfo>() : m.Name == "GetItemList" ? new List<BaseItem>()
+            : m.Name == "GetPeople" ? PeopleOf((BaseItem)a![0]!) : Nothing(m, a));
         var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
         {
             if (m.Name == "GetUserData") { return userData.GetValueOrDefault((((User)a![0]!).Id, ((BaseItem)a[1]!).Id)) ?? new UserItemData { Key = "none" }; }
@@ -83,6 +85,9 @@ abstract class Shop : IDisposable
         foreach (var made in Enumerable.Reverse(_made)) { made.Dispose(); }
         Directory.Delete(work, true);
     }
+
+    private List<PersonInfo> PeopleOf(BaseItem item) =>
+        (narrators.GetValueOrDefault(item.Id, []) ?? throw new InvalidOperationException("database is locked")).Select(n => new PersonInfo { Name = n, Type = Jellyfin.Data.Enums.PersonKind.Narrator }).ToList();
 
     protected static void Check(string name, bool ok, string? detail = null) => Results.Check(name, ok, detail);
 
