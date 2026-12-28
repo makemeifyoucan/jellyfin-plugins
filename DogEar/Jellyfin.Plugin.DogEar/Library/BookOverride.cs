@@ -157,7 +157,10 @@ public sealed class BookOverride
 
         if (HasItemEdits)
         {
-            Narrators = Narrators is { Length: > 0 } ? Narrators : shown;
+            if (Narrators is not { Length: > 0 })
+            {
+                Narrators = shown;
+            }
         }
         else if (Match is { Narrators.Length: 0 })
         {
