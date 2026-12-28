@@ -241,17 +241,16 @@ function opening(streamInfo) {
 // can't be told. The page may be closing, or close before an answer comes: neither request waits for the other, and both
 // outlive it (fetch's keepalive). jellyfin-apiclient's don't: seen live on 12.4, a close that never reached the server,
 // and an M3U tuner left open. Chromium before 84 refuses a request with keepalive to another origin whose leave
-// it must ask first (fetch_manager.cc, 72 to 83), as these two are; its error doesn't say so. There they go without:
-// WeakRef came with 84.
+// it must ask first (fetch_manager.cc, 72 to 83), as these two are; its error doesn't say so. There they go without.
 function closeLive(streamInfo) {
     if (!liveStream(streamInfo) || opening(streamInfo).closed) {
         return;
     }
     opening(streamInfo).closed = true;
     Promise.resolve().then(function () {
-        var api = window.ApiClient, session = streamInfo.playSessionId, headers = {};
+        var api = window.ApiClient, session = streamInfo.playSessionId, headers = {}, chromium = /Chrome\/(\d+)/.exec(navigator.userAgent);
         var send = function (method, path, query) {
-            var url = api.getUrl(path, query), outlives = !!window.WeakRef || new URL(url, location.href).origin === location.origin;
+            var url = api.getUrl(path, query), outlives = !chromium || chromium[1] >= 84 || new URL(url, location.href).origin === location.origin;
             window.fetch(url, { method: method, headers: headers, keepalive: outlives }).catch(noop);
         };
         api.setRequestHeaders(headers);
@@ -262,11 +261,11 @@ function closeLive(streamInfo) {
     }).catch(noop);
 }
 
+var closedLoading = false; // whether a channel was closed as the page went (closeLoading)
+
 // As the page goes: a channel still loading. jellyfin-web reports a stop then only for the current player, and only
 // where it plays (its onAppClose, 3809-3817): not for a channel picked over nothing, or over a song. One it has
-// reported started is its own to report.
-var closedLoading = false;
-
+// reported started is its own to report. One the server is still opening has no player yet, and can't be told from here.
 function closeLoading(e) {
     if (sentByView(e) || !foundPm || !closesLive()) {
         return;
@@ -280,12 +279,16 @@ function closeLoading(e) {
     });
 }
 
-// The page come back to, as the browser had kept it: what was closed then is stopped, as by the user's Stop, or it would
-// load on with no stream.
-function stopClosed(e) {
-    if (e.persisted && closedLoading) {
-        closedLoading = false;
-        foundPm.stop();
+// The page come back to, as the browser had kept it, that channel loading on with no stream: loaded anew, as where the
+// browser keeps none. Not while something else plays there, which that would end.
+function reopenPage(e) {
+    if (!e.persisted || !closedLoading) {
+        return;
+    }
+    closedLoading = false;
+    var player = currentPlayer(foundPm), stream = player && player.streamInfo;
+    if (!(stream && stream.started)) {
+        location.reload();
     }
 }
 

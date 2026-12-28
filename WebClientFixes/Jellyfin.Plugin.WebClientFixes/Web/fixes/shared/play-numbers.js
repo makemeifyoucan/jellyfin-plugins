@@ -435,7 +435,7 @@ function songOrVideoPlayer(player) {
 if (on['skipped-load'] || on['next-stop']) {
     onPlayerState(unnameLive);
     window.addEventListener('pagehide', closeLoading);
-    window.addEventListener('pageshow', stopClosed);
+    window.addEventListener('pageshow', reopenPage);
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
             return function () {
