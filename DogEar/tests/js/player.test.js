@@ -285,8 +285,8 @@ function wrapTrigger(Events, keepMarks) {
 async function startLikeJellyfin(list, o = {}) {
     const { w, errors } = newPage();
     installFakeMedia(w);
-    const rec = { logs: [], ready: [] }, asked = [];
-    const hub = w.__dogearPlayer = { log: (event, data) => rec.logs.push({ event, data }), ready: p => rec.ready.push(p) };
+    const rec = { logs: [], ready: [], plugins: [] }, asked = [];
+    const hub = w.__dogearPlayer = { log: (event, data) => rec.logs.push({ event, data }), ready: p => rec.ready.push(p), plugins: m => rec.plugins.push(m) };
     answerRequests(w, o.config || (() => ({ status: 200, body: '{"plugins":["OtherPlugin"]}' })), asked);
     w.OtherPlugin = () => Promise.resolve(function OtherPlugin() { this.id = 'other'; this.type = 'general'; });
     let Events = o.eventsFirst ? eventsOf(w) : null;
@@ -394,6 +394,7 @@ run(async () => {
         check(name + ': nothing added, config.json not read', t.hub.added === undefined && t.asked.length === 0, t.hub.added);
         check(name + ': Events.trigger wrapped once, the watch\'s wrapper the stop guard\'s once the player is asked for and made',
             playerJs(t.afterAsked[0]) && t.Events.trigger === t.afterAsked[0] && t.Events.trigger.__dogearStop === true && t.chain.most === 1);
+        check(name + ': pluginManager handed to DogEar once', t.rec.plugins.length === 1 && t.rec.plugins[0] === t.pluginManager, t.rec.plugins.length);
         const Player = await t.w.DogEarPlayer();
         check(name + ': made again, the one there is the answer', new Player(makeDeps(t.w, null, {})) === t.hub.player && t.rec.ready.length === 1);
         check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
@@ -414,6 +415,12 @@ run(async () => {
             { loads: t.loads, errors: t.errors });
         t.close();
     }
+    {
+        const t = await startLikeJellyfin(['DogEarPlayer', 'OtherPlugin'], { eventsLate: 65000 });
+        check('on the list, jellyfin-web\'s script 65 s late: pluginManager handed to DogEar once', t.rec.plugins.length === 1 && t.rec.plugins[0] === t.pluginManager && t.errors.length === 0,
+            { handed: t.rec.plugins.length, errors: t.errors });
+        t.close();
+    }
     for (const how of ['', 'eventsFirst', 'wrapFirst']) {
         const t = await startLikeJellyfin(['OtherPlugin'], { [how]: true });
         const name = 'left out' + ({ eventsFirst: ' (window.Events there before player.js)', wrapFirst: ' (another plugin\'s wrapper on Events.trigger first)' }[how] || '');
@@ -428,6 +435,7 @@ run(async () => {
             playerJs(t.afterRegistered[0]) && t.Events.trigger === t.afterRegistered[0] && t.chain.most === 1);
         t.Events.trigger(t.pluginManager, 'registered', [{ id: 'late' }]);
         await turns(10);
+        check(name + ': pluginManager handed to DogEar once', t.rec.plugins.length === 1 && t.rec.plugins[0] === t.pluginManager, t.rec.plugins.length);
         check(name + ': added once', t.loads.filter(n => n === 'DogEarPlayer').length === 1, t.loads);
         check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
         t.close();
