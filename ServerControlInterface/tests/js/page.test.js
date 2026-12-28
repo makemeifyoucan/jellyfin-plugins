@@ -693,6 +693,15 @@ run(async () => {
             shown.loading === 0 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.cornered);
     }
     {
+        // The plan came due as Cancel was pressed: the server has no plan either way, so its 409 is said.
+        const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        const { doc, shown } = await open(state, { withScript: true, ajaxFails: 409 });
+        state.Plan = null;
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart with the restart under way (409): says so', shown.alerts.join() === 'Jellyfin is already restarting or shutting down.' && shown.loading === 0, shown.alerts.join(' | '));
+    }
+    {
         const { doc } = await open({ History: [] });
         check('maintenance: an older server without it shows nothing of it', doc.querySelector('#sciMaint').innerHTML === '' && doc.querySelector('#sciMaintForm').classList.contains('hide') &&
             doc.querySelector('#sciMaintOff').classList.contains('hide'));

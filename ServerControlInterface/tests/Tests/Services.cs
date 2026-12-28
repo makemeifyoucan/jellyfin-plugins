@@ -605,6 +605,20 @@ static class Services
         following.Dispose();
         check("alerts: a task that goes on failing through a restart of Jellyfin isn't told again, one that succeeded before it is",
             afterRestart == afterSuccess && failedSince is not null && failedSince != afterSuccess, $"{afterSuccess} {afterRestart} {failedSince}");
+        // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
+        var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
+        File.Delete(failingFile);
+        Directory.CreateDirectory(failingFile);
+        following = Follow();
+        var unsaved = await TaskAlertAsync();
+        Directory.Delete(failingFile);
+        await TaskAlertAsync();
+        following.Dispose();
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        var savedLater = await TaskAlertAsync();
+        following.Dispose();
+        check("alerts: when a task's failures couldn't be saved, the next check saves them", unsaved is not null && savedLater == unsaved, $"{unsaved} {savedLater}");
         // The storage asked for once a check: counted, whether the check every few minutes ran shows.
         var storageLooks = 0;
         var countingStorage = Fake<ISystemManager>.Of((m, _) =>
@@ -798,6 +812,17 @@ static class Services
         check("api: ...and one asked of this start is", serverApi.Restart(new RestartRequest { Mode = "idle", BootId = restart.BootId }) is OkObjectResult && restart.Plan is not null, null);
         serverApi.Restart(new RestartRequest { Mode = "idle" });
         check("api: cancelled without an id, whichever plan there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
+        // The page script of 0.6.0.0, which goes on in a tab left open: it dismisses with missed=true, which names no plan.
+        serverApi.Restart(new RestartRequest { Mode = "idle" });
+        var (dismissing, planStays) = ((serverApi.CancelRestart(missed: true) as StatusCodeResult)?.StatusCode, restart.Plan is not null);
+        var missed = RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, null);
+        missed.Next(DateTime.UtcNow, false, false);
+        restart.Schedule(missed);
+        check("api: 0.6.0.0's Dismiss cancels a missed plan alone",
+            dismissing == 204 && planStays && serverApi.CancelRestart(missed: true) is NoContentResult && missed.Missed && restart.Plan is null, $"{dismissing}, stays: {planStays}, missed one: {restart.Plan?.Id}");
+        var due = ((serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult)?.Value as PlanLine)?.Id;
+        restart.RestartSoon(null, "idle"); // as the plan's own, once it is due
+        check("api: a plan whose restart is under way isn't said to be cancelled (409)", serverApi.CancelRestart(due) is ConflictObjectResult && serverApi.CancelRestart() is ConflictObjectResult, null);
     }
 
     // Four streams as Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): a video converted, a video with only its

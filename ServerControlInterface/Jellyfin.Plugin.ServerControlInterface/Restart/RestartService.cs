@@ -92,6 +92,18 @@ public sealed class RestartService : IHostedService, IDisposable
         }
     }
 
+    /// <summary>Gets a value indicating whether Jellyfin restarts or stops: a plan is gone then, and none is taken.</summary>
+    public bool IsRestarting
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _restarting;
+            }
+        }
+    }
+
     /// <summary>Gets a value indicating whether the server runs in a container (Docker, Podman), where a shutdown is often followed by a fresh start.</summary>
     public static bool InContainer =>
         string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase)

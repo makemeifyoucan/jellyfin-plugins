@@ -121,12 +121,21 @@ public sealed class ServerControlController : ControllerBase
     /// <summary>
     /// Cancels the scheduled restart, or dismisses one that was missed: with <paramref name="plan"/>, that one alone (done
     /// too when it is gone already, or another has taken its place), else whichever there is (404 when there is none).
+    /// 409 once Jellyfin restarts or stops: the plan may be gone because its restart is under way. <paramref
+    /// name="missed"/>, a missed plan alone, is asked by the page script of 0.6.0.0, in a tab still open since.
     /// </summary>
     [HttpDelete("Restart")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult CancelRestart([FromQuery] string? plan = null)
+    public ActionResult CancelRestart([FromQuery] string? plan = null, [FromQuery] bool missed = false)
     {
-        return _restart.Cancel(plan) || plan is not null ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
+        if (missed && _restart.Plan is not { Missed: true })
+        {
+            return NoContent();
+        }
+
+        return _restart.Cancel(plan) ? NoContent()
+            : _restart.IsRestarting ? Conflict(Refused)
+            : plan is not null ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
     }
 }
 

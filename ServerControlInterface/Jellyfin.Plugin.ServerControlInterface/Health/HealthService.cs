@@ -65,6 +65,7 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly object _storageLock = new();
     private readonly string _failingPath;
     private readonly Dictionary<string, DateTime> _failingSince; // by task id (HealthRules.FailedTasks); its own lock
+    private bool _failingUnsaved; // the last write of it failed: the next check tries again
     private Task<List<FolderLine>>? _storage;
     private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
     private int _watching; // 1 while the alerts' check runs
@@ -406,20 +407,28 @@ public sealed class HealthService : IHostedService, IDisposable
         return report;
     }
 
-    // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
-    private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e) => FailedTasks([(e.Task.Id, e.Task.Name, e.Result)]);
+    // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too. One while
+    // the plugin itself is off isn't seen, so a failure after it is taken for the one before: rare, and a device forgets a
+    // dismissed alert after a day.
+    private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e)
+    {
+        if (!Plugin.StandsAside) // learnt after StartAsync, perhaps: the other copy keeps the file
+        {
+            FailedTasks([(e.Task.Id, e.Task.Name, e.Result)]);
+        }
+    }
 
     // The page's check and the alerts' can run at once: the runs are read under the lock too (tasks is read there), so
-    // neither goes by older ones. Written only when a task starts or stops failing.
+    // neither goes by older ones. Written only when a task starts or stops failing, or the last write failed.
     private List<TaskFailure> FailedTasks(IEnumerable<(string Id, string Name, TaskResult? Last)> tasks)
     {
         lock (_failingSince)
         {
             var before = _failingSince.Keys.ToHashSet();
             var failed = HealthRules.FailedTasks(tasks, _failingSince);
-            if (!before.SetEquals(_failingSince.Keys))
+            if (_failingUnsaved || !before.SetEquals(_failingSince.Keys))
             {
-                JsonStateFile.Write(_failingPath, _failingSince, _logger);
+                _failingUnsaved = !JsonStateFile.Write(_failingPath, _failingSince, _logger);
             }
 
             return failed;

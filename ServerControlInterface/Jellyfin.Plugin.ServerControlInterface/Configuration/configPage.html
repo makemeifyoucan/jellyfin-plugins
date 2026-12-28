@@ -571,13 +571,17 @@
             });
 
             // An action: busy until the state is drawn again, done or failed, through the page script. A failure is said by
-            // that state, as the answer may have been lost with the change made: isSo() then holds, and nothing is said.
+            // that state, as the answer may have been lost with the change made: isSo() then holds, and nothing is said. A 409 is
+            // said as it is: Jellyfin is restarting or stopping, so a plan is gone but not cancelled.
             function act(request, isSo, failed) {
                 Dashboard.showLoadingMsg();
-                ApiClient.ajax(request).then(function () { return true; }, function () { return false; }).then(function (done) {
+                var restarting = false;
+                ApiClient.ajax(request).then(function () { return true; }, function (r) { restarting = !!r && r.status === 409; return false; }).then(function (done) {
                     refresh(true).then(function () {
                         Dashboard.hideLoadingMsg();
-                        if (!done && !(status && isSo())) {
+                        if (restarting) {
+                            Dashboard.alert('Jellyfin is already restarting or shutting down.');
+                        } else if (!done && !(status && isSo())) {
                             Dashboard.alert(status ? failed : 'The server doesn\'t answer, so it isn\'t known whether that was done. Refresh shows it once it does.');
                         }
                     });
