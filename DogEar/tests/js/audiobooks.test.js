@@ -3767,7 +3767,8 @@ run(async () => {
         // t.plays(): DogEar's starts. The page's requests are answered by answer(xhr), 200 ms on (never, when
         // it gives nothing: the request's own timeout).
         // screen: DogEar's player page open (its Play button); at: where in the file the stream breaks; set(t) runs just
-        // before; t.slow = true keeps a new stream loading (its length not known) until t.media.metadata and data.
+        // before; t.slow = true keeps a new stream loading (its length not known) until t.media.metadata and data;
+        // t.silent(): no more data comes, and nothing says so (t.loads: the streams loaded from then on).
         const playing = async (answer, { method = 'Transcode', screen, at } = {}) => {
             const t = await setup('#/home', { __play: (p, q) => Object.assign(p, { StartIndex: 1, StartPositionTicks: 200 * TICKS }), __durations: () => (t.slow ? null : undefined) });
             const { w } = fakeElsewhere(t, answer);
@@ -3784,7 +3785,13 @@ run(async () => {
                     a.pause(); // as Chromium does; not a direct play loaded again already
                 }
             };
-            return Object.assign(t, { a, file, again,
+            const silent = () => {
+                t.loads = [];
+                t.media.fails = url => (url.startsWith('data:') ? 4 : (t.loads.push(url), 0)); // data: is the player's cut
+                t.media.state(a).networkState = 2;
+                a.dispatchEvent(new w.Event('waiting'));
+            };
+            return Object.assign(t, { a, file, again, silent,
                 back: () => { t.pm.unhold('changeInfo'); while (t.pm.held('changeInfo')) { t.pm.release('changeInfo'); } },
                 at: () => (playingItem(t) === file ? Math.round(t.hub.position() / TICKS) : playingItem(t)),
                 plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length });
@@ -4420,10 +4427,8 @@ run(async () => {
             const toasts = t.toastLog();
             let pauses = 0;
             t.hub.deps.events.on(t.player, 'pause', () => { pauses++; });
-            t.media.fails = url => (url.startsWith('data:') ? 4 : 0);
             t.slow = true;
-            t.media.state(t.a).networkState = 2;
-            t.a.dispatchEvent(new t.w.Event('waiting'));
+            t.silent();
             for (let i = 0; i < 60 && !t.player.paused(); i++) {
                 await wait(5000);
             }
@@ -4438,16 +4443,13 @@ run(async () => {
             // A page the phone froze in such a silence: minutes on, the server is asked first whether the book went on
             // elsewhere; hours on, the book stands paused, and a Play asks.
             const t = await playing(moved ? YES : NO, { method: 'DirectPlay' });
-            let loads = 0;
-            t.media.fails = url => { loads += url.startsWith('data:') ? 0 : 1; return url.startsWith('data:') ? 4 : 0; };
-            t.media.state(t.a).networkState = 2;
-            t.a.dispatchEvent(new t.w.Event('waiting'));
+            t.silent();
             await wait(6000);
             t.later(frozen);
             await wait(20000);
             check(`a stream gone silent, the page frozen for ${moved ? 'minutes: DogEar\'s server is asked first, and the book went on elsewhere' : 'hours: nothing is asked'}, so it stands paused`,
-                loads === 0 && t.asked.length === (moved ? 1 : 0) && (!moved || t.pausedMs()[0] >= frozen) && t.player.paused() === true && t.pm.errors.length === 0,
-                { loads, asked: t.pausedMs(), paused: t.player.paused(), errors: t.pm.errors.length });
+                t.loads.length === 0 && t.asked.length === (moved ? 1 : 0) && (!moved || t.pausedMs()[0] >= frozen) && t.player.paused() === true && t.pm.errors.length === 0,
+                { loads: t.loads.length, asked: t.pausedMs(), paused: t.player.paused(), errors: t.pm.errors.length });
             t.w.close();
         }
         {

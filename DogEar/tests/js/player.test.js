@@ -102,7 +102,7 @@ function serverPlays(player, profile, container, codec) {
 // (seconds, null: unknown until media.metadata), profile, settings, features, userAgent, android (the app's
 // NativeInterface on the page), own (Jellyfin's own players beside DogEar's: own-players.js), pm (playbackManager
 // options), beforeLoad(w), declines (DogEar doesn't take a break of the stream, so it is jellyfin-web's, as in a SyncPlay
-// group). t.freeze(ms) moves it on alone, as for a page the phone froze: its timers run late. t.clock(ms) moves Date.now on and runs the timers of a second or more that fall due (shorter
+// group). t.clock(ms) moves Date.now on and runs the timers of a second or more that fall due (shorter
 // ones run as usual).
 async function setup(o = {}) {
     const { w, errors } = newPage();
@@ -194,7 +194,7 @@ async function setup(o = {}) {
         w, media, hub, rec, player, own, pm, deps, errors, Player,
         el: () => hub.element(),
         clock,
-        freeze: ms => { now += ms; },
+        later: ms => { now += ms; }, // the clock alone, as for a page the phone froze: its timers run late
         audio: media.audio,
         close: () => w.close()
     };
@@ -1023,16 +1023,16 @@ run(async () => {
         check('converted, a new stream with no data at all, asked for while paused: its cut is a break as any other, so jellyfin-web is asked at once', t.pm.errors.length === 1, t.pm.errors);
         done(t, 'converted, silent as it starts, paused');
     }
-    for (const [method, start] of [['direct', directPlay], ['converted', convertedPlay]]) {
+    for (const [method, start] of [['direct', async () => canGoSilent(await directPlay())], ['converted', convertedPlay]]) {
         // A page the phone froze in the silence: hours on, the book may have gone on elsewhere. Nothing is loaded until
         // DogEar has asked, and the break is as old as the silence.
-        const t = canGoSilent(await start());
+        const t = await start();
         t.silent('waiting');
         const at = t.hub.clock();
         await t.wait(11);
-        t.freeze(3 * 3600000);
+        t.later(3 * 3600000);
         await t.wait(5);
-        const lost = t.rec.lost.map(l => [].concat(l)[0]);
+        const lost = t.rec.lost;
         check(`${method}, gone silent, the page frozen for hours: nothing is loaded, and the break is told as of the silence`, t.cuts() === 1 && t.pm.streamInfos.length === 1
             && (t.loads || []).length === 0 && t.pm.errors.length === 0 && t.hub.brokeOff() === true && lost.length === 1 && near(lost[0], at, 100), { lost, at, streams: t.pm.streamInfos.length });
         t.hub.askAgain();

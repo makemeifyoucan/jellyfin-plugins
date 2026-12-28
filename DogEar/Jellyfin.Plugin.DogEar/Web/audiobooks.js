@@ -3090,10 +3090,10 @@
         }
         if (ended || r.ended) { // the last break's new stream can find nothing left to play, or a place before the end be picked
             r.ended = ended;
-            lostSoon(r);
-            if (ended) {
-                lostQuestion(r); // at once
-            }
+            lostSoon(r); // an end's wait is another
+        }
+        if (ended) {
+            lostQuestion(r); // at once
         }
         return true;
     }

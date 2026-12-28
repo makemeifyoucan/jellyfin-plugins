@@ -454,8 +454,8 @@
             var when = silenced || hub.clock();
             var minute = errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000;
             // loads: the file's in a row, not the stream's alone: a place picked meanwhile brings another.
-            var loads = !minute && brokenOff ? brokenOff.loads : 0;
-            brokenOff = { at: when, stream: opts, end: end, loads: loads, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || when };
+            var last = brokenOff || {};
+            brokenOff = { at: when, stream: opts, end: end, loads: (!minute && last.loads) || 0, left: last.left || (startPaused && leftAt) || when };
             if (!end && minute) {
                 uncounted();
             }
@@ -666,7 +666,9 @@
                 var over = !opts || startPaused || el.error || el.ended || (watchedPm || {}).syncPlayEnabled || (moved && (fed || !asks));
                 looks = moved || fed || !asks ? 0 : looks + 1;
                 at = el.currentTime;
-                stoodAt = looks ? stoodAt : hub.clock();
+                if (!looks) {
+                    stoodAt = hub.clock(); // it stands still since
+                }
                 fed = false;
                 var silent = !over && looks >= (direct() || el.readyState ? SILENT_LOOKS : SILENT_LOOKS_STARTING);
                 watching = over || silent ? 0 : setTimeout(look, SILENCE_LOOK_MS);
