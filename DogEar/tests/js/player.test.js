@@ -101,7 +101,8 @@ function serverPlays(player, profile, container, codec) {
 // o: items (id → item: file lengths default to RunTimeTicks; transcodes have no known length), durationOf(url, id)
 // (seconds, null: unknown until media.metadata), profile, settings, features, userAgent, android (the app's
 // NativeInterface on the page), own (Jellyfin's own players beside DogEar's: own-players.js), pm (playbackManager
-// options), beforeLoad(w). t.clock(ms) moves Date.now on and runs the timers of a second or more that fall due (shorter
+// options), beforeLoad(w), declines (DogEar doesn't take a break of the stream, so it is jellyfin-web's, as in a SyncPlay
+// group). t.clock(ms) moves Date.now on and runs the timers of a second or more that fall due (shorter
 // ones run as usual).
 async function setup(o = {}) {
     const { w, errors } = newPage();
@@ -121,9 +122,15 @@ async function setup(o = {}) {
         return isStatic(url) ? (items[id] ? items[id].RunTimeTicks / TICKS : 1800) : Infinity;
     };
     answerCanPlayType(w, WITH_AAC);
-    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [] };
+    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [], ends: [], declines: !!o.declines };
     const hub = w.__dogearPlayer = {
-        streamLost: left => { rec.lost.push(left); return !rec.declines; }, // DogEar asks for the break (rec.declines: it doesn't)
+        // DogEar asks for the break (rec.declines: it doesn't). ended: the file is at its end, and its server answers at once
+        // (rec.away: it doesn't, until the test's own hub.askAgain).
+        streamLost: ({ left, ended }) => {
+            (ended ? rec.ends : rec.lost).push(left);
+            if (ended && !rec.away && !rec.declines) { hub.askAgain(); }
+            return !rec.declines;
+        },
         rateChosen: r => rec.rateChosen.push(r),
         ended: info => rec.ended.push(info),
         seeked: info => rec.seeked.push(info),
@@ -187,6 +194,7 @@ async function setup(o = {}) {
         w, media, hub, rec, player, own, pm, deps, errors, Player,
         el: () => hub.element(),
         clock,
+        later: ms => { now += ms; }, // the clock alone, as for a page the phone froze: its timers run late
         audio: media.audio,
         close: () => w.close()
     };
@@ -724,6 +732,499 @@ run(async () => {
         done(t, 'direct from 0');
     }
 
+    // ---------------------------------------------------------------- a direct play's break: the same file loaded again
+    // (dogear-idea-player-reloads-direct-stream)
+    // A file played directly from 10:00 for `played` seconds. t.away: loads fail (the server away). t.loads: each load's
+    // address since the first. t.breaks(): the stream breaks off, and what follows settles.
+    const directPlay = async (played = 90, item = {}, o = {}) => {
+        const A = Object.assign(book('a1', 30), item), B = book('b2', 20);
+        const t = await setup(Object.assign({ items: { a1: A, b2: B } }, o));
+        await t.pm.play({ items: [A, B], startPositionTicks: 10 * MIN });
+        await turns();
+        t.media.advance(t.el(), played);
+        t.loads = [];
+        t.media.fails = url => {
+            if (url.startsWith('data:')) { return 4; } // see "a stream gone silent"
+            t.loads.push(url);
+            return t.away ? 4 : 0;
+        };
+        const breaks = async () => { t.media.fail(t.el(), 2); await turns(); };
+        return Object.assign(t, { A, B, breaks, at: () => t.hub.position() / S });
+    };
+    {
+        const t = await directPlay();
+        const id = t.player.playSessionId(), src = t.pm.streamInfos[0].url;
+        t.hub.setRate(1.5);
+        await t.breaks();
+        check('direct, a break: the same file is loaded again at once where it broke off, and plays on; jellyfin-web isn\'t told', t.loads.length === 1
+            && t.loads[0].split('#')[0] === src && t.at() === 690 && t.player.paused() === false && t.hub.brokeOff() === false && t.pm.errors.length === 0
+            && t.pm.streamInfos.length === 1 && t.rec.lost.length === 1, { loads: t.loads, at: t.at(), errors: t.pm.errors });
+        check('direct, a break: ...at its speed, as the same play', t.el().playbackRate === 1.5 && t.player.playSessionId() === id && reportsOf(t, 'stopped').length === 0
+            && reportsOf(t, 'start').length === 1, { rate: t.el().playbackRate });
+        t.pm.seek(20 * MIN);
+        await turns();
+        check('direct, a break: a seek after it is the element\'s own', t.at() === 1200 && t.pm.streamInfos.length === 1 && t.loads.length === 1, { at: t.at(), loads: t.loads.length });
+        t.media.finish(t.el());
+        await turns();
+        check('direct, a break: the file\'s end is its end, and the next file plays', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.hub.item() === t.B, t.rec.ended);
+        done(t, 'direct, a break');
+    }
+    {
+        // At the file's very start (sought): loaded again from there, not from where the stream had started.
+        const t = await directPlay();
+        t.pm.seek(0);
+        await t.breaks();
+        check('direct, a break at the file\'s very start: loaded again from there', t.loads.length === 1 && !/#t=/.test(t.loads[0]) && t.at() === 0 && t.player.paused() === false,
+            { loads: t.loads, at: t.at() });
+        done(t, 'direct, a break at the start');
+    }
+    {
+        // The server away: no more than the one load at the break, then one at each ask. The third ask in a row is
+        // jellyfin-web's, which converts.
+        const t = await directPlay();
+        t.away = true;
+        await t.breaks();
+        const once = t.loads.length, kept = t.hub.brokeOff() === true && t.hub.item() === t.A && t.at() === 690;
+        t.clock(60000);
+        await turns();
+        check('direct, a break with the server away: one load at the break, none until an ask', once === 1 && kept && t.loads.length === 1 && t.pm.errors.length === 0,
+            { once, kept, loads: t.loads.length, at: t.at() });
+        for (let i = 0; i < 2; i++) {
+            t.hub.askAgain();
+            await turns();
+        }
+        const twice = t.loads.length === 3 && t.pm.errors.length === 0 && t.loads.every(u => isStatic(u));
+        t.away = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, a break: loaded again at two asks, and the third is jellyfin-web\'s, which converts it from there', twice && t.pm.errors.length === 1
+            && t.pm.errors[0].retried === true && last(t.pm.streamInfos).playMethod === 'Transcode' && t.at() === 690 && t.player.paused() === false,
+        { twice, errors: t.pm.errors, at: t.at() });
+        done(t, 'direct, a break, the server away');
+    }
+    {
+        // No conversion for this user: the file is loaded again at every ask, and the book is never stopped.
+        const t = await directPlay(90, { SupportsTranscoding: false });
+        t.away = true;
+        await t.breaks();
+        for (let i = 0; i < 5; i++) {
+            t.hub.askAgain();
+            await turns();
+        }
+        const kept = t.pm.errors.length === 0 && t.hub.item() === t.A && t.loads.length === 6;
+        t.away = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, a break, a user who may not convert: loaded again at every ask, and it plays on', kept && t.at() === 690 && t.player.paused() === false
+            && t.pm.errors.length === 0, { kept, loads: t.loads.length, at: t.at() });
+        done(t, 'direct, a break, no conversion');
+    }
+    for (const [played, to] of [[30], [90], [70, 5], [10, 20]]) {
+        // Broken off again: after a minute played, a new break, loaded again at once; sooner, only at the next ask. A seek
+        // (to: a minute of the file) between the two isn't time played: one back hides none, and one on makes none.
+        const t = await directPlay(), from = to ? to * 60 : 690, atOnce = played >= 60;
+        await t.breaks();
+        if (to) {
+            t.pm.seek(to * MIN);
+            await turns();
+        }
+        t.media.advance(t.el(), played);
+        await t.breaks();
+        const more = t.loads.length - 1;
+        t.hub.askAgain();
+        await turns();
+        check(`direct, a second break ${played} s after the first${to ? `, with a seek to ${to}:00 between` : ''}: ${atOnce ? 'loaded again at once' : 'loaded again at the next ask'}`,
+            more === (atOnce ? 1 : 0) && t.at() === from + played && t.player.paused() === false && t.pm.errors.length === 0, { more, at: t.at() });
+        done(t, 'direct, a second break');
+    }
+    {
+        // A Seek command that names no place (a remote client's: the server leaves it out, and jellyfin-web passes on
+        // undefined): nothing moves, and what the player counts by its place stays right.
+        const t = await directPlay();
+        await t.breaks();
+        let threw = null;
+        try {
+            t.player.currentTime(NaN);
+        } catch (e) {
+            threw = String(e);
+        }
+        const still = t.at() === 690 && !t.hub.seeking();
+        t.media.advance(t.el(), 70);
+        await t.breaks();
+        check('direct, a seek to no place: ignored, and a break a minute on is loaded again at once', threw === null && still && t.loads.length === 2 && t.at() === 760,
+            { threw, still, loads: t.loads.length, at: t.at() });
+        done(t, 'direct, a seek to no place');
+    }
+    for (const how of ['its error first', 'its play() refused first']) {
+        // DogEar no longer takes the break (a SyncPlay group joined since) as a Play loads the file again, refused: it is
+        // jellyfin-web's then, or nobody would ask again.
+        const t = await directPlay();
+        t.away = true;
+        t.pm.pause();
+        await turns();
+        await t.breaks();
+        t.rec.declines = true;
+        t.media.playRejects = how === 'its error first' ? null : 'NotSupportedError';
+        t.clock(20000);
+        const before = t.pm.errors.length;
+        t.pm.unpause();
+        await turns();
+        check(`direct, a paused book's break, DogEar out of it since, Play, the file refused (${how}): told to jellyfin-web`, before === 0 && t.pm.errors.length >= 1
+            && t.pm.errors[0].type === 'NETWORK_ERROR' && t.loads.filter(isStatic).length === 2, { before, errors: t.pm.errors, loads: t.loads.length });
+        done(t, 'direct, a break nobody takes');
+    }
+    {
+        // Firefox answers play() before there is sound: a file refused then is still the break, loaded again at the asks.
+        const t = await directPlay();
+        await t.breaks();
+        t.rec.lost.length = 0;
+        t.media.state(t.el()).readyState = 0;
+        t.hub.element().dispatchEvent(new t.w.Event('emptied'));
+        t.clock(3000);
+        t.media.fail(t.el(), 4);
+        await turns();
+        check('direct, loaded again and refused once its play() was answered: still a break, not jellyfin-web\'s', t.pm.errors.length === 0 && t.rec.lost.length === 1
+            && t.hub.brokeOff() === true && t.loads.length === 1, { errors: t.pm.errors, lost: t.rec.lost });
+        done(t, 'direct, refused after its play()');
+    }
+    {
+        // The book paused as its stream breaks: loaded again, and it stays paused; Play plays it from there.
+        const t = await directPlay();
+        t.pm.pause();
+        await turns();
+        await t.breaks();
+        const quiet = t.player.paused() === true && t.el().paused === true && t.loads.length === 1 && t.at() === 690;
+        t.pm.unpause();
+        await turns();
+        check('direct, a paused book\'s break: loaded again and still paused, and Play plays it from there', quiet && t.player.paused() === false && t.el().paused === false
+            && t.at() === 690 && t.pm.errors.length === 0, { quiet, paused: t.player.paused(), at: t.at() });
+        done(t, 'direct, a paused book\'s break');
+    }
+    for (const how of ['a Stop', 'another file']) {
+        // While the file is loaded again (its length not known yet): a Stop, or a start of another file, ends that.
+        let slow = false;
+        const t = await directPlay(90, {}, { durationOf: (url, id) => (slow && id === 'a1' ? null : undefined) });
+        slow = true;
+        await t.breaks();
+        const loading = t.loads.length === 1 && t.hub.brokeOff() === false && t.at() === 690;
+        if (how === 'a Stop') {
+            t.pm.stop();
+        } else {
+            t.pm.play({ items: [t.B] });
+        }
+        await turns(80);
+        check(`direct, ${how} while the file is loaded again: ${how === 'a Stop' ? 'the book is stopped where it was' : 'the other file plays'}`, loading
+            && near(reportsOf(t, 'stopped', 'a1')[0].PositionTicks, 690 * S) && (how === 'a Stop' ? t.hub.item() === null && t.player.streamInfo === null
+            : t.hub.item() === t.B && t.player.paused() === false && t.player.streamInfo === last(t.pm.streamInfos)) && t.loads.filter(u => idOf(u) === 'a1').length === 1,
+        { loading, item: t.hub.item(), loads: t.loads.length });
+        done(t, 'direct, loaded again, then ' + how);
+    }
+    {
+        // A place picked while the file is broken off, the server away: that is where it is loaded.
+        const t = await directPlay();
+        t.away = true;
+        await t.breaks();
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.clock(20000);
+        t.away = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, a break, a place picked with the server away: loaded again there', t.at() === 1200 && t.player.paused() === false && t.hub.seeking() === false,
+            { at: t.at(), seeking: t.hub.seeking(), streams: t.pm.streamInfos.length });
+        done(t, 'direct, a break, a place picked');
+    }
+    {
+        // Places picked between the asks, each a new direct stream: still the asks in a row, so the third converts.
+        const t = await directPlay();
+        t.away = true;
+        await t.breaks();
+        for (let i = 1; i < 3; i++) {
+            t.pm.seek((20 + i) * MIN);
+            await turns();
+            t.clock(20000);
+            t.hub.askAgain();
+            await turns();
+        }
+        const direct = t.pm.streamInfos.every(s => s.playMethod !== 'Transcode');
+        t.away = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, a break, places picked with the server away: the third ask converts all the same', direct && last(t.pm.streamInfos).playMethod === 'Transcode'
+            && near(t.at(), 22 * 60, 1) && t.player.paused() === false, { direct, methods: t.pm.streamInfos.map(s => s.playMethod), at: t.at(), loads: t.loads.length });
+        done(t, 'direct, a break, places picked');
+    }
+    {
+        // ...but a new direct stream that played ends the row: a break in it is a new one.
+        const t = await directPlay();
+        t.away = true;
+        await t.breaks();
+        for (let i = 0; i < 2; i++) {
+            t.hub.askAgain();
+            await turns();
+        }
+        t.away = false;
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.clock(20000);
+        t.hub.askAgain();
+        await turns();
+        const there = t.pm.streamInfos.length, before = t.loads.length;
+        t.media.advance(t.el(), 40);
+        await t.breaks();
+        check('direct, a break, a place picked and played for 40 s, then another break: loaded again at once, directly', t.at() === 1240 && t.loads.length === before + 1
+            && t.player.paused() === false && t.pm.streamInfos.length === there && t.pm.streamInfos.every(s => s.playMethod !== 'Transcode'),
+        { at: t.at(), loads: t.loads.length - before, methods: t.pm.streamInfos.map(s => s.playMethod) });
+        done(t, 'direct, a break, a place played');
+    }
+    {
+        // A file that can't be decoded where it is loaded again: jellyfin-web's, which converts it.
+        const t = await directPlay();
+        t.media.playRejects = url => (isStatic(url) ? 'MediaDecodeError' : null);
+        await t.breaks();
+        check('direct, loaded again and not decoded: jellyfin-web converts it', t.pm.errors.length === 1 && t.pm.errors[0].type === 'MEDIA_DECODE_ERROR'
+            && last(t.pm.streamInfos).playMethod === 'Transcode' && t.player.paused() === false, { errors: t.pm.errors });
+        done(t, 'direct, loaded again, not decoded');
+    }
+    // ---------------------------------------------------------------- a stream gone silent (dogear-bug-silent-connection)
+    // The connection gone without closing: no error comes, and the element asks for data for good (networkState 2), with
+    // `event`, the one that tells it. t.silent(event); t.wait(s): the clock moves on, and what follows settles.
+    const canGoSilent = t => Object.assign(t, {
+        silent: event => { t.media.state(t.el()).networkState = 2; t.el().dispatchEvent(new t.w.Event(event)); },
+        wait: async s => { t.clock(s * 1000); await turns(); },
+        cuts: () => logged(t, 'stream silent').length
+    });
+    for (const event of ['waiting', 'stalled']) {
+        // Firefox can send 'stalled' alone, its readyState still 4 (seen live).
+        const t = canGoSilent(await directPlay());
+        const id = t.player.playSessionId();
+        t.silent(event);
+        await t.wait(14);
+        const before = t.cuts() === 0 && t.loads.length === 0 && t.player.paused() === false;
+        await t.wait(2);
+        check(`direct, gone silent ('${event}'): after 15 s the file is loaded again from there, the same play, and jellyfin-web isn't told`, before && t.cuts() === 1
+            && t.loads.length === 1 && t.at() === 690 && t.player.paused() === false && t.pm.errors.length === 0 && t.player.playSessionId() === id
+            && t.rec.lost.length === 1, { before, loads: t.loads, at: t.at(), errors: t.pm.errors });
+        await t.wait(120);
+        check(`direct, gone silent ('${event}'): ...and that is all`, t.cuts() === 1 && t.loads.length === 1 && t.hub.brokeOff() === false, { cuts: t.cuts(), loads: t.loads.length });
+        done(t, 'direct, gone silent');
+    }
+    {
+        // The load after it gets no data either (a server that takes the connection and says nothing): each is cut, the
+        // place kept, and DogEar's ask loads it once more.
+        let hangs = false;
+        const t = canGoSilent(await directPlay(90, {}, { durationOf: (url, id) => (id === 'a1' && hangs ? null : undefined) }));
+        hangs = true;
+        t.silent('waiting');
+        await t.wait(16);
+        const again = t.loads.length === 1 && t.cuts() === 1;
+        await t.wait(20);
+        const kept = t.cuts() === 2 && t.hub.brokeOff() === true && t.at() === 690 && t.loads.length === 1 && t.pm.errors.length === 0;
+        t.hub.askAgain();
+        await turns();
+        await t.wait(20);
+        const twice = t.cuts() === 3 && t.loads.length === 2 && t.at() === 690;
+        hangs = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, gone silent, and silent as it is loaded again: cut each time, and at the asks it comes back in its place', again && kept && twice
+            && t.at() === 690 && t.player.paused() === false && t.pm.errors.length === 0, { again, kept, twice, at: t.at(), errors: t.pm.errors });
+        done(t, 'direct, silent again');
+    }
+    // A converted book, 90 s into a stream from 10:00; t.o.hangs: a new stream gets no data.
+    const convertedPlay = async () => {
+        const A = book('a1', 30);
+        const o = { hangs: false };
+        const t = canGoSilent(await setup({ items: { a1: A }, durationOf: () => (o.hangs ? null : undefined), pm: { answer: () => ({ method: 'Transcode' }) } }));
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.media.advance(t.el(), 90);
+        t.media.fails = url => (url.startsWith('data:') ? 4 : 0);
+        return Object.assign(t, { o, at: () => t.hub.position() / S });
+    };
+    {
+        const t = await convertedPlay();
+        t.silent('waiting');
+        await t.wait(16);
+        check('converted, gone silent: after 15 s jellyfin-web is asked for a new stream from there, and it plays on', t.cuts() === 1 && t.pm.errors.length === 1
+            && t.pm.errors[0].retried === true && t.pm.streamInfos.length === 2 && near(t.at(), 690, 1) && t.player.paused() === false,
+        { errors: t.pm.errors, at: t.at(), streams: t.pm.streamInfos.length });
+        done(t, 'converted, gone silent');
+    }
+    {
+        // A new conversion's first data can take ffmpeg a while: a minute, not 15 s.
+        const t = await convertedPlay();
+        t.o.hangs = true;
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.silent('waiting');
+        await t.wait(58);
+        const waited = t.cuts() === 0 && t.at() === 1200;
+        await t.wait(4);
+        const cut = t.cuts() === 1 && t.hub.brokeOff() === true && t.at() === 1200 && t.rec.lost.length === 1;
+        t.o.hangs = false;
+        t.hub.askAgain();
+        await turns();
+        check('converted, a new stream with no data at all: given a minute, then a break, and at DogEar\'s ask it plays from there', waited && cut
+            && t.at() === 1200 && t.player.paused() === false, { waited, cut, at: t.at(), lost: t.rec.lost.length, errors: t.pm.errors });
+        done(t, 'converted, silent as it starts');
+    }
+    for (const paused of [false, true]) {
+        // ffmpeg's first bytes can be the header alone: the stream has its length then, and hasn't played yet.
+        const t = await convertedPlay();
+        if (paused) {
+            t.pm.pause();
+        }
+        t.o.hangs = true;
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.media.state(t.el()).readyState = 1;
+        t.el().dispatchEvent(new t.w.Event('loadedmetadata'));
+        if (paused) {
+            t.pm.unpause();
+        }
+        await turns();
+        t.silent('waiting');
+        await t.wait(58);
+        check(`converted, a new stream${paused ? ' asked for while paused' : ''} with its header only: given its minute`, t.cuts() === 0 && t.at() === 1200, { cuts: t.cuts(), at: t.at() });
+        done(t, 'converted, silent after its header');
+    }
+    {
+        // Cut, and jellyfin-web's new stream on its way: a Pause and a Play soon after wait for that one.
+        const t = await convertedPlay();
+        t.silent('waiting');
+        t.pm.hold('changeInfo');
+        await t.wait(16);
+        const asked = t.pm.errors.length;
+        t.pm.pause();
+        await t.wait(3);
+        t.pm.unpause();
+        await turns();
+        const more = t.pm.errors.length - asked;
+        t.pm.release('changeInfo');
+        await turns();
+        check('converted, gone silent and asked for again, then Pause and Play: that stream is waited for, not asked for twice', asked === 1 && more === 0
+            && t.pm.streamInfos.length === 2 && near(t.at(), 690, 1) && t.player.paused() === false, { asked, more, streams: t.pm.streamInfos.length, at: t.at() });
+        done(t, 'converted, silent, paused, played');
+    }
+    {
+        // The same started while the book is paused: its play() is nobody's then, and Play is what waits for it.
+        const t = await convertedPlay();
+        t.pm.pause();
+        t.o.hangs = true;
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.pm.unpause();
+        await turns();
+        t.silent('waiting');
+        await t.wait(58);
+        const waited = t.cuts() === 0 && t.at() === 1200;
+        await t.wait(4);
+        check('converted, a new stream with no data at all, asked for while paused: given its minute too', waited && t.cuts() === 1 && t.at() === 1200,
+            { waited, cuts: t.cuts(), at: t.at() });
+        check('converted, a new stream with no data at all, asked for while paused: its cut is a break as any other, so jellyfin-web is asked at once', t.pm.errors.length === 1, t.pm.errors);
+        done(t, 'converted, silent as it starts, paused');
+    }
+    for (const [method, start] of [['direct', async () => canGoSilent(await directPlay())], ['converted', convertedPlay]]) {
+        // A page the phone froze in the silence: hours on, the book may have gone on elsewhere. Nothing is loaded until
+        // DogEar has asked, and the break is as old as the silence.
+        const t = await start();
+        t.silent('waiting');
+        const at = t.hub.clock();
+        await t.wait(11);
+        t.later(3 * 3600000);
+        await t.wait(5);
+        const lost = t.rec.lost;
+        check(`${method}, gone silent, the page frozen for hours: nothing is loaded, and the break is told as of the silence`, t.cuts() === 1 && t.pm.streamInfos.length === 1
+            && (t.loads || []).length === 0 && t.pm.errors.length === 0 && t.hub.brokeOff() === true && lost.length === 1 && near(lost[0], at, 100), { lost, at, streams: t.pm.streamInfos.length });
+        t.hub.askAgain();
+        await turns();
+        check(`${method}, gone silent, the page frozen for hours: DogEar's ask brings it back in its place`, near(t.at(), 690, 1) && t.player.paused() === false, { at: t.at() });
+        done(t, method + ', silent, frozen');
+    }
+    {
+        // Found late, nothing is loaded at once; the third ask in a row is jellyfin-web's all the same.
+        const t = canGoSilent(await directPlay());
+        t.silent('waiting');
+        await t.wait(11);
+        t.later(5 * 60000);
+        t.away = true;
+        await t.wait(5);
+        for (let i = 0; i < 2; i++) {
+            t.hub.askAgain();
+            await turns();
+        }
+        const direct = t.cuts() === 1 && t.loads.length === 2 && t.pm.errors.length === 0;
+        t.away = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, gone silent, found late, the file refused then: the third ask converts it', direct && t.pm.errors.length === 1 && last(t.pm.streamInfos).playMethod === 'Transcode'
+            && near(t.at(), 690, 1) && t.player.paused() === false, { direct, loads: t.loads.length, errors: t.pm.errors, at: t.at() });
+        done(t, 'direct, silent, found late, refused');
+    }
+    {
+        // The source taken away pauses the element before its failure comes: no pause of the listener's.
+        const t = canGoSilent(await directPlay());
+        const seen = [];
+        let pauses = 0;
+        t.el().addEventListener('emptied', () => { if (t.cuts()) { seen.push(t.player.paused()); } });
+        t.hub.deps.events.on(t.player, 'pause', () => { pauses++; });
+        t.silent('waiting');
+        await t.wait(16);
+        check('direct, gone silent: the book is shown as playing all through its cut', t.cuts() === 1 && seen.length > 0 && !seen.includes(true) && pauses === 0, { seen, pauses });
+        done(t, 'direct, silent, shown as playing');
+    }
+    for (const [what, set, live] of [
+        ['a slow connection, its data still coming', t => t.el().dispatchEvent(new t.w.Event('progress'))],
+        ['nothing asked for (the browser has data enough)', t => { t.media.state(t.el()).networkState = 1; }],
+        ['paused', t => { if (!t.player.paused()) { t.pm.pause(); } }],
+        ['in a SyncPlay group', t => { t.pm.syncPlayEnabled = true; }],
+        ['still playing what it had loaded', t => t.media.advance(t.el(), 4), true]
+    ]) {
+        const t = canGoSilent(await directPlay());
+        t.silent('stalled');
+        for (let i = 0; i < 30; i++) {
+            set(t);
+            await t.wait(4);
+        }
+        check(`direct, silent, ${what}: left alone`, t.cuts() === 0 && t.loads.length === 0 && t.hub.item() === t.A && t.pm.errors.length === 0, { cuts: t.cuts(), loads: t.loads.length });
+        if (live) {
+            await t.wait(20);
+            check(`direct, silent, ${what}: loaded again once that has run out`, t.cuts() === 1 && t.loads.length === 1 && t.at() === 690 + 120, { cuts: t.cuts(), at: t.at() });
+        }
+        done(t, 'direct, silent, ' + what);
+    }
+    {
+        // Paused in the silence, and played again: looked at from the Play on, whether or not the element tells again.
+        const t = canGoSilent(await directPlay());
+        t.silent('stalled');
+        await t.wait(6);
+        t.pm.pause();
+        await t.wait(60);
+        const quiet = t.cuts() === 0;
+        t.media.state(t.el()).networkState = 2;
+        t.pm.unpause();
+        await turns();
+        await t.wait(16);
+        check('direct, gone silent, paused, then Play: loaded again 15 s after the Play', quiet && t.cuts() === 1 && t.loads.length === 1 && t.player.paused() === false,
+            { quiet, cuts: t.cuts(), loads: t.loads.length });
+        done(t, 'direct, silent, paused, played');
+    }
+    for (const how of ['a Stop', 'the next file']) {
+        const t = canGoSilent(await directPlay());
+        t.silent('stalled');
+        await t.wait(11);
+        if (how === 'a Stop') {
+            t.pm.stop();
+        } else {
+            t.pm.nextTrack();
+        }
+        await turns(80);
+        await t.wait(60);
+        check(`direct, silent, then ${how}: nothing is loaded again`, t.cuts() === 0 && t.loads.filter(u => idOf(u) === 'a1').length === 0
+            && t.hub.item() === (how === 'a Stop' ? null : t.B), { cuts: t.cuts(), loads: t.loads });
+        done(t, 'direct, silent, then ' + how);
+    }
     // ---------------------------------------------------------------- the play session id
     {
         // A file played directly has no play session id of jellyfin-web's (`playbackmanager.js` 12.4 line 2942), and two
@@ -794,16 +1295,22 @@ run(async () => {
         const ids = [...new Set(t.pm.reports.map(r => r.PlaySessionId))], at = (lastProgress(t) || {}).PositionTicks;
         check('play session id: ...and its reports go on with the play\'s id, from the place sought', ids.length === 1 && /^dogear-/.test(ids[0])
             && near(at, 10 * MIN, 15 * S) && t.player.isChangingStream === false && t.pm.held('stopEncoding') === 0, { ids, at: at / S, changing: t.player.isChangingStream });
-        // The one look told there is no stream is jellyfin-web's at line 1790, which follows its write at 1788 at
-        // once. Were the stream written before any look (another order, in a later jellyfin-web), no later reader is
-        // told there is none.
-        const held = t.player.streamInfo;
-        t.player.isChangingStream = true;
-        t.player.streamInfo = held;
-        const read = t.player.streamInfo;
-        t.player.isChangingStream = false;
-        check('play session id: a stream written after the change began is read as it is', read === held && !!held, { held: !!held, read: !!read });
         done(t, 'play session id, a direct change of stream');
+    }
+    {
+        // The server not answering such a stop (away for a moment): a change of a direct play's stream doesn't need it.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, own: true, durationOf: () => null });
+        const asked = [];
+        t.deps.ServerConnections.stopEncoding = id => { asked.push(id); return t.w.Promise.reject(new t.w.TypeError('Failed to fetch')); };
+        t.pm.play({ items: [A] });
+        await turns(80);
+        t.pm.seek(10 * MIN);
+        await new Promise(r => setTimeout(r, 300));
+        await turns(80);
+        check('play session id: a change of a directly played file\'s stream, stops of transcodes failing: none is sent, and it comes', asked.length === 0
+            && t.pm.streamInfos.length === 2 && t.player.currentSrc() === t.pm.streamInfos[1].url, { asked, streams: t.pm.streamInfos.length });
+        done(t, 'play session id, a stop that fails');
     }
     {
         // Two changes of a directly played file's stream asked at once, both with the play's own id (line 1723): its
@@ -813,6 +1320,7 @@ run(async () => {
         const t = await setup({ items: { a1: A }, own: true, profile: g.profile, pm: { hold: ['stopEncoding'] } });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
         await turns(80);
+        t.rec.declines = true; // jellyfin-web's own retry
         t.media.fail(t.el(), 2);
         await turns(80);
         t.pm.seek(15 * MIN);
@@ -834,6 +1342,7 @@ run(async () => {
         const t = await setup({ items: { a1: A }, own: true, pm: { hold: ['stopEncoding'] } });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
         await turns(80);
+        t.rec.declines = true; // jellyfin-web's own retry
         t.media.fail(t.el(), 2);
         await new Promise(r => setTimeout(r, 300));
         await turns(80);
@@ -852,16 +1361,14 @@ run(async () => {
         done(t, 'play session id, a retry then a seek');
     }
     {
-        // A limit, pinned (review round 5; item dogear-limit-two-tabs, line 6). A direct play's retry and a seek on the
-        // failed element are asked at once; the retry lands as a transcode and the seek's stream never comes. A seek in
-        // that transcode is asked with the transcode's id, but lands while the first seek is still on its way: the
-        // player can't tell which of the two lands (the id is jellyfin-web's own variable, line 1723), so the new
-        // stream is set without the stop of the transcode. The server ends an unused transcode by itself
-        // (TranscodeManager.cs 12.4 lines 150-183). Telling them apart needs the id, which only the stop request shows.
+        // A direct play's retry and a seek on the failed element are asked at once; the retry lands as a transcode and the
+        // seek's stream never comes. A seek in that transcode lands while the first seek is still on its way: the
+        // request names the play to stop, so the transcode is stopped first, whichever of the two seeks lands.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, own: true, pm: { hold: ['stopEncoding', 'changeInfo'] } });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
         await turns(80);
+        t.rec.declines = true; // jellyfin-web's own retry
         t.media.fail(t.el(), 2);
         await turns(80);
         t.pm.seek(15 * MIN);
@@ -877,9 +1384,14 @@ run(async () => {
         t.pm.seek(20 * MIN);
         await new Promise(r => setTimeout(r, 300));
         await turns(80);
-        check('play session id: (a limit) a seek in a retry\'s transcode, landing while a direct play\'s seek is still on its way, is set without the transcode\'s stop',
-            asked === 2 && retried && t.pm.changes.length === 3 && t.pm.streamInfos.length === 3 && t.pm.held('stopEncoding') === 0 && t.hub.position() === 20 * MIN,
+        check('play session id: a seek in a retry\'s transcode, landing while a direct play\'s seek is still on its way, waits for the transcode\'s stop',
+            asked === 2 && retried && t.pm.changes.length === 3 && t.pm.streamInfos.length === 2 && t.pm.held('stopEncoding') === 1,
             { asked, retried, changes: t.pm.changes.length, streams: t.pm.streamInfos.length, waits: t.pm.held('stopEncoding'), at: t.hub.position() / MIN });
+        t.pm.unhold('stopEncoding');
+        t.pm.release('stopEncoding');
+        await turns(80);
+        check('play session id: ...and lands once it is answered', t.pm.streamInfos.length === 3 && t.hub.position() === 20 * MIN && !t.pm.encodingStops.some(id => /^dogear-/.test(id)),
+            { streams: t.pm.streamInfos.length, at: t.hub.position() / MIN, stops: t.pm.encodingStops });
         done(t, 'play session id, a seek in a retry\'s transcode');
     }
     {
@@ -1423,16 +1935,21 @@ run(async () => {
         check('end (direct): the next file plays', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B);
         done(t, 'end direct');
     }
-    {
-        // A transcode cut 10 minutes short: retried from there; cut short again at the same place: the end.
+    // A transcode of the first of two books, cut 10 minutes short.
+    async function cutShort(pm, profile) {
         const A = book('a1', 30), B = book('b2', 20);
-        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        const t = await setup(Object.assign({ items: { a1: A, b2: B }, pm: Object.assign({ answer: () => 'Transcode' }, pm) }, profile && { profile }));
         await t.pm.play({ items: [A, B] });
         await turns();
         const el = t.el();
         t.media.advance(el, 0.5);
         t.media.advance(el, 1199.5);
         t.media.finish(el);
+        return { t, el, A, B };
+    }
+    {
+        // Retried from there; cut short again at the same place: the end.
+        const { t, el, B } = await cutShort();
         check('cut short: not an end', t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0, t.rec.ended);
         check('cut short: an error to jellyfin-web, which retries from 20:00', t.pm.errors.length === 1 && t.pm.errors[0].type === 'NETWORK_ERROR'
             && t.pm.errors[0].retried === true && t.pm.errors[0].ticks === 20 * MIN, t.pm.errors);
@@ -1451,17 +1968,34 @@ run(async () => {
         check('cut short again: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'cut short');
     }
+    for (const declines of [false, true]) {
+        // The same end with the server away (rec.away): jellyfin-web hears of it at DogEar's ask, as it was found to be then:
+        // read once more, the stream would be cut short a third time. A Play that DogEar doesn't ask for tells it too.
+        const { t, el, A, B } = await cutShort();
+        await turns();
+        t.media.advance(el, 0.5);
+        t.rec.away = true;
+        t.media.finish(el);
+        await turns();
+        const how = declines ? 'a Play DogEar doesn\'t ask for' : 'DogEar\'s ask';
+        check(`cut short again with the server away (${how}): the end waits`, t.rec.ends.length === 1 && t.rec.ended.length === 0 && t.hub.item() === A && t.hub.brokeOff() === true
+            && t.pm.stops.length === 0, { ends: t.rec.ends, ended: t.rec.ended });
+        if (declines) {
+            t.rec.declines = true;
+            t.pm.unpause();
+        } else {
+            t.hub.askAgain();
+        }
+        await turns();
+        check(`cut short again with the server away (${how}): then it is the end, as found, and the next file plays`, t.rec.ended.length === 1 && t.rec.ended[0].full === false
+            && near(t.rec.ended[0].ticks, 20 * MIN + 0.5 * S) && t.pm.errors.length === 1 && last(t.pm.streamInfos).item === B, { ended: t.rec.ended, errors: t.pm.errors.length });
+        done(t, 'cut short again, the server away, ' + how);
+    }
     // A transcode cut 10 minutes short, its retry held back before the server answers for it (or at
     // hold, one of the fake's steps).
     async function cutShortWithRetryHeld(hold) {
-        const A = book('a1', 30), g = gatedProfile();
-        const t = await setup({ items: { a1: A }, profile: hold ? undefined : g.profile, pm: { answer: () => 'Transcode', hold } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        const el = t.el();
-        t.media.advance(el, 0.5);
-        t.media.advance(el, 1199.5);
-        t.media.finish(el);
+        const g = gatedProfile();
+        const { t, el } = await cutShort({ hold }, hold ? undefined : g.profile);
         await turns();
         return { t, el, g };
     }
@@ -1620,7 +2154,7 @@ run(async () => {
         // Resumed at 20:00 in direct play, then moved to the file's start as its stream breaks: the retry starts there, not
         // where the stream had started.
         const A = book('a1', 30);
-        const t = await setup({ items: { a1: A } });
+        const t = await setup({ items: { a1: A }, declines: true });
         await t.pm.play({ items: [A], startPositionTicks: 20 * MIN });
         await turns();
         t.media.advance(t.el(), 5);
@@ -1925,17 +2459,18 @@ run(async () => {
             && t.rec.lost.length > 0, { stops, errors: t.pm.errors.length, lost: t.rec.lost.length });
         done(t, how + ', a break DogEar doesn\'t ask for');
     }
-    {
+    for (const method of ['Transcode', 'DirectPlay']) {
         // jellyfin-web's two retries, over many runs of breaks in a random order (a stream that breaks as it plays, after
         // under or over a minute; one cut short; new streams that play, fail as they start, or play only as a full
         // conversion; DogEar's asks). Whatever the order: jellyfin-web never stops the book, and once the server sends
-        // what the device plays only as a full conversion, the book plays within two asks.
-        const bad = [];
+        // what the device plays only as a full conversion, the book plays within two asks, or five for a file played
+        // directly, which is loaded again first (loadAgain).
+        const bad = [], direct = method === 'DirectPlay';
         for (let seed = 1; seed <= 120; seed++) {
             let n = seed * 7919; // r: 0 to 1 from n's high bits (its low ones are lost in doubles: virtual-clock.js)
             const r = () => { n = (n * 1103515245 + 12345) & 0x7fffffff; return n / 0x7fffffff; };
             const A = book('a1', 600), trace = [];
-            const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+            const t = await setup({ items: { a1: A }, pm: { answer: (item, asked) => (direct && asked.enableDirectPlay !== false ? 'DirectPlay' : 'Transcode') } });
             let stops = 0, plays = 'all';
             t.deps.events.on(t.pm, 'playbackerror', () => { stops++; });
             t.media.playRejects = url => (plays === 'all' || (plays === 'full' && /allowaudiostreamcopy=false/i.test(url)) ? null : 'NotSupportedError');
@@ -1947,7 +2482,7 @@ run(async () => {
                 if (t.hub.brokeOff()) {
                     await ask();
                 } else if (t.hub.item() && !t.el().paused) {
-                    const s = r() < 0.6 ? 20 : 90, how = r() < 0.7 ? 'fail' : 'finish';
+                    const s = r() < 0.6 ? 20 : 90, how = direct || r() < 0.7 ? 'fail' : 'finish';
                     trace.push(`${plays}:${how}@${s}`);
                     t.media.advance(t.el(), 0.5); // the stream's clock is known from its first moment
                     t.media.advance(t.el(), s - 0.5);
@@ -1960,7 +2495,7 @@ run(async () => {
                 }
             }
             plays = 'full';
-            for (let i = 0; i < 2 && t.hub.brokeOff(); i++) {
+            for (let i = 0; i < (direct ? 5 : 2) && t.hub.brokeOff(); i++) {
                 await ask();
             }
             if (stops || t.hub.item() !== A || t.hub.brokeOff() || t.player.paused()) {
@@ -1968,7 +2503,7 @@ run(async () => {
             }
             t.w.close();
         }
-        check('jellyfin-web\'s two retries, 120 random runs of breaks and asks: the book is never stopped, and plays within two asks', bad.length === 0, bad.slice(0, 3));
+        check(`jellyfin-web's two retries, 120 random runs of breaks and asks (${method}): the book is never stopped, and plays within ${direct ? 'five' : 'two'} asks`, bad.length === 0, bad.slice(0, 3));
     }
     {
         // When the sound stopped (told to DogEar with each break): a new stream that fails before it starts leaves that
@@ -2142,7 +2677,7 @@ run(async () => {
     {
         // The listener's own Pause, as the retry is on its way or before the error: the retry comes paused.
         const A = book('a1', 30), g = gatedProfile();
-        const t = await setup({ items: { a1: A }, profile: g.profile });
+        const t = await setup({ items: { a1: A }, profile: g.profile, declines: true });
         pausedByErrors(t);
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
         await turns();
@@ -2162,7 +2697,7 @@ run(async () => {
         // The connection lost for good: jellyfin-web's retry gets no stream (its request fails, with no handler:
         // playbackmanager.js 12.4 line 1757). play() on an element that failed loads nothing: Play asks again.
         const A = book('a1', 30), g = gatedProfile(), name = started ? 'a stream lost' : 'a start lost';
-        const t = await setup({ items: { a1: A }, profile: g.profile });
+        const t = await setup({ items: { a1: A }, profile: g.profile, declines: true });
         pausedByErrors(t);
         t.media.playRejects = started ? null : 'NotSupportedError';
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
@@ -2191,7 +2726,7 @@ run(async () => {
     {
         // A seek there asks for a new stream from its place: the failed element can't seek.
         const A = book('a1', 30), g = gatedProfile();
-        const t = await setup({ items: { a1: A }, profile: g.profile });
+        const t = await setup({ items: { a1: A }, profile: g.profile, declines: true });
         pausedByErrors(t);
         await t.pm.play({ items: [A] });
         await turns();
@@ -2212,7 +2747,7 @@ run(async () => {
         // 3496-3530): a long file whose stream breaks a third time, an hour on, plays on too.
         for (const method of ['DirectPlay', 'Transcode']) {
             const A = book('a1', 600);
-            const t = await setup({ items: { a1: A }, pm: method === 'Transcode' ? { answer: () => 'Transcode' } : {} });
+            const t = await setup({ items: { a1: A }, declines: true, pm: method === 'Transcode' ? { answer: () => 'Transcode' } : {} });
             pausedByErrors(t);
             await t.pm.play({ items: [A] });
             await turns();
@@ -2251,7 +2786,7 @@ run(async () => {
     }
     {
         const A = book('a1', 30);
-        const t = await setup({ items: { a1: A } });
+        const t = await setup({ items: { a1: A }, declines: true });
         t.media.playRejects = 'NotAllowedError';
         await t.pm.play({ items: [A] });
         await turns();
@@ -2269,7 +2804,7 @@ run(async () => {
     }
     {
         const A = book('a1', 30, { SupportsTranscoding: false });
-        const t = await setup({ items: { a1: A } });
+        const t = await setup({ items: { a1: A }, declines: true });
         for (const [code, type] of [[2, 'NETWORK_ERROR'], [3, 'MEDIA_DECODE_ERROR'], [4, 'MEDIA_NOT_SUPPORTED']]) {
             const before = t.pm.errors.length;
             await t.pm.play({ items: [A], startPositionTicks: 5 * MIN });
@@ -5098,7 +5633,7 @@ run(async () => {
         // listener taps back 30 s meanwhile. The failed element can't take it (Chromium 158 fires 'seeking' and never
         // 'seeked'): a stream from the place picked is asked for, plays, and isn't replaced by the older retry.
         const A = book('a1', 30), g = gatedProfile((item, options) => !!options && options.isRetry);
-        const t = await setup({ items: { a1: A }, profile: g.profile });
+        const t = await setup({ items: { a1: A }, profile: g.profile, declines: true });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
         await turns();
         const el = t.el();
