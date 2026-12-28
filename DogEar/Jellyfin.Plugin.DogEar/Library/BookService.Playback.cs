@@ -219,10 +219,11 @@ public sealed partial class BookService
     /// Notes the file of the book the listener picked on this device, and where in it, as a page says: a chapter, a bookmark,
     /// a file in Jellyfin's lists or queue, not where Next, Previous or a plain Play goes. Once it plays there, that is the
     /// book's place from its first seconds on (<see cref="PlaybackMonitor"/>). <paramref name="ticks"/>: null where only the
-    /// file was picked, which plays from where Jellyfin starts it. Only the latest one waits.
+    /// file was picked, which plays from where Jellyfin starts it, <paramref name="from"/> as far as is known. Only the
+    /// latest one waits.
     /// </summary>
-    public void NotePick(Guid userId, Book book, int fileIndex, long? ticks, string? deviceId) =>
-        _picks.Set((userId, book.Id, KeptDevice(deviceId)), new Pick(book.Files[fileIndex].Id, ticks));
+    public void NotePick(Guid userId, Book book, int fileIndex, long? ticks, string? deviceId, long from = 0) =>
+        _picks.Set((userId, book.Id, KeptDevice(deviceId)), new Pick(book.Files[fileIndex].Id, ticks, from));
 
     /// <summary>Drops a pick still waiting there: another play of the book came after it, or it wasn't delivered.</summary>
     public void DropPick(Guid userId, Book book, string? deviceId) => _picks.TryTake((userId, book.Id, KeptDevice(deviceId)));
@@ -230,6 +231,17 @@ public sealed partial class BookService
     /// <summary>A file of the book starts on this device: the listener's pick of it, or null. The pick is done with either way.</summary>
     public Pick? TakePick(Guid userId, Book book, Guid fileId, string? deviceId) =>
         _picks.TryTake((userId, book.Id, KeptDevice(deviceId)), out var picked) && picked.File == fileId ? picked : null;
+
+    /// <summary>
+    /// The pick of this file still waiting on the device after its start, which it was told of only then: a page tells of a
+    /// file alone as it plays it. A chapter's (<see cref="Pick.Ticks"/>) comes before, and waits for a start of its own.
+    /// </summary>
+    public Pick? TakeLatePick(Guid userId, Book book, Guid fileId, string? deviceId)
+    {
+        Pick? late = null;
+        _picks.TryTake((userId, book.Id, KeptDevice(deviceId)), p => (late = p.File == fileId && p.Ticks is null ? p : null) is not null);
+        return late;
+    }
 
     /// <summary>
     /// Notes where the server was asked to start a file on a device, whoever chose the place: left before it plays there, it
@@ -257,7 +269,7 @@ public sealed partial class BookService
     }
 
     /// <summary>A file picked, and where in it (see <see cref="NotePick"/>).</summary>
-    public readonly record struct Pick(Guid File, long? Ticks);
+    public readonly record struct Pick(Guid File, long? Ticks, long From = 0);
 
     /// <summary>
     /// Whether the server can reach the session right now. Jellyfin drops commands for a session without an open

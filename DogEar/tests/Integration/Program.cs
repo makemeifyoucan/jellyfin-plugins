@@ -1735,6 +1735,9 @@ foreach (var (what, got, want) in new[]
     ("a file picked that didn't play (stopped where it started)", Picked(picked: 0, seconds: 0), "2@720"),
     ("a file Next came to", Picked(), "2@720"),
     ("a file picked on another device, Next to it here", Picked(picked: 0, device: "another"), "2@720"),
+    ("a file picked, told only after its start", Picked(then: () => { svc.NotePick(user.Id, mist, 2, null, session.DeviceId); Raise("PlaybackProgress", Prog(ch[2], 0.05)); }), "3@4"),
+    ("a file picked, told only after its last report", Picked(then: () => { Raise("PlaybackProgress", Prog(ch[2], 0.05)); svc.NotePick(user.Id, mist, 2, null, session.DeviceId); }), "3@4"),
+    ("a file Next came to, a chapter of it tapped then", Picked(then: () => { svc.NotePick(user.Id, mist, 2, TimeSpan.FromMinutes(5).Ticks, session.DeviceId); Raise("PlaybackProgress", Prog(ch[2], 0.05)); }), "2@720"),
     ("a file picked, the book played on another device since", Picked(picked: 0, then: () => svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(25).Ticks, false, "another")), "2@1500"),
 })
 {
@@ -4259,6 +4262,11 @@ relisten.Files.ToList().ForEach(f => f.ParentId = disc.Id);
 Check("a book's one disc played in Jellyfin: no pick", PickAfter(playback.Picked(disc.Id), 0) is null);
 relisten.Files.ToList().ForEach(f => f.ParentId = Guid.Empty);
 folders.Remove(disc);
+connected = true;
+Check("a file picked for another device this one controls: noted there, not here; for a player that is no session, nowhere",
+    PickAfter(playback.Picked(againFiles[1].Id, session.Id), 1, session.DeviceId) is { Ticks: null }
+    && PickAfter(playback.Picked(againFiles[1].Id, session.Id), 1) is null && svc.TakePick(user.Id, relisten, againFiles[1].Id, session.DeviceId) is not null
+    && PickAfter(playback.Picked(againFiles[1].Id, "another player"), 1) is null);
 foreach (var reached in new[] { true, false })
 {
     connected = reached;
@@ -5963,6 +5971,10 @@ void JellyfinReport(int file, double minutes)
     await Unheard("a chapter of a finished book left", "finished", async () => { await Ask(0, 10); Stops(0, 10, "dogear-u-1"); }, () => svc.MarkFinished(relisten, user));
     await Unheard("a chapter in the next file left, in a file's last minutes: that one isn't finished", "0 28",
         async () => { Begins(0, 20, "dogear-u-1"); Later(480); await Ask(1, 10); Stops(0, 28, "dogear-u-1", completed: true); Stops(1, 10, "dogear-u-2"); Begins(1, 10, "dogear-u-2"); });
+
+    await Unheard("a file picked in Jellyfin's lists, resumed further in, left", "1 5", () => { fromPixel.Picked(againFiles[2].Id, from: Min(12)); Stops(2, 12, "1798431368801"); return Task.CompletedTask; });
+    await Unheard("... picked for another device, and left there", "1 5",
+        () => { fromPhone.Picked(againFiles[2].Id, session.Id, Min(12)); Stops(2, 12, "1798431368801"); return Task.CompletedTask; });
 
     // The play it replaces, and what is really heard, count.
     await Unheard("the Stop of the play it replaces", "1 6", async () => { Begins(1, 5, "dogear-u-1"); Later(60); await Ask(2, 10); Stops(1, 6, "dogear-u-1"); Stops(2, 10, "dogear-u-2"); });

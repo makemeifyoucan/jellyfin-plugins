@@ -428,8 +428,9 @@ public sealed partial class PlaybackMonitor : IHostedService
     // by hand: a phone asleep reports late.
     private bool TakesPlace(PlaybackProgressEventArgs e, User user, ref Book? book, ref TrackedPosition? record, LastPlace? last)
     {
-        if (last is not { Picked: { } picked } play || e.Session is not { } session
-            || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known || ChangedSince(play, user, known, session, byHand: true, play.At))
+        if (last is not { } play || e.Session is not { } session || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known
+            || (play.Picked ?? _books.TakeLatePick(user.Id, known, e.Item.Id, session.DeviceId)?.From) is not { } picked
+            || ChangedSince(play, user, known, session, byHand: true, play.At))
         {
             return false;
         }

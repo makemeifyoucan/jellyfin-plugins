@@ -45,16 +45,28 @@ public sealed class PlaybackController : DogEarControllerBase
     }
 
     /// <summary>
-    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it: a book's file, or
-    /// a disc's folder in it, which plays from its first file. The book's own folder is a plain Play, and so is one disc that
-    /// holds all of it. Nothing for an item of no book: a page can't always tell.
+    /// The listener picked this item in Jellyfin's own lists or queue, and this device is about to play it, or the one of
+    /// <paramref name="sessionId"/>, which it controls: a book's file, or a disc's folder in it, which plays from its first
+    /// file. The book's own folder is a plain Play, and so is one disc that holds all of it. Nothing for an item of no book,
+    /// or a player that is no session: a page can't always tell. <paramref name="from"/>: where in the file it is to start.
     /// </summary>
     [HttpPost("Picked/{itemId}")]
-    public ActionResult Picked([FromRoute] Guid itemId)
+    public ActionResult Picked([FromRoute] Guid itemId, [FromQuery] string? sessionId = null, [FromQuery] long? from = null)
     {
         if (!TryResolve(itemId, out var user, out var book, out var error))
         {
             return error is NotFoundResult ? NoContent() : error;
+        }
+
+        var device = DeviceId;
+        if (!string.IsNullOrEmpty(sessionId))
+        {
+            if (Books.FindSessionById(user.Id, sessionId) is not { } controlled)
+            {
+                return NoContent();
+            }
+
+            device = controlled.DeviceId;
         }
 
         var file = book.IndexOf(itemId);
@@ -66,11 +78,15 @@ public sealed class PlaybackController : DogEarControllerBase
 
         if (file >= 0)
         {
-            Books.NotePick(user.Id, book, file, null, DeviceId);
+            Books.NotePick(user.Id, book, file, null, device, from ?? 0);
+            if (from is { } start)
+            {
+                Books.NoteAsked(user, book.Files[file], start, device);
+            }
         }
         else
         {
-            Books.DropPick(user.Id, book, DeviceId);
+            Books.DropPick(user.Id, book, device);
         }
 
         return NoContent();
