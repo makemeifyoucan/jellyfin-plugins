@@ -213,6 +213,15 @@
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8394" target="_blank" rel="noopener">jellyfin-web #8394</a>.</div>
                                 </details>
                             </div>
+                            <div class="wcfFix" data-fix="app-back">
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixAppBack"><span>Back leaves the page instead of closing a menu (Android app)</span></label></div>
+                                <div class="wcfResult"></div>
+                                <details class="fieldDescription wcfAbout">
+                                    <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
+                                    <div>With a menu open, such as the user menu, the side menu or a library's Sort and Filters, Back goes to the previous page and leaves the menu open. On the home screen, it closes the app.</div>
+                                    <div>Jellyfin's code for Back knows only its older menus. The fix has Back close the menu on top, and nothing else. Android app only. This fix isn't checked after upgrades, because checking would mean letting Back close the app. Not reported to Jellyfin.</div>
+                                </details>
+                            </div>
                             <div class="wcfFix" data-fix="app-autoplay">
                                 <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixAppAutoplay"><span>Video stays black when started without a tap (Android app)</span></label></div>
                                 <div class="wcfResult"></div>

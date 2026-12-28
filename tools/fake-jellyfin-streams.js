@@ -16,11 +16,11 @@
  * A player's tracks and quality are its data, which getPlayerData (2163-2179) keeps on the player itself:
  * audioStreamIndex, subtitleStreamIndex, secondarySubtitleStreamIndex, maxStreamingBitrate.
  *
- * The device's settings (appSettings.js 56-89) are options.appSettings (makeDeps' appSettings: get and set; by
- * default this manager's own): 'enableautobitratebitrate-<type>-<in network>' and 'maxbitrate-<type>-<in network>'. The page is on
- * the server's network unless options.inNetwork is false, and a test of the connection answers options.bandwidth, or
- * 140 Mbps, which it is at least on the server's network (utils/bitrateTest.ts 188-189). The endpoint's answer is one
- * jellyfin-web has already (a promise resolved at once).
+ * The device's settings are the page's (makeDeps' appSettings; its extra.settings are what the device saved before).
+ * They are asked through enableAutomaticBitrateDetection and maxStreamingBitrate, as 12.4 asks them (1372, 1407,
+ * 1425-1433, 2621-2624), so a wrap of either counts. A limit of 0 isn't sent to the server. The page is on the server's network unless options.inNetwork is false, and a test of the
+ * connection answers options.bandwidth, or 140 Mbps, which it is at least on the server's network (utils/bitrateTest.ts
+ * 188-189). The endpoint's answer is one jellyfin-web has already (a promise resolved at once).
  *
  * Left out, and absent so that a test that calls one fails at once: changeAudioStream and changeSubtitleStream (the
  * next track, from a key or a remote control), secondarySubtitleTracks, isSubtitleStreamExternal and the subtitle
@@ -163,18 +163,6 @@ function addStreamMethods(pm, manager, options) {
     };
 
     // ---- the quality (1366-1454)
-    // appSettings.enableAutomaticBitrateDetection and maxStreamingBitrate (appSettings.js 56-89): music on the server's
-    // network is always automatic, with no limit
-    const music = type => inNetwork && type === 'Audio';
-    const autoKey = type => 'enableautobitratebitrate-' + type + '-' + inNetwork, maxKey = type => 'maxbitrate-' + type + '-' + inNetwork;
-    const isAuto = type => music(type) || settings.get(autoKey(type)) !== 'false';
-    const saveAuto = (type, on) => settings.set(autoKey(type), String(on || music(type)));
-    const savedMax = type => (music(type) ? 150000000 : parseInt(settings.get(maxKey(type)) || '0', 10) || 1500000);
-    const saveMax = (type, bitrate) => {
-        if (bitrate !== undefined && !music(type)) {
-            settings.set(maxKey(type), bitrate);
-        }
-    };
     const measured = () => { // bitrateTest.ts 188-189
         const speed = options.bandwidth || LAN_BITRATE;
         return inNetwork ? Math.max(speed, LAN_BITRATE) : speed;
@@ -185,11 +173,11 @@ function addStreamMethods(pm, manager, options) {
         if (p && p.getMaxStreamingBitrate) {
             return p.getMaxStreamingBitrate();
         }
-        return playerData(p).maxStreamingBitrate || savedMax(typeOf(p));
+        return playerData(p).maxStreamingBitrate || settings.maxStreamingBitrate(inNetwork, typeOf(p));
     };
     pm.enableAutomaticBitrateDetection = function (p) { // 1394-1408
         p = p || cur();
-        return p && p.enableAutomaticBitrateDetection ? p.enableAutomaticBitrateDetection() : isAuto(typeOf(p));
+        return p && p.enableAutomaticBitrateDetection ? p.enableAutomaticBitrateDetection() : settings.enableAutomaticBitrateDetection(inNetwork, typeOf(p));
     };
     // The quality menu's change (1410-1444). The position is read once the endpoint has answered (and the connection
     // was tested, for Auto), not at the call.
@@ -201,9 +189,9 @@ function addStreamMethods(pm, manager, options) {
         void pm.currentItem(p).ServerId;
         Promise.resolve().then(() => {
             const type = typeOf(p);
-            saveAuto(type, !!o.enableAutomaticBitrateDetection);
+            settings.enableAutomaticBitrateDetection(inNetwork, type, !!o.enableAutomaticBitrateDetection);
             return (o.enableAutomaticBitrateDetection ? later(measured(), 'bitrate') : Promise.resolve(o.maxBitrate)).then(bitrate => {
-                saveMax(type, bitrate);
+                settings.maxStreamingBitrate(inNetwork, type, bitrate);
                 changeStream(p, getCurrentTicks(p), { MaxStreamingBitrate: bitrate });
             });
         }).catch(failedChange);
@@ -217,11 +205,15 @@ function addStreamMethods(pm, manager, options) {
     // detectBitrate (2606-2633), for playInternal: the connection's, saved, for a video or an audio item where the
     // quality is automatic; else the quality saved.
     return function (type) {
-        if ((type === 'Video' || type === 'Audio') && isAuto(type)) {
-            saveMax(type, measured());
-            return measured();
+        try {
+            if ((type === 'Video' || type === 'Audio') && settings.enableAutomaticBitrateDetection(inNetwork, type)) {
+                settings.maxStreamingBitrate(inNetwork, type, measured());
+                return measured();
+            }
+        } catch (e) {
+            // as where it isn't automatic (2632)
         }
-        return savedMax(type);
+        return settings.maxStreamingBitrate(inNetwork, type);
     };
 }
 
