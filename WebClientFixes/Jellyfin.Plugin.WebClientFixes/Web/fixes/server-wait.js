@@ -45,7 +45,7 @@
 //    ("the next item", below).
 // 5. A stream that stands still with nothing more coming for 15 s is asked for again as one with an error is, and hls.js
 //    is told that such a segment has timed out ("a stream gone silent", below).
-// 6. A Play the server didn't answer is made again once it does, within five minutes ("Play pressed", below).
+// 6. A Play's first request is held in the same way ("Play pressed", below).
 // A note says so (jellyfin-web's toast) once playback stands still for it.
 // Every failure but the server's being away (serverIsAway) is Jellyfin's to handle, and so is an element's once the
 // server is back where the stream can't be taken up at a place: a file converted as it is sent, or HLS played by the
@@ -465,11 +465,12 @@ function lookAt(w) {
 // - with next-stop off, a Stop so soon after a Next that no player is chosen yet: its message comes.
 var NEXT_WAITS_FOR = 300000;
 // The last move, until its request is answered: { item, player, at, drop: lets go of its request, once it is asked for
-// (in this turn), waits: its request has failed, ask: asks again, picks: when each pick on
-// its way was made, over: a Stop came }
+// (in this turn), waits: its request has failed, ask: asks again, answered: called as its request is, over: a Stop came }
 var heldMove = null;
 var loadingMove = null; // the last move, its last request answered: until its item starts, a song's next one is held as well
 var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
+var picks = []; // the plays on their way: { at, and as heldMove's: drop, waits, ask, answered }
+var heldPick = null; // the last one, until its first request is answered
 
 // Where a player is chosen for a play of item (onPlayChosen).
 function itemChosen(pm, item) {
@@ -481,10 +482,14 @@ function itemChosen(pm, item) {
         }
     }
     heldMove = loadingMove = leftEmpty = null;
+    picks = heldPick ? [heldPick] : [];
     if (pm.syncPlayEnabled || !queuedPlayer(player) || themeStream({ item: item }) || queue.getPlaylist().indexOf(item) < 0) {
         return;
     }
-    var move = heldMove = { item: item, player: player, at: Date.now(), picks: [] };
+    var move = heldMove = { item: item, player: player, at: Date.now(), answered: function () {
+        heldMove = null;
+        loadingMove = move;
+    } };
     Promise.resolve().then(function () {
         if (!move.drop && heldMove === move) {
             heldMove = null; // a channel: nothing is asked for it
@@ -553,36 +558,47 @@ function asksForSong(method, url, song) {
         method === 'GET' && !!song.AlbumId && asksForItem(url, { Id: song.AlbumId });
 }
 
-// At each fetch (onFetchResult): the move's request, answered once the server has answered it.
+// At each fetch (onFetchResult): the move's request, or a play's first, answered once the server has answered it.
 function holdNextItem(input, init, result, send) {
-    var move = heldMove || loadingMove;
-    if (!move || move.drop || typeof input !== 'string') {
+    var move = heldMove || loadingMove, pick = playMade;
+    if ((!pick && (!move || move.drop)) || typeof input !== 'string') {
         return undefined;
     }
     var method = fetchMethod(input, init);
+    if (pick) {
+        playMade = null;
+        return method === 'GET' && serverPath(input) ? answerOnceBack(heldPick = pick, result, send) : undefined;
+    }
     if (heldMove ? method !== 'GET' || !asksForItem(input, move.item) : !asksForSong(method, input, move.item)) {
         return undefined;
     }
     heldMove = move;
     loadingMove = null;
     move.waits = false;
+    return answerOnceBack(move, result, send);
+}
+
+function answerOnceBack(held, result, send) {
     return new Promise(function (resolve) {
-        waitForItem(move, result, send, resolve);
+        waitForAnswer(held, result, send, resolve);
     });
 }
 
-// A request can hang for minutes on a connection that died (a phone's signal gone): after ten seconds it counts as
-// refused, but its answer still counts if it comes (a slow server's).
-function waitForItem(move, first, send, resolve) {
-    var last = first, tries = 1, quiet = false, timer = null, silence = null;
+function noAnswer() {
+    return Promise.reject(new TypeError('no answer from the server'));
+}
+
+// held: heldMove or heldPick. A request can hang for minutes on a connection that died (a phone's signal gone): after
+// ten seconds it counts as refused, but its answer still counts if it comes (a slow server's).
+function waitForAnswer(held, first, send, resolve) {
+    var last = first, tries = 1, quiet = false, timer = null, silence = null, isPick = held === heldPick;
     // The request answered, for jellyfin-web, or over.
     var end = function (answer) {
         [timer, silence].forEach(clearTimeout);
         window.removeEventListener('online', ask);
-        last = move.ask = move.drop = null;
+        last = held.ask = held.drop = null;
         if (answer) {
-            heldMove = null;
-            loadingMove = move;
+            held.answered();
             resolve(answer);
         }
     };
@@ -590,21 +606,27 @@ function waitForItem(move, first, send, resolve) {
         tries++;
         listen(last = send());
     };
+    var askLater = function () {
+        clearTimeout(timer);
+        timer = setTimeout(ask, ASK_EVERY);
+    };
     var refused = function (silent) {
-        if (move.waits || silent) {
+        if (isPick && !held.waits) {
+            stoodStillAt = 0; // a press is answered with the note, however soon after the last one
+        }
+        if (held.waits || silent) {
             standsStill();
-            if (move.item.MediaType === 'Audio' && !quiet) {
+            if (!quiet && (isPick || held.item.MediaType === 'Audio')) {
                 quiet = true; // once: another page's own spinner stays
                 hideSpinner(); // the pages are the user's meanwhile
             }
         }
-        if (!move.waits) {
-            move.waits = true;
-            move.ask = ask;
+        if (!held.waits) {
+            held.waits = true;
+            held.ask = ask;
             window.addEventListener('online', ask);
         }
-        clearTimeout(timer);
-        timer = setTimeout(ask, ASK_EVERY);
+        askLater();
     };
     var heard = function (asked, status) {
         var away = serverIsAway(status);
@@ -612,20 +634,19 @@ function waitForItem(move, first, send, resolve) {
             return; // over, or asked again since
         }
         clearTimeout(silence);
-        if (away && move.over) {
+        if (away && held.over) {
             endMoveWait(foundPm);
-        } else if (!away && move.waits && ((pickWait && pickWait.waits) || move.picks.some(function (at) { return Date.now() - at < PLAY_SETTLES; }))) {
-            move.at += ASK_EVERY; // not the server's time
-            clearTimeout(timer);
-            timer = setTimeout(ask, ASK_EVERY);
-        } else if ((away || move.waits) && Date.now() - move.at > NEXT_WAITS_FOR) {
-            end(Promise.reject(new TypeError('no answer from the server')));
+        } else if (!away && held.waits && !isPick && pickComing()) {
+            held.at += ASK_EVERY; // not the server's time
+            askLater();
+        } else if ((away || held.waits) && Date.now() - held.at > NEXT_WAITS_FOR) {
+            end(noAnswer());
         } else if (away) {
             refused(status === null);
-        } else if (!move.waits) {
+        } else if (!held.waits) {
             end(asked);
-        } else if (!attempt('the queue', queueMovedOn, [foundPm, move])) {
-            applied('server-wait', 'waited for the server to answer with the next item, asked ' + tries + ' times');
+        } else if (isPick || !attempt('the queue', queueMovedOn, [foundPm, held])) {
+            applied('server-wait', 'waited for the server to answer with ' + (isPick ? 'what was picked' : 'the next item') + ', asked ' + tries + ' times');
             end(asked);
         }
     };
@@ -637,7 +658,7 @@ function waitForItem(move, first, send, resolve) {
             heard(asked, status);
         });
     };
-    move.drop = end;
+    held.drop = isPick ? function () { end(noAnswer()); } : end;
     listen(first);
 }
 
@@ -693,89 +714,54 @@ function playWhileHeld(pm, options, play) {
         return Promise.reject(new Error('the queue waits for the server'));
     }
     var picked = options && options.items && options.items[options.startIndex || 0];
-    var picks = heldMove.picks, at = Date.now();
-    picks.push(at);
     if (picked && !picked.Id) { // a web trailer
         attempt('playbackManager.play', endMoveWait, [pm]);
     }
-    return afterSettling(play, function () { // a photo's play too, or a pick's that failed
-        picks.splice(picks.indexOf(at), 1);
-    });
+    return play();
 }
 
 // ------------------------------------------------------------------ server-wait: Play pressed while the server is away
 
 // Rule 6. playbackManager.play asks the server for the items (an album's, an artist's, an episode's season) before it
-// stops or changes anything (playbackmanager.js v12.4 2115-2160). When that finds the server away, play() is refused:
-// the note is said, the spinner hidden, the server asked every two seconds, and the same play made again once it answers,
-// for NEXT_WAITS_FOR at most. What plays meanwhile plays on.
-// 1. A newer play ends the wait (not a theme song's), and so does a Stop.
-// 2. The queue's next item, held at the same time, waits for this one (waitForItem): something picked comes first.
-// 3. The options are copied before the play, which changes its own (startIndex).
-// 4. A request that hangs is refused after 30 s, with no error (fetchWithTimeout, jellyfin-apiclient 1.11.0
-//    src/apiClient.js). A play with nothing in it is too, but at once, and with Jellyfin's message (2337-2341).
+// stops or changes anything, in the turn it is called in (playbackmanager.js v12.4 2115-2147). That request is held as
+// the next item's is, with the same note and limit; what plays meanwhile plays on.
+// 1. A newer play ends the wait (not a theme song's), and so does a Stop: the play is refused then.
+// 2. The queue's next item, held at the same time, waits for this one (pickComing): something picked comes first.
 // Left to Jellyfin: theme media, another plugin's plays (their mark in aspectRatio: "a number for each play"), another
-// device's player, a SyncPlay group, and a play whose items the page has (a film's or a song's own page), which is refused
-// past that point, with Jellyfin's message.
-var REQUEST_LIMIT = 29000; // rule 4's, a second less for the timers
-var pickWait = null; // the last play: { at, waits: refused, for the server }
+// device's player, a SyncPlay group, a play's later requests, and a play whose items the page has (a film's or a song's
+// own page), which gets Jellyfin's message.
+var playMade = null; // the play being made, in its own turn
 
-function playOnceBack(pm, options, play) {
-    if (!options || (options.aspectRatio && !numberIn(options.aspectRatio)) || !playsHere(pm)) {
-        return play(options);
+function playPicked(pm, options, play) {
+    if (themePlay(options)) {
+        return play();
     }
-    var asked = copyOf(options), pick = pickWait = { at: Date.now(), waits: false }, made = pick.at;
-    var refused = function (e) {
-        // a request that failed (fetch's own error), its answer (jellyfin-apiclient rejects with the response), or neither
-        var away = e ? e instanceof TypeError || e.status > 501 : Date.now() - made > REQUEST_LIMIT;
-        if (pickWait !== pick || !away) {
-            throw e;
-        }
-        hideSpinner();
-        stoodStillAt = 0; // a press is answered with the note, however soon after the last one
-        pick.waits = true;
-        return backAgain(pick).then(function (wasAway) {
-            var again = pickWait === pick && wasAway !== null;
-            pick.waits = false;
-            if (!again) {
-                throw e;
-            }
-            made = Date.now();
-            return Promise.resolve(play(copyOf(asked))).then(null, wasAway ? refused : function (x) {
-                hideSpinner(); // there all along: another failure
-                throw x;
-            });
+    dropPick();
+    var pick = { at: Date.now(), answered: function () {
+        heldPick = null;
+        pick.waits = false;
+        pick.at = Date.now();
+    } };
+    picks.push(pick);
+    playMade = (options && options.aspectRatio && !numberIn(options.aspectRatio)) || !playsHere(pm) ? null : pick;
+    try {
+        return afterSettling(play, function () { // a photo's play too, or one that failed
+            picks = picks.filter(function (p) { return p !== pick; });
         });
-    };
-    var result = play(options);
-    return result && typeof result.then === 'function' ? result.then(null, refused) : result;
+    } finally {
+        playMade = null;
+    }
 }
 
-// Once the server answers: whether it was away until then; null when pick no longer waits for it.
-function backAgain(pick) {
-    var wasAway = false;
-    return new Promise(function (resolve) {
-        (function ask() {
-            if (pickWait !== pick || Date.now() - pick.at > NEXT_WAITS_FOR) {
-                resolve(null);
-                return;
-            }
-            askServer(serverAddress() + '/System/Ping', {}).then(function (status) {
-                if (!serverIsAway(status)) {
-                    if (wasAway) {
-                        applied('server-wait', 'waited for the server to answer, then played what was picked');
-                    }
-                    resolve(wasAway);
-                    return;
-                }
-                wasAway = true;
-                if (pickWait === pick) {
-                    standsStill();
-                }
-                setTimeout(ask, ASK_EVERY);
-            });
-        })();
-    });
+function dropPick() {
+    if (heldPick) {
+        heldPick.drop();
+    }
+}
+
+// Whether something picked is on its way to its player.
+function pickComing() {
+    return picks.some(function (pick) { return pick.waits || Date.now() - pick.at < PLAY_SETTLES; });
 }
 
 // ------------------------------------------------------------------ server-wait: the hooks
@@ -792,16 +778,20 @@ function hookNextItem(pm) {
     chainMethod(pm, 'stop', function (stop) {
         return function (player) {
             var self = this, args = arguments, run = function () { return stop.apply(self, args); };
-            loadingMove = pickWait = null;
+            loadingMove = null;
+            if (heldPick) {
+                dropPick();
+                hideSpinner();
+            }
             return heldMove && (!player || player === currentPlayer(pm) || player === heldMove.player) ? stopWhileHeld(pm, run) : run();
         };
     }, null, true);
     chainMethod(pm, 'play', function (play) {
         return function (options) {
             var self = this;
-            return playOnceBack(pm, options, function (o) {
-                var run = function () { return play.call(self, o); };
-                return heldMove ? playWhileHeld(pm, o, run) : run();
+            return playPicked(pm, options, function () {
+                var run = function () { return play.call(self, options); };
+                return heldMove ? playWhileHeld(pm, options, run) : run();
             });
         };
     }, null, true);

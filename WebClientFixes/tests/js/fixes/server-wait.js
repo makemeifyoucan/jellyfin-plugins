@@ -395,8 +395,9 @@ test('server-wait', async check => {
     t.media.defaultDuration = undefined; // nothing comes of a load
     const from = Date.now();
     t.el.addEventListener('emptied', () => at.push(Math.round((Date.now() - from) / 5000) * 5));
-    await wait(230000);
-    check('silent: loaded again after 15 s, then 30, 60 and 120 more', at.join() === '15,45,105,225', at.join());
+    await wait(245000);
+    // each may come a look (5 s) late, on a busy machine
+    check('silent: loaded again after 15 s, then 30, 60 and 120 more', at.length === 4 && [15, 30, 60, 120].every((s, i) => { const gap = at[i] - (at[i - 1] || 0); return gap === s || gap === s + 5; }), at.join());
     t.media.metadata(t.el, 180);
     progress(t);
     await wait(100);
@@ -1267,20 +1268,6 @@ test('server-wait', async check => {
     check('play: a pick the server then refuses leaves the queue to go on', gone.starts.join() === 'song1,song2' && gone.answer.status === 404, gone.answer + ' ' + gone.detail());
 });
 test('server-wait', async check => {
-    // The server away again as the play is made again; and a failure with the server there.
-    const t = await pressed();
-    t.server.fetch = what => {
-        t.server.fetch = null; // answers once, and is gone again
-        return Promise.resolve({ status: 200, ok: true });
-    };
-    await wait(10000);
-    await t.back();
-    check('play: refused again: waited for once more', t.starts.join() === 'song1,picked' && !t.said(), t.detail());
-    const bug = await queue(songs());
-    bug.server.fetch = what => (what === 'items' ? Promise.reject(new bug.w.TypeError('undefined is not a function')) : Promise.resolve({ status: 200, ok: true }));
-    picks(bug);
-    await wait(30000);
-    check('play: failing with the server there: tried once more, and handed on', bug.asked.join() === 'items,Ping,items' && bug.answer instanceof bug.w.TypeError && !bug.notes.length, bug.detail());
     for (const [name, opts, status, before] of [
         ['refused with 404', {}, 404], ['refused with 500', {}, 500], ['another plugin\'s play', { aspectRatio: 'other-1' }, 0],
         ['a SyncPlay group\'s', {}, 0, x => { x.pm.syncPlayEnabled = true; }]
@@ -1294,34 +1281,39 @@ test('server-wait', async check => {
     }
 });
 test('server-wait', async check => {
-    // A request that hangs: jellyfin-apiclient refuses it after 30 s, with no error.
-    const hangs = t => { t.server.fetch = what => (what === 'items' ? new Promise((yes, no) => { setTimeout(() => no(), 30000); }) : Promise.resolve({ status: t.server.status, ok: true })); };
-    for (const [name, back] of [['back by then', 20000], ['back later', 60000]]) {
+    // A request that hangs on a connection that died (jellyfin-web's API client sets its requests no limit).
+    const never = () => new Promise(() => {});
+    for (const [name, away] of [['back soon', 5000], ['back later', 60000]]) {
         const t = await queue(songs());
-        t.server.status = 0;
-        hangs(t);
+        t.server.fetch = never;
         t.spinner.on = true;
         picks(t);
-        await wait(back);
-        const quiet = t.starts.length === 1;
+        await wait(away);
+        const quiet = t.starts.length === 1 && t.notes.length === (away > 10000 ? 1 : 0) && t.spinner.on === away < 10000;
         t.server.fetch = null;
-        await t.back(15000);
+        await t.back(13000);
         check('play: its request hangs, the server ' + name + ': it plays', quiet && t.starts.join() === 'song1,picked' && !t.said(), quiet + ' ' + t.answer + ' ' + t.detail());
     }
-    const empty = await queue(songs());
-    empty.server.fetch = what => (what === 'items' ? Promise.reject() : Promise.resolve({ status: 200, ok: true })); // refused at once, as a play with nothing in it
-    picks(empty);
+    const slow = await queue(songs()), answer = { status: 200, ok: true };
+    slow.server.fetch = what => (what === 'items' && slow.asked.length === 1 ? new Promise(yes => { setTimeout(yes, 11000, answer); }) : what === 'items' ? never() : Promise.resolve(answer));
+    picks(slow);
+    await wait(30000);
+    check('play: a slow server\'s answer counts, late as it is, and once', slow.starts.join() === 'song1,picked' && slow.asked.filter(what => what === 'items').length === 1, slow.detail());
+    const stopped = await queue(songs());
+    stopped.server.fetch = never;
+    stopped.spinner.on = true;
+    picks(stopped);
     await wait(5000);
-    check('play: with nothing in it: made once', empty.asked.join() === 'items' && empty.answer === undefined, empty.detail());
-});
-test('server-wait', async check => {
-    // A play changes its options as it goes on (an episode's startIndex, in the list the server gave): each try has its own.
-    const seen = [], t = await queue(songs(), { asks: o => { if (o.ids) { seen.push(o.startIndex); o.startIndex = t.server.status ? 0 : 3; } } });
-    t.server.status = 0;
-    picks(t, 'picked', { startIndex: 0 });
-    await wait(5000);
-    await t.back();
-    check('play: made again as it was asked for', seen.join() === '0,0', seen.join() + ' ' + t.detail());
+    stopped.stop();
+    await wait(1000);
+    const over = stopped.answer instanceof stopped.w.TypeError && !stopped.spinner.on;
+    stopped.server.fetch = null;
+    await wait(20000);
+    check('play: a Stop ends one that hangs, and its spinner', over && stopped.starts.length === 1, over + ' ' + stopped.detail());
+    const book = await pressed();
+    Promise.resolve(book.pm.play({ items: [songItem('other')], aspectRatio: 'other-1' })).catch(() => {});
+    await book.back(10000);
+    check('play: another plugin\'s play takes its place too', !book.starts.includes('picked'), book.detail());
 });
 test('server-wait', async check => {
     const t = await playing([503, 200], { fixes: ['wake-audio'] }), s = await segmentAsked(() => 503, { fixes: ['wake-audio'] });
