@@ -243,6 +243,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether an episode without a picture of its own shows its show's picture on a wide card (Next Up, Continue Watching), where jellyfin-web draws an icon when the show has only a poster (jellyfin-web #8784).</summary>
     public bool FixEpisodePoster { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Jellyfin sends a resized picture only once it is whole, and makes one it left empty again (jellyfin #17135).</summary>
+    public bool FixEmptyImages { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, once a signed-in user's access schedule has ended, the server's refusals say so (X-Application-Error-Code: ParentalControl) and the web client signs them out with Jellyfin's "Access restricted" message, instead of showing empty pages (jellyfin #17740, jellyfin-web #4447).</summary>
     public bool FixParentalRefusal { get; set; } = true;
 

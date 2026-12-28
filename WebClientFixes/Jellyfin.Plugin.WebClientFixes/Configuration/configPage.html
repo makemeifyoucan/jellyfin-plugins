@@ -953,6 +953,16 @@
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8784" target="_blank" rel="noopener">jellyfin-web #8784</a>.</div>
                                 </details>
                             </div>
+                            <div class="wcfFix" data-fix="empty-images">
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixEmptyImages"><span>Posters and other pictures stay blank</span></label></div>
+                                <div class="wcfResult"></div>
+                                <details class="fieldDescription wcfAbout">
+                                    <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
+                                    <div>A poster shows blank when two devices ask for it at the same moment, the first time it is needed at that size. After a restart or a crash at such a moment, it stays blank on every device.</div>
+                                    <div>Jellyfin resizes a picture into the very file it sends, and sends that file even while it is still empty. With the fix, on the server, the picture gets its place only once it is whole, and one left empty is made again when a device asks for it. A device that was sent a blank picture before may keep it until its browser's or app's cache is cleared. Reported to Jellyfin:
+                                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/17135" target="_blank" rel="noopener">jellyfin #17135</a>.</div>
+                                </details>
+                            </div>
                             <div class="wcfFix" data-fix="cast-repair">
                                 <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixCastRepair"><span>Chromecast can't be picked again after Disconnect (Chrome, Edge and the Android app)</span></label></div>
                                 <div class="wcfResult"></div>

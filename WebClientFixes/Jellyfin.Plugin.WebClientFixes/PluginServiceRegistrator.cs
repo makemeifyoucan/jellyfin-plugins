@@ -48,6 +48,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         UnflaggedSources.Register(serviceCollection);
         // remote-sessions: before Jellyfin's own listener of the Sessions messages.
         RemoteSessions.Register(serviceCollection);
+        // empty-images: before Jellyfin's image encoder and image processor.
+        EmptyImages.Register(serviceCollection);
         // late-stop: one instance (it follows what each session plays), among Jellyfin's start, report and stop
         // listeners.
         serviceCollection.AddSingleton<LateStopRepair>();
