@@ -101,7 +101,7 @@
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
     var shelfLoading = false;  // or 'again': asked for meanwhile (refreshShelf)
-    var earlyHome = null;      // {at, promise}: the home rows, asked for together with the settings when a load starts on home
+    var earlyHome = null;      // {at, promise (null once failed)}: the home rows, asked for together with the settings when a load starts on home
     var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
     var shelfFailed = null;    // {at, wait}: the rows' last request failed: asked again after wait ms (refreshShelf)
     var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
@@ -6869,8 +6869,9 @@
             }
             placeShelf();
         }, function () {
-            // Refused (a server restarting) or not sent: asked again in 10 s, 20, 40... up to the poll's 5 minutes.
-            shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 10000 };
+            // Refused (a server restarting) or not sent (a weak signal): asked again in 1 s, 2, 4... up to the poll's 5
+            // minutes, as TanStack Query, which jellyfin-web asks with, doubles its waits from 1 s.
+            shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 1000 };
             shelfLoaded();
         });
     }
@@ -9560,8 +9561,10 @@
         // A load that starts on home asks for the rows right away, alongside the settings, instead of after them (one
         // round trip fewer before the rows show). Skipped when the last settings seen on this device had every row off.
         if (isHome() && !earlyHome && store('homeRows') !== '0') {
-            earlyHome = { at: Date.now(), promise: api.get('Home') };
-            earlyHome.promise.catch(function () {});
+            var early = earlyHome = { at: Date.now(), promise: api.get('Home') };
+            early.promise.catch(function () {
+                early.promise = null; // asked again once the settings are in, not at each of their own tries
+            });
         }
         // An answer for a user who has since signed out (start() found someone else while it was on its way, or the
         // ApiClient has: a start() that threw before it looked): the settings of the one signed in now are asked for
@@ -9857,8 +9860,8 @@
             safely('book buttons', detailButtons);
             safely('way back', countWayBack);
             // Live updates keep the rows current; polling is the fallback for when the connection is down, and a failed
-            // request is asked again sooner (refreshShelf).
-            if (isHome() && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)
+            // request is asked again sooner (refreshShelf). Not while one is on its way: it would be asked again at its end.
+            if (isHome() && !shelfLoading && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)
                 || (shelfFailed && elapsed(shelfFailed.at) > shelfFailed.wait))) {
                 refreshShelf();
             }
