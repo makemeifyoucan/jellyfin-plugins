@@ -5827,6 +5827,14 @@ index.Invalidate();
 var (tagPage, tagDialog, tagRaw) = (svc.ToDetail(TagBook(), user).Overview, svc.GetEditInfo(TagBook()).Overview, svc.OverviewOf(TagBook()));
 Check("a description with HTML in the files' tags: text on the book's page and in the edit dialog, the tag's own for a combine",
     (tagPage, tagDialog, tagRaw) == ("Best & new.", "Best & new.", "<p><b>Best</b> &amp; new.</p>"), $"[{tagPage}] [{tagDialog}] [{tagRaw}]");
+await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
+Check("... another field saved: the description keeps its HTML, for Jellyfin's page and a combine", tagFolder.Overview == "<p><b>Best</b> &amp; new.</p>" && svc.OverviewOf(TagBook()) == tagFolder.Overview, $"[{tagFolder.Overview}] [{svc.OverviewOf(TagBook())}]");
+(tagFolder.Overview, tagFolder.LockedFields) = ("Plain &amp; on\r\ntwo lines ", Array.Empty<MetadataField>());
+index.Invalidate();
+await svc.EditAsync(TagBook(), TagSave(r => r.Overview = "Plain & on\ntwo lines"), default); // as a text box gives it back
+Check("... a plain one sent back as a text box gives it: kept as it was", tagFolder.Overview == "Plain &amp; on\r\ntwo lines ", $"[{tagFolder.Overview}]");
+await svc.EditAsync(TagBook(), TagSave(r => r.Overview = "Best & newer."), default);
+Check("... changed in the dialog: what was typed", tagFolder.Overview == "Best & newer.", $"[{tagFolder.Overview}]");
 await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = ("  ", Array.Empty<string>())), default);
 // Renamed: Jellyfin makes the folder and its files again, with the files' tags, and the edit follows.
 var tagNewDir = $"{Root}/Tag Author/Tagged (2020)";

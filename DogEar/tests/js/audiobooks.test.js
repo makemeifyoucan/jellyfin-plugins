@@ -3324,6 +3324,18 @@ run(async () => {
         check('a header menu open over a book\'s page, ' + how + ' twice: the menu closes, then the page', first.closed && first.page === 1 && !first.exits
             && !doc.querySelector('.abp-book') && im.exits === 0, { first, then: doc.querySelectorAll('.abp-book').length, exits: im.exits });
         if (how === 'the app\'s back') {
+            // Jellyfin's cast menu stays open under its "end session?" dialog (RemotePlayActiveMenu.tsx 12.4, 53-75)
+            doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+            await wait(150);
+            menu.open();
+            const dialog = doc.body.appendChild(doc.createElement('div'));
+            dialog.className = 'dialogContainer';
+            await back();
+            check('... with a dialog of Jellyfin\'s over the menu: left to Jellyfin, which closes the dialog', !closed() && im.exits === 1 && doc.querySelectorAll('.abp-book').length === 1, { closed: closed(), exits: im.exits });
+            dialog.remove();
+            im.exits = 0;
+            await back();
+            await back();
             menu.open();
             await back();
             check('... over Jellyfin\'s own page: left to Jellyfin', !closed() && im.exits === 1, { closed: closed(), exits: im.exits });
@@ -12942,6 +12954,19 @@ run(async () => {
         const over = { book: !!t.page() && t.page().classList.contains('abp-book'), y: t.y() };
         await t.back();
         check(name + 'left with a book\'s page over it: Back to that page, then Back to it, each where it was', over.book && over.y === 80 && look() === was, { over, now: look() });
+        if (!plain) {
+            // The header's link to the library it shows, pressed over a book's page: react-router replaces the entry, under a
+            // new key (react-router-dom 6.30.4, useLinkClickHandler).
+            t.y(140);
+            t.page().querySelector('.abp-grid .abp-card .cardImageContainer').click();
+            await wait(300);
+            w.history.replaceState({ usr: null, key: 'again', idx: 9 }, '', LIBRARY);
+            await wait(300);
+            const same = look();
+            await t.go('#/movies', plain);
+            await t.back();
+            check(name + 'a link to it pressed over a book\'s page: it shows as it was, then left and Back, still', same === was.replace(/,260$/, ',140') && look() === same, { was, same, now: look() });
+        }
         await t.go('#/movies', plain);
         await t.go(LIBRARY, plain);
         check(name + 'opened by a new link, it starts anew', look() === fresh.replace('Authors', 'Series') && /^true,,no box,all,Authors,\d+,0$/.test(fresh), { fresh, now: look() });
@@ -13004,6 +13029,28 @@ run(async () => {
         await wait(1300);
         await t.back();
         check('... left, another book started elsewhere, and Back to the player: that book\'s, at its top', look() === 'open,0' && /Project Hail Mary/.test(t.page().textContent), look());
+        w.close();
+    }
+    // Jellyfin's page underneath built anew (its three last views are kept, viewContainer.js 12.4) comes after DogEar's is
+    // back at its place, and jellyfin-web scrolls to the top for it (libraryMenu.js 815-818).
+    {
+        const t = await placed(), { w, doc } = t;
+        doc.addEventListener('pageshow', e => { if (!e.detail.isRestored) { w.scrollTo(0, 0); } });
+        const shown = () => (doc.querySelector('.mainAnimatedPages') || doc.body).dispatchEvent(new w.CustomEvent('pageshow', { detail: { isRestored: false }, bubbles: true }));
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await t.go('#/queue');
+        shown();
+        const first = t.y();
+        t.y(90);
+        await t.go('#/movies');
+        shown();
+        const movies = t.y();
+        t.y(30);
+        await t.back();
+        const back = t.y();
+        shown();
+        check('Back to the player, Jellyfin\'s page under it shown after it: it stays where it was', first === 0 && movies === 0 && back === 90 && t.y() === 90, { first, movies, back, y: t.y() });
         w.close();
     }
     // Every page closed leaves its place, for as long as Jellyfin's page stays open: only the newest 50 are kept.

@@ -49,9 +49,14 @@ public static partial class TextMatch
     [GeneratedRegex(@"</?(p|br|hr|b|i|u|em|strong|small|sup|sub|font|center|span|div|ul|ol|li|a|h[1-6]|blockquote)(\s[^<>]*)?/?>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex HtmlRegex();
 
-    // Where a line ends in HTML.
-    [GeneratedRegex(@"<br\b[^>]*>|</(li|div|h[1-6])>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex LineEndRegex();
+    [GeneratedRegex(@"<br\b[^>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex LineBreakRegex();
+
+    // Blocks opening and closing in HTML, one after the other: the text before and after them stands on its own lines,
+    // also where a closing tag is left out. The white space around them is the source's (looked at once: the lookbehind).
+    // p: one of them is a paragraph's.
+    [GeneratedRegex(@"(?<!\s)\s*(</?((?<p>p)|hr|div|ul|ol|li|h[1-6]|blockquote)(\s[^<>]*)?/?>\s*)+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    private static partial Regex BlocksRegex();
 
     [GeneratedRegex(@"<[^>]+>", RegexOptions.CultureInvariant)]
     private static partial Regex TagRegex();
@@ -358,7 +363,7 @@ public static partial class TextMatch
             return null;
         }
 
-        var s = LineEndRegex().Replace(html, "\n").Replace("</p>", "\n\n", StringComparison.OrdinalIgnoreCase);
+        var s = BlocksRegex().Replace(LineBreakRegex().Replace(html, "\n"), m => m.Groups["p"].Success ? "\n\n" : "\n");
         s = TagRegex().Replace(s, string.Empty);
         s = WebUtility.HtmlDecode(s);
         var lines = s.Split('\n').Select(l => l.Trim());

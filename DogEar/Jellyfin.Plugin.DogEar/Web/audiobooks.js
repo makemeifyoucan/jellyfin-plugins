@@ -5173,6 +5173,13 @@
     function syncHistory(moved) {
         var chain = historyChain();
         var has = {};
+        // The route's page stays open from one entry of its address to another (a link to it, pressed again, replaces the
+        // entry under a new key): it is the new one's.
+        screens.forEach(function (s) {
+            if (s.bound) {
+                s.key = routeKey();
+            }
+        });
         chain.forEach(function (c) { has[c.key] = true; });
         // Each through safely, as in onLocation: this runs inside jellyfin-web's own pushState and replaceState (see
         // watchNavigation), which one that throws would break, and the rest would stay open.
@@ -5327,6 +5334,18 @@
             window.scrollTo(0, s.place);
         }
         s.place = 0;
+    }
+
+    // jellyfin-web scrolls to the top as it shows a page of its own (libraryMenu.js 12.4, 815-818, on document): one that
+    // comes under a page of DogEar's, slower than it, took that page from its place.
+    function keepPlace() {
+        var y = null;
+        window.addEventListener('pageshow', function () { y = topScreen() ? window.scrollY : null; }, true);
+        window.addEventListener('pageshow', function () {
+            if (y !== null && window.scrollY !== y) {
+                window.scrollTo(0, y);
+            }
+        });
     }
 
     // What a page shows in box when its answer failed. Opened again, its place (s.place) and what had the focus there
@@ -5991,8 +6010,9 @@
     }
 
     // A dialog of Jellyfin's own (its confirm, say) is closed by Jellyfin, not taken for one of ours.
+    var NATIVE_DIALOG = '.dialogContainer:not(.abp-ui)';
     function nativeDialogOpen() {
-        return !!(document.querySelector('.dialogContainer:not(.abp-ui)') || nativeMenu());
+        return !!(document.querySelector(NATIVE_DIALOG) || nativeMenu());
     }
 
     // The open menu, drawer or dialog on top of those jellyfin-web makes with MUI (its header's). MUI keeps closed ones in
@@ -6007,7 +6027,8 @@
     // (useModal.js 105-126). Left to Jellyfin, which doesn't know these menus (appRouter.js 12.4, 124-133: canGoBack),
     // Back left the page with the menu open or, with home under the page, the app. Returns whether there was one.
     function closeNativeMenu() {
-        var menu = topScreen() && nativeMenu();
+        // Not one under a dialog of Jellyfin's (its "end session?" over the cast menu): that closes first, by Jellyfin.
+        var menu = topScreen() && !document.querySelector(NATIVE_DIALOG) && nativeMenu();
         if (menu) {
             menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         }
@@ -9661,6 +9682,7 @@
             }
         });
         document.addEventListener('viewshow', function () { setTimeout(onRoute, 50); }, true);
+        keepPlace();
         window.addEventListener('resize', function () {
             document.querySelectorAll('.abp-shelf, .emby-scroller-container.abp-series-row, .abp-people').forEach(function (sh) {
                 if (sh.isConnected) {
