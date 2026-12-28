@@ -49,8 +49,8 @@ for its window's `Date.now` and `performance.now`, and the timers of a second or
     (`scheduleWake`);
   - its settings' retry (`settingsFailed`): a page that never got them follows no book;
   - its one wait of a book's end at its skipped end credits (`queueBackOrStop`, 20 s at most);
-  - its asking for a book whose stream broke off (`lostSoon`, every 15 s while the break's record stands): a locked
-    phone's book comes back by itself;
+  - its asking for a book whose stream broke off (`lostSoon`, every 15 s while the break's record stands, every
+    5 s for a file at its end): a locked phone's book comes back by itself;
   - `player.js`'s `watchSleep` (Android's sleeping sound path): don't change it without a device.
 
   Short waits that follow a press or a player's event (a start's timeout, say) run there as well. Nothing else runs on
@@ -125,7 +125,9 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   reach the player as the listener's do, and a question cut short misses a move elsewhere (tried and taken out,
   2026-12-27). The book shows as playing meanwhile, with a message at the first try
   and one at giving up (the user's decision, 2026-12-27). The player keeps from jellyfin-web what it would answer by
-  stopping the book. Two probes pin both sides ("random runs" in `player.test.js` and `audiobooks.test.js`).
+  stopping the book. A file's end is such a break too (`ended`, `broke`): jellyfin-web asks once for what comes next and
+  drops the book when refused, so it hears of the end only once DogEar's server has answered. Two probes pin both sides
+  ("random runs" in `player.test.js` and `audiobooks.test.js`).
 - **A device heard again after its reports stopped coming** (`PlaybackMonitor.Outdated`): where it stands is the book's
   place when no other play changed the book since it was last heard (it is ahead of the server). After another device
   played on, it isn't. What the device tells after that counts again (played on there, or a place picked): "last

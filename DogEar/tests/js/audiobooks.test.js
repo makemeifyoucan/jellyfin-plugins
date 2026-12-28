@@ -404,6 +404,12 @@ async function setup(hash, overrides) {
         w.eval(playerScript);
     }
     w.eval(script);
+    // DogEar's server, asked whether the book went on elsewhere (askElsewhere: at every file's end, too): it is there, and
+    // it didn't. fakeElsewhere puts its own in.
+    w.XMLHttpRequest = function () {
+        this.open = this.setRequestHeader = () => {};
+        this.send = () => setTimeout(() => { this.status = 200; this.responseText = '{"Moved":false}'; this.onloadend(); }, 0);
+    };
     // Then jellyfin-web loads its plugins: DogEar's player made with its parts, one of playbackManager's players.
     const pmOptions = Object.assign({ errorDelay: 0, skips: true, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) },
         withOwn ? { players: [] } : null, morePm);
@@ -3710,8 +3716,8 @@ run(async () => {
     }
 
     // The page's own requests (the Elsewhere question, by XMLHttpRequest) are answered by t.answer(xhr), 200 ms on, or
-    // t.answerIn ms (never, when it gives nothing: the request's own timeout), and t.later(ms) moves the page's clock on.
-    // For the two sections below.
+    // t.answerIn ms (never, when it gives nothing: the request's own timeout, or a failure t.failsIn ms on), and t.later(ms) moves the page's clock on.
+    // An answer of another status is { raw: { status, responseText } }. For the three sections below.
     const fakeElsewhere = (t, answer) => {
         const { w } = t, asked = [];
         let shift = 0;
@@ -3726,9 +3732,9 @@ run(async () => {
                 asked.push(xhr);
                 const a = t.answer(xhr);
                 setTimeout(() => {
-                    Object.assign(xhr, a ? { status: 200, responseText: typeof a === 'string' ? a : JSON.stringify(a) } : { status: 0, responseText: '' });
+                    Object.assign(xhr, a && a.raw ? a.raw : a ? { status: 200, responseText: typeof a === 'string' ? a : JSON.stringify(a) } : { status: 0, responseText: '' });
                     xhr.onloadend();
-                }, a ? t.answerIn || 200 : xhr.timeout);
+                }, a ? t.answerIn || 200 : t.failsIn || xhr.timeout);
             };
         };
         // toastLog(): every message shown from now on, in order, one shown again after it went counted again (a message
@@ -4462,12 +4468,225 @@ run(async () => {
                 && toasts.join('|') === LOST + '|' + LOST && t.player.paused() === false, { back, toasts, paused: t.player.paused() });
             t.w.close();
         }
+        {
+            // A server that answers with a refusal (the sign-in over) is there: three asks, not five minutes.
+            const t = await brokenOff(() => ({ raw: { status: 401, responseText: '' } }));
+            await wait(62000);
+            check('a stream broke off, the server refusing to say whether the book moved: an answer all the same, and the third is the last', t.asked.length === 3
+                && t.player.paused() === true, { asked: t.asked.length, errors: t.pm.errors.length, paused: t.player.paused() });
+            t.w.close();
+        }
         for (const [name, set] of [
             ['with no network', t => Object.defineProperty(t.w.navigator, 'onLine', { value: false, configurable: true })],
             ['in a SyncPlay group', t => { t.pm.syncPlayEnabled = true; }]]) {
             const t = await brokenOff(NO, { set });
             await wait(40000);
             check(`a stream broke off ${name}: nothing asked`, t.asked.length === 0 && t.pm.errors.length === 1, t.asked.length);
+            t.w.close();
+        }
+    }
+
+    // ---------------- a file that ends while the server is away: the book waits, and goes on once it answers
+    // (dogear-bug-queue-ends-server-away)
+    {
+        // A file of the multi-file book (its second, or the one given) plays to its end, DogEar's server answering with
+        // answer(xhr): null gives no answer, at once (the network gone) or after t.failsIn ms. t.told(): 1 once
+        // jellyfin-web was told of the end (it stops twice, the second time as it starts the next file); t.file(): which of the book's files plays, counted from 1.
+        const LOST = 'Connection lost. The book goes on by itself when it is back.', STILL = 'Still no connection. Press Play to try again.';
+        const NONE = () => null;
+        const playing = async (answer, { file = 1, method = 'DirectPlay', over } = {}) => {
+            const t = await setup('#/home', Object.assign({ __play: (p, q) => Object.assign(p, { StartIndex: 0, StartPositionTicks: 200 * TICKS }) }, over));
+            fakeElsewhere(t, answer);
+            t.failsIn = 1;
+            const a = await addAudio(t.w, MULTI_IDS[file], 100, { method });
+            await wait(1300);
+            t.media.advance(a, 1);
+            return Object.assign(t, { a,
+                told: () => Math.min(1, t.pm.stops.length),
+                file: () => MULTI_IDS.indexOf(playingItem(t)) + 1,
+                at: () => Math.round((t.hub.position() || 0) / TICKS),
+                plays: () => posted(t.calls, 'Audiobooks/Books/book2/Play').length,
+                finishes: () => posted(t.calls, 'Audiobooks/Books/book2/Finished').length });
+        };
+        const ended = async (answer, how) => {
+            const t = await playing(answer, how);
+            t.media.finish(t.a, how && how.method === 'Transcode' ? 200 : undefined);
+            await turns();
+            return t;
+        };
+
+        for (const method of ['DirectPlay', 'Transcode']) {
+            const t = await ended(NONE, { method });
+            const about = `a file ends with the server away (${method})`;
+            check(`${about}: DogEar's server is asked at once, jellyfin-web isn't told, and the book is shown as playing`, t.asked.length === 1
+                && t.told() === 0 && t.file() === 2 && t.player.paused() === false && !t.toasts(), { asked: t.asked.length, told: t.told(), file: t.file(), paused: t.player.paused() });
+            await wait(5300);
+            check(`${about}: asked again 5 s on, with the message`, t.asked.length === 2 && t.toasts() === LOST, { asked: t.asked.length, toasts: t.toasts() });
+            await wait(20000);
+            check(`${about}: ...and every 5 s, the book kept`, t.asked.length === 6 && t.told() === 0 && t.file() === 2 && t.player.paused() === false, { asked: t.asked.length, told: t.told() });
+            t.answer = NO;
+            await wait(5600);
+            check(`${about}: the server back, the next file plays, with nothing stopped or started by DogEar`, t.told() === 1 && !!t.pm.stops[0].nextItem && t.file() === 3
+                && t.player.paused() === false && t.a.paused === false && t.pm.errors.length === 0 && t.plays() === 0, { told: t.told(), file: t.file(), paused: t.player.paused(), errors: t.pm.errors });
+            const asked = t.asked.length;
+            await wait(30000);
+            check(`${about}: nothing more is asked once it plays`, t.asked.length === asked && !t.toasts(), { more: t.asked.length - asked, toasts: t.toasts() });
+            t.w.close();
+        }
+        for (const [name, answer, away] of [
+            ['the book gone from the server (404)', { status: 404, responseText: '{"title":"Not Found","status":404}' }],
+            ['the sign-in over (401)', { status: 401, responseText: '' }],
+            ['an error of the server\'s (500)', { status: 500, responseText: 'Error processing request.' }],
+            ['the server starting (503)', { status: 503, responseText: '{}' }, true],
+            ['a proxy with no server behind it (502)', { status: 502, responseText: '<html>' }, true],
+            ['a proxy that knows no server there (its own 404)', { status: 404, responseText: '404 page not found' }, true],
+            ['a proxy\'s page (200)', { status: 200, responseText: '<html>' }, true]
+        ]) {
+            const t = await ended(() => ({ raw: answer }));
+            await wait(1000);
+            check(`a file ends, the answer ${name}: ${away ? 'no answer, so the book waits' : 'an answer, so jellyfin-web is told'}`, t.told() === (away ? 0 : 1)
+                && t.file() === (away ? 2 : 3), { told: t.told(), file: t.file() });
+            t.w.close();
+        }
+        {
+            // The book's last file: the book is finished once the server is back, not before, nor lost.
+            const t = await ended(NONE, { file: 2 });
+            await wait(12000);
+            const before = t.finishes(), kept = t.file() === 3;
+            t.answer = NO;
+            await wait(6000);
+            check('the book\'s last file ends with the server away: finished once the server is back', before === 0 && kept && t.finishes() === 1 && t.told() === 1,
+                { before, kept, finishes: t.finishes(), told: t.told() });
+            t.w.close();
+        }
+        {
+            // A Pause while it waits: the server back, the book stays quiet; Play goes on to the next file.
+            const t = await ended(NONE);
+            await wait(7000);
+            t.pm.playPause();
+            t.answer = NO;
+            const asked = t.asked.length;
+            await wait(20000);
+            check('a file ended with the server away, then a Pause: nothing more is asked, and the book stands paused', t.asked.length === asked && t.told() === 0
+                && t.player.paused() === true && t.file() === 2, { more: t.asked.length - asked, told: t.told(), paused: t.player.paused() });
+            t.pm.playPause();
+            await wait(2500);
+            check('a file ended with the server away, a Pause, then Play: the next file plays', t.told() === 1 && t.file() === 3 && t.player.paused() === false && t.a.paused === false,
+                { told: t.told(), file: t.file(), paused: t.player.paused() });
+            t.w.close();
+        }
+        {
+            // A Stop: heard, and no next file.
+            const t = await ended(NONE);
+            await wait(7000);
+            t.pm.stop();
+            t.answer = NO;
+            const asked = t.asked.length;
+            await wait(20000);
+            check('a file ended with the server away, then a Stop: the book stops, and nothing plays or is asked after it', t.told() === 1 && !t.pm.stops[0].nextItem
+                && t.hub.item() === null && t.asked.length === asked, { stops: t.told(), item: playingItem(t), more: t.asked.length - asked });
+            t.w.close();
+        }
+        for (const paused of [false, true]) {
+            // A seek back into the file, which is all there: it plays on from there (or stands paused there), and its end
+            // then waits anew, asked about as of then.
+            const t = await ended(NONE);
+            await wait(7000);
+            if (paused) {
+                t.pm.playPause();
+            }
+            t.pm.seek(250 * TICKS);
+            await wait(1000);
+            const asked = t.asked.length, there = t.at(), plays = t.a.paused === paused && t.player.paused() === paused;
+            await wait(20000);
+            check(`a file ended with the server away, a seek back${paused ? ' while paused' : ''}: ${paused ? 'it stands paused there' : 'it plays on from there'}, and nothing more is asked`, plays
+                && there >= 249 && there <= 252 && t.asked.length === asked && t.told() === 0 && !t.hub.brokeOff(), { plays, there, more: t.asked.length - asked, told: t.told() });
+            if (paused) {
+                t.pm.playPause();
+                await wait(2000);
+            }
+            const from = t.asked.length;
+            t.media.finish(t.a);
+            await wait(1000);
+            const ms = t.pausedMs(from);
+            t.answer = NO;
+            await wait(6000);
+            check(`...and as it ends again${paused ? ', played on' : ''}, the server is asked as of then, and the next file plays once it answers`, ms.length === 1 && ms[0] < 1000 && t.told() === 1
+                && t.file() === 3, { ms, told: t.told(), file: t.file() });
+            t.w.close();
+        }
+        {
+            // The same for a converted file, whose seek takes a new stream: it is asked for there once the server is back,
+            // and the file isn't over.
+            const t = await ended(NONE, { method: 'Transcode' });
+            t.pm.hold('changeInfo');
+            await wait(7000);
+            t.pm.seek(250 * TICKS);
+            await wait(1000);
+            t.answer = NO;
+            await wait(5000);
+            t.pm.unhold('changeInfo');
+            while (t.pm.held('changeInfo')) { t.pm.release('changeInfo'); }
+            await wait(1000);
+            check('a converted file ended with the server away, a seek back: it plays on from there once the server is back', t.told() === 0 && t.file() === 2
+                && t.at() >= 249 && t.at() <= 260 && t.a.paused === false && t.player.paused() === false, { told: t.told(), file: t.file(), at: t.at(), paused: t.player.paused() });
+            t.w.close();
+        }
+        {
+            // The book went on elsewhere while this one waited: it stands paused, and Play goes there.
+            const t = await ended(NONE);
+            await wait(12000);
+            t.answer = YES;
+            await wait(6000);
+            const stood = t.player.paused() === true && t.told() === 0;
+            t.pm.unpause();
+            await wait(2500);
+            check('a file ended with the server away, the book went on elsewhere: it stands paused, and Play goes there', stood && t.plays() === 1 && t.file() === 1
+                && t.at() >= 200 && t.at() < 205, { stood, plays: t.plays(), file: t.file(), at: t.at() });
+            t.w.close();
+        }
+        {
+            // The server away for long: given up on after five minutes, with its message; a Play asks again.
+            const t = await ended(NONE);
+            const toasts = t.toastLog();
+            await wait(5 * 60000 + 6000);
+            const asked = t.asked.length, stood = t.player.paused() === true && t.told() === 0 && t.file() === 2;
+            await wait(30000);
+            check('a file ended, the server away for long: the book stands paused after five minutes, says so, and asks no more', stood && t.asked.length === asked
+                && toasts.join('|') === [LOST, STILL].join('|'), { stood, more: t.asked.length - asked, toasts });
+            t.answer = NO;
+            t.pm.unpause();
+            await wait(2500);
+            check('a file ended, given up on, the server back: Play goes on to the next file', t.told() === 1 && t.file() === 3 && t.player.paused() === false, { told: t.told(), file: t.file() });
+            t.w.close();
+        }
+        {
+            // No network, and the server on this very device, which answers all the same.
+            const t = await playing(NO);
+            Object.defineProperty(t.w.navigator, 'onLine', { value: false, configurable: true });
+            t.media.finish(t.a);
+            await wait(1000);
+            check('a file ends on a device with no network, its server answering: the next file plays', t.told() === 1 && t.file() === 3, { told: t.told(), file: t.file() });
+            t.w.close();
+        }
+        {
+            // A converted file Jellyfin measured longer than it is: its stream ends early, which is a break, and the new one
+            // finds nothing more. That is the file's end: asked about at once, not at the break's next look 15 s on.
+            const t = await playing(NO, { method: 'Transcode' });
+            t.media.playRejects = url => (url.replace(/-/g, '').includes(MULTI_IDS[1]) ? 'NotSupportedError' : null);
+            t.media.finish(t.a, 100);
+            await wait(1500);
+            check('a file measured too long, its retry an empty stream: the next file plays at once', t.told() === 1 && t.file() === 3 && t.pm.errors.length === 1,
+                { told: t.told(), file: t.file(), errors: t.pm.errors.length });
+            t.w.close();
+        }
+        {
+            // A device in a SyncPlay group goes on with the group: jellyfin-web is told at once.
+            const t = await playing(NONE);
+            t.pm.syncPlayEnabled = true;
+            t.media.finish(t.a);
+            await turns();
+            check('a file ends in a SyncPlay group: jellyfin-web is told at once', t.told() === 1 && t.asked.length === 0, { told: t.told(), asked: t.asked.length });
             t.w.close();
         }
     }
@@ -9055,6 +9274,7 @@ run(async () => {
         let seen = null;
         w.Events.on(pm, 'playbackstop', () => { seen = { bar: bar(), finished: posted(calls, 'Audiobooks/Books/book2/Finished').length }; });
         media.finish(a);
+        await waitFor(() => seen); // the server asked first (player.js, ended)
         check('stop decided in Jellyfin\'s stop: the book\'s end handled there (finished, no longer shown)', !!seen && !seen.bar && seen.finished === 1, seen);
         await wait(300);
         const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
@@ -9903,7 +10123,9 @@ run(async () => {
         const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
         await wait(1300);
         const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        const stopped = new Promise(r => w.Events.on(pm, 'playbackstop', () => r()));
         media.finish(a);
+        await stopped; // the server asked first (player.js, ended)
         const between = bar() === 'Open the audiobook player' && !hub.item() && pm.stops.length === 1 && !!pm.stops[0].nextItem;
         pm.stop(); // Jellyfin's Stop (its now-playing bar, the Android notification, a remote), before its nextTrack has run
         await wait(500);

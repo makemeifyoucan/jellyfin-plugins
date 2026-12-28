@@ -178,7 +178,7 @@
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // where the file's last stream cut short ended, in ms (see ended)
-        var brokenOff = null;     // {at, left, stream, taken, play, again}: the last stream cut short or failed, when (by hub.clock; at: moved on by each ask; left, taken: see broke), a Play since, asked for again (awaitOrRetryStream)
+        var brokenOff = null;     // {at, left, stream, end, taken, play, again}: the last stream cut short, failed or at the file's end (end: see ended), when (by hub.clock; at: moved on by each ask; left, taken: see broke), a Play since, asked for again (awaitOrRetryStream)
         var asksOn = false;       // DogEar asks for the stream that broke off (hub.lost): the player says it plays
         var hidPause = false;     // and jellyfin-web, told so, hasn't heard of the element's pause (hub.lost)
         var failing = false;      // while jellyfin-web is told of an error (fail)
@@ -198,10 +198,10 @@
         }
 
         // DogEar's hook hub[name], where audiobooks.js set it, and its answer. A failure in it is thrown on its own.
-        function tellDogEar(name, data) {
+        function tellDogEar(name, data, more) {
             if (typeof hub[name] === 'function') {
                 try {
-                    return hub[name](data);
+                    return hub[name](data, more);
                 } catch (e) {
                     setTimeout(function () { throw e; }, 0);
                 }
@@ -309,6 +309,12 @@
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
                 if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
                 startSeek = false;
+                if (brokenOff && brokenOff.end && brokenOff.stream === opts && !el.ended) {
+                    brokenOff = null; // back from a file's end that waited for the server (see ended): it plays on from there
+                    if (!startPaused) {
+                        playOn();
+                    }
+                }
             });
             el.addEventListener('seeked', function () {
                 var s = seekTo;
@@ -393,10 +399,20 @@
                 return;
             }
             cutShort = null;
-            // Played to its end: reported as the whole file, wherever the stream's last reading was.
-            var endMs = full && rt > 0 ? rt : at;
-            tellDogEar('ended', { itemId: (opts.item || {}).Id, full: full, ticks: endMs * TICKS_PER_MS });
-            stopped(endMs);
+            // Played to its end: reported as the whole file, wherever the stream's last reading was. jellyfin-web asks the
+            // server once for what comes next, and refused, it drops the book with its error (playbackmanager.js 12.4 lines
+            // 3210-3233, 2436-2452). So the end is a break too, of a stream with nothing left to ask for: jellyfin-web
+            // hears of it once DogEar's server has answered (awaitOrRetryStream), at once when DogEar doesn't ask
+            // (dogear-bug-queue-ends-server-away).
+            var end = { full: full, ms: full && rt > 0 ? rt : at };
+            if (!broke(end)) {
+                tellEnd(end);
+            }
+        }
+
+        function tellEnd(end) {
+            tellDogEar('ended', { itemId: (opts.item || {}).Id, full: end.full, ticks: end.ms * TICKS_PER_MS });
+            stopped(end.ms);
         }
 
         // How much the retry of a stream cut short played before a place (ms; Infinity: this stream is no retry).
@@ -422,22 +438,22 @@
         // for it again by itself (hub.streamLost), once the file has played. jellyfin-web counts its two retries in the
         // stream's URL (onPlaybackError, playbackmanager.js 12.4 lines 3507-3512), hours apart in a long file: a stream
         // that played a minute first counts from none again (uncounted), so that jellyfin-web answers its break at once,
-        // whatever the failure.
-        function broke() {
+        // whatever the failure. end: the stream didn't break off, the file is over ({full, ms}: see ended). Answers taken.
+        function broke(end) {
             var at = placeMs();
             // left: when the sound stopped, by hub.clock as every time here: at the listener's Pause, for a book that
             // stands paused. A new stream that fails before it starts leaves that as it was; one that starts ends it
             // (started). A place picked since doesn't move it: DogEar's own seeks (the smart rewind, a credits skip)
             // come as the listener's do, and a question cut short by one would miss a move elsewhere.
             var now = hub.clock();
-            brokenOff = { at: now, stream: opts, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
-            if (errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
+            brokenOff = { at: now, stream: opts, end: end, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
+            if (!end && errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000) {
                 uncounted();
             }
             // taken: the break is DogEar's (its answer): it asks for it, or, the book paused, a Play will. One that
             // isn't (a SyncPlay group, a book it doesn't follow, no page) is jellyfin-web's alone, as without this
             // player's asking.
-            brokenOff.taken = heard && !!tellDogEar('streamLost', brokenOff.left);
+            return (brokenOff.taken = heard && !!tellDogEar('streamLost', brokenOff.left, !!end));
         }
 
         // A new stream whose start failed (name: its play()'s error) with no failure to answer jellyfin-web with:
@@ -1047,12 +1063,20 @@
         // unless a Pause, a Stop or a new stream came meanwhile. DogEar's own ask (byDogEar: hub.askAgain) is made as
         // it comes, once its server has answered. Each is jellyfin-web's next retry (a stream the device can't play as
         // first sent, a copy, is then converted in full), and the one after its two starts them over (failBreak).
+        // A file at its end that waited for the server (see ended), with no place picked since: jellyfin-web is told of the
+        // end at DogEar's ask. A Play has DogEar ask its server again.
         function awaitOrRetryStream(byDogEar) {
             var seek = seekTo && !seekTo.element ? seekTo : null, cut = brokenOff && brokenOff.stream === opts ? brokenOff : null;
             if (!cut) {
                 return self.isChangingStream || (!!seek && (!!seekOnItsWay() || seek.held === opts));
             }
             var asked = seek && seek.at >= cut.at ? seek : cut, wait = asked.at + SEEK_LANDS_MS - hub.clock();
+            if (cut.end && asked === cut) {
+                if (byDogEar || !broke(cut.end)) {
+                    tellEnd(cut.end);
+                }
+                return true;
+            }
             if (byDogEar || wait <= 0) {
                 asked.at = cut.at = hub.clock();
                 asked.late = self.isChangingStream = false; // a seek is on its way again; a change was stuck (endAfterChange)
@@ -2546,7 +2570,8 @@
             return direct() ? Math.floor(elementSeconds() * TICKS) : 0;
         };
 
-        // Whether the stream playing ran out or failed, not paused by the listener: the element says paused all the same.
+        // Whether the stream playing ran out (at the file's end too, while that waits: see ended) or failed, not paused by the
+        // listener: the element says paused all the same.
         hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
         // DogEar's asking for a stream that broke off (audiobooks.js, "a stream that broke off"): whether it is on (lost,
         // told to jellyfin-web as a Play or a Pause when that changes what it was told last), and each ask (askAgain).

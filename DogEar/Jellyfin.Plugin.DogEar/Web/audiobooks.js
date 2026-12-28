@@ -1465,6 +1465,9 @@
 
     function onSeeked(seek) {
         state.creditsRest = null; // a move landed: look says where the book rests now
+        if (lost && lost.ended && !hub.brokeOff()) {
+            endLost(); // back from a file's end that waited for the server
+        }
         if (!remoteOn() && fileIndexOf(playingId()) >= 0) {
             if (planPending()) {
                 seekLandedInPlan = true;
@@ -2946,7 +2949,9 @@
     }
 
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included
-    // (waitMs, or a second and a half); its second argument tells whether DogEar's server answered at all.
+    // (waitMs, or a second and a half); its second argument tells whether the server answered at all, a refusal included (the
+    // book gone since, the sign-in over). A proxy answers for a server that is away: with 502 to 504 or its own codes, some
+    // with a 404 of theirs, which isn't JSON as Jellyfin's is.
     // Elsewhere is another device, or another tab of this one: hub.page names this tab, as its player's plays do.
     // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
     // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
@@ -2957,13 +2962,12 @@
         Object.keys(headers).forEach(function (name) { xhr.setRequestHeader(name, headers[name]); });
         xhr.timeout = waitMs || ELSEWHERE_WAIT_MS;
         xhr.onloadend = function () {
-            var moved;
+            var body = null, s = xhr.status;
             try {
-                if (xhr.status === 200) {
-                    moved = JSON.parse(xhr.responseText).Moved;
-                }
-            } catch (e) { /* not JSON: a proxy's page */ }
-            done(moved === true, typeof moved === 'boolean');
+                body = JSON.parse(xhr.responseText);
+            } catch (e) { /* not JSON: a proxy's page, or no body */ }
+            var said = s === 200 && !!body && typeof body.Moved === 'boolean';
+            done(said && body.Moved, said || s === 401 || s === 403 || s === 500 || (s === 404 && !!body));
         };
         xhr.send();
     }
@@ -2996,14 +3000,16 @@
     // - moved: the book stands paused, and Play goes on from there (see "Play after a long pause");
     // - not moved: the player reports the break again (hub.askAgain), and jellyfin-web asks for the stream. Three times
     //   in a row at most while the server answers: an answer that carries an error opens a dialog each time (line 1758).
+    // A file that ends waits the same way, before jellyfin-web is told of it (player.js, ended): refused what comes next, it
+    // would drop the book. It is asked about at once, then every 5 s: a question costs nothing here.
     // Meanwhile the player says it plays (hub.lost), and so does the button here: a press on any control is a Pause,
     // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
     // dogear-bug-broken-stream-silent.
-    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000;
+    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000, LOST_END_EVERY_MS = 5 * 1000;
     var LOST_SAME_MS = 60 * 1000; // a break this soon after a new stream's start is the same break still (streamLost)
     // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
     // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a
-    // row}; at, tries and told go on from the break before, when it is that one still (streamLost). Its times are
+    // row, ended: a file at its end}; at, tries and told go on from the break before, when it is that one still (streamLost). Its times are
     // hub.clock's, which a device's clock set back doesn't take back: the five minutes neither end for it nor start
     // again, and the time away the server is asked about stays whole. It stands for what is shown and asked, until
     // the new stream starts or stands paused; what the stream itself does is the player's to say (hub.brokeOff).
@@ -3059,23 +3065,30 @@
     // since, is that break still: its tries and its message go on, and its five minutes from the time it was
     // broken off before. Streams that start and break off again seconds in would be asked for without end
     // (jellyfin-web alone stops the book at the third).
-    function streamLost(left) {
-        var pm = localPlayer(), file = playingId();
-        if (reconnecting()) {
-            return true;
-        }
-        if (fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar()) {
-            return false;
-        }
-        if (hub.brokeOff()) {
-            var now = hub.clock(), b = lostBefore, same = !!b && !askedSince(b) && now - b.back < LOST_SAME_MS;
-            var r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: left,
+    // ended: the file is at its end, and waits for the server (player.js, ended). Not one whose end goes no further: a
+    // start of DogEar's is on its way, or the book ended already, at its skipped end credits.
+    function streamLost(left, ended) {
+        var pm = localPlayer(), file = playingId(), r = reconnecting();
+        if (!r) {
+            if (fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar() || (ended && (planPending() || endHandled(state.detail)))) {
+                return false;
+            }
+            if (!hub.brokeOff()) {
+                return true;
+            }
+            var now = hub.clock(), b = lostBefore, same = !!b && !ended && !askedSince(b) && now - b.back < LOST_SAME_MS;
+            r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: left,
                 at: same ? now - (b.back - b.at) : now, tries: same ? b.tries : 0, told: same && b.told };
             countPicks(r);
-            diag('stream lost');
+            diag('stream lost', { ended: ended });
             hub.lost(true);
             lostSoon(r);
             tickSoon();
+        }
+        if (ended) { // the last break's new stream can find nothing left to play: asked at once then too
+            r.ended = true;
+            lostSoon(r);
+            lostQuestion(r);
         }
         return true;
     }
@@ -3083,7 +3096,7 @@
     // On a hidden page too: a book plays on with the phone locked.
     function lostSoon(r) {
         clearTimeout(r.timer);
-        r.timer = setTimeout(function () { lostAsk(r); }, LOST_EVERY_MS);
+        r.timer = setTimeout(function () { lostAsk(r); }, r.ended ? LOST_END_EVERY_MS : LOST_EVERY_MS);
     }
 
     function lostAsk(r) {
@@ -3102,7 +3115,13 @@
             endLost(true);
             return;
         }
-        if (!navigator.onLine) {
+        if (navigator.onLine || r.ended) { // a server on this very device answers with no network
+            lostQuestion(r);
+        }
+    }
+
+    function lostQuestion(r) {
+        if (r.asking) {
             return;
         }
         r.asking = true;

@@ -121,9 +121,15 @@ async function setup(o = {}) {
         return isStatic(url) ? (items[id] ? items[id].RunTimeTicks / TICKS : 1800) : Infinity;
     };
     answerCanPlayType(w, WITH_AAC);
-    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [] };
+    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [], lost: [], ends: [] };
     const hub = w.__dogearPlayer = {
-        streamLost: left => { rec.lost.push(left); return !rec.declines; }, // DogEar asks for the break (rec.declines: it doesn't)
+        // DogEar asks for the break (rec.declines: it doesn't). ended: the file is at its end, and its server answers at once
+        // (rec.away: it doesn't, until the test's own hub.askAgain).
+        streamLost: (left, ended) => {
+            (ended ? rec.ends : rec.lost).push(left);
+            if (ended && !rec.away && !rec.declines) { hub.askAgain(); }
+            return !rec.declines;
+        },
         rateChosen: r => rec.rateChosen.push(r),
         ended: info => rec.ended.push(info),
         seeked: info => rec.seeked.push(info),
@@ -1450,6 +1456,36 @@ run(async () => {
         await turns();
         check('cut short again: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'cut short');
+    }
+    for (const declines of [false, true]) {
+        // The same end with the server away (rec.away): jellyfin-web hears of it at DogEar's ask, as it was found to be then:
+        // read once more, the stream would be cut short a third time. A Play that DogEar doesn't ask for tells it too.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 1199.5);
+        t.media.finish(el);
+        await turns();
+        t.media.advance(el, 0.5);
+        t.rec.away = true;
+        t.media.finish(el);
+        await turns();
+        const how = declines ? 'a Play DogEar doesn\'t ask for' : 'DogEar\'s ask';
+        check(`cut short again with the server away (${how}): the end waits`, t.rec.ends.length === 1 && t.rec.ended.length === 0 && t.hub.item() === A && t.hub.brokeOff() === true
+            && t.pm.stops.length === 0, { ends: t.rec.ends, ended: t.rec.ended });
+        if (declines) {
+            t.rec.declines = true;
+            t.pm.unpause();
+        } else {
+            t.hub.askAgain();
+        }
+        await turns();
+        check(`cut short again with the server away (${how}): then it is the end, as found, and the next file plays`, t.rec.ended.length === 1 && t.rec.ended[0].full === false
+            && near(t.rec.ended[0].ticks, 20 * MIN + 0.5 * S) && t.pm.errors.length === 1 && last(t.pm.streamInfos).item === B, { ended: t.rec.ended, errors: t.pm.errors.length });
+        done(t, 'cut short again, the server away, ' + how);
     }
     // A transcode cut 10 minutes short, its retry held back before the server answers for it (or at
     // hold, one of the fake's steps).
