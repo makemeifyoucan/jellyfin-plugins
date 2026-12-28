@@ -407,6 +407,29 @@ Match("a hyphenated series name before the dash", true, "Spider-Man - Forever Yo
 Match("'Series 1' is book 1, named after the series", true, "Dungeon Crawler Carl 1", "Matt Dinniman", "Dungeon Crawler Carl");
 Eq("html", "Para one.\n\nPara two & more", TextMatch.HtmlToText("<p>Para one.</p><p>Para two &amp; more</p>"));
 Eq("html: markup alone is no text", (null, null, null), (TextMatch.HtmlToText("<p></p>"), TextMatch.HtmlToText("<p>&nbsp;</p><br/>"), TextMatch.HtmlToText(" ")));
+Eq("html: a heading, a list and any line break end their line", "About\nOne\nTwo\nThree\nFour", TextMatch.HtmlToText("<h2>About</h2><ul><li>One</li><li>Two</li></ul>Three<BR clear=\"all\">Four"));
+Eq("html: a block's opening tag, a rule and a list's end end the line before them too, once", "First.\n\nSecond.\nOne\nTwo\nAfter\nLast",
+    TextMatch.HtmlToText("First.<p>Second.<ul>\n  <li>One\n  <li>Two</li>\n</ul>After<hr/>Last"));
+Eq("html: a list's items on lines of their own aren't spread", "One\nTwo", TextMatch.HtmlToText("<ul>\n<li>One</li>\n<li>Two</li>\n</ul>"));
+Eq("html: line breaks beside blocks: a blank line where a browser shows one", ("A\n\nOne", "A\nOne", "A\n\nB", "A\nB\n\nC"), (
+    TextMatch.HtmlToText("A<br><br><ul><li>One</li></ul>"), TextMatch.HtmlToText("A<br><ul><li>One</li></ul>"),
+    TextMatch.HtmlToText("<div>A</div><div><br></div><div>B</div>"), TextMatch.HtmlToText("A<br />\nB<br/>\n<br/>C")));
+foreach (var typed in new[] { "Plain.", "Two\nlines\n\nand a gap", "The <p> tag", "Q&amp;A as typed", "I <3 a < b & c", "<b>Bold</b>", "&lt;", "<untitled> & \u2028 more" })
+{
+    Eq($"a description typed where tags were shown as text: shown as typed: {typed}", typed, TextMatch.PlainText(TextMatch.FromPlainText(" " + typed + "\n", "The &lt;b&gt; tag")));
+}
+
+Eq("a description in HTML put in the dialog, over a plain one, one in HTML and none: kept as HTML", ("<p>One</p><p>Two &amp; three</p>", "<p>One</p>", "<p>One</p>"), (
+    TextMatch.FromPlainText("<p>One</p><p>Two &amp; three</p>", "Q&amp;A <3"), TextMatch.FromPlainText("<p>One</p>", "<p>Other &amp; more</p>"), TextMatch.FromPlainText("<p>One</p>", null)));
+Eq("html: a comment, and a tag with a sign like a tag's in an attribute, go whole", ("Hi", "Cute story"), (
+    TextMatch.HtmlToText("<p>Hi</p><!-- <b>x</b>\n<p>y -->"), TextMatch.HtmlToText("<p>Cute <img src='a>b' alt=\"<3\">story</p>")));
+Eq("a description typed: a plain one kept plain, one left as shown as it was, an empty one none", ("A < b & c", "<p>One\r\ntwo</p>", null, null), (
+    TextMatch.FromPlainText("A < b & c", null), TextMatch.FromPlainText("One\ntwo", "<p>One\r\ntwo</p>"), TextMatch.FromPlainText(" ", ""), TextMatch.FromPlainText(null, "<p></p>")));
+Eq("a description with a sign like a tag's before its HTML: all its words", "For ages <3 and up, a < b. Great fun", TextMatch.PlainText("For ages <3 and up, a < b. <b>Great</b> fun"));
+Eq("a description with HTML shown as text", "Best & brightest\n\nA site", TextMatch.PlainText("<p><b>Best</b> &amp; brightest</p><P class=\"x\">A <a href=\"https://example.org\">site</a></P>"));
+Eq("a plain description shown as it is", "I <3 books, a < b > c,  and <untitled>\r\n Line 2", TextMatch.PlainText("I <3 books, a < b > c,  and <untitled>\r\n Line 2"));
+Eq("a plain description's entities shown as their signs", "It\u2019s Q&A; <untitled>", TextMatch.PlainText("It&rsquo;s Q&amp;A; <untitled>"));
+Eq("a description of markup alone, and none", (null, null, ""), (TextMatch.PlainText("<p></p>"), TextMatch.PlainText(null), TextMatch.PlainText("")));
 
 // ---------------- SidecarText: a chapter file's letters
 byte[] In(int codePage, string text) => (System.Text.CodePagesEncodingProvider.Instance.GetEncoding(codePage) ?? System.Text.Encoding.GetEncoding(codePage)).GetBytes(text);
@@ -787,7 +810,7 @@ if (webMissing.Length > 0)
     return 1;
 }
 
-// At start-up (WebFilePreparation), before any request. audiobooks.js, the first of them, is made to wait here, then to
+// At start-up (WebFilePreparation), before any request. audiobooks.js, the first script of them, is made to wait here, then to
 // fail: the server's start doesn't wait for it, and the other files are still made.
 var clientFiles = (System.Collections.IDictionary)typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
 var lazyFile = clientFiles.GetType().GetGenericArguments()[1];

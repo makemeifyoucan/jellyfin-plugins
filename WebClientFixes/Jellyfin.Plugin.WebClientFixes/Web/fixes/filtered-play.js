@@ -205,7 +205,7 @@ function joined(a, b) {
     });
 }
 
-// The page shown, its first items (FILTERED_BY_ID) with what play asks for.
+// The items of the page shown, the first of them (FILTERED_BY_ID) with what play asks for.
 function pageDetailed(pm, shown) {
     var asked = shown.slice(0, FILTERED_BY_ID).map(function (i) { return i.Id; }).join(',');
     return pm.getItemsForPlayback(shown[0].ServerId, { Ids: asked }).then(function (result) {
@@ -217,14 +217,15 @@ function pageDetailed(pm, shown) {
 
 // What a view has to play (a promise): for Shuffle any of it, for Play All from the page shown on; where the view is
 // by Random, the page as shown, then others. At most FILTERED_QUEUE, but never fewer than the page shows (its size is
-// the user's setting, none included). The page itself when the server doesn't answer, or when Play All's answer
-// doesn't begin where the page does (something added or watched since the page was shown moves what comes after it).
+// the user's setting, none included). Only what can be queued, of the page as of the answer. The page itself when the
+// server doesn't answer, or when Play All's answer doesn't begin where the page does (something added or watched since
+// the page was shown moves what comes after it).
 // here: whether it plays on this device.
 function wholeView(pm, options, view, shuffle, here) {
-    var shown = options.items, mixed = randomSort(options.queryOptions) && !shuffle;
+    var shown = options.items, playable = shown.filter(queueable), mixed = randomSort(options.queryOptions) && !shuffle && !!playable.length;
     var limit = here ? FILTERED_QUEUE : Math.min(FILTERED_QUEUE, shown.length);
     return Promise.resolve().then(function () {
-        return Promise.all([askView(options, view, limit, here), mixed ? pageDetailed(pm, shown) : null]);
+        return Promise.all([askView(options, view, limit, here), mixed ? pageDetailed(pm, playable) : null]);
     }).then(function (answers) {
         var found = answers[0];
         if (!found.length) {
@@ -233,14 +234,14 @@ function wholeView(pm, options, view, shuffle, here) {
         if (mixed) {
             return joined(answers[1], found).slice(0, Math.max(limit, shown.length));
         }
-        if (!shuffle && found[0].Id !== shown[0].Id) {
+        if (!shuffle && playable.length && found[0].Id !== playable[0].Id) {
             return shown;
         }
         if (shown.length <= limit) {
             return found;
         }
-        var rest = shown.filter(function (i) {
-            return queueable(i) && !(shuffle && ungrouped(view, here) && collection(i));
+        var rest = playable.filter(function (i) {
+            return !(shuffle && ungrouped(view, here) && collection(i));
         });
         return joined(found, shuffle ? shuffled(rest) : rest).slice(0, shown.length);
     }).catch(function () { return shown; });
