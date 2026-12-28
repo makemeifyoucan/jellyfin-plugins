@@ -112,8 +112,9 @@ Left to itself, Jellyfin waits up to 30 seconds, each time it stops, for a film 
   the rest, or how to play an item, waits a few seconds for its answer instead of being refused.
 - **A page opened just then waits too.** Jellyfin sends its web client's page a few seconds before it is ready, and
   refuses the rest: on its own, a phone got the page without this plugin until it was loaded again, and a computer
-  "Server Unavailable". The page now shows Jellyfin's logo until Jellyfin is ready, for 30 seconds at most, then opens
-  as usual. This needs the dialog, the restart card, the health alerts or maintenance mode on, as the page has nothing
+  "Server Unavailable". The page now shows Jellyfin's logo until Jellyfin is ready, then opens as usual. A start of over
+  30 seconds still says "Server Unavailable". Other plugins' scripts wait only if those plugins have them wait (DogEar
+  does): the page can lack the others' until it is loaded again. This needs the dialog, the restart card, the health alerts or maintenance mode on, as the page has nothing
   of this plugin otherwise.
 
 What it doesn't cover:

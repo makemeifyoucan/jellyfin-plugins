@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Web;
@@ -16,10 +17,36 @@ namespace Jellyfin.Plugin.ServerControlInterface.Web;
 /// </summary>
 public static class PageScript
 {
+    public const string ContentType = "application/javascript; charset=utf-8";
+
     private static readonly Lazy<Prepared?> Script = new(Prepare);
 
     /// <summary>The script's bytes, or null when the plugin's resources lack it.</summary>
     public static Prepared? Get() => Script.Value;
+
+    /// <summary>
+    /// The body for a request for the script, its headers set on the response (but its type and length), or null when the
+    /// plugin's resources lack it. Asked for with ?v=&lt;version&gt;, so a copy never changes and is kept; without it (a page
+    /// opened while Jellyfin starts), it isn't.
+    /// </summary>
+    public static byte[]? Answer(HttpContext context)
+    {
+        if (Get() is not { } script)
+        {
+            return null;
+        }
+
+        var (body, encoding) = script.For(context.Request.Headers.AcceptEncoding);
+        var headers = context.Response.Headers;
+        headers.CacheControl = context.Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
+        headers.Vary = "Accept-Encoding";
+        if (encoding is not null)
+        {
+            headers.ContentEncoding = encoding;
+        }
+
+        return body;
+    }
 
     private static Prepared? Prepare()
     {

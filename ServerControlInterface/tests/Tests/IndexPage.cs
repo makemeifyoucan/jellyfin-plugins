@@ -10,6 +10,7 @@ using System.Net;
 using System.Text;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Plugins;
 using Microsoft.AspNetCore.Builder;
@@ -82,7 +83,15 @@ static class IndexPage
             var page = Encoding.UTF8.GetString(raw);
             check("page: opened while Jellyfin starts, it asks for the script by an address no device has kept, also on a device that has the usual page",
                 page == Edited(maintenance, starting: true) && !page.Contains("v=", StringComparison.Ordinal), $"{(int)opened.StatusCode} {page}");
-            var script = http.GetAsync(System.Text.RegularExpressions.Regex.Match(page, "src=\"([^\"]*sci\\.js[^\"]*)\"").Groups[1].Value);
+            var address = System.Text.RegularExpressions.Regex.Match(page, "src=\"([^\"]*sci\\.js[^\"]*)\"").Groups[1].Value;
+            var wait = app.Services.GetServices<IStartupFilter>().OfType<WaitForStart>().Single();
+            wait.ReadyWait = TimeSpan.FromMilliseconds(300);
+            using var late = await http.GetAsync(address);
+            check("page: in a start longer than the wait, its script is sent all the same", late.StatusCode == HttpStatusCode.OK
+                && (await late.Content.ReadAsByteArrayAsync()).AsSpan().SequenceEqual(PageScript.Get()!.Plain) && late.Content.Headers.ContentType?.MediaType == "application/javascript",
+                $"{(int)late.StatusCode} {late.Content.Headers.ContentType}");
+            wait.ReadyWait = TimeSpan.FromSeconds(30);
+            var script = http.GetAsync(address);
             var other = await http.GetAsync("../ServerControlInterface/Ping");
             await Task.Delay(500);
             var waited = !script.IsCompleted;
