@@ -97,13 +97,13 @@
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
         resolveFailed: null,   // {id, at, detail}: the playing file whose book couldn't be loaded (retryResolve), and a
                                // newer answer for that book (loadDetail)
-        ratePick: null,        // {id, rate}: a speed picked for the file playing while its book isn't known (onRateChosen, setRate)
+        ratePick: null,        // {id, rate, made (settingsTurn)}: a speed picked for the file playing while its book isn't known (onRateChosen, setRate)
         bedtimeOwed: false,    // played on while its book isn't known: bedtime's timer starts once it is (bedtimeSleep)
         bookless: null         // the id of the playing file, once known to be of no book (noBook)
     };
     var resolveCache = {};     // itemId -> bookId | false
     var detailCache = {};      // bookId -> {t, detail}
-    var sleep = null;          // {mode:'time', file (playing as it was set), endAt | left + pausedAt} | {mode:'chapter', book, chapter, bedtime}: the chapter it ends with, whether bedtime set it
+    var sleep = null;          // {mode:'time', loose (set with no book here), endAt | left + pausedAt} | {mode:'chapter', book, chapter, bedtime}: the chapter it ends with, whether bedtime set it
     // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), New in Your Series and Listen
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
@@ -833,9 +833,6 @@
             soundKnown(state.detail);
         }
 
-        if (!state.playing) {
-            endAgain(state.detail); // it plays again after its stop
-        }
         state.playing = true;
         state.pickedBook = null; // a pick is a stopped book's
         // Until the player has switched to the file playBook planned, the old one is still loaded: the place is the one
@@ -913,14 +910,14 @@
         playedOut = null;
         state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
         if (!rateHere()) {
-            state.ratePick = null; // another file's
+            savePick(); // another file's
+        }
+        if (fileIndexOf(id) < 0 || fileIndexOf(was) < 0) {
+            state.endHandledFor = null; // after a stop, or another book's file: whatever book this one is of may end again
         }
         if (fileIndexOf(id) < 0) {
-            resolveNewFile(id, again && failed.detail, true);
+            resolveNewFile(id, again && failed.detail);
             return false;
-        }
-        if (fileIndexOf(was) < 0) {
-            endAgain(state.detail); // the book's file after another book's, with no stop between
         }
         applySavedSound();
         if (moved) {
@@ -938,8 +935,9 @@
             : rest && rest.book === book ? rest : { book: book, at: Date.now() };
     }
 
-    // A book whose end was handled comes to the player again, from a stop or after something else: it may end again
-    // (creditsEnd, bookEnded). Not at a change between its own files, which the end at skipped credits goes through.
+    // A book whose end was handled may end again (creditsEnd, bookEnded). So may one whose file comes to the player from a
+    // stop or after something else (fileFound): not at a change between its own files, which the end at skipped credits
+    // goes through.
     function endAgain(d) {
         if (endHandled(d)) {
             state.endHandledFor = null;
@@ -1034,8 +1032,8 @@
         if (state.detail) {
             letBookGo(); // kept for a start (resolveNewFile) that never came
         }
-        if (state.bookless === state.itemId && sleep && sleep.file !== state.itemId) {
-            clearSleep(); // the last book's: not one set as this file plays
+        if (state.bookless === state.itemId && sleep && !sleep.loose) {
+            clearSleep(); // the last book's
         }
         setPaused(a.paused && !reconnecting());
         if (sleep && sleep.mode === 'time') {
@@ -1056,11 +1054,10 @@
     // that a start of DogEar's on its way has shown: that one plays. The last book's speed and voice boost stay until this
     // one's are known (applySavedSound), plain if it turns out to be none (noBook).
     // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
-    // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
     // Its answer acts only while its look-up is the last one, with no other file followed since (look; a Stop since is
     // no other file): a slow one (a weak network) for a file that another has replaced changes nothing. Its book is
     // shown only while the file is still the one followed too (followed; not after a Stop).
-    function resolveNewFile(id, known, came) {
+    function resolveNewFile(id, known) {
         state.pickedBook = state.bookless = null;
         state.resolving = id;
         hideUpNext();
@@ -1099,9 +1096,6 @@
                     state.pos = 0; // not the last book's place, should the player let go of the file unread
                     state.playing = true;
                 }
-                if (came) {
-                    endAgain(d);
-                }
                 soundKnown(detailIs(d.Book.Id) ? state.detail : d); // as such a start may have shown it
             });
         }).catch(function (err) {
@@ -1139,7 +1133,7 @@
         }
     }
 
-    // The speed picked for the file playing before its book was known (onRateChosen, setRate).
+    // The speed picked for the file playing before its book was known (pickRate).
     function rateHere() {
         var pick = state.ratePick;
         return pick && pick.id === state.itemId ? pick.rate : 0;
@@ -1152,6 +1146,24 @@
             state.ratePick = null;
         }
         applySavedSound();
+    }
+
+    // That file is left, or stopped, before its book was known: the speed picked is saved for it all the same, unless
+    // another was picked for the book since. For the user who picked it (forgetUser).
+    function savePick() {
+        var pick = state.ratePick, users = detailPending;
+        state.ratePick = null;
+        if (pick) {
+            resolveItem(pick.id).then(function (bookId) {
+                return bookId && users === detailPending ? loadDetail(bookId) : null;
+            }).then(function (d) {
+                var last = d && users === detailPending && settingKnown(d, 'Speed').pick;
+                if (d && users === detailPending && !(last && last.made > pick.made)) {
+                    keepSpeed(detailIs(d.Book.Id) ? state.detail : d, pick.rate);
+                    applySavedSound(); // played again since
+                }
+            }).catch(function () { /* its book can't be told: nothing to save it for */ });
+        }
     }
 
     // ---- a change on its way: a start playBook planned, or Jellyfin changing items
@@ -1731,7 +1743,7 @@
         state.paused = true;
         state.planned.pause = null;
         state.bedtimeOwed = false;
-        state.ratePick = null;
+        savePick();
         skipTried = null; // its start overtaken: not failed
         hideUpNext();
         // Only a book played to its very end goes on to the next one. Stopped just short of it (a Stop in its last seconds,
@@ -1961,9 +1973,12 @@
         return api.post('Books/' + d.Book.Id + '/Finished', { played: true });
     }
 
-    // The book is over, but something else that was played has taken its place here meanwhile (creditsEnd): it is only marked
-    // finished. What is kept of a book's end (endHandledFor, goingOn) may be that one's by now.
-    function replacedEnded(d) {
+    // The book is over, but was left for another one, or something else, meanwhile (creditsEnd): it is only marked finished,
+    // once. What is kept of a book's end (goingOn) may be that one's by now.
+    function leftEnded(d) {
+        if (endHandled(d)) {
+            return;
+        }
         markFinished(d).catch(function () { /* not marked: as unfinished as it was */ }).then(refreshShelfSoon);
     }
 
@@ -2049,18 +2064,23 @@
     // path with no answer yet keeps what is queued only once answered: its answer is waited for first (planned.answer,
     // 20 s from its request at most, as planPending), then all is decided again; with an answer that failed or carried
     // an error the queue is read as with no start; once its play has failed (planned.failed) it isn't waited for again.
-    // A start of another book replaces the queue: not waited for. A newer start asked for meanwhile goes on instead (the
-    // book doesn't end; the book's details loaded afresh are still the book), and a Stop meanwhile ends either wait at
-    // once (the play it overtook is never answered): the book is only marked finished. So it is when something else was
-    // picked in Jellyfin while the answer was waited for (overtakenBy): the next book would replace it.
+    // A start of another book replaces the queue: not waited for. A newer start in this book asked for meanwhile goes on
+    // instead (the book doesn't end; its details loaded afresh are still the book); left for another, it is only marked
+    // finished (leftEnded). A Stop meanwhile ends either wait at once (the play it overtook is never answered): the book is
+    // only marked finished. So it is when something else was picked in Jellyfin while the answer was waited for
+    // (overtakenBy): the next book would replace it.
     function creditsEnd(d) {
         if (endHandled(d)) {
             return;
         }
         var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, stopBefore = hub.lastStop();
-        // Something else was played meanwhile, and its file has taken the book's place here (resolveNewFile).
-        var users = detailPending, replaced = function () {
-            return !detailIs(d.Book.Id) && users === detailPending && overtakenBy(planned);
+        // How a wait below left the book: played again since, from Jellyfin's pages, it doesn't end (nor for another user);
+        // left for another book, or something else, its end stands.
+        var users = detailPending, starts = hub.starts(), again = function () {
+            return users !== detailPending || (overtakenBy(planned) && hub.starts() > starts
+                && d.Files.some(function (f) { return normId(f.ItemId) === playingId(); }));
+        }, left = function () {
+            return state.planned === planned ? !detailIs(d.Book.Id) : state.planned.book !== normId(d.Book.Id);
         };
         if (pending && !back && !planned.failed && planned.answer && planned.book === normId(d.Book.Id)) {
             if (planned.creditsWait) {
@@ -2071,11 +2091,14 @@
                 if (came === false) {
                     planned.over = true; // whatever the clock says (planPending)
                 }
-                if (state.planned === planned && detailIs(d.Book.Id)) {
-                    return overtakenBy(planned) ? bookEnded(true) : creditsEnd(d);
+                planned.creditsWait = false;
+                if (again()) {
+                    return;
                 }
-                if (state.planned === planned && replaced()) {
-                    replacedEnded(d);
+                if (left()) {
+                    leftEnded(d);
+                } else if (state.planned === planned && detailIs(d.Book.Id)) {
+                    return overtakenBy(planned) ? bookEnded(true) : creditsEnd(d);
                 }
             });
             return;
@@ -2084,15 +2107,24 @@
             bookEnded();
             return;
         }
+        if (back && planned.creditsWait) {
+            return;
+        }
+        planned.creditsWait = !!back;
         var pm = localPlayer();
         (back ? queueBackOrStop(back, START_MS) : Promise.resolve(true)).then(function (inQueue) {
             return inQueue ? queuedAfterBook() : null;
         }).then(function (entry) {
-            if (endHandled(d) || state.planned !== planned) {
-                return; // ended meanwhile, or another start was asked for
+            planned.creditsWait = false;
+            if (back && again()) {
+                return;
             }
-            if (!detailIs(d.Book.Id)) { // another book is loaded
-                return back && replaced() ? replacedEnded(d) : null;
+            if (back && left()) {
+                leftEnded(d);
+                return;
+            }
+            if (!detailIs(d.Book.Id) || endHandled(d) || state.planned !== planned) {
+                return; // ended meanwhile, another book is loaded, or another start was asked for
             }
             if (hub.lastStop() !== stopBefore) { // not later than: the clock may have been set back
                 bookEnded(true); // no next book after the Stop, and nothing to hand over to
@@ -3780,10 +3812,10 @@
         saveSettings(d, { Speed: r, DefaultSpeed: r });
     }
 
-    // A speed picked while the playing file's book isn't known: kept for that book, should it turn out to have one as this
-    // file plays (soundKnown).
+    // A speed picked while the playing file's book isn't known: kept for that book, should it turn out to have one
+    // (soundKnown, savePick).
     function pickRate(r) {
-        state.ratePick = playingId() && { id: playingId(), rate: r };
+        state.ratePick = playingId() && { id: playingId(), rate: r, made: ++settingsTurn };
     }
 
     // Jellyfin's own speed controls (its menu, the speed keys, a remote's command), through the player: kept as DogEar's own.
@@ -3890,7 +3922,7 @@
         if (option === 'chapter') {
             return { mode: 'chapter', book: state.detail.Book.Id, chapter: sleepChapter(bedtime), bedtime: bedtime };
         }
-        var t = { mode: 'time', file: playingId(), endAt: now + option * 60000 };
+        var t = { mode: 'time', loose: !state.detail, endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
     }
 
@@ -3938,7 +3970,7 @@
             remoteDo('sleepmore', {}, { sleep: sleepReport(Object.assign({}, shown, more)) });
         } else {
             endFade();
-            Object.assign(sleep, more);
+            Object.assign(sleep, more, { loose: sleep.loose || !state.detail });
         }
         toast('Sleep timer: 5 more minutes');
         if (navigator.vibrate) {

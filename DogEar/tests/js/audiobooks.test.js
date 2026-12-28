@@ -15120,7 +15120,7 @@ run(async () => {
             end();
             const b = await addAudio(t.w, A1, 60);
             await wait(3000);
-            check('... stopped before its book was known, and played again later: at its own speed', b.playbackRate === 1.25 && savedOf(t, 'book1', 'Speed') === '', { rate: b.playbackRate, saved: savedOf(t, 'book1', 'Speed') });
+            check('... stopped before its book was known: the speed is the book\'s all the same', savedOf(t, 'book1', 'Speed') === '1.75', { rate: b.playbackRate, saved: savedOf(t, 'book1', 'Speed') });
             t.w.close();
         }
         {
@@ -15322,6 +15322,122 @@ run(async () => {
                 check('... the start failed: the book playing on, started again near its end, ends again there', before === 1 && next !== CRED && posted(t.calls, 'Audiobooks/Books/book5/Finished').length === 2,
                     { before, next, finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), said: t.toasts });
             }
+            t.w.close();
+        }
+        for (const [what, then] of [['left for another book', t => addAudio(t.w, MULTI_IDS[0], 10)], ['stopped', t => t.pm.stop()], ['left, played again and given another speed', async t => {
+            await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(300);
+            await addAudio(t.w, A1, 60);
+            await wait(200);
+            t.pm.setPlaybackRate(1.5);
+        }]]) {
+            const t = await signal({ 'Audiobooks/Books/book2': multi, 'Audiobooks/Books/book1': at125() });
+            interceptGet(t, new RegExp(SLOW + A1), go => wait(5000).then(go));
+            await addAudio(t.w, A1, 60);
+            await wait(1000);
+            t.pm.setPlaybackRate(1.75);
+            await wait(500);
+            await then(t);
+            await wait(8000);
+            const saved = savedOf(t, 'book1', 'Speed').split(',').pop(), rate = t.hub.element() && t.hub.element().playbackRate;
+            check(`a speed picked for a file being looked up, then ${what}: its book has it once known`, saved === (/another speed/.test(what) ? '1.5' : '1.75') && savedOf(t, 'book2', 'Speed') === '' && (!/another speed/.test(what) || rate === 1.5), { saved, rate });
+            t.w.close();
+        }
+        for (const [what, menu] of [['a sleep timer picked over a file of no book', async t => { await pick(t.doc, '15'); }], ['+5 minutes by a shake as a file of no book is looked up', async t => {
+            const jolt = () => t.w.dispatchEvent(Object.assign(new t.w.Event('devicemotion'), { acceleration: { x: 20, y: 0, z: 0 } }));
+            for (let i = 0; i < 4; i++) {
+                jolt();
+                await wait(200);
+            }
+        }]]) {
+            const shaken = /shake/.test(what);
+            const t = await signal(Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book2': multi }));
+            t.w.ondevicemotion = null; // a browser that passes on the phone's motion
+            await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(1300);
+            await openQueue(t.w);
+            if (shaken) {
+                await setSleep(t.doc, '5');
+                await wait(4 * 60000 + 20000);
+            } else {
+                t.doc.querySelector('.abp-player [data-act="sleep"]').click();
+                await wait(20);
+            }
+            interceptGet(t, new RegExp(SLOW), () => wait(4000).then(() => Promise.reject({ status: 404 })));
+            await addAudio(t.w, A1, 10);
+            await wait(1000);
+            await menu(t);
+            await wait(4 * 60000);
+            await addAudio(t.w, CRED, 10);
+            await wait(1000);
+            const b = t.hub.element(), early = b.paused;
+            await wait(12 * 60000);
+            check(`${what}, then another such file: it pauses it`, !early && b.paused && playingItem(t) === CRED, { early, paused: b.paused, said: t.toasts });
+            t.w.close();
+        }
+        for (const failed of [false, true]) {
+            // A book that ended, its file played again near its end and being looked up, or its look-up failed.
+            const t = await signal(Object.assign({}, CRED_ROUTES, BOOK2_HERE, { __cfg: Object.assign({}, CFG16, { AutoPlayNextInSeries: false }) },
+                failed ? null : { 'Audiobooks/Locate/fedc0000000000000000000000000001': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' }, __play: p => Object.assign(p, { StartPositionTicks: (28 * 60 - 6) * TICKS }) }));
+            const a = await addAudio(t.w, CRED, 28 * 60 - 3);
+            await wait(1300);
+            await seekTo(t.w, a, 28 * 60);
+            await wait(2000);
+            const ended = posted(t.calls, 'Audiobooks/Books/book5/Finished').length;
+            await addAudio(t.w, MULTI_IDS[0], 10); // the book is shown no more
+            await wait(1500);
+            await t.go(BOOK1); // the ended book's here, or book2's
+            let asked = 0; // the look-up's own request is the first
+            const end = interceptGet(t, /Books\/book5$/, go => (failed ? OFFLINE() : asked++ ? go() : wait(8000).then(go)));
+            await addAudio(t.w, CRED, 28 * 60 - 6);
+            await wait(1000);
+            if (failed) {
+                t.pm.hold('items');
+                t.page().querySelector('[data-act="resume"], [data-act="play"]').click();
+                await wait(1000);
+                end();
+                for (let i = 0; i < 3; i++) {
+                    await wait(9000);
+                    if (t.pm.held('items')) {
+                        t.pm.release('items', new Error('no signal'));
+                    }
+                }
+            } else {
+                t.page().querySelector('.abp-chapters [data-chapter="2"]').click();
+                await wait(12000);
+            }
+            await wait(2000);
+            await seekTo(t.w, t.hub.element(), 28 * 60);
+            await wait(3000);
+            check(`a book that ended, played again near its end, ${failed ? 'its look-up and then another book\'s start failed' : 'then a place near its end picked as it is looked up'}: it ends again`,
+                ended === 1 && posted(t.calls, 'Audiobooks/Books/book5/Finished').length === 2, { ended, finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), said: t.toasts });
+            t.w.close();
+        }
+        for (const [what, then, ends] of [
+            ['another book picked in DogEar', async t => { await t.go(BOOK1); t.page().querySelector('[data-act="resume"], [data-act="play"]').click(); }, 1],
+            ['another book played, and a chapter picked in it', async t => { await addAudio(t.w, MULTI_IDS[0], 10); await wait(1500); await openQueue(t.w); chapter(t, 1); }, 1],
+            ['played again from Jellyfin\'s page', async t => { await addAudio(t.w, SPLIT_IDS[0], 5); }, 0],
+            ['another book played, then a chapter of the first picked', async t => {
+                await addAudio(t.w, MULTI_IDS[0], 10);
+                await wait(1500);
+                await t.go('#/details?id=fedc0000000000000000000000000005&serverId=srv1');
+                t.page().querySelector('.abp-chapters [data-chapter="0"]').click();
+            }, 0]]) {
+            // Next into skipped end credits, waiting for a chapter's start, then something else before that is answered.
+            let slow = 12000;
+            const t = await signal(Object.assign({ __cfg: CFG16, __play: p => wait(slow).then(() => p), 'Audiobooks/Locate/fedc0000000000000000000000000005': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' } }, SPLIT_ROUTES, BOOK2_HERE));
+            await addAudio(t.w, SPLIT_IDS[0], 60);
+            await wait(1300);
+            await openQueue(t.w);
+            chapter(t, 1);
+            await wait(300);
+            t.doc.querySelector('.abp-player [data-act="next"]').click();
+            await wait(500);
+            slow = 0;
+            await then(t);
+            await wait(15000);
+            check(`Next into skipped end credits as a start is on its way, then ${what}: ${ends ? 'the book is marked finished' : 'it isn\'t'}`, posted(t.calls, 'Audiobooks/Books/book5/Finished').length === ends && !t.hub.element().paused,
+                { finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), said: t.toasts });
             t.w.close();
         }
         {
