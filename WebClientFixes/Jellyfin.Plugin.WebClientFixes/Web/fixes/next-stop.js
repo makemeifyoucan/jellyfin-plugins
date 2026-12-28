@@ -36,12 +36,7 @@ var NEXT_CLEAN_AFTER = 10000;
 var NEXT_HOLD = 30000;
 var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 var themeItems = {}; // by Id, the items of its theme plays
-var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts, or that stop comes (themeStopAnswered)
-var themeWaits = []; // the pages shown whose theme media jellyfin-web is still to look at: their items (idOf), '' for none (themePages)
-var themeAsks = {}; // by item: how many requests for it, or its theme media, wait for an answer
-var themeAnswered = null; // the last item whose theme media was answered for
-var themePageItem = null; // the item whose page the theme is of
-var themeTaken = false; // a stop taken for that one as an item picked over the theme was coming
+var themeTurns = 0; // the turns under way in which jellyfin-web may stop its theme media (themeTurn)
 
 // ------------------------------------------------------------------ next-stop: the gap, the move and the players
 
@@ -166,15 +161,15 @@ function otherQueuedPlayer(player) {
 //   player go for the later pick (its rule 8): with none current, the Stop is one before a first start.
 // And Next pressed after a Stop, in the fade-out it waits for, plays its item with no queue behind: the Stop emptied it.
 
-// jellyfin-web stops its theme media by itself, naming no player, as the theme's page is left (themeMediaPlayer.js
-// v12.4 lines 54-60). It owes that stop from a theme play's answer until something that isn't a theme's starts
-// (lines 46-48 and 135-141), or until it has made it. So while it may (themeOwed: from a theme's play, its call or
-// its answer, until a playbackstart of an item that isn't a theme's), the first stop naming no player isn't held as
-// the user's when what is coming isn't a theme's: in the gap of such an item, or in a move begun by a pick that
-// isn't a theme's. Held, it kept the item picked from playing (seen live on 12.4: a film's Play clicked over its
-// theme song, Home opened 0.1 to 2 s later, the film never played; with no plugin it plays from the fade-out's end
-// on). Still held: one before another theme (Next within a theme's songs, the next page's theme picked over this
-// one), which it is for too. Not held, the stop is passed on to Jellyfin, which stops the theme if it still plays
+// jellyfin-web stops its theme media by itself, naming no player, once another page is shown (themeMediaPlayer.js v12.4
+// lines 54-60, 119-133): in the turn of that page's viewshow where it has no item, or jellyfin-web has the item already,
+// else in the turn of the server's answer about the item or, for most kinds, its theme media (lines 80-114), whatever has
+// been picked by then. A user's Stop (a remote's, another device's) comes in a turn of its own, so that is what tells them
+// apart. jellyfin-web's isn't held as the user's when what is coming isn't a theme's: in the gap of such an item, or in a
+// move begun by a pick that isn't a theme's. Held, it kept the item picked from playing (seen live on 12.4: a film's Play
+// clicked over its theme song, Home opened 0.1 to 2 s later, the film never played; with no plugin it plays from the
+// fade-out's end on). Still held: one before another theme (Next within a theme's songs, the next page's theme picked over
+// this one), which it is for too. Not held, the stop is passed on to Jellyfin, which stops the theme if it still plays
 // and otherwise reaches a player holding nothing, except in two places, where it is answered with nothing done (the
 // theme is being stopped, or has been, by the change itself):
 // - while onPlaybackChanging's stop is under way (Jellyfin not listening to the current player's 'stopped': the
@@ -184,59 +179,21 @@ function otherQueuedPlayer(player) {
 //   v12.4 line 2768): passed on, the stop reaches that load, whose play answers all the same (seen live on 12.4 with
 //   no plugin: a song picked over a theme song, its file held, reported started with nothing playing, or stopped; a
 //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
-// It comes only for another page than the theme's, and then in one of two turns (lines 80-133): that of the page's
-// viewshow where it has no item, else that of the server's answer about its item or that item's theme media, even once
-// something is picked there or the user is back; not at all for a page with the same theme, the queue or the video player. So one naming no
-// player at any other time (themeMayStop) is the user's (a remote's, another device's), and jellyfin-web still owes its
-// own. While such an answer is awaited, a user's that comes first can't be told from it, and is answered the same: the
-// item picked plays. Any later stop, and any naming the player (the now-playing bar's), is held as the user's, but for the
-// first after another pick made while only the theme has started (themeTaken: the one taken may have been the user's).
 
-// Notes the pages jellyfin-web may stop its theme for: each from its viewshow until the turn is over in which
-// jellyfin-web has all it asks the server for it: the item, unless it has it already (react-query's), then, for most kinds
-// of item (lines 63-71), its theme media. An item's request that fails is made again, a second or two later
-// (queryClient.ts v12.4). A theme plays in the turn of its own page's answer (93-104), also with another page open by
-// then. Not a page with supportsThemeMedia and no item (128; the queue, legacyRoutes/user.ts 54, and the video player,
-// routes/video/index.tsx 86). Heard on the window: jellyfin-web's own listener, on the document, may stop it at once.
+// Notes those turns: viewshow is heard on the window, as jellyfin-web's own listener, on the document, may stop at once;
+// an answer at loadend, where the SDK (axios) has it, its promises and react-query's settling in the same turn.
 function themePages() {
     onXhrOpen(function (xhr, method, url) {
-        var asked = method === 'GET' && /\/Items\/([^/?]+)(\/ThemeMedia)?(\?|$)/i.exec(url), id = asked && idOf(asked[1]);
-        if (!asked) {
-            return;
+        if (method === 'GET' && /\/Items\/[^/?]+(\/ThemeMedia)?(\?|$)/i.test(url)) {
+            xhr.addEventListener('loadend', themeTurn);
         }
-        themeAsks[id] = (themeAsks[id] || 0) + 1;
-        xhr.addEventListener('loadend', function () {
-            themeAsks[id]--;
-            if (asked[2]) {
-                themeAnswered = id;
-            }
-            if (asked[2] || xhr.status === 401 || (xhr.status >= 200 && xhr.status < 300)) {
-                themeTurn(id);
-            }
-        });
     });
-    window.addEventListener('viewshow', function (e) {
-        var detail = e.detail || {}, params = detail.params || {}, id = params.serverId ? idOf(params.id) : '';
-        if (id || !detail.options || !detail.options.supportsThemeMedia) {
-            themeWaits.push(id);
-            themeTurn(id);
-        }
-    }, true);
+    window.addEventListener('viewshow', themeTurn, true);
 }
 
-// Once this turn is over: the pages of item id are done with, unless something more is asked for them.
-function themeTurn(id) {
-    setTimeout(function () {
-        if (!themeAsks[id]) {
-            themeWaits = themeWaits.filter(function (waits) { return waits !== id; });
-        }
-    }, 0);
-}
-
-// Whether a stop naming no player may be jellyfin-web's own of its theme now. Not for the theme's own page, shown again
-// (112).
-function themeMayStop() {
-    return themeWaits.some(function (id) { return id !== themePageItem; });
+function themeTurn() {
+    themeTurns++;
+    setTimeout(function () { themeTurns--; }, 0);
 }
 
 // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open.
@@ -455,9 +412,7 @@ function stopInMove(m, p, run) {
 // Nothing played, so nothing is handed to Jellyfin (no player to let go, no queue set yet), but for a player skipped-load
 // let go of for the picks (letGoPlayer), whose item had: its 'stopped' is, and a Stop naming it, the now-playing bar's, is
 // one of these too. Something picked after the Stop has a higher number, and plays.
-// jellyfin-web's own stop of its theme media is never taken for one: the first stop naming no player that it may owe is
-// answered before (themeOwed). Where the user's own came first, naming none while it may (themeMayStop), with
-// the theme as the last thing played, jellyfin-web's comes later, and ends an item picked since that still loads.
+// jellyfin-web's own stop of its theme media, told by the turn it comes in, is answered before (themeTurns).
 // Left to Jellyfin, the Stop lost as without the fix:
 // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay
 //   QueueCore.js v12.4 lines 169-197), which a withheld play never gives.
@@ -913,34 +868,20 @@ function hookPicks(pm) {
         var theme = themePlay(options);
         wrapNextPlays(pm); // whether a move begins or not, for endedLoad
         beginMove(pm);
-        // One taken may have been the user's, and jellyfin-web owes its own until something starts: again at each pick.
-        themeOwed = themeOwed || theme || themeTaken;
         if (move) {
             move.notTheme = !theme; // what is coming isn't a theme's (themeStopAnswered)
         }
         if (theme) {
-            themePageItem = themeAnswered;
             options.items.forEach(function (i) {
                 if (i && i.Id) {
                     themeItems[i.Id] = true;
                 }
             });
         }
-        return theme;
     };
-    chainMethod(pm, 'play', function (play) {
-        return function () {
-            var self = this, args = arguments;
-            var theme = attempt('playbackManager.play', picked, [args[0]]); // failing, the play all the same
-            var run = function () {
-                return play.apply(self, args);
-            };
-            return !theme ? run() : afterSettling(run, function () {
-                // A theme's answer is when jellyfin-web begins to owe it a stop (themeMediaPlayer.js v12.4 46-48).
-                themeOwed = true;
-            });
-        };
-    });
+    beforeMethod(pm, 'play', function (self, args) {
+        picked(args[0]);
+    }, 'playbackManager.play');
 }
 
 // Whether nothing plays in gap or move h, as before a first start: a move carryOutDropped left, or one whose player
@@ -951,9 +892,6 @@ function noneHeld(h, current) {
 
 // A playbackstart in player.
 function startHeard(player) {
-    if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
-        themeOwed = themeTaken = false; // something that isn't a theme's has started, late or not (themeMediaPlayer.js v12.4 135-141)
-    }
     if (!lateStart(player)) {
         gap = null;
         // Kept as a song starts in its own fade-out: Jellyfin still stops that player (3622, 3640).
@@ -982,9 +920,7 @@ function hookNextStops(pm) {
                 return stop.apply(self, args);
             };
             var current = currentPlayer(pm);
-            if (themeOwed && !player && themeMayStop() && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
-                themeOwed = false; // taken for jellyfin-web's own, of its theme: it makes one
-                themeTaken = !!h;
+            if (themeTurns && !player && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
                 return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
             }
             if (move && move.deferred && usersStop(player, current, move)) {

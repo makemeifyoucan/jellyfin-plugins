@@ -981,9 +981,10 @@ test('skipped-load', async check => {
     await watched.pickHeld('file', station); await until(() => watched.loading().length, 9000);
     await watched.pm.stop(watched.pm.getCurrentPlayer()); await wait(1500);
     check('skipped-load: a channel stopped as it loads, the fixes only watching: Jellyfin\'s report names it, and nothing else is sent', watched.ends() === 'report 1,report 2' && !watched.failed(), watched.detail());
-    const { others } = await (async () => { const t = await besideBooks('f=skipped-load,next-stop'); const player = t.pm.getPlayers().find(p => p.id === 'dogearplayer'); return { others: Object.assign(t, { other: player, ends: liveChannels(t, [player]).ends }) }; })();
-    await bookLoads(others); others.pm._currentPlayer = others.other;
-    const read = others.pm.getPlayerState(others.other).PlayState.LiveStreamId;
+    const others = await besideBooks('f=skipped-load,next-stop'), other = others.pm.getPlayers().find(p => p.id === 'dogearplayer');
+    liveChannels(others, [other]);
+    await bookLoads(others); others.pm._currentPlayer = other;
+    const read = others.pm.getPlayerState(other).PlayState.LiveStreamId;
     check('skipped-load: another plugin\'s player loading a channel: its state left as it is', read === 'live1' && !others.failed(), String(read));
     // The page closed as a channel picked over a film loads: jellyfin-web reports the stop in that event (its
     // onAppClose), and no answer comes to anything sent then. The stream is closed all the same.

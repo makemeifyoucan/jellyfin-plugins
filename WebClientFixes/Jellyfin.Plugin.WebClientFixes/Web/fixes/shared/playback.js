@@ -306,11 +306,13 @@ function reported(info) {
     }
 }
 
+var ON_PLACE = -1; // lastMediaInfoQuery of a copy that holds a stream's place (holdPlace): none, to Jellyfin (3789)
+
 // Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
 // just before its play (1806, 2768), and none just before a playbackstop naming a next item (3627). A channel loaded
 // again (a new quality) has the stream the server opened for it at first (1720; MediaInfoHelper.cs v12.4 138-145), but
 // where that was asked for on a copy that holds its place, which has none to name: another, though of the same id for an
-// M3U channel's. That copy's lastMediaInfoQuery, NaN, tells: the new stream is given it (1721, 1765).
+// M3U channel's. That copy's lastMediaInfoQuery tells, which the new stream is given (1721, 1765).
 function noteStreams(player) {
     var stream = player.streamInfo;
     Object.defineProperty(player, 'streamInfo', {
@@ -318,10 +320,12 @@ function noteStreams(player) {
         enumerable: true,
         get: function () { return stream; },
         set: function (next) {
-            var live = isReload(next) && liveStream(next) && stream && opening(stream);
-            if (live && live.id === next.liveStreamId && next.lastMediaInfoQuery === next.lastMediaInfoQuery) {
-                live.started = liveStarted(stream);
-                next.__wcfLive = live;
+            var again = isReload(next) && liveStream(next);
+            if (again && next.lastMediaInfoQuery === ON_PLACE) {
+                next.lastMediaInfoQuery = 0;
+            } else if (again && stream && opening(stream).id === next.liveStreamId) {
+                opening(stream).started = liveStarted(stream);
+                next.__wcfLive = opening(stream);
             }
             player.__wcfHad = stream;
             stream = next;

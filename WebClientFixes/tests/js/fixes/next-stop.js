@@ -959,12 +959,12 @@ test('next-stop', async check => {
 });
 // The theme's page left: jellyfin-web's own stop of the theme, naming no player, comes once another page is shown.
 const show = (t, options = {}, params = {}) => viewEvent(t.w.document.body, 'viewshow', { params, options });
-const leave = t => { show(t); return t.stop ? t.stop() : t.pm.stop(); };
+// jellyfin-web's own stop of its theme media, in that event's turn; settled, and that turn over.
+const leave = async t => { show(t); await (t.stop ? t.stop() : t.pm.stop()); await wait(0); };
 // A request of jellyfin-web's for an item, or its theme media (what): run its answer's coming.
-const asks = (t, id, what = '', status = 200) => {
+const asks = (t, id, what = '') => {
     const asked = new t.w.XMLHttpRequest();
     asked.open('GET', `http://server/Items/${id}${what}?userId=user1`);
-    Object.defineProperty(asked, 'status', { value: status });
     return () => asked.dispatchEvent(new t.w.Event('loadend'));
 };
 // An item's page opened, for which jellyfin-web asks for its theme media: run the answer's coming, in whose turn it plays
@@ -1019,9 +1019,15 @@ const afterSong = async (t, item = songItem('song0')) => {
     t.pm.hold('playbackInfo');
 };
 // film1 picked over a playing theme video, its file loading: its element in t.el. live: a channel.
-const filmOverTheme = async (t, live) => {
+const themeVideo = async t => {
     await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive();
     await until(() => t.startedItems() === 'themevideo', 30000);
+};
+const filmOverTheme = async (t, live) => {
+    await themeVideo(t);
+    await filmLoads(t, live);
+};
+const filmLoads = async (t, live) => {
     await t.pick(filmItem('film1'));
     if (live) { t.goLive(t.video); }
     await t.fetched();
@@ -1424,16 +1430,16 @@ test('next-stop', async check => {
     check('next-stop: ...the song whose late start the server was told: reported stopped too, the server showing nothing', t.stoppedItems() === 'song0,song1,song1', t.stoppedItems());
 });
 test('next-stop', async check => {
-    // A remote's Stop taken for jellyfin-web's own as a film loads over a theme; another film picked, and that page left
-    // before Jellyfin stops the first one for it (its pre-play checks): nothing but the theme has started, so
-    // jellyfin-web still owes that stop, and it is not the user's.
+    // A remote's Stop as a film loads over a theme, another page shown and the server not yet asked all about it; another
+    // film picked, and jellyfin-web's own stop then comes with that answer: the first is the user's, this one isn't.
     const t = await firstStop('f=next-stop', { slow: true });
-    await filmOverTheme(t); const answered = opens(t, 'page2'); await t.pm.stop();
+    await filmOverTheme(t); const answered = opens(t, 'page2'); await wait(0); await t.pm.stop(); await followed();
+    const stopped = stoppedFilm(t);
     await heldBeforeAsked(t, [filmItem('film2')]);
     answered(); await t.pm.stop(); await followed();
     t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.fetched();
     await until(() => t.loading().length > 0, 30000); const el = t.loading().pop(); if (el) { t.media.metadata(el, 180); await followed(); }
-    check('next-stop: a second film picked over a theme after a Stop was taken for the theme\'s, the page left before the first is stopped for it: it plays', /film2$/.test(t.startedItems()) && t.plays() && !appliedCount(t.w, 'next-stop'), t.detail());
+    check('next-stop: a Stop naming no player as a film loads over a theme, jellyfin-web\'s own still to come for the page shown since: the user\'s, the film not started; another film picked before that one comes plays', stopped && /film2$/.test(t.startedItems()) && t.plays() && appliedCount(t.w, 'next-stop') === 1, `${stopped} ${t.detail()}`);
 });
 test('next-stop', async check => {
     // A song picked twice over another, each held at the audio player's HEAD probe, then Stop; the probes answered last
@@ -1616,67 +1622,35 @@ test('next-stop', async check => {
     // only once another page is shown. home: the theme stopped so, then a film picked, the page left as it loads:
     // jellyfin-web's own stop, still owed, isn't the user's. film: the film loading over the theme. queue: the same, the
     // queue's page opened meanwhile, where jellyfin-web leaves its theme alone too.
-    // back: the same, an item's page opened before the pick and left again: jellyfin-web's stop for it comes late, with the
-    // server's answer about it. same: that answer come already, the page having the same theme, which plays on.
-    const [home, film, queue, back, same] = await Promise.all([1, 2, 3, 4, 5].map(() => firstStop('f=next-stop', { slow: true })));
+    const [home, film, queue] = await Promise.all([1, 2, 3].map(() => firstStop('f=next-stop', { slow: true })));
     await home.pick(songItem('theme1'), THEME_PLAY); await home.fetched(); await home.arrive(); await until(() => home.startedItems() === 'theme1', 30000);
     await home.pm.stop(); await home.faded();
     await home.pick(filmItem('film1')); await leave(home); await home.fetched(); await home.arriveAll();
     check('next-stop: a theme stopped by a Stop naming no player, a film picked, its page left as it loads: the film plays', home.startedItems() === 'theme1,film1' && home.leftAlone(), home.detail());
     await filmOverTheme(film); await film.pm.stop(); await followed(); film.media.metadata(film.el, 180); await followed();
     check('next-stop: a Stop naming no player on the theme\'s page as a film loads over it: the film isn\'t started', stoppedFilm(film), film.detail());
-    await filmOverTheme(queue); show(queue, { supportsThemeMedia: true }); await queue.pm.stop(); await followed(); queue.media.metadata(queue.el, 180); await followed();
+    await filmOverTheme(queue); show(queue, { supportsThemeMedia: true }); await wait(0); await queue.pm.stop(); await followed(); queue.media.metadata(queue.el, 180); await followed();
     check('next-stop: ...on the queue\'s page, opened as the film loads: nor there', stoppedFilm(queue), queue.detail());
-    await back.pick(filmItem('themevideo'), THEME_PLAY); await back.fetched(); await back.arrive(); await until(() => back.startedItems() === 'themevideo', 30000);
-    const answered = opens(back, 'page2'); await wait(50); opens(back, 'page1'); await back.pick(filmItem('film1')); await back.fetched(); await until(() => back.loading().length > 0, 30000);
-    answered(); await back.pm.stop(); await followed(); await back.arriveAll();
-    check('next-stop: ...another page opened and left before the film was picked: that Stop may be jellyfin-web\'s, late, and the film plays', back.startedItems() === 'themevideo,film1' && back.leftAlone(), back.detail());
-    opens(same, 'page1')();
-    await same.pick(filmItem('themevideo'), THEME_PLAY); await same.fetched(); await same.arrive(); await until(() => same.startedItems() === 'themevideo', 30000);
-    opens(same, 'page2')(); await wait(50); await same.pick(filmItem('film1')); await same.fetched(); await until(() => same.loading().length > 0, 30000);
-    await same.pm.stop(); await followed(); await same.arriveAll();
-    check('next-stop: ...another page opened, of the same theme, before the film was picked: a Stop is the user\'s, the film isn\'t started', stoppedFilm(same), same.detail());
 });
 test('next-stop', async check => {
-    // A page's theme that the server is slow to name plays with the next page already open: jellyfin-web still stops it
-    // for that one (themeMediaPlayer.js v12.4 93-104), as a film picked there loads. own: that page's answer has come
-    // first, and home: a page of no item: neither stops anything more, so a Stop naming no player is the user's.
-    const slowTheme = async (next, before) => {
+    // jellyfin-web's stop of its theme comes in the turn of the server's answer about another page's item, or that item's
+    // theme media, as a film picked since loads (themeMediaPlayer.js v12.4 80-114). late: the theme itself, slow to be
+    // named, plays with that page already open. person: an item of a kind with no theme media (63-71). own: a Stop naming
+    // no player once that answer has come, the page having the same theme, is the user's.
+    const run = async (page, stop) => {
         const t = await firstStop('f=next-stop', { slow: true });
-        const first = opens(t, 'page-A'), second = next ? opens(t, next) : () => {};
-        if (!next) { show(t); }
-        if (before) { second(); }
-        first(); await filmOverTheme(t); if (!before) { second(); } await t.pm.stop(); await followed(); t.media.metadata(t.el, 180); await followed();
+        await page(t); await stop(t); await followed(); await t.arriveAll();
         return t;
     };
-    const page = 'page-B';
-    const [slow, own, home] = await Promise.all([slowTheme(page), slowTheme(page, true), slowTheme('')]);
-    check('next-stop: a page\'s theme that plays once the next page is open, stopped by jellyfin-web for that one as a film loads: the film plays', slow.startedItems() === 'themevideo,film1' && slow.leftAlone(), slow.detail());
-    check('next-stop: ...that page\'s own theme media answered before: the Stop is the user\'s, the film isn\'t started', stoppedFilm(own), own.detail());
-    check('next-stop: ...a page of no item: the same', stoppedFilm(home), home.detail());
-});
-test('next-stop', async check => {
-    // A person's page opened from the theme's and left at once, the server slow to answer about the person: jellyfin-web
-    // stops the theme as that answer comes, asking for no theme media (themeMediaPlayer.js v12.4 63-71), as a film picked
-    // back on the theme's page loads. again: the request fails first, and is made again. late: the answer has come before
-    // the theme, whose page's own is slower, plays on the person's page; nothing more is owed for that one, so a Stop
-    // naming no player is the user's.
-    const [person, again, late] = await Promise.all([1, 2, 3].map(() => firstStop('f=next-stop', { slow: true })));
-    const themed = async t => { await t.pick(filmItem('themevideo'), THEME_PLAY); await t.fetched(); await t.arrive(); await until(() => t.startedItems() === 'themevideo', 30000); };
-    const filmPicked = async t => { await t.pick(filmItem('film1')); await t.fetched(); await until(() => t.loading().length > 0, 30000); };
-    const personPage = (t, status) => { show(t, {}, { serverId: 'server', id: 'person1' }); return asks(t, 'person1', '', status); };
-    for (const t of [person, again]) {
-        opens(t, 'page1')(); await themed(t);
-        let answered = personPage(t, t === again ? 500 : 200); await wait(50); opens(t, 'page1')();
-        if (t === again) { answered(); await wait(50); }
-        await filmPicked(t);
-        if (t === again) { answered = asks(t, 'person1'); }
-        answered(); await t.pm.stop(); await followed(); await t.arriveAll();
-        check(`next-stop: a person's page opened and left before a film is picked over the theme, jellyfin-web's stop for it come late${t === again ? ', the server having failed once' : ''}: the film plays`, t.startedItems() === 'themevideo,film1' && t.leftAlone(), t.detail());
+    const answered = {}, own = t => t.pm.stop(), web = t => { answered[t.page](); return t.pm.stop(); };
+    const late = async t => { t.page = 'late'; const theme = opens(t, 'page1'); answered.late = opens(t, 'page2'); await wait(50); theme(); await filmOverTheme(t); };
+    const person = async t => { t.page = 'person'; await themeVideo(t); show(t, {}, { serverId: 'server', id: 'person1' }); answered.person = asks(t, 'person1'); await wait(50); opens(t, 'page1')(); await filmLoads(t); };
+    const same = async t => { await themeVideo(t); opens(t, 'page2')(); await wait(50); await filmLoads(t); };
+    const [slow, left, users] = await Promise.all([run(late, web), run(person, web), run(same, own)]);
+    for (const [t, what] of [[slow, 'a page\'s theme that plays once the next page is open'], [left, 'a person\'s page opened and left before the film was picked']]) {
+        check(`next-stop: jellyfin-web's stop of its theme come late, as a film loads (${what}): the film plays`, t.startedItems() === 'themevideo,film1' && t.leftAlone(), t.detail());
     }
-    const slow = opens(late, 'page1'); personPage(late)(); await wait(50); slow(); await themed(late); await filmPicked(late);
-    await late.pm.stop(); await followed(); await late.arriveAll();
-    check('next-stop: ...that page the one shown, answered before the theme plays there: a Stop is the user\'s, the film isn\'t started', stoppedFilm(late), late.detail());
+    check('next-stop: a Stop naming no player as a film loads, another page of the same theme shown before: the user\'s, the film isn\'t started', stoppedFilm(users), users.detail());
 });
 test('next-stop', async check => {
     // A channel picked over a film, loaded again (a new quality) before its first play answers, then Stop: Jellyfin's
