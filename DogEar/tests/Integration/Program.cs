@@ -6538,7 +6538,7 @@ await renames.MigrateAsync();
 
 // While an edit is owed to an item (Jellyfin hasn't read it, or a convert has just ended), the book's page and dialog
 // show it from its record: read from the item, the dialog showed none of it, and a save there wiped it for good.
-AudioBook OwedOne(string name) { var one = Ab($"{Root}/Owed Author/{name}/one.m4b", 10, mixed: false, name: name); one.Size = 45_000_001; return one; }
+AudioBook OwedOne(string name, long size = 45_000_001) { var one = Ab($"{Root}/Owed Author/{name}/one.m4b", 10, mixed: false, name: name); one.Size = size; one.RunTimeTicks += size; return one; } // a length of its own: a one-file book is known by it
 var owedOne = OwedOne("Owed One");
 allItems.Add(owedOne);
 index.Invalidate();
@@ -8358,14 +8358,13 @@ Check("a renamed book whose picked match waits for Jellyfin to read its new item
 Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
 index.Invalidate();
 // A book of one file has people of its own, and its tags' or the other edition's until the match is put back.
-var pickOne = OwedOne("Pick One");
-pickOne.Size = 48_000_001;
+var pickOne = OwedOne("Pick One", 48_000_001);
 allItems.Add(pickOne);
 index.Invalidate();
 _ = await pickEdits.ApplyMetadataAsync(pickOne.Id, new MatchRequest { Source = "Audible", Id = "B0PICK0001" }, default);
 allItems.Remove(pickOne);
-pickOne = OwedOne("Pick One (1)");
-(pickOne.Size, pickOne.DateLastRefreshed) = (48_000_001, default);
+pickOne = OwedOne("Pick One (1)", 48_000_001);
+pickOne.DateLastRefreshed = default;
 PickMatchedByItself(pickOne);
 allItems.Add(pickOne);
 keepPeople.Add(pickOne.Id);

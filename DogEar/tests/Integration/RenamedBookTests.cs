@@ -87,6 +87,9 @@ static class RenamedBookTests
         }, "Book", had => had + ", chapters book,extra");
         await CopiesAsync(check);
         await ChainsAsync(check);
+        await BetweenAsync(check);
+        await BeingReadAsync(check);
+        await MatchAsync(check);
         await UnreadAsync(check);
         await NotTheBookAsync(check);
         await FavoritesAsync(check);
@@ -193,6 +196,153 @@ static class RenamedBookTests
             check("renamed books: two that swap their names: nothing of either is lost, and the places are right",
                 new[] { a, b }.All(x => x.Contains("edited, favourite, 1.5x, place 2 at 4, bookmark 2 at 2,", StringComparison.Ordinal)), $"{a} | {b}");
         }
+    }
+
+    // What else a pass can meet: another in the middle of a scan, one that has to be made again, a name used before.
+    private static async Task BetweenAsync(Action<string, bool, string?> check)
+    {
+        Track[] Of(string name, long size) => Three.Select(f => f with { Name = name + f.Name, Size = f.Size + size, Minutes = f.Minutes + (size / 1000) }).ToArray();
+
+        // Jellyfin couldn't answer once, and the pass is made again; also with files of the same names, whose items stay.
+        foreach (var (what, one, two) in new[] { ("files of their own names", "one ", "two "), ("files of the same names", "", "") })
+        {
+            using var s = new Shelf();
+            s.Put("A", Of(one, 0));
+            s.Put("B", Of(two, 5000));
+            await s.Pass();
+            var had = (await s.Give("A"), await s.Give("B"));
+            await s.Pass();
+            s.FailItem = s.FileId("A", 1);
+            var (a, b) = (s.Take("A"), s.Take("B"));
+            s.Put("C", b.Select(f => f.Tagged()));
+            s.Put("B", a.Select(f => f.Tagged()));
+            await s.Pass();
+            s.FailItem = null;
+            await s.Pass();
+            await s.Pass();
+            var now = (s.Say("B"), s.Say("C"));
+            check($"renamed books: B to C and A to B, {what}, in a pass that is made again: each record follows its book", now == had, $"{now}, not {had}");
+        }
+
+        // One-file books: the file is the book, and the record is kept by its folder.
+        foreach (var (first, second) in new[] { ("A", "B"), ("B", "A") })
+        {
+            using var s = new Shelf();
+            s.Put(first, [new("one.m4b", 5_000_001, 60.6)]);
+            s.Put(second, [new("two.m4b", 6_000_001, 70.7)]);
+            await s.Pass();
+            var had = (await s.Give(first), await s.Give(second));
+            await s.Pass();
+            var (one, two) = (s.Take(first), s.Take(second));
+            s.Put("C", two.Select(f => f.Tagged()));
+            s.Put(second, one.Select(f => f.Tagged()));
+            await s.Pass();
+            var now = (s.Say(second), s.Say("C"));
+            check($"renamed books: one-file books, {second} to C and {first} to {second} at once: each record follows its book", now == had, $"{now}, not {had}");
+        }
+
+        // A name another book had, which was deleted: just now, and longer ago.
+        foreach (var name in new[] { string.Empty, "old " })
+        {
+            using var s = new Shelf();
+            s.Put("Now", Of(name, 7000));
+            var had = await s.Start(Three);
+            s.Take("Now");
+            await s.Pass();
+            var recent = RenameTracker.Recent;
+            RenameTracker.Recent = TimeSpan.FromMilliseconds(200);
+            await Task.Delay(250);
+            s.Put("Now", s.Take("Book").Select(f => f.Tagged()));
+            await s.Pass();
+            RenameTracker.Recent = recent;
+            check($"renamed book: to the name of one deleted before, files named {(name.Length > 0 ? "otherwise" : "the same")}: its record follows it", s.Say("Now") == had, s.Say("Now"));
+        }
+
+        // Some of its files renamed: Jellyfin deletes the old items first, then makes the new ones (Folder.cs v12.4 line 555).
+        using (var s = new Shelf())
+        {
+            var had = await s.Start(Three);
+            var files = s.Take("Book");
+            s.Put("Book", files.Take(1).Append(new("0.mp3", 90_001, 1)));
+            await s.Pass();
+            s.Put("Book", files.Select((f, i) => i == 0 ? f : f.Tagged() with { Name = f.Name.Replace(".", " new.", StringComparison.Ordinal) }));
+            await s.Pass();
+            await s.Pass();
+            check("renamed files: a pass before Jellyfin has made their new items: the record stays the book's", s.Say("Book") == had, s.Say("Book"));
+        }
+
+        // Its new files come one by one: first the file is the book, then the folder.
+        foreach (var together in new[] { false, true })
+        {
+            using var s = new Shelf();
+            var had = await s.Start(Three);
+            var now = Three.Select(f => f.Tagged()).ToArray();
+            s.Put("Now", now.Take(1));
+            await s.Pass();
+            s.Put("Now", now);
+            if (!together)
+            {
+                await s.Pass();
+            }
+
+            s.Take("Book");
+            await s.Pass();
+            await s.Pass();
+            check($"renamed book: its files come one by one, the old one gone {(together ? "as" : "after")} the last came: its record follows it", s.Say("Now") == had, s.Say("Now"));
+        }
+
+        // A bookmark in an intro that is deleted, the others renumbered, and then put back.
+        using (var s = new Shelf())
+        {
+            await s.Start(Three);
+            s.Mark("Book", 0);
+            await s.Pass();
+            var files = s.Take("Book");
+            s.Put("Book", [files[1] with { Name = "01.mp3" }, files[2] with { Name = "02.mp3" }]);
+            await s.Pass();
+            await s.Pass();
+            s.Put("Book", files);
+            await s.Pass();
+            check("renamed files: the first deleted, the others renumbered, and all put back: a bookmark in the first is there again",
+                s.Say("Book").Contains("bookmark 1 at 3 and 2 at 2", StringComparison.Ordinal), s.Say("Book"));
+        }
+    }
+
+    // A copy of the book, or the book itself, that Jellyfin is still reading: its files on disk aren't as it has them.
+    private static async Task BeingReadAsync(Action<string, bool, string?> check)
+    {
+        foreach (var reading in new[] { "Copy", "Now" })
+        {
+            using var s = new Shelf();
+            s.Put("Copy", Three);
+            var had = await s.Start(Three);
+            var copy = s.Say("Copy");
+            s.Put("Now", s.Take("Book").Select(f => f.Tagged()));
+            s.OnDisk(reading, 1);
+            await s.Pass();
+            await s.Pass();
+            var then = s.Say("Copy");
+            s.OnDisk(reading, 0);
+            await s.Pass();
+            await s.Pass();
+            check($"renamed book: a copy of it there, {(reading == "Now" ? "the renamed one" : "the copy")} still being read: its record goes to no copy",
+                then == copy && s.Say("Copy") == copy && s.Say("Now") == had, $"{then} | {s.Say("Copy")} | {s.Say("Now")}");
+        }
+    }
+
+    // The match picked in Identify, as another book is put in the folder of one that moved.
+    private static async Task MatchAsync(Action<string, bool, string?> check)
+    {
+        using var s = new Shelf();
+        s.Put("Book", One);
+        await s.Pass();
+        s.Pick("Book");
+        await s.Pass();
+        s.Put("Now", s.Take("Book"));
+        s.Put("Book", [new("another.m4b", 9_000_001, 90)]);
+        await s.Made("Book");
+        await s.Pass();
+        check("renamed book: another put in its folder: the match picked for it goes with it", s.Picked("Now") == "Picked" && s.Picked("Book") is null, $"{s.Picked("Now")} | {s.Picked("Book")}");
     }
 
     // Jellyfin lists a new book before it reads its files: it has no lengths then.
@@ -330,6 +480,19 @@ static class RenamedBookTests
 
         using (var s = new Shelf())
         {
+            await s.Start([Three[0], Three[1]]);
+            s.Put("Now", s.Take("Book"));
+            s.FailSaves = true;
+            await s.Pass();
+            s.Put("Then", s.Take("Now").Take(1));
+            await s.Pass();
+            s.FailSaves = false;
+            await s.Pass();
+            check("renamed book: Jellyfin can't save the mark, and it is renamed again with half its files: it is a favourite", s.Say("Then").Contains(", favourite", StringComparison.Ordinal), s.Say("Then"));
+        }
+
+        using (var s = new Shelf())
+        {
             await s.Start(Three);
             s.Put("Now", s.Take("Book"));
             s.FailSaves = true;
@@ -351,6 +514,7 @@ static class RenamedBookTests
         using var s = new Shelf { Ready = false };
         s.Put("Book", Three);
         var had = await s.Give("Book");
+        await Task.Delay(300); // BookService reads the index too, a little after a rebuild (ForgetGonePeople)
         s.Index.Invalidate();
         var reads = s.Reads;
         await s.Tracker.StartAsync(default);
@@ -382,6 +546,7 @@ static class RenamedBookTests
         private readonly ListeningLog _listening;
         private readonly ILibraryManager _before = BaseItem.LibraryManager;
         private EventHandler<UserDataSaveEventArgs>? _saved;
+        private EventHandler<ItemChangeEventArgs>? _made;
 
         public Shelf()
         {
@@ -391,7 +556,8 @@ static class RenamedBookTests
             {
                 "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Shelf", ItemId = library.Id.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = [_data + "/shelf"] } },
                 "GetItemList" when a is [InternalItemsQuery q] => Listed(q),
-                "GetItemById" or "RetrieveItem" when a is [Guid id] => _files.Values.SelectMany(f => f).Concat<BaseItem>(_folders.Values).Append(library).FirstOrDefault(i => i.Id == id),
+                "GetItemById" or "RetrieveItem" when a is [Guid id] => id == FailItem ? throw new InvalidOperationException("database is locked") : _files.Values.SelectMany(f => f).Concat<BaseItem>(_folders.Values).Append(library).FirstOrDefault(i => i.Id == id),
+                "add_ItemAdded" => _made += (EventHandler<ItemChangeEventArgs>)a![0]!, // ! : an event's own method has its handler
                 "GetPeople" => new List<PersonInfo>(),
                 "GetItemIds" => _watched.Where(w => w.Value.IsFavorite).Select(w => w.Key).ToList(),
                 _ => Fakes.Nothing(m, a)
@@ -437,6 +603,8 @@ static class RenamedBookTests
         public bool FailUsers { get; set; }
 
         public bool FailSaves { get; set; }
+
+        public Guid? FailItem { get; set; } // the item Jellyfin can't say anything of
 
         // "Book" there with all that can be kept for it, as the last pass saw it: what it has.
         public async Task<string> Start(Track[] files)
@@ -485,13 +653,47 @@ static class RenamedBookTests
         public void Hide(string name)
         {
             _hidden.Add(name);
+            OnDisk(name, 0);
+        }
+
+        // Puts a book's files on disk, so much longer than Jellyfin has them.
+        public void OnDisk(string name, int by)
+        {
             Directory.CreateDirectory(_author + name);
             foreach (var item in _files[name])
             {
                 using var file = File.Create(item.Path);
-                file.SetLength(item.Size!.Value); // ! : each file put there has one
+                file.SetLength(item.Size!.Value + by); // ! : each file put there has one
             }
         }
+
+        public Guid FileId(string name, int file) => _files[name][file].Id;
+
+        public void Mark(string name, int file)
+        {
+            var book = Of(name)!; // ! : put there
+            _store.AddBookmark(_user.Id, book.Id, file, 3 * Minute, "mark", book.KeyAt(file));
+        }
+
+        // Tells of a book's item, just made by Jellyfin.
+        public async Task Made(string name)
+        {
+            Index.Invalidate();
+            var item = Of(name)!.Representative; // ! : put there
+            await Tracker.StartAsync(default);
+            _made!(this, new ItemChangeEventArgs { Item = item }); // ! : the tracker listens
+            await Tracker.StopAsync(default);
+        }
+
+        public void Pick(string name)
+        {
+            var book = Of(name)!; // ! : put there
+            var picked = new BookOverride { Match = new PickedMatch { Source = "Audible", Id = "B1", Title = "Picked" } };
+            picked.TieTo(book.KeyAt(0));
+            _overrides.Set(book.Key, picked);
+        }
+
+        public string? Picked(string name) => _overrides.Get(Of(name)!.Key)?.Match?.Title; // ! : put there
 
         public Task Pass()
         {

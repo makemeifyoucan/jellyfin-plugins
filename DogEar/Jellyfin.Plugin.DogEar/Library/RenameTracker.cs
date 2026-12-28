@@ -277,8 +277,9 @@ public sealed class RenameTracker : IHostedService
             if (!_unread)
             {
                 keyed.Remember(_lastKeys); // last: a pass that fails is made again, and tells the same changes
-                _went.Remember(keyed.SeenBeingRead);
             }
+
+            _went.Remember(keyed.SeenBeingRead, again: _unread);
 
             if (moved > 0)
             {
@@ -425,7 +426,7 @@ public sealed class RenameTracker : IHostedService
         {
             var key = pos.Key!; // ! : picked
             if (files.TryGetValue(item, out var at) && !keyed.BeingRead(at.Book)
-                && (keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other)
+                && (_went.File(item) is { } went && went != item ? went : keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other)
             {
                 moves.Add((user, item, other, key));
             }
@@ -502,7 +503,7 @@ public sealed class RenameTracker : IHostedService
         foreach (var (userId, bookId, list) in _store.AllBookmarks(id => HasGone(id, books)).OrderBy(b => _went.Turn(b.Book)))
         {
             var went = _went.To(bookId);
-            if (_went.Waiting(bookId) || list.Exists(bm => bm.Key is { } its && keyed.Waits(its)))
+            if (_went.Waiting(bookId) || (went is null && list.Exists(bm => bm.Key is { } its && keyed.Waits(its))))
             {
                 continue; // together: one left alone would be taken for one whose file isn't known
             }
@@ -604,22 +605,14 @@ public sealed class RenameTracker : IHostedService
         {
             if (NowOf(from, first, files, keyed) is { } to)
             {
-                _favorites[from] = (to.Id, new());
+                OweFavorites(from, to.Id);
                 _went.Forget(from);
             }
         }
 
-        // Not in a pass that is made again, which tells the same: a mark taken off in between would come back.
-        foreach (var (from, _, to) in _unread ? [] : _went.Moves)
+        foreach (var (from, _, to) in _went.Moves)
         {
-            _favorites[from] = (to.Id, new());
-            foreach (var (first, (was, given)) in _favorites)
-            {
-                if (was == from)
-                {
-                    _favorites[first] = (to.Id, given); // renamed again before they were given
-                }
-            }
+            OweFavorites(from, to.Id);
         }
 
         try
@@ -661,6 +654,17 @@ public sealed class RenameTracker : IHostedService
             _owedLeft = true;
             _logger.LogWarning(ex, "DogEar couldn't carry favourites over to renamed or moved books: it tries again in a minute");
         }
+    }
+
+    // Also what is still owed to the old one: it was renamed again before that was given.
+    private void OweFavorites(Guid from, Guid to)
+    {
+        foreach (var (first, (was, given)) in _favorites.Where(f => f.Value.To == from))
+        {
+            _favorites[first] = (to, given);
+        }
+
+        _favorites[from] = (to, new());
     }
 
     // Told of every save of a book's user data, playback's included: almost always nothing is left to give.
@@ -739,7 +743,9 @@ public sealed class RenameTracker : IHostedService
 
         // Asked before the store's lock is taken: the answer takes the combiner's. Not yet of a book that may be the one that
         // was there (its file renamed, with other tags): its match would be forgotten.
-        var made = books.Where(b => !_went.MayBe(b.Id) && _made.TryTake(b.Id)).Select(b => (b, _went.WasThere(b) || _books.RecordMoves(b))).ToList();
+        // Nor of one where another was whose record has yet to move from there (MoveOverrides): the next pass asks.
+        var leaves = _went.Moves.Where(m => m.Path != m.To.Key).Select(m => m.Path).ToHashSet();
+        var made = books.Where(b => !_went.MayBe(b.Id) && !leaves.Contains(b.Key) && _made.TryTake(b.Id)).Select(b => (b, _went.WasThere(b) || _books.RecordMoves(b))).ToList();
         if (_overrides.ItemsMadeAgain(made))
         {
             _index.Invalidate();
