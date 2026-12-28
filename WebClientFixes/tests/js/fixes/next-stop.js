@@ -1053,9 +1053,8 @@ test('next-stop', async check => {
 test('next-stop', async check => {
     // A Stop as a song ends, before Jellyfin asks for the next one, whose play so never comes; then an album picked by its
     // Id, which comes to that song by itself.
-    const t = await firstStop('f=next-stop'), { pm } = t, songs = ['song1', 'song2'].map(songItem);
-    pm.unhold('playbackInfo'); t.media.defaultDuration = 180;
-    pm.play({ items: songs }).catch(() => {}); await until(() => t.startedItems() === 'song1', 30000); await followed();
+    const t = await firstStop('f=next-stop'), { pm } = t;
+    await playFirst(t, ['song1', 'song2'].map(songItem));
     pm.hold('user'); t.media.finish(t.element()); await until(() => pm.held('user'), 30000); await followed();
     await pm.stop(); await t.faded(); pm.unhold('user'); pm.release('user'); await followed();
     pm.play({ items: [songItem('song0')] }).catch(() => {}); await until(() => t.startedItems() === 'song1,song0', 30000); await followed();

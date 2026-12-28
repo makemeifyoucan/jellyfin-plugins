@@ -1199,8 +1199,8 @@ test('skipped-load', async check => {
     // Round 4: Jellyfin's own Next is told in the turn it comes in. An end it makes none after that counts (a page's second
     // theme song, a Stop just after), and later a Next from the keyboard in an album picked since: the user's.
     const keyed = async how => {
-        const t = await skips('f=skipped-load,next-stop'), { pm } = t, themes = ['theme1', 'theme2'].map(songItem);
-        if (how === 'theme') { await t.pick(themes[0], Object.assign({}, THEME_PLAY, { items: themes })); await until(() => t.now() === 'theme1', 9000); await followed(); } else { await playQueue(t, [song1, song2]); pm.hold('user'); }
+        const t = await skips('f=skipped-load,next-stop'), { pm } = t;
+        if (how === 'theme') { await t.pick(...THEMES); await until(() => t.now() === 'theme1', 9000); await followed(); } else { await playQueue(t, [song1, song2]); pm.hold('user'); }
         t.media.finish(t.audio._mediaElement);
         if (how === 'theme') { await until(() => t.now() === 'theme2', 9000); } else { await until(() => pm.held('user'), 9000); await pm.stop(); pm.unhold('user'); pm.release('user'); }
         await followed(); await playQueue(t, [song2, song3]);
@@ -1218,7 +1218,7 @@ test('skipped-load', async check => {
     // A song's end goes on to a book of another plugin's player, that one's to the next song; then two films, both refused.
     const both = await besideBooks('f=skipped-load'), { pm } = both, refuse = async () => { pm.release('playbackInfo', new Error('refused')); await followed(); };
     await playQueue(both, [song1, book, song2]);
-    for (const id of ['songbook1', 'song2']) { both.media.finish(both.elements().filter(el => el.getAttribute('src') && !el.paused)[0]); await until(() => both.now() === id, 9000); await followed(); }
+    for (const id of ['songbook1', 'song2']) { both.media.finish(both.lastElement()); await until(() => both.now() === id, 9000); await followed(); }
     await both.pickHeld('info', film1); await wait(3000); await both.pickHeld('info', film2); pm.unhold('playbackInfo'); await refuse(); await refuse(); await wait(1500);
     check('skipped-load: a queue gone on by itself to another plugin\'s book and past it, then two films, both refused by the server: nothing plays, the queue let go of', !both.sounding() && !both.now() && !pm.getCurrentPlayer() && !pm.playlist.length && !both.failed(), `queue ${pm.playlist.length} ${both.detail()}`);
     // An entry with that plugin's mark, a Stop as it is fetched, a song, and the entry again: the first click's play is

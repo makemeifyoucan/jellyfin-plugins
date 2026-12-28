@@ -516,7 +516,7 @@ function stopWords(s) {
 // Stop in a gap of another plugin's player is left to that player (nextPlay holds it if it comes in one of Jellyfin's),
 // but for one that would stop something picked since.
 function askedAfterStop(n, item) {
-    var s = stoppedBefore(n), press = pressOf(n);
+    var s = stoppedBefore(n), press = isPress(n);
     if (!s || (press && s.other && !s.picked) || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
         return false;
     }
@@ -681,8 +681,7 @@ function heldPlay(g, play, player, streamInfo) {
 function playAfterStop(held, play, player, streamInfo) {
     var n = playNumber(streamInfo), s = stoppedBefore(n);
     if (held) {
-        // Not one asked for since that Stop: an album that begins with it, or comes to it by itself.
-        s = s || (n > heldGap.plays && (heldGap.picked || !isOwnNext(n)) ? null : heldGap);
+        s = s || (n > heldGap.plays ? null : heldGap); // null: asked for since that Stop (an album that begins with it)
         heldGap = null; // its one play, whichever Stop keeps it from starting
     }
     if (!s) {

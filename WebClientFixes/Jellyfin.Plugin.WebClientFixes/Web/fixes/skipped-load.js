@@ -267,7 +267,7 @@ function playAsked(n) {
 // Rule 8: whether what the current player was stopped for goes no further once a newer play is chosen a player for: the
 // newest play, or Jellyfin's own next item, still being fetched (7), or a load of one of jellyfin-web's players (2).
 function canEndLast() {
-    return playPending() || ownComing(pressOf(lastChosen)) || openLoads.some(function (load) {
+    return playPending() || (isOwnNext(lastChosen) && ownComing()) || openLoads.some(function (load) {
         var n = playNumber(load.stream);
         return n === newestPlay || isOwnNext(n);
     });
@@ -360,7 +360,7 @@ function firstPlay(stream, play, player) {
         return withhold(player, stream, had, tellOlder);
     }
     if (own) {
-        pressOf(n).done = true; // it has come (not playOver: nothing is to be let go of for it)
+        ownPress.done = true; // it has come (not playOver: nothing is to be let go of for it)
     }
     if (n && ours && givesWay(n) && startedElsewhere()) {
         hideSpinner();
