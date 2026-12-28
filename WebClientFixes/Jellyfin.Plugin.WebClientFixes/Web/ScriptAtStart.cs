@@ -62,8 +62,8 @@ public sealed class ScriptAtStart : IStartupFilter
         }
 
         // Nobody is left to answer: with this token, Jellyfin's write of its 503 would throw, and it would log an error for each
-        // file the page had asked for (12.4, ServerStartupMessageMiddleware.cs 49, ExceptionMiddleware.cs 65-82).
-        if (context.RequestAborted.IsCancellationRequested)
+        // file the page had asked for (12.4, ServerStartupMessageMiddleware.cs 48, ExceptionMiddleware.cs 77-81).
+        if (!host.CoreStartupHasCompleted && context.RequestAborted.IsCancellationRequested)
         {
             context.RequestAborted = CancellationToken.None;
         }

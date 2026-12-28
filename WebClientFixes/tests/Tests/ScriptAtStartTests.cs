@@ -32,6 +32,17 @@ static class ScriptAtStartTests
         var after = server.Get(Script);
         check("start-up: nothing waits after that", Got(200, after), Say([after]));
 
+        // Its device leaves in the last look before Jellyfin is ready: whoever answers it then still has to know.
+        server = new Server();
+        using (var leaves = new CancellationTokenSource())
+        {
+            var last = server.Get(Script, gone: leaves.Token);
+            server.Ready = true;
+            leaves.Cancel();
+            await Settle(last);
+            check("start-up: with Jellyfin ready, whoever answers a device that has gone is told so", last.IsCompleted && server.ToldGone, null);
+        }
+
         // A start that never ends.
         server = new Server();
         check("start-up: the script waits 30 s at most", server.Filter.ReadyWait == TimeSpan.FromSeconds(30), server.Filter.ReadyWait.ToString());
@@ -75,6 +86,7 @@ static class ScriptAtStartTests
             Action<IApplicationBuilder> build = app => app.Run(context =>
             {
                 context.Response.StatusCode = _ready ? 200 : 503;
+                ToldGone = context.RequestAborted.IsCancellationRequested;
                 return Task.CompletedTask;
             });
             foreach (var filter in Enumerable.Reverse(filters))
@@ -88,6 +100,9 @@ static class ScriptAtStartTests
         }
 
         public bool Ready { set => _ready = value; }
+
+        // Whether the last answer's stand-in for Jellyfin saw that the device had gone.
+        public bool ToldGone { get; private set; }
 
         // The last answer's size: nothing from the stand-in for Jellyfin.
         public long Sent { get; private set; }

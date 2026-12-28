@@ -191,7 +191,7 @@ static class PluginScriptsTests
         // Where the last one was, as the settings page and the log say.
         public string Where => _log.Status().Single(x => x.Id == PluginScripts.FixId) is var fix ? $"{fix.LastDevice}, {fix.LastClient}" : string.Empty;
 
-        // Jellyfin's 503s, and what they threw: it logs that as an error (ExceptionMiddleware.cs 49-79).
+        // Jellyfin's 503s, and what they threw: it logs that as an error (12.4, ExceptionMiddleware.cs 77-81).
         public int Refused => Volatile.Read(ref _refused);
 
         public int Errors => Volatile.Read(ref _errors);
