@@ -12850,7 +12850,7 @@ run(async () => {
             const right = typeof want === 'number' ? t.file() === want : playingItem(t) === want;
             return right && (want === null || (t.player.paused() === paused && t.hub.element().paused === paused));
         };
-        for (const [what, presses, want, { at, queue, paused = false, moves, start, index } = {}] of [
+        for (const [what, presses, want, { at, queue, paused = false, moves, start, index, repeat, before: first } = {}] of [
             ['Next', [next], 2],
             ['Next twice', [next, next], 2, { at: 0 }],
             ['Next, then Previous', [next, previous], 1],
@@ -12864,13 +12864,12 @@ run(async () => {
             ['Next to a song queued', [next], SONG, { at: 2, queue: MULTI_IDS.concat(SONG, SONG2) }],
             ['Next to a song queued, then Next', [next, next], SONG, { at: 2, queue: MULTI_IDS.concat(SONG, SONG2) }],
             ['Next to a song queued, then Previous: the book, still', [next, previous], 2, { at: 2, queue: MULTI_IDS.concat(SONG), moves: 0 }],
-            ['Next at the last file goes nowhere, then Previous', [next, previous], 1, { at: 2 }],
-            ['Previous at the first file goes nowhere, then Next', [previous, next], 1, { at: 0 }],
-            ['Next at the last file goes nowhere', [next], 2, { at: 2, moves: 0 }],
+            ['Next at the last file, then Previous: one takes the other back', [next, previous], 2, { at: 2, moves: 0 }],
+            ['Previous at the first file, then Next: one takes the other back', [previous, next], 0, { at: 0, moves: 0 }],
+            ['Next at the last file goes nowhere', [next], 2, { at: 2 }],
             ['Previous twice', [previous, previous], 0, { at: 2 }],
-            ['a file picked, then Next', [pickOf(0), next], 1, { at: 2 }],
-            ['a file picked, then Previous', [pickOf(2), previous], 1, { at: 0 }],
-            ['a file picked, then Next to a song queued', [pickOf(2), next], SONG, { at: 0, queue: MULTI_IDS.concat(SONG) }],
+            ['a file picked, then Next: the file picked', [pickOf(0), next], 0, { at: 2, moves: 1 }],
+            ['a file picked, then Previous: the file picked', [pickOf(2), previous], 2, { at: 0, moves: 1 }],
             ['the file playing picked: from its start', [pickOf(1)], 1, { moves: 1, start: true }],
             ['Next, Previous, then Pause', [next, previous, pauseIt], 1, { paused: true }],
             ['Previous twice, then Pause', [previous, previous, pauseIt], 0, { at: 2, paused: true }],
@@ -12881,6 +12880,13 @@ run(async () => {
             ['Next into the next book queued', [next], single.Files[0].ItemId, { at: 2, queue: MULTI_IDS.concat(single.Files[0].ItemId) }],
             ['Next twice into the next book queued: its first file', [next, next], single.Files[0].ItemId, { at: 2, queue: MULTI_IDS.concat(single.Files[0].ItemId, SONG) }],
             ['Next into the next book queued, then Pause: this one, paused', [next, pauseIt], 2, { at: 2, queue: MULTI_IDS.concat(single.Files[0].ItemId), paused: true, moves: 0 }],
+            ['Next twice, then Pause, a song queued after the next file: that file, paused', [next, next, pauseIt], 2, { queue: MULTI_IDS.concat(SONG), paused: true }],
+            ['a song queued picked, then Pause: the book, paused', [pickOf(3), pauseIt], 1, { queue: MULTI_IDS.concat(SONG), paused: true, moves: 0 }],
+            ['on repeat one, Next: the file again', [next], 1, { repeat: 'RepeatOne', start: true }],
+            ['on repeat one, Next twice, then Previous: the file again', [next, next, previous], 1, { repeat: 'RepeatOne', start: true }],
+            ['on repeat one, Previous', [previous], 0, { repeat: 'RepeatOne' }],
+            ['paused at the last file, Next to a song queued: as with the server near, it plays', [next], SONG, { at: 2, queue: MULTI_IDS.concat(SONG), before: pauseIt }],
+            ['paused at the last file, Next to a song queued, Play and Pause: the book, paused', [next, t => t.pm.unpause(), pauseIt], 2, { at: 2, queue: MULTI_IDS.concat(SONG), before: pauseIt, paused: true, moves: 0 }],
             ['Next four times: three on', [next, next, next, next], 3, { at: 0, queue: MULTI_IDS.concat(MULTI_IDS), index: true }],
             ['Next, then into a SyncPlay group', [next, t => { t.pm.syncPlayEnabled = true; }], 1, { moves: 0 }]
         ]) {
@@ -12888,6 +12894,13 @@ run(async () => {
             t.up();
             t.answerIn = 1500;
             t.bar = jellyfinBar(t.w, t.pm, t.player);
+            if (repeat) {
+                t.pm.setRepeatMode(repeat);
+            }
+            if (first) {
+                first(t);
+                await wait(300);
+            }
             await slow(t, ...presses);
             const before = t.moves();
             await wait(6000);
@@ -12910,13 +12923,14 @@ run(async () => {
             check('the server slow to answer, Next, then the file\'s own end: one file on', t.file() === 1 && !t.player.paused(), state(t));
             t.w.close();
         }
-        for (const [what, make, pause, want] of [['Next', next, false, 2], ['Next, then Pause', next, true, 1], ['a file picked, then Pause', pickOf(2), true, 1]]) {
-            // Jellyfin's queue can't be read (another plugin's wrapper that throws, say): the first press goes as it is,
-            // but not over a Pause since, which the coming file wouldn't keep.
+        for (const [what, make, pause, want] of [['Next', next, false, 2], ['Next, then Pause', next, true, 2], ['a file picked, then Pause', pickOf(2), true, 1],
+            ['Next, then a file picked', t => { next(t); return pickInQueue(t, 0); }, false, 0]]) {
+            // Jellyfin's queue can't be read (another plugin's wrapper that throws, say): the press goes all the same,
+            // but a pick over a Pause since: it may be no file of the book.
             const t = await playing(NO);
             t.up();
             t.answerIn = 1500;
-            make(t);
+            await make(t);
             await wait(200);
             t.pm.getPlaylist = () => Promise.reject(new Error('a wrapper failed'));
             if (pause) {
@@ -12937,19 +12951,33 @@ run(async () => {
             check('Next, its answer hours late: the file plays on', t.file() === 1 && t.moves() === 0, state(t));
             t.w.close();
         }
-        for (const [name, make, want] of [['Next', next, 2], ['Previous', previous, 0], ['a file picked', pickOf(0), 0], ['Next, then Previous', t => { next(t); previous(t); }, 2]]) {
+        for (const [name, make, want, at] of [['Next', next, 2], ['Previous', previous, 0], ['a file picked', pickOf(0), 0], ['Next, then Previous', t => { next(t); previous(t); }, 2],
+            ['Previous at the first file', previous, 1, 0], ['Next twice', t => { next(t); next(t); }, 1, 0], ['Previous, jellyfin-web 3 s in asking', t => { t.pm.hold('precheck'); setTimeout(() => t.pm.unhold('precheck'), 4500); setTimeout(() => { while (t.pm.held('precheck')) { t.pm.release('precheck'); } }, 4600); previous(t); }, 0]]) {
             // The file ends, and the server takes 1.5 s to answer: a press meanwhile takes the place of going on by itself.
             for (const before of [100, 1000]) {
-                const t = await playing(NO);
+                const t = await playing(NO, { at });
                 t.up();
                 t.answerIn = 1500;
                 t.media.finish(t.hub.element());
                 await wait(before);
                 make(t);
                 await wait(9000);
-                check(`the server slow to answer at a file's end, ${name} ${before} ms on: made`, t.file() === want && !t.player.paused(), state(t));
+                check(`the server slow to answer at a file's end, ${name} ${before} ms on: made, with no message`, t.file() === want && !t.player.paused() && !t.toasted.length, state(t));
                 t.w.close();
             }
+        }
+        {
+            // The page frozen by the phone at a file's end, the press minutes old at the answer: the book goes on.
+            const t = await playing(NO);
+            t.up();
+            t.answerIn = 1500;
+            t.media.finish(t.hub.element());
+            await wait(1000);
+            previous(t);
+            t.later(120 * 1000);
+            await wait(9000);
+            check('Previous at a file\'s end, the answer minutes late: the book goes on, not back', t.file() === 2 && !t.player.paused(), state(t));
+            t.w.close();
         }
         for (const [name, make, want] of [['Next', next, 2], ['Previous', previous, 0]]) {
             // The file at its end waits for the server itself: a press then is held too, and either way the book is kept.
@@ -17377,6 +17405,23 @@ run(async () => {
         await wait(5000);
         const el = t.hub.element();
         check(`a ${how} while the server is asked for the next book: that book waits, paused`, playingItem(t) === A1 && !!el && el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // A file picked in the queue as the book reaches its skipped end credits, the server slow to answer: the book has
+        // ended by then, and the next one plays (dogear-bug-next-server-away).
+        const t = await credBook(28 * 60 - 6);
+        intercept(t, /\/Finished/, go => wait(3000).then(go));
+        fakeElsewhere(t, NO);
+        t.answerIn = 1500;
+        await seekTo(t.w, t.a, 28 * 60 - 1);
+        pickInQueue(t, 0);
+        await wait(100);
+        const asked = t.asked.length;
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await wait(8000);
+        const el = t.hub.element();
+        check('a file picked just before the skipped end credits, the server slow to answer: the next book plays', asked === 1 && playingItem(t) === A1 && !!el && !el.paused, Object.assign({ asked, item: playingItem(t) }, atEnd(t)));
         t.w.close();
     }
     {
