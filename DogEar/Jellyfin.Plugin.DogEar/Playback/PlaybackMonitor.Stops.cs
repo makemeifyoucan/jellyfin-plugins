@@ -213,14 +213,15 @@ public sealed partial class PlaybackMonitor
 
     // The same for a report, with one made up for a play none is kept of: not heard since the server started (_lastPlaces is
     // only in memory), as a player left open sends no new start then, or in a page past the last PagesKept. Another page's
-    // place doesn't stand in for it when both name theirs. It is taken to have stood where it is since its device, in that page, last changed the book, as far as
-    // progress.json tells: so what it tells first isn't the place when another play changed the book after that (Outdated;
-    // dogear-bug-restart-old-place-back, seen live), and is otherwise.
+    // place doesn't stand in for it when both name theirs. It is taken to have stood where it is since its device, in that
+    // page, last changed the book, as far as progress.json tells: so what it tells first isn't the place when another play
+    // changed the book after that (Outdated; dogear-bug-restart-old-place-back, seen live), and is otherwise.
     // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone, and jellyfin-web does for
     // a file stopped as it loads (playbackmanager.js v12.4 lines 2768-2770, 3571), a place its listener picked.
-    // Known limits (dogear-limit-first-report-after-restart): so a tab left paused, closed before its first report after a
-    // restart, takes the place back; a place picked there before that report counts only once it plays on; and the one
-    // report of an app that sends no start isn't the place once another play changed the book.
+    // Known limits (dogear-limit-first-report-after-restart): so a tab left paused, closed after a restart before its first
+    // report, takes the place back, and finishes its file when it stood in its last 30 s; a place picked there before that
+    // report counts only once it plays on; and the one report of an app that sends no start isn't the place once another
+    // play changed the book.
     private LastPlace? LastPlaceOrStanding(PlaybackProgressEventArgs e, User user, ref Book? book)
     {
         var page = PageOf(e.PlaySessionId);
