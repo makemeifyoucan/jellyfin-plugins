@@ -14,9 +14,10 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DogEar.Metadata;
 
 /// <summary>
-/// Plugs the key-free sources into Jellyfin's normal metadata pipeline for AudioBook items, so Refresh Metadata and
-/// the Identify dialog work. Enable "DogEar" under the library's AudioBook metadata/image fetchers. In a copy of the
-/// plugin that stands aside (see the remarks on <see cref="Plugin"/>), it finds nothing and offers no images, so each
+/// Plugs the key-free sources into Jellyfin's normal metadata pipeline for AudioBook items, so Refresh Metadata works.
+/// Jellyfin has no Identify of its own for them (jellyfin-web v12.4 itemHelper.js lines 132-146, and no search address in
+/// ItemLookupController.cs): DogEar's does that. Enable "DogEar" under the library's AudioBook metadata/image fetchers. In a
+/// copy of the plugin that stands aside (see the remarks on <see cref="Plugin"/>), it finds nothing and offers no images, so each
 /// book is looked up once, by the other copy's. Nor while DogEar can't read its settings or data
 /// (<see cref="Storage.DataHold.LookupsHeld"/>): a refresh then writes nothing through DogEar, which would look up on the
 /// default sources. Nor while Jellyfin's library list can't be read, with none read before (<see cref="BookIndex.TryGetLibraries"/>):
@@ -94,8 +95,6 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         // A stored match that couldn't be asked throws, on to Jellyfin: it then keeps what the item has, and tries again at
         // its next refresh, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines
         // 188-191 and 902-906). So would a thinner one, such as the search's own copy of the match, erase what it lacks.
-        // Limit: a match just picked in Jellyfin's Identify, whose ids are saved before this refresh, keeps the old match's
-        // details until the next "replace all metadata" (dogear-limit-identify-outage-old-details).
         var (c, answered) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
 
         // Nothing found, or a match whose own record couldn't be asked, with a source that didn't answer: Jellyfin takes the
