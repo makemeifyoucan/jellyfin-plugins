@@ -59,13 +59,14 @@ public class LatestRows : DispatchProxy
             return new List<Tuple<BaseItem, List<BaseItem>>>();
         }
 
-        if (query.ParentId != Guid.Empty || query.User is not { } user)
+        if (query.User is not { } user)
         {
             return Jellyfins();
         }
 
-        // Every library together: Jellyfin leaves out those on the user's list (UserViewManager.cs v12.4 lines 302-308). The
-        // user is this request's own copy, read from the database for it (UserManager.cs lines 124-135), and never saved. It
+        // For every library together Jellyfin leaves out those on the user's list, and it takes a library it no longer has for
+        // that too: one renamed while a home page was open (UserViewManager.cs v12.4 lines 272-309). For another library it
+        // doesn't read the list. The user is this request's own copy, read from the database for it (UserManager.cs lines 124-135), and never saved. It
         // gets its list back all the same, for a caller that keeps one.
         var own = user.GetPreferenceValues<Guid>(PreferenceKind.LatestItemExcludes);
         user.SetPreference(PreferenceKind.LatestItemExcludes, own.Union(books).ToArray());

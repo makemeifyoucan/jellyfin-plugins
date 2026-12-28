@@ -89,7 +89,10 @@ static class LatestRowsTests
             Save(c => { c.LibraryIds = Array.Empty<Guid>(); c.HideNativeRecentlyAdded = true; });
             var (ofBooks, ofMore, ofFilms) = (Ask(books), Ask(more), Ask(films));
             check("latest: nothing for an audiobook library, without asking Jellyfin for it", ofBooks == (0, null) && ofMore == (0, null), $"{Say(ofBooks)} {Say(ofMore)}");
-            check("latest: another library's row is Jellyfin's own", ofFilms.Items == 1 && Same(ofFilms.LeftOut), Say(ofFilms));
+            check("latest: another library's row is Jellyfin's own", ofFilms.Items == 1, Say(ofFilms));
+            var gone = Ask(Guid.NewGuid());
+            check("latest: a library that is gone (renamed with a home page open), which Jellyfin takes for every library together, brings no books",
+                gone.Items == 1 && Same(gone.LeftOut, books, more), Say(gone));
             var all = Ask(Guid.Empty);
             check("latest: for every library together, Jellyfin's query leaves the audiobook libraries out, and the user's list is as it was",
                 all.Items == 1 && Same(all.LeftOut, books, more) && Own().Length == 0, $"{Say(all)} {Own().Length}");
