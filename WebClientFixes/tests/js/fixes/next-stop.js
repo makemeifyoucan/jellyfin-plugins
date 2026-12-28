@@ -1050,6 +1050,19 @@ test('next-stop', async check => {
     await book.ends(); await book.stop(); await book.user(); await book.fetch(); await wait(3000);
     check('next-stop: a Stop as another plugin\'s book ends, before Jellyfin asks for the next song: the song isn\'t started', book.startedItems() === 'book1' && !book.src(book.audio) && !book.spinner.shown, nextStopDetail(book));
 });
+test('next-stop', async check => {
+    // A Stop as a song ends, before Jellyfin asks for the next one, whose play so never comes; then an album picked by its
+    // Id, which comes to that song by itself.
+    const t = await firstStop('f=next-stop'), { pm } = t, songs = ['song1', 'song2'].map(songItem);
+    pm.unhold('playbackInfo'); t.media.defaultDuration = 180;
+    pm.play({ items: songs }).catch(() => {}); await until(() => t.startedItems() === 'song1', 30000); await followed();
+    pm.hold('user'); t.media.finish(t.element()); await until(() => pm.held('user'), 30000); await followed();
+    await pm.stop(); await t.faded(); pm.unhold('user'); pm.release('user'); await followed();
+    pm.play({ items: [songItem('song0')] }).catch(() => {}); await until(() => t.startedItems() === 'song1,song0', 30000); await followed();
+    pm.queue({ items: [songItem('song2')] }); await followed(); // out of the fix's sight, as an album's songs are
+    t.media.finish(t.element()); await wait(3000);
+    check('next-stop: a Stop as a song ends, then an album picked that goes on to the song that was next: it plays', t.startedItems() === 'song1,song0,song2' && t.plays() && !t.w.__webClientFixes.failed.length, t.detail());
+});
 // The calls of a player's stop from here on.
 const countStops = player => {
     let n = 0;

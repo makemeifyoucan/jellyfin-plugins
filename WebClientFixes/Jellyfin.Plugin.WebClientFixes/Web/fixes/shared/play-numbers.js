@@ -247,16 +247,15 @@ function numberAskedPlays(player) {
     var make = function (before) {
         return function (item, options) {
             if (playAsks(options)) {
-                var marked = markedPlays[options.aspectRatio] || 0;
                 // In a SyncPlay group a number there is that of a play from before it, of the same item.
-                var n = playsHere(foundPm) ? numberAsked(options) || (pressOf(marked) ? marked : 0) : 0;
+                var n = playsHere(foundPm) ? options.__wcfPress || numberAsked(options) : 0;
                 if (playAskedFns.some(function (asked) {
                     return attempt('a player asked for an item', asked, [n, item]) === true;
                 })) {
                     playOver(n);
                     throw new Error('Web Client Fixes: a play that isn\'t to go on');
                 }
-                n = n || marked;
+                n = n || markedPlays[options.aspectRatio] || 0;
                 playChosenFns.forEach(function (chosen) {
                     attempt('a player asked for an item', chosen, [n, item]);
                 });
@@ -300,34 +299,41 @@ function playNumber(stream) {
 var presses = [];
 var PRESSES_AT_MOST = 20;
 var PRESS_CHANGES = ['fullscreen', 'isFirstItem', 'mediaSourceId', 'startPositionTicks'];
-var ownNext = {}; // Jellyfin's own Next, at the last end: { state: that end's, newest: the newest play then, due: still to make }
-var cancelling = false; // in the turn of a playbackcancelled
+var ownNext = null; // in the turn Jellyfin's own Next comes in, if it does: { newest: the newest play at the item's end }
+var cancelling = false; // as a play is cancelled, until what ends it has run
 
-// At an item's end, next coming (3594-3599: once the user is known, and a video only with "Play next episode
-// automatically" on). The end is told twice where the next one is for another player (3601-3608).
-function ownNextComes(state, next) {
-    if (ownNext.state === state) {
-        return;
-    }
-    var end = ownNext = { state: state, newest: newestPlay, due: true }, never = function () { end.due = false; };
-    if (next.MediaType === 'Video') {
-        window.ApiClient.getCurrentUser().then(function (user) {
-            if (!user.Configuration.EnableNextEpisodeAutoPlay) {
-                never();
-            }
-        }).catch(never);
-    }
+// At an item's end, with a next one. Jellyfin asks for the user right after this (3594-3599), then calls nextTrack, or
+// doesn't (a video with "Play next episode automatically" off, the queue emptied since): that turn is told by the same
+// question asked first, which the API client answers from its cache. In any other turn a Next is the user's, also one
+// that names no player (a keyboard's or a remote's: inputManager.js v12.4 126).
+function ownNextComes() {
+    var end = { newest: newestPlay };
+    window.ApiClient.getCurrentUser().then(function () {
+        ownNext = end;
+        setTimeout(function () { ownNext = ownNext === end ? null : ownNext; }, 0);
+    }, noop);
+}
+
+// At a playbackcancelled: what ends the play it was made for runs within this turn's promises (2408-2415). No timer:
+// a hidden page's comes late, and another play would go on meanwhile.
+function noteCancelled() {
+    var left = 20;
+    (function next() {
+        cancelling = left-- > 0;
+        if (cancelling) {
+            Promise.resolve().then(next);
+        }
+    })();
 }
 
 // The options a press's play goes on with. Jellyfin sets fullscreen as the play begins (2389), and reads it last once
 // the play has failed (2413), in the turn it is cancelled in (2435): nothing else tells whose play a cancelled one is.
 function pressOptions(press, options) {
     var copy = copyOf(options || { fullscreen: true }), fullscreen = copy.fullscreen; // getDefaultPlayOptions
-    if (copy.aspectRatio && !numberIn(copy.aspectRatio)) {
-        markedPlays[copy.aspectRatio] = press.n; // another plugin's mark
-    } else {
+    if (!copy.aspectRatio || numberIn(copy.aspectRatio)) {
         copy.aspectRatio = playMark(press.n);
-    }
+    } // else another plugin's mark: the number is told by the copy alone
+    Object.defineProperty(copy, '__wcfPress', { value: press.n }); // not enumerable: copied nowhere
     return Object.defineProperty(copy, 'fullscreen', {
         configurable: true,
         enumerable: true,
@@ -346,21 +352,24 @@ function pressOptions(press, options) {
 
 // A call of one of those three (name; args: its arguments), run by run. Jellyfin's own names no player.
 function numberPress(pm, name, args, run) {
+    var end = name === 'nextTrack' && !args[0] ? ownNext : null;
+    if (end) {
+        ownNext = null;
+    }
     var item = playsHere(pm) && attempt(name, queueItemAsked, [pm, name, args[0]]), options = item && item.playOptions;
     if (!item || (options && options.aspectRatio === 'cover')) {
         return run();
     }
-    var own = name === 'nextTrack' && !args[0] && !!ownNext.due;
-    var press = { n: keepPlayNumber(), own: own, since: ownNext.newest, done: false, made: false };
+    var press = { n: keepPlayNumber(), own: !!end, since: end ? end.newest : 0, done: false, made: false };
     var mine = item.playOptions = pressOptions(press, options);
-    if (own) {
-        ownNext.due = false;
-    }
     try {
         return run();
     } finally {
         item.playOptions = options;
         if (press.made) {
+            if (end) {
+                presses.forEach(function (p) { p.done = p.done || p.own; }); // the item before has ended, in whichever player
+            }
             presses = presses.concat(press).slice(-PRESSES_AT_MOST);
             (options ? PRESS_CHANGES : []).forEach(function (name) {
                 if (name in mine) {
@@ -432,8 +441,7 @@ if (on['skipped-load'] || on['next-stop']) {
             hookPresses(pm, noop);
         }
         onPlaybackEvent(pm, 'playbackcancelled', function () {
-            cancelling = true;
-            setTimeout(function () { cancelling = false; }, 0);
+            noteCancelled();
         });
     });
 }
@@ -447,7 +455,7 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
             if (next) {
-                attempt('playbackstop', ownNextComes, [info.state, next]);
+                attempt('playbackstop', ownNextComes, []);
             }
             Promise.resolve().then(function () { askedAhead = null; });
             reported(info);

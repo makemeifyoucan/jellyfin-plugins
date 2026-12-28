@@ -681,7 +681,8 @@ function heldPlay(g, play, player, streamInfo) {
 function playAfterStop(held, play, player, streamInfo) {
     var n = playNumber(streamInfo), s = stoppedBefore(n);
     if (held) {
-        s = s || (n > heldGap.plays && !isOwnNext(n) ? null : heldGap); // null: asked for since that Stop (an album that begins with it)
+        // Not one asked for since that Stop: an album that begins with it, or comes to it by itself.
+        s = s || (n > heldGap.plays && (heldGap.picked || !isOwnNext(n)) ? null : heldGap);
         heldGap = null; // its one play, whichever Stop keeps it from starting
     }
     if (!s) {

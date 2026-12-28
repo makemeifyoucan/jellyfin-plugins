@@ -28,12 +28,14 @@ const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 
 const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 async function jellyfinPlayback(fixes, opts = {}) {
-    let media = null;
+    let media = null, pm = null;
+    const users = []; // those who wait for the user with playbackManager, at its gate: answered first
     const s = await setup(fixes, { audio: false, hash: opts.hash, ua: opts.ua, before: win => {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
         if (opts.app) { win.NativeInterface = {}; }
         if (!opts.eventsLate) { eventsOf(win); }
+        if (win.ApiClient) { win.ApiClient.getCurrentUser = () => new win.Promise(resolve => { if (pm.userHeld) { users.push(resolve); } else { win.setTimeout(resolve, 0); } }); }
         if (opts.before) { opts.before(win); }
     } });
     const w = s.w, deps = makeDeps(w, null, { profile: opts.profile || DIRECT_PLAY });
@@ -54,7 +56,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // opts.registered: pluginManager registers the players once the fixes are there, as jellyfin-web registers a plugin
     // loaded after them; else playbackManager has them from the start.
     const pluginManager = makePluginManager(w);
-    const pm = makePlaybackManager(w, null, Object.assign({ players: opts.registered ? [] : players, pluginManager, errorDelay: 0 }, opts.pm));
+    pm = makePlaybackManager(w, null, Object.assign({ players: opts.registered ? [] : players, pluginManager, errorDelay: 0 }, opts.pm));
+    const { hold, unhold, release } = pm;
+    pm.userHeld = !!opts.pm && (opts.pm.hold || []).indexOf('user') >= 0;
+    pm.hold = name => { pm.userHeld = pm.userHeld || name === 'user'; return hold.call(pm, name); };
+    pm.unhold = name => { pm.userHeld = pm.userHeld && name !== 'user'; return unhold.call(pm, name); };
+    pm.release = (name, ...more) => { if (name === 'user') { users.splice(0).forEach(answer => answer()); } return release.call(pm, name, ...more); };
     deps.playbackManager = pm;
     const hand = () => { w.NavigationHelper = { playbackManager: pm }; };
     if (opts.registered) { players.forEach(player => pluginManager.register(player)); }

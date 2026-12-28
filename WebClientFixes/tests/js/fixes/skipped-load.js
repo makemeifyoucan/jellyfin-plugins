@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, newQuality, sheetHeld, shiftClock, songItem, test, THEME_PLAY, unanswered, until, wait
+    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, newQuality, sheetHeld, shiftClock, songItem, test, THEME_PLAY, turns, unanswered, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -1177,7 +1177,6 @@ test('skipped-load', async check => {
     // another plugin's player next): a Next from the keyboard, which names no player, in what is picked then is the user's.
     const keyed = async how => {
         const t = await skips('f=skipped-load', Object.assign({ pm: { nextEpisodeAutoPlay: how !== 'off' } }, BOOKS)), items = how === 'off' ? [film1, film2] : [song1, book];
-        t.w.ApiClient.getCurrentUser = () => Promise.resolve({ Configuration: { EnableNextEpisodeAutoPlay: how !== 'off' } });
         await playQueue(t, items);
         t.media.finish(t.elements().filter(el => el.getAttribute('src') && !el.paused)[0]);
         if (how === 'off') { await wait(1500); } else { await until(() => t.now() === 'songbook1', 9000); await followed(); }
@@ -1195,4 +1194,41 @@ test('skipped-load', async check => {
     await later.pickHeld('info', film1); await wait(3000); pm.nextTrack(later.audio); await until(() => pm.held('playbackInfo') === 2, 9000); await followed();
     await later.info(); pm.unhold('playbackInfo'); pm.release('playbackInfo', new Error('refused')); await wait(1500);
     check('skipped-load: Next to another plugin\'s book, and later a film, then Next, refused by the server: nothing plays, the queue let go of', !later.sounding() && !later.now() && !pm.getCurrentPlayer() && !pm.playlist.length && !later.failed(), `queue ${pm.playlist.length} ${later.detail()}`);
+});
+test('skipped-load', async check => {
+    // Round 4: Jellyfin's own Next is told in the turn it comes in. An end it makes none after that counts (a page's second
+    // theme song, a Stop just after), and later a Next from the keyboard in an album picked since: the user's.
+    const keyed = async how => {
+        const t = await skips('f=skipped-load,next-stop'), { pm } = t, themes = ['theme1', 'theme2'].map(songItem);
+        if (how === 'theme') { await t.pick(themes[0], Object.assign({}, THEME_PLAY, { items: themes })); await until(() => t.now() === 'theme1', 9000); await followed(); } else { await playQueue(t, [song1, song2]); pm.hold('user'); }
+        t.media.finish(t.audio._mediaElement);
+        if (how === 'theme') { await until(() => t.now() === 'theme2', 9000); } else { await until(() => pm.held('user'), 9000); await pm.stop(); pm.unhold('user'); pm.release('user'); }
+        await followed(); await playQueue(t, [song2, song3]);
+        pm.nextTrack(); await wait(3000);
+        return t;
+    };
+    const keys = await Promise.all([keyed('theme'), keyed('stopped')]);
+    check('skipped-load: a theme song\'s end, or one with a Stop just after, then an album, and Next from the keyboard: its next song plays', keys.every(t => t.sounding() === 'song3' && t.now() === 'song3' && !t.failed()), keys.map(t => t.detail()).join(' | '));
+    // In a hidden page, whose timers come late: a film refused by the server, and Next's song come within that second.
+    const hidden = await queued([song1, song2, song3]);
+    await hidden.pickHeld('info', film1); hidden.media.defaultDuration = 180; await wait(3000); hidden.pm.nextTrack(hidden.audio); await until(() => hidden.pm.held('playbackInfo') === 2, 9000);
+    const timer = hidden.w.setTimeout; hidden.w.setTimeout = function (fn, ms, ...more) { return timer.call(hidden.w, fn, Math.max(ms || 0, 1000), ...more); };
+    hidden.pm.unhold('playbackInfo'); hidden.pm.release('playbackInfo', new Error('refused')); await turns(); hidden.pm.release('playbackInfo'); await turns(); hidden.w.setTimeout = timer; await wait(3000);
+    check('skipped-load: a film refused by the server as Next\'s song comes, the page hidden: the song plays, the queue kept', hidden.sounding() === 'song2' && hidden.now() === 'song2' && hidden.pm.playlist.length === 3 && !hidden.failed(), `queue ${hidden.pm.playlist.length} ${hidden.detail()}`);
+    // A song's end goes on to a book of another plugin's player, that one's to the next song; then two films, both refused.
+    const both = await besideBooks('f=skipped-load'), { pm } = both, refuse = async () => { pm.release('playbackInfo', new Error('refused')); await followed(); };
+    await playQueue(both, [song1, book, song2]);
+    for (const id of ['songbook1', 'song2']) { both.media.finish(both.elements().filter(el => el.getAttribute('src') && !el.paused)[0]); await until(() => both.now() === id, 9000); await followed(); }
+    await both.pickHeld('info', film1); await wait(3000); await both.pickHeld('info', film2); pm.unhold('playbackInfo'); await refuse(); await refuse(); await wait(1500);
+    check('skipped-load: a queue gone on by itself to another plugin\'s book and past it, then two films, both refused by the server: nothing plays, the queue let go of', !both.sounding() && !both.now() && !pm.getCurrentPlayer() && !pm.playlist.length && !both.failed(), `queue ${pm.playlist.length} ${both.detail()}`);
+    // An entry with that plugin's mark, a Stop as it is fetched, a song, and the entry again: the first click's play is
+    // refused, the second one's goes on.
+    const marked = await besideBooks('f=skipped-load,next-stop'), books = marked.pm;
+    const click = () => { books.playlist[1].playOptions = { fullscreen: true, aspectRatio: 'dogear-9-9' }; books.setCurrentPlaylistItem(books.playlist[1].PlaylistItemId); };
+    await playQueue(marked, [song1, song2]);
+    books.hold('precheck'); click(); await wait(500); await books.stop(); await followed();
+    books.unhold('precheck'); await playQueue(marked, [song3, song2]);
+    click(); await until(() => marked.now() === 'song2', 9000); await followed();
+    const once = marked.handed(); books.release('precheck'); await wait(3000);
+    check('skipped-load: a queue entry with another plugin\'s mark clicked, a Stop, and clicked again: the first click\'s play goes no further', once === marked.handed() && marked.sounding() === 'song2' && !marked.failed(), `${once} ${marked.detail()}`);
 });
