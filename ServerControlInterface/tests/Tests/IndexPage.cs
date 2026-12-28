@@ -68,33 +68,21 @@ static class IndexPage
         await StartChecks(check, web, root);
     }
 
-    // A page opened while Jellyfin starts: it sends its web files then, and refuses the rest with 503 (12.4's
-    // ServerStartupMessageMiddleware.cs:46), which the filter inside the plugin's does here.
+    // A page opened while Jellyfin starts: it sends its web files then, and refuses the rest.
     private static async Task StartChecks(Action<string, bool, string?> check, string web, string root)
     {
         var ready = false;
-        var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly], inside: services =>
-            services.AddSingleton<IStartupFilter>(new Around((context, rest) =>
-            {
-                if (Volatile.Read(ref ready) || context.Request.Path.StartsWithSegments("/web"))
-                {
-                    return rest(context);
-                }
-
-                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                return Task.CompletedTask;
-            })), ready: () => Volatile.Read(ref ready));
+        var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly], ready: () => Volatile.Read(ref ready));
         try
         {
-            var usual = Edited(app.Services.GetRequiredService<MaintenanceService>());
+            var maintenance = app.Services.GetRequiredService<MaintenanceService>();
+            var usual = Edited(maintenance);
             using var http = new HttpClient { BaseAddress = new Uri(baseUrl + "/web/"), Timeout = TimeSpan.FromSeconds(20) };
-            var kept = ScriptInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(usual));
-            var (opened, raw) = await Load(http, string.Empty, kept);
-            var address = System.Text.RegularExpressions.Regex.Match(Encoding.UTF8.GetString(raw), "src=\"([^\"]*sci\\.js[^\"]*)\"").Groups[1].Value;
-            check("page: opened while Jellyfin starts, it asks for the script by an address no device has kept, with the same settings",
-                opened.StatusCode == HttpStatusCode.OK && address.Length > 0 && usual.Replace("?v=" + typeof(Plugin).Assembly.GetName().Version + "&", "?", StringComparison.Ordinal).Contains(address, StringComparison.Ordinal),
-                $"{(int)opened.StatusCode} {address}");
-            var script = http.GetAsync(address.Length > 0 ? address : "../" + ScriptInjectionStartupFilter.ScriptPath + "?v=1");
+            var (opened, raw) = await Load(http, string.Empty, ScriptInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(usual)));
+            var page = Encoding.UTF8.GetString(raw);
+            check("page: opened while Jellyfin starts, it asks for the script by an address no device has kept, also on a device that has the usual page",
+                page == Edited(maintenance, starting: true) && !page.Contains("v=", StringComparison.Ordinal), $"{(int)opened.StatusCode} {page}");
+            var script = http.GetAsync(System.Text.RegularExpressions.Regex.Match(page, "src=\"([^\"]*sci\\.js[^\"]*)\"").Groups[1].Value);
             var other = await http.GetAsync("../ServerControlInterface/Ping");
             await Task.Delay(500);
             var waited = !script.IsCompleted;
@@ -103,7 +91,8 @@ static class IndexPage
             check("page: its script then waits until Jellyfin is ready (any other request gets Jellyfin's 503 at once), and isn't kept",
                 waited && other.StatusCode == HttpStatusCode.ServiceUnavailable && sent.StatusCode == HttpStatusCode.OK && sent.Headers.CacheControl?.ToString() == "no-cache",
                 $"waited={waited} other={(int)other.StatusCode} script={(int)sent.StatusCode} {sent.Headers.CacheControl}");
-            check("page: opened after that, it is the usual one", (await Load(http, string.Empty, opened.Headers.ETag?.ToString())).Raw.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(usual)), null);
+            var (_, after) = await Load(http, string.Empty, opened.Headers.ETag?.ToString());
+            check("page: opened after that, it is the usual one", Encoding.UTF8.GetString(after) == usual, null);
         }
         finally
         {
@@ -232,8 +221,8 @@ static class IndexPage
     }
 
     // The page as the plugin edits it, with maintenance mode as it is now.
-    private static string Edited(MaintenanceService maintenance) =>
-        ScriptInjectionStartupFilter.Inject(Page, typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config, maintenance.IsOn, TwoCopies.ServerId);
+    private static string Edited(MaintenanceService maintenance, bool starting = false) =>
+        ScriptInjectionStartupFilter.Inject(Page, starting ? null : typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config, maintenance.IsOn, TwoCopies.ServerId);
 
     private static string Coding(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
 
