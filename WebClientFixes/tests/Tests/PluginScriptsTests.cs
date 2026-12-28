@@ -42,11 +42,11 @@ static class PluginScriptsTests
                 Get(Other), Get("/JellyEmu/assets/injection/BUNDLE.CSS"), Get("/jellyemu/assets/injection/module.mjs"), Get("/Audiobooks/Client/player.js"),
                 Get("/web/configurationpage?name=other.js"), Get("/web/ConfigurationPage?v=1&Name=Other.CSS"), Get("/web/ConfigurationPage?name=other", ("Sec-Fetch-Dest", "script")),
                 Get(Script, ("Sec-Fetch-Dest", "script")), Get("/JellyfinEnhanced/looks", ("Sec-Fetch-Dest", "style")),
-                Get("/JellyfinEnhanced/looks", ("Accept", "text/css,*/*;q=0.1")), Get(Script, OverHttp),
+                Get("/JellyfinEnhanced/looks", ("Accept", "text/css,*/*;q=0.1")), Get(Script, OverHttp), Get(Script, OverHttp[0], ("User-Agent", "JellyfinMediaPlayer 1.12.0 (linux-x86_64 6.1)")),
             };
             var refused = new[]
             {
-                Get(Script), Get(Script, ("Accept", "*/*"), ("User-Agent", "curl/8.5.0")), Get(Script, [.. OverHttp, ("Sec-Fetch-Dest", "empty")]), Get(Script, [.. OverHttp, ("Range", "bytes=0-")]),
+                Get(Script), Get(Script, [.. OverHttp, ("Sec-Fetch-Dest", "empty")]), Get(Script, [.. OverHttp, ("Range", "bytes=0-")]),
                 Get(Script, [.. OverHttp, ("Authorization", "MediaBrowser Token=x")]), Get(Script, [.. OverHttp, ("X-Emby-Token", "x")]), Get(Script, ("Accept", "application/json"), OverHttp[1]),
                 Get("/ServerControlInterface/Ping", OverHttp), Get("/web/ConfigurationPage?name=Other", ("Accept", "text/html")), Get("/nobody/has/this.js"), server.Ask(root + Other, [], HttpMethod.Post),
             };
@@ -88,6 +88,34 @@ static class PluginScriptsTests
             check("plugin-scripts: a file the plugin doesn't have isn't counted, nor what a page's own request got", Got("404", missing) && Got("200", data) && server.Stepped == 0, $"{Say([missing, data])} {server.Stepped}");
             var policy = server.Services.GetServices<MatcherPolicy>().OfType<PluginScripts>().Single();
             check("plugin-scripts: of Jellyfin's own controllers it looks at one action, which sends plugins' files", !policy.AppliesToEndpoints([Jellyfins("GetPublicSystemInfo"), Jellyfins("TmdbClientConfiguration", "MediaBrowser.Providers")]) && policy.AppliesToEndpoints([Jellyfins("GetDashboardConfigurationPage")]), null);
+        }
+
+        await using (var server = await Server.Start())
+        {
+            var kept = server.Ask("/jellyemu/assets/injection/bundle.js", [("If-None-Match", "\"1\"")]);
+            await Task.Delay(200);
+            server.Ready = true;
+            await Settle(kept);
+            check("plugin-scripts: a script the device has kept counts too", Got("304", kept) && server.Stepped == 1, $"{Say([kept])} {server.Stepped}");
+        }
+
+        // A browser has six connections to a server: a page that asks a plugin something every few seconds keeps some.
+        await using (var server = await Server.Start())
+        {
+            var asked = new List<Task<string>>();
+            for (var i = 0; i < 6; i++)
+            {
+                asked.Add(server.Ask($"/JellyfinEnhanced/data?t={i}", OverHttp));
+                await Task.Delay(50);
+            }
+
+            var others = new[] { server.Ask(Script, OverHttp), server.Ask("/JellyfinEnhanced/data", [OverHttp[0], ("User-Agent", "Mozilla/5.0 (another device)")]) };
+            await Settle(Task.WhenAll(asked.Skip(3)));
+            await Task.Delay(200);
+            check("plugin-scripts: of what only might be a script, three wait at once for one address and device", Got("503", [.. asked.Skip(3)]) && asked.Take(3).Concat(others).All(r => !r.IsCompleted), Say(asked.Concat(others)));
+            server.Ready = true;
+            await Settle(Task.WhenAll(asked.Concat(others)));
+            check("plugin-scripts: and those are answered once Jellyfin is ready", Got("200", [.. asked.Take(3), .. others]), Say(asked.Concat(others)));
         }
 
         var registered = new ServiceCollection();
@@ -203,7 +231,8 @@ public sealed class OtherPluginController : ControllerBase
 {
     [HttpGet("jellyemu/assets/injection/{file}")]
     [HttpPost("jellyemu/assets/injection/{file}")]
-    public ActionResult Emu(string file) => file.StartsWith("none", StringComparison.Ordinal) ? NotFound() : Content("sent", file.EndsWith("css", StringComparison.OrdinalIgnoreCase) ? "text/css" : "text/javascript");
+    public ActionResult Emu(string file) => file.StartsWith("none", StringComparison.Ordinal) ? NotFound()
+        : Request.Headers.IfNoneMatch.Count > 0 ? StatusCode(StatusCodes.Status304NotModified) : Content("sent", file.EndsWith("css", StringComparison.OrdinalIgnoreCase) ? "text/css" : "text/javascript");
 
     [HttpGet("Audiobooks/Client/player.js")]
     [HttpGet("ServerControlInterface/Ping")]
