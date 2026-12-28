@@ -1334,6 +1334,13 @@
             return feature === 'PlaybackRate';
         };
 
+        // Jellyfin's skips (12.4 lines 3974-3996: the lock screen, a headset) are the player's own when it has these.
+        [['rewind', -1], ['fastForward', 1]].forEach(function (w) {
+            self[w[0]] = function (ms) {
+                return tellDogEar('skipAsked', w[1]) || deps.playbackManager.seekRelative(w[1] * ms * TICKS_PER_MS, self);
+            };
+        });
+
         // ---- the voice boost's sound path
 
         // A compressor plus make-up gain that lifts quiet narration and tames loud passages. An element can be routed

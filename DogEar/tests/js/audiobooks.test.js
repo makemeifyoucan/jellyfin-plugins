@@ -1427,6 +1427,65 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a skip from Jellyfin's controls (the lock screen, a headset: playbackManager's rewind and fastForward) is
+    // DogEar's: its lengths, over a file's edge (dogear-bug-lock-screen-skips). Jellyfin's are 10 s back and 30 s forward.
+    {
+        const LENGTHS = { SkipBackSeconds: 20, SkipForwardSeconds: 45 };
+        const start = async (file, seconds, more, opts) => {
+            const t = await setup('#/home', Object.assign({ __cfg: LENGTHS }, more));
+            t.a = await addAudio(t.w, file, seconds, opts);
+            await wait(1300);
+            t.at = () => Math.round(t.a.currentTime);
+            t.plays = () => t.calls.filter(c => /\/Play$/.test(c.path)).map(c => Number(c.query.bookPositionTicks) / TICKS).join();
+            return t;
+        };
+        const cases = [
+            ['back in a file', 1, 100, pm => pm.rewind(), 80, ''],
+            ['forward in a file', 1, 100, pm => pm.fastForward(), 145, ''],
+            ['back twice at once', 1, 100, pm => { pm.rewind(); pm.rewind(); }, 60, ''],
+            ['back over the file\'s start', 1, 5, pm => pm.rewind(), null, '285'],
+            ['forward over the file\'s end', 0, 290, pm => pm.fastForward(), null, '335'],
+            ['back at the book\'s start', 0, 5, pm => pm.rewind(), 0, '']
+        ];
+        for (const [what, file, from, press, at, plays] of cases) {
+            const t = await start(MULTI_IDS[file], from);
+            press(t.pm);
+            await turns();
+            check('Jellyfin\'s skip ' + what + ': by DogEar\'s length, in the book', (at === null || t.at() === at) && t.plays() === plays, { at: t.at(), plays: t.plays() });
+            t.w.close();
+        }
+        {
+            const t = await start(MULTI_IDS[1], 100, null, { paused: true });
+            t.pm.fastForward();
+            await wait(300);
+            check('Jellyfin\'s skip in a paused book: it moves, and stays paused', t.at() === 145 && t.a.paused, { at: t.at(), paused: t.a.paused });
+            t.w.close();
+        }
+        {
+            const t = await start(MULTI_IDS[1], 100);
+            t.pm.syncPlayEnabled = true;
+            t.pm.fastForward();
+            await turns();
+            check('Jellyfin\'s skip in a SyncPlay group: Jellyfin\'s own', t.at() === 130 && t.plays() === '', { at: t.at(), plays: t.plays() });
+            t.w.close();
+        }
+        {
+            const t = await start('dddd9999000000000000000000000000', 100, { __items: { dddd9999000000000000000000000000: { Name: 'Of no book' } } });
+            t.pm.rewind();
+            await turns();
+            check('Jellyfin\'s skip in a file of no book DogEar knows: Jellyfin\'s own', t.at() === 90, t.at());
+            t.w.close();
+        }
+        {
+            const config = refusingConfig(1000);
+            const t = await start(MULTI_IDS[1], 100, { __before: config.before });
+            t.pm.rewind();
+            await turns();
+            check('Jellyfin\'s skip before DogEar\'s settings came: Jellyfin\'s own', config.asks > 0 && t.at() === 90, { asks: config.asks, at: t.at() });
+            t.w.close();
+        }
+    }
+
     // ---------------- a start the server refuses or fails (a skip into another file), the place it was going to
     // shown meanwhile (the element's next second, while the server is asked): where the book is shows again at once
     for (const [how, answer] of [['refuses', plan => Object.assign(plan, { Error: 'busy' })], ['fails', REFUSED]]) {

@@ -561,10 +561,10 @@
     }
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, whether a Play after one waits
-    // (and a Pause asked meanwhile), a speed picked in Jellyfin's own controls, a file played to its end, how a start
-    // went, a seek landed, a Stop asked for, its diagnostics, and jellyfin-web's pluginManager handed over. Once
-    // jellyfin-web has made the player (ready), its playback events are hooked, and the settings asked for (a hidden
-    // page, which boot leaves alone).
+    // (and a Pause asked meanwhile), a speed picked or a skip pressed in Jellyfin's own controls, a file played to its
+    // end, how a start went, a seek landed, a Stop asked for, its diagnostics, and jellyfin-web's pluginManager handed
+    // over. Once jellyfin-web has made the player (ready), its playback events are hooked, and the settings asked for (a
+    // hidden page, which boot leaves alone).
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
@@ -578,6 +578,7 @@
         hub.pauseAsked = pauseAsked;
         hub.streamLost = streamLost;
         hub.rateChosen = onRateChosen;
+        hub.skipAsked = skipAsked;
         hub.ended = onFileEnded;
         hub.started = onStarted;
         hub.seeked = onSeeked;
@@ -2841,6 +2842,17 @@
         if (heardAt) {
             heardAt.skipped += bookPos() - was; // no jump, however many in a row (noteHeard)
         }
+    }
+
+    // A skip from Jellyfin's controls (the lock screen, a headset, the keyboard), back (way -1) or forward (1): DogEar's
+    // own, by the book and with its lengths, while the player's file is the book's. Jellyfin's stays inside the file.
+    // False: that one, for a file of no book known here, and in a SyncPlay group, whose skips move every device.
+    function skipAsked(way) {
+        if (!cfg || !forOurPlayer(playbackManager(), hub.player) || fileIndexOf(playingId()) < 0) {
+            return false;
+        }
+        skip(way < 0 ? -cfg.SkipBackSeconds : cfg.SkipForwardSeconds);
+        return true;
     }
 
     // ---- play and pause
