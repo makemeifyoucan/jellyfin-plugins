@@ -335,7 +335,7 @@ public sealed partial class BookService
     /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
     /// <returns>Whether the place was cleared. What it was is kept a while, for <see cref="PutBackCleared"/>.</returns>
-    public bool StartedPlaying(Book book, User user, string? deviceId, Guid fileId = default, string? playId = null)
+    public bool StartedPlaying(Book book, User user, string? deviceId, Guid fileId, string? playId)
     {
         if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || asked == KeptDevice(deviceId)))
         {
@@ -343,9 +343,9 @@ public sealed partial class BookService
         }
 
         // Pressed again with nothing heard since: it is still the first one's to put back.
-        var places = _clearedPlaces.TryGet((user.Id, book.Id), out var earlier) && StillCleared(book, user, earlier)
+        var places = _clearedPlaces.TryGet((user.Id, book.Id), out var earlier) && book.Files.All(f => _store.StillCleared(user.Id, f.Id, earlier.At))
             ? earlier.Places
-            : _store.Keep(user.Id, book.Files.Select(f => f.Id)).Zip(book.Files, (kept, f) => kept with { Copy = CopyInJellyfin(user, f) }).ToList();
+            : book.Files.Select(f => _store.Keep(user.Id, f.Id) with { Copy = CopyInJellyfin(user, f) }).ToList();
         _listening.Settle(user.Id, book.Id); // a new listen: a finish marked just before it stays
         ResetProgress(book, user);
         _clearedPlaces.Set((user.Id, book.Id), new ClearedPlace(fileId, playId ?? string.Empty, DateTime.UtcNow, places));

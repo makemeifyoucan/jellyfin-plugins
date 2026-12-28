@@ -227,21 +227,36 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>The user's places in these files as they are, and what cleared those there are none of, for <see cref="PutBack"/>.</summary>
-    public IReadOnlyList<KeptPlace> Keep(Guid userId, IEnumerable<Guid> itemIds)
+    /// <summary>The user's place in a file as it is or, with none, what cleared it, for <see cref="PutBack"/>.</summary>
+    public KeptPlace Keep(Guid userId, Guid itemId)
     {
         lock (_lock)
         {
-            var items = _users.TryGetValue(userId, out var u) ? u.Items : null;
-            return itemIds.Select(id => new KeptPlace(id, items?.GetValueOrDefault(id)?.Copy(), _cleared.GetValueOrDefault((userId, id)))).ToList();
+            var place = _users.TryGetValue(userId, out var u) ? u.Items.GetValueOrDefault(itemId)?.Copy() : null;
+            return new KeptPlace(itemId, place, _cleared.GetValueOrDefault((userId, itemId)));
         }
     }
 
-    /// <summary>Puts a file's place back as it was (<see cref="Keep"/>).</summary>
-    public void PutBack(Guid userId, KeptPlace kept)
+    /// <summary>Whether a file has had no place since its was cleared at that time, nor was changed by hand.</summary>
+    public bool StillCleared(Guid userId, Guid itemId, DateTime at)
     {
         lock (_lock)
         {
+            return !(_users.TryGetValue(userId, out var u) && u.Items.ContainsKey(itemId)) && !(ChangeOf(userId, itemId)?.H > at);
+        }
+    }
+
+    /// <summary>Puts a file's place back as it was (<see cref="Keep"/>), when it is still cleared.</summary>
+    /// <returns>Whether it was.</returns>
+    public bool PutBack(Guid userId, KeptPlace kept, DateTime clearedAt)
+    {
+        lock (_lock)
+        {
+            if (!StillCleared(userId, kept.Item, clearedAt))
+            {
+                return false;
+            }
+
             if (kept.Place is not null)
             {
                 Put(userId, kept.Item, kept.Place);
@@ -255,6 +270,8 @@ public sealed class ProgressStore : IDisposable
             {
                 _cleared.Remove((userId, kept.Item));
             }
+
+            return true;
         }
     }
 

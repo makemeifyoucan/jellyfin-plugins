@@ -10224,7 +10224,7 @@ using (var heldStore = new ProgressStore(PathsAt(heldDir), NullLogger<ProgressSt
     heldSvc.MarkFinished(phmBook, heldListener, byHand: false);
     var finishedThen = userData.TryGetValue((heldListener.Id, phm.Id), out var heldFinished) && heldFinished.Played;
     heldSvc.AwaitStartOver(phmBook, heldListener, "dev1");
-    heldSvc.StartedPlaying(phmBook, heldListener, "dev1");
+    heldSvc.StartedPlaying(phmBook, heldListener, "dev1", phm.Id, null);
     var restarted = userData[(heldListener.Id, phm.Id)] is { Played: false, PlaybackPositionTicks: 0 };
     Check("stored data: with the progress file held, the player's finish and Play from beginning write Jellyfin's played flag and place",
         finishedThen && restarted, $"{finishedThen} {restarted}");

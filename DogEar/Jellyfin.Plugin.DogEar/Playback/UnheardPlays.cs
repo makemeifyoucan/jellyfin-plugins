@@ -97,7 +97,7 @@ public sealed class UnheardPlays
 
             // A "Play from beginning" there can be a later one, the first one's answer dropped by the page.
             var fromStart = asks.Exists(p => p.FromStart);
-            Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, its?.Before) { FromStart = fromStart });
+            Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, its?.Before));
             return new Start { AskedAt = asks.LastOrDefault()?.At, FromStart = fromStart };
         }
     }
@@ -155,8 +155,7 @@ public sealed class UnheardPlays
     }
 
     // What a report or a Stop at this place tells of the play. loading: started, and still there, it can be one that didn't
-    // load. Moved from there it is heard for good, and so it is when it ends (a Stop) and isn't unheard; but not by one with
-    // another id told elsewhere: that can be the late Stop of the play before it, with the id a seek gave that.
+    // load. Moved from there it is heard for good, and so it is when it ends (a Stop) and isn't unheard.
     private static Told Tell(Play play, string? playId, long ticks, bool loading, bool ends)
     {
         var same = Same(play.Ticks, ticks);
@@ -165,7 +164,7 @@ public sealed class UnheardPlays
             return new Told { Unheard = true, Before = play.Before };
         }
 
-        if (same ? ends : !play.Converts(playId))
+        if (ends || !same)
         {
             play.State = State.Heard;
         }
@@ -174,13 +173,14 @@ public sealed class UnheardPlays
     }
 
     // The play a report or a Stop is of: by its id; else one started at that place, with an id of its own, whose file can be
-    // being converted; else one asked for there, not started yet; else the file's latest here, as a conversion takes a new
-    // id at a seek too (playbackmanager.js v12.4 line 1672, seen live), and some apps send none.
+    // being converted; else one asked for there, not started yet; else the file's latest here, as some apps send no id. Not
+    // when both have one and it is told at another place: it can be the late Stop of the play before, with the id a seek in
+    // a conversion gave that (playbackmanager.js v12.4 line 1672).
     private static Play? Find(List<Play> plays, string? playId, long ticks) =>
         (string.IsNullOrEmpty(playId) ? null : plays.FindLast(p => p.Id == playId))
         ?? plays.FindLast(p => p.State == State.Started && p.Converts(playId) && Same(p.Ticks, ticks))
         ?? plays.Find(p => p.State == State.Asked && Same(p.Ticks, ticks))
-        ?? plays.FindLast(p => p.State != State.Asked);
+        ?? (plays.FindLast(p => p.State != State.Asked) is { } latest && (!latest.Converts(playId) || Same(latest.Ticks, ticks)) ? latest : null);
 
     /// <summary>Whether two places in a file are one, as a player starts it.</summary>
     public static bool Same(long a, long b) => Math.Abs(a - b) < SamePlaceTicks;
@@ -255,6 +255,7 @@ public sealed class UnheardPlays
 
         public WatchState.Entry? Before { get; } = before;
 
+        // Asked for as a "Play from beginning": what a start of it does is told by Start.FromStart.
         public bool FromStart { get; init; }
 
         // Whether an id can be of a conversion of it: not its start's, both known.

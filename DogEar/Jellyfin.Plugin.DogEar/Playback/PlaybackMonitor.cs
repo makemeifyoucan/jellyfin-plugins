@@ -66,7 +66,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // LateStopWindow. The Stop of the play before it on that device can come after the start when it was transcoded
     // (PlaystateController.cs v12.4 lines 251-258), with a play session id of its own then (lines 252-255), and isn't the
     // place (dogear-bug-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of
-    // the book there drops it. Changed under _lateStop.
+    // the book there drops it, and so does its own Stop when nobody heard it (NeverHeard). Changed under _lateStop.
     private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
 
     // The play session ids each device's book plays carried last (PlayIdsKept of them, the latest first), by user and session
