@@ -77,7 +77,7 @@ test('filtered-play', async check => {
     await t.pm.play(shuffle(shown));
     const from = new Set(t.pm.plays[0].items.map(i => i.of));
     check('filtered play: Shuffle of 100 albums: 300 songs, of 30 of them picked at random', t.pm.plays[0].items.length === 300 && from.size === 30 && [...from].some(id => +id.slice(1) >= 30), from.size + ' of ' + t.asked.length);
-    check('...no more than 4 asked for at once, and none once the queue is full', Math.max(...t.asked.map(a => a.atOnce)) === 4 && t.asked.length <= 32);
+    check('...no more than 6 asked for at once, and none once the queue is full', Math.max(...t.asked.map(a => a.atOnce)) === 6 && t.asked.length === 30);
     await t.pm.play(playAll(shown));
     check('filtered play: Play All of them: the first 300 songs, in order', t.pm.plays[1].items.length === 300 && t.pm.plays[1].items[0].Id === 'm0-1' && t.pm.plays[1].items[299].Id === 'm19-15');
 });
@@ -169,7 +169,7 @@ test('filtered-play', async check => {
     await wait(1);
     u.pm.play({ items: [film('f')] });
     await dropped;
-    check('...and no more shows are asked for', u.asked.length === 4 && u.pm.plays.length === 1, u.asked.length);
+    check('...and no more shows are asked for', u.asked.length === 6 && u.pm.plays.length === 1, u.asked.length);
     check('filtered play: a film picked while the episodes are asked for stays the one that plays', t.pm.plays.length === 3 && ids(t.pm.plays[2]) === 'f');
 });
 test('filtered-play', async check => {

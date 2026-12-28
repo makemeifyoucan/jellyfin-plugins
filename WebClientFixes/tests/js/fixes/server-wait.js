@@ -694,7 +694,7 @@ async function queue(items, opts = {}) {
         before: win => {
             win.Loading = spinner;
             win.ApiClient = { getUrl: path => 'http://srv/' + path };
-            win.Dashboard = { alert: text => notes.push(text) };
+            win.Dashboard = { alert: text => notes.push(text), showLoadingMsg: () => spinner.show(), hideLoadingMsg: () => spinner.hide() };
             win.fetch = (url, init = {}) => {
                 const what = init.method === 'HEAD' ? 'stream' : /Items\?/.test(url) ? 'items' : /([^/?]+)$/.exec(url)[1];
                 if (what !== 'Ping') { asked.push(what); caches.push(init.cache || ''); signals.push(init.signal); }
@@ -703,7 +703,7 @@ async function queue(items, opts = {}) {
                 if (server.fetch || status === 'silence') {
                     return new Promise((yes, no) => { // given up as asked, as a real one
                         if (init.signal) { init.signal.addEventListener('abort', () => no(new win.TypeError('aborted'))); }
-                        if (server.fetch) { server.fetch(what, init).then(yes, no); }
+                        if (server.fetch) { server.fetch(what, init, url).then(yes, no); }
                     });
                 }
                 return fetched(status).catch(() => { throw new win.TypeError('Failed to fetch'); });
@@ -714,7 +714,7 @@ async function queue(items, opts = {}) {
         const profile = player.getDeviceProfile;
         const ask = id => t.w.fetch('http://srv/Users/u1/Items/' + id).then(r => (r.status < 400 ? r : Promise.reject(r)));
         player.getDeviceProfile = function (item, options) {
-            return options ? profile.apply(this, arguments) : ask(item.Id).then(() => item.AlbumId && ask(item.AlbumId)).then(() => profile.apply(this, arguments));
+            return options ? profile.apply(this, arguments) : ask(item.Id).then(() => opts.between && wait(opts.between)).then(() => item.AlbumId && ask(item.AlbumId)).then(() => profile.apply(this, arguments));
         };
     });
     t.w.Events.on(t.pm, 'playbackstart', (e, player, state) => starts.push(state.NowPlayingItem.Id));
@@ -1507,24 +1507,25 @@ test('server-wait', async check => {
     const aborted = t.signals.filter(signal => signal && signal.aborted).length;
     check('play: a list answered as the server is asked whether it is there: not given up', t.starts.join() === 'song1,picked' && !aborted, aborted + ' ' + t.detail());
 });
+// A Shuffle with a filter on, of two albums, the server away; ms after it.
+async function filteredShuffle(ms = 20000) {
+    const t = await queue(songs(), { fixes: ['server-wait', 'filtered-play'] });
+    Object.assign(t.pm, {
+        translateItemsForPlayback: async items => items,
+        getItemsForPlayback: (id, q) => t.w.fetch('http://srv/Users/u1/Items?ParentId=' + q.ParentId).then(res => (res.status < 400 ? { Items: [songItem('of-' + q.ParentId)] } : Promise.reject(res)))
+    });
+    t.server.status = 0;
+    t.spinner.on = true;
+    picks(t, undefined, { ids: undefined, items: ['a', 'b'].map(Id => ({ Id, Type: 'MusicAlbum', IsFolder: true, ServerId: 'srv1' })), queryOptions: { ParentId: 'lib', SortBy: ['Random'] } });
+    await wait(ms);
+    return t;
+}
 test('server-wait', async check => {
     // Shuffle with a filter on, two albums: filtered-play asks for their songs, and calls play after.
-    const filtered = async () => {
-        const t = await queue(songs(), { fixes: ['server-wait', 'filtered-play'] });
-        Object.assign(t.pm, {
-            translateItemsForPlayback: async items => items,
-            getItemsForPlayback: (id, q) => t.w.fetch('http://srv/Users/u1/Items?ParentId=' + q.ParentId).then(res => (res.status < 400 ? { Items: [songItem('of-' + q.ParentId)] } : Promise.reject(res)))
-        });
-        t.server.status = 0;
-        t.spinner.on = true;
-        picks(t, undefined, { ids: undefined, items: ['a', 'b'].map(Id => ({ Id, Type: 'MusicAlbum', IsFolder: true, ServerId: 'srv1' })), queryOptions: { ParentId: 'lib', SortBy: ['Random'] } });
-        await wait(20000);
-        return t;
-    };
-    const t = await filtered(), waits = t.starts.length === 1 && t.notes.join('|') === NOTE && !t.spinner.on;
+    const t = await filteredShuffle(), waits = t.starts.length === 1 && t.notes.join('|') === NOTE && !t.spinner.on;
     await t.back();
     check('play: a filtered Shuffle waits too, and plays all of it', waits && t.starts.length === 2 && /^of-/.test(t.starts[1]) && t.pm._playQueueManager.getPlaylist().length === 2, waits + ' ' + t.answer + ' ' + t.detail());
-    const stopped = await filtered();
+    const stopped = await filteredShuffle();
     stopped.stop();
     await stopped.back(10000);
     check('play: and a Stop ends it', stopped.starts.length === 1 && stopped.answer instanceof stopped.w.TypeError, stopped.answer + ' ' + stopped.detail());
@@ -1549,6 +1550,9 @@ test('server-wait', async check => {
         ['a list\'s Play', { el: { class: 'btnPlay' }, url: '/Users/u1/Items?Limit=300' }],
         ['a tab\'s Play All', { el: { class: 'btnPlayAll' }, url: '/Users/u1/Items/lib' }],
         ['a list\'s Shuffle', { el: { class: 'btnShuffle' }, url: '/Users/u1/Items?SortBy=Random' }],
+        ['a list of artists\'s Play', { el: { class: 'btnPlay' }, url: '/Artists?UserId=u1' }],
+        ['a list of recordings\' Play', { el: { class: 'btnPlay' }, url: '/LiveTv/Recordings?UserId=u1' }],
+        ['an instant mix from a card', { el: { class: 'card itemAction', 'data-action': 'instantmix' }, url: '/Items/a1/InstantMix?UserId=u1' }],
         ['an instant mix', { later: true, url: '/Items/a1/InstantMix?UserId=u1' }]
     ]) {
         const t = await pressedOn(opts), waits = t.starts.length === 1 && t.notes.join('|') === NOTE;
@@ -1567,6 +1571,80 @@ test('server-wait', async check => {
         const t = await pressedOn(opts);
         check('press: ' + name + ' is left alone', !!t.failed && !t.notes.length && t.asked.length === 1, t.detail());
     }
+});
+test('server-wait', async check => {
+    // "Play from here" of a page's own list calls play at once: the queue's next request isn't taken for its.
+    const t = await queue(songs());
+    t.server.status = 0;
+    const entry = t.w.document.body.appendChild(t.w.document.createElement('button'));
+    entry.className = 'actionSheetMenuItem';
+    entry.setAttribute('data-id', 'playallfromhere');
+    entry.addEventListener('click', () => picks(t));
+    entry.click();
+    await wait(1000);
+    t.media.finish(t.lastElement());
+    await wait(5000);
+    const waits = t.answer === 'none';
+    await t.back(6000);
+    check('press: "Play from here" that plays at once: it waits on as the song before it ends, and plays', waits && t.starts.join() === 'song1,picked' && !t.said(), waits + ' ' + t.detail());
+});
+test('server-wait', async check => {
+    // A list a proxy gives up each time, the server there: Jellyfin's, soon. In a filtered Shuffle, left out.
+    const gone = { status: 504, ok: false }, fine = { status: 200, ok: true };
+    const t = await queue(songs());
+    t.server.fetch = what => Promise.resolve(what === 'items' ? gone : fine);
+    picks(t);
+    await wait(10000);
+    check('play: a list the server\'s proxy refuses each time: left to Jellyfin', t.answer.status === 504 && t.starts.length === 1, t.answer + ' ' + t.detail());
+    const slow = await queue(songs());
+    slow.server.fetch = what => new Promise(yes => { setTimeout(yes, what === 'items' ? 60000 : 5, what === 'items' ? gone : fine); });
+    picks(slow);
+    await wait(75000);
+    check('play: the same after a minute each time', slow.answer.status === 504 && !slow.notes.length, slow.answer + ' ' + slow.detail());
+    const next = await queue(songs());
+    next.server.fetch = what => Promise.resolve(what === 'song2' ? gone : fine);
+    next.next();
+    await wait(10000);
+    check('next: an item the server\'s proxy refuses each time: Jellyfin says so', next.said() === 'ErrorDefault', next.detail());
+    const mixed = await filteredShuffle();
+    mixed.server.fetch = (what, init, url) => Promise.resolve(/ParentId=a/.test(url) ? gone : fine);
+    await wait(6000);
+    check('play: in a filtered Shuffle, the rest plays', mixed.starts[1] === 'of-b', mixed.answer + ' ' + mixed.detail());
+    // Another device picked, and something played there, while it waits: no spinner left.
+    const cast = await filteredShuffle(1000);
+    const shown = cast.spinner.on;
+    cast.pm.getCurrentPlayer = () => ({ isLocalPlayer: false, name: 'tv' });
+    Promise.resolve(cast.pm.play({ ids: ['photo1'] })).catch(() => {});
+    await wait(1000);
+    check('play: a filtered Shuffle given up for a play on another device: no spinner left', shown && !cast.spinner.on, shown + ' ' + cast.detail());
+});
+test('server-wait', async check => {
+    // A Stop just after a Next whose request hangs, the server there: nothing starts after it.
+    const t = await queue(songs()), answer = { status: 200, ok: true };
+    t.server.fetch = what => (what === 'song2' && t.asked.length < 2 ? new Promise(() => {}) : Promise.resolve(answer));
+    t.next();
+    await wait(3000);
+    t.stop();
+    await wait(30000);
+    check('next: a Stop while its request hangs, the server there: nothing starts after it', t.starts.length === 1 && t.asked.length === 1, t.detail());
+});
+test('server-wait', async check => {
+    // The album's page opened before the song has asked for its album (its playback info on the way): each hears its own.
+    const t = await queue(albumSongs(), { between: 1000 });
+    let page = 'none';
+    t.w.document.addEventListener('viewshow', () => {
+        t.w.fetch('http://srv/Users/u1/Items/album1').then(() => { page = 'answered'; }, () => { page = 'refused'; });
+    });
+    t.next();
+    await wait(500);
+    viewEvent(t.w.document.body, 'viewshow');
+    await wait(200);
+    const answered = page;
+    t.server.status = 0;
+    await wait(5000);
+    const waits = !t.said() && t.starts.length === 1;
+    await t.back(4000);
+    check('later: a page that asks for the album first: the song still waits for its own', waits && t.starts.join() === 'song1,song2' && answered === 'answered', answered + ' ' + waits + ' ' + t.detail());
 });
 test('server-wait', async check => {
     // A request that hangs on a connection that died (jellyfin-web's API client sets its requests no limit).
