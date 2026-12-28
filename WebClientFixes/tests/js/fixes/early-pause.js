@@ -1,8 +1,8 @@
 // ================================================================ early-pause (not reported)
 'use strict';
 const {
-    appliedCount, appliedDetails, cases, EITHER, elementTurns, filmItem, jellyfinPlayback, nextStopDetail, nextStops,
-    songItem, test, turns, until
+    appliedCount, appliedDetails, bitrate, cases, EITHER, elementTurns, filmItem, jellyfinPlayback, nextStopDetail, nextStops,
+    settle, songItem, streamChanges, test, turns, until
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) where a Pause meets an item on its way: the
@@ -300,7 +300,7 @@ test('early-pause', async check => {
     check('early-pause: a paused film\'s quality changed: the new stream comes paused, counted once', film === PAUSED, film);
     check('early-pause: ...off: it plays on (Jellyfin\'s bug)', off === PLAYS, off);
     check('early-pause: ...a song: the same', song === PAUSED, song);
-    check('early-pause: ...changed again as the new stream loads: paused', /^paused/.test(twice), twice);
+    check('early-pause: ...changed again as the new stream loads: paused once, by the last one\'s play', twice === PAUSED, twice);
     check('early-pause: ...a film that plays: it plays on, nothing counted', playing === PLAYS, playing);
     check('early-pause: a Pause as the new stream loads: paused, by Jellyfin\'s own pause where the element holds it, else by the fix', /^paused/.test(pressed), pressed);
     check('early-pause: ...the quality changed once more: still paused; off, it plays', /^paused/.test(pressedTwice) && /^playing/.test(pressedOff), `${pressedTwice} | ${pressedOff}`);
@@ -340,6 +340,19 @@ test('early-pause', async check => {
     const after = r.video.quiet;
     await back; await r.load();
     check('early-pause: with stream-position, a film changed as it first loads, then refused: the retry plays, nothing counted', after && !r.video.quiet && r.count() === 0, `${after} ${r.video.quiet} ${r.count()}`);
+});
+test('early-pause', async check => {
+    // A paused film played as a file, its quality changed twice: the first change's play, ended by the second's stream,
+    // which jellyfin-web answers as a success (htmlMediaHelper.js 183), doesn't pause that one as it loads.
+    const t = await streamChanges('f=early-pause', { start: 0 });
+    t.pm.pause(t.player); await settle(); t.position();
+    let pauses = 0;
+    const pause = t.player.pause;
+    t.player.pause = function () { pauses++; return pause.apply(this, arguments); };
+    await bitrate(t); await t.reload(); await bitrate(t); await t.reload(); await settle();
+    const loading = pauses;
+    await t.plays(); await settle();
+    check('early-pause: a paused film\'s quality changed twice: the second stream left to load, then paused, counted once', !loading && pauses === 1 && appliedCount(t.w, 'early-pause') === 1, `${loading} ${pauses} ${appliedCount(t.w, 'early-pause')} ${t.player.paused()}`);
 });
 test('early-pause', async check => {
     // Another plugin's wrappers of the three commands (marked, as DogEar's are), put on before the fix's or after:

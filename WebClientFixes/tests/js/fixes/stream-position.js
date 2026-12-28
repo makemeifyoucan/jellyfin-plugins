@@ -270,6 +270,23 @@ test('stream-position', async check => {
     check('stream-position: a Live TV channel changed again while its new stream loads: left to Jellyfin, nothing counted or judged', t.reads()[1] === 0 && !appliedCount(t.w, 'stream-position') && !checksOf(t), `${t.reads()} ${checksOf(t)}`);
 });
 test('stream-position', async check => {
+    // A film converted over plain HTTP, its quality changed on a slow server, 15 s played on as it answers: from where
+    // the change was asked for, as Jellyfin has it, and not converted once more.
+    const t = await streamChanges('f=stream-position', { http: true });
+    await bitrate(t); t.media.advance(t.elem, 15); t.position();
+    await t.reload(); await t.plays(); t.media.advance(t.elem, 1); await settle(); await wait(10);
+    check('stream-position: a film 15 s on as a slow server answers its change: not sent for again, nothing counted', t.reads().join() === String(AT_826) && !appliedCount(t.w, 'stream-position'), `${t.reads()} ${appliedCount(t.w, 'stream-position')}`);
+});
+test('stream-position', async check => {
+    // Watching, in a browser that changes sound tracks itself (Safari), a file played directly, one track it can't play:
+    // Jellyfin reads the time only once it has the browser's profile.
+    const t = await streamChanges('f=&c=&w=stream-position');
+    t.elem.audioTracks = [];
+    await bitrate(t); await t.reload(); t.player.streamInfo.playMethod = 'DirectPlay';
+    await audioTrack(t); await settle(); await t.reload();
+    check('stream-position: watching: a sound track\'s change that reads the time later: the bug told, sent to 8:26', t.reads()[1] === 0 && t.player.streamInfo.playerStartPositionTicks === AT_826 && checksOf(t) === 'stream-position:bug', `${t.reads()} ${t.player.streamInfo.playerStartPositionTicks} ${checksOf(t)}`);
+});
+test('stream-position', async check => {
     // Watching: the bug told, and the fix on from then on: the stream Jellyfin asked for at 0:00 starts at 8:26 too.
     const t = await streamChanges('f=&c=&w=stream-position');
     await bitrate(t); await t.reload(); await audioTrack(t); await t.reload();

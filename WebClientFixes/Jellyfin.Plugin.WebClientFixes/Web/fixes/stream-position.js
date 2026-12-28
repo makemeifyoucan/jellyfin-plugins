@@ -81,8 +81,12 @@ function tellPosition(stream, player) {
     }
     if (!read.wrong) {
         evidence('stream-position', 'clean', 'Jellyfin kept the position through a change while a stream loaded');
-    } else if (bug('stream-position', change.name + ' while a stream loaded: Jellyfin read ' + clock(read.was) + ' instead of ' + clock(read.place)) && kept) {
-        applied('stream-position', change.name + ': kept ' + clock(read.place) + ' (Jellyfin read ' + clock(read.was) + ')');
+    } else if (bug('stream-position', change.name + ' while a stream loaded: Jellyfin read ' + clock(read.was) + ' instead of ' + clock(read.place))) {
+        if (kept) {
+            applied('stream-position', change.name + ': kept ' + clock(read.place) + ' (Jellyfin read ' + clock(read.was) + ')');
+        } else {
+            placeNotes(player).sought = read.place; // the fix is on from here, and this stream's start wrong (startAtPlace)
+        }
     }
 }
 
@@ -98,9 +102,10 @@ function hookStreamChanges(pm) {
                 attempt('playbackManager.' + name, noteRead, [{ PositionTicks: readOwn(timeTicks, player), IsPaused: player.paused() }, player]);
                 player.__wcfTimeRead = null;
                 var result = method.apply(this, arguments);
-                // A quality change reads the time later (it asks the server first, 1410), a track's at once, or it reloads
-                // nothing.
-                if (name === 'setMaxStreamingBitrate' || player.__wcfTimeRead) {
+                // A quality change reads the time later (it asks the server first, 1410), and so does a sound track's where
+                // the player can change it itself, but not this one (1352). Else at once, or nothing is reloaded.
+                if (name === 'setMaxStreamingBitrate' || player.__wcfTimeRead ||
+                    (name === 'setAudioStreamIndex' && player.canSetAudioStreamIndex && player.canSetAudioStreamIndex())) {
                     player.__wcfChange = { name: name, read: player.__wcfTimeRead };
                 }
                 return result;

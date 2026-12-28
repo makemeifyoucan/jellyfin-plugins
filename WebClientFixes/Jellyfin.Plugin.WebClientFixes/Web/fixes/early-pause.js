@@ -110,8 +110,8 @@ function earlyPausePlay(streamInfo, play, player) {
     }
     result.then(function () {
         attempt('a player\'s start', function () {
-            if (last && lastOf(player) !== last) {
-                return; // a later stream plays already, or another item has the player
+            if (last && player.streamInfo !== streamInfo) {
+                return; // a later stream has the player, another change's or another item's
             }
             if (pauseFailed === player) {
                 pauseFailed = null;

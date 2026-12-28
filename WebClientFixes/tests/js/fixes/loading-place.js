@@ -481,6 +481,30 @@ test('loading-place', async check => {
     check('loading-place: a film resumed twice over nothing, both streams handed over, the second\'s playing, gone back to its beginning: stopped at 0:00, nothing counted or judged', /(^|,)0$/.test(stopped) && untold(t), `stopped at ${stopped} counted ${appliedCount(t.w, 'loading-place')} checks ${checksOf(t)}`);
 });
 test('loading-place', async check => {
+    // Opened at 5:00 where the browser refuses to start it: Jellyfin has it as started, at 0:00 with its length known.
+    // Then Play: the player says 'playing', and goes to 5:00, which is awaited; stopped by then. noted: a report was made
+    // before Play.
+    const refused = async (fixes, noted) => {
+        const t = await loadingAt(fixes), stream = t.pm.streamInfos[1];
+        stream.started = true;
+        t.media.durations = () => 600; t.el.dispatchEvent(new t.w.Event('durationchange'));
+        Object.defineProperties(t.el, { readyState: { get: () => 4 }, duration: { get: () => 600 }, currentTime: { get: () => 0, set() {} } });
+        if (noted) { t.pm.getPlayerState(t.video); }
+        t.w.Events.trigger(t.video, 'playing');
+        Object.defineProperty(t.el, 'seeking', { get: () => true });
+        return t.pm.getPlayerState(t.video).PlayState.PositionTicks;
+    };
+    const [on, first, alone, off] = await Promise.all([refused('f=loading-place,stream-position', true), refused('f=loading-place,stream-position'), refused('f=loading-place'), refused('f=')]);
+    check('loading-place: a film opened at 5:00 that the browser refuses to start, then Play, its place awaited: at 5:00, a report before it or not; off, at 0:00', [on, first, alone].every(at => at === FIVE_MINUTES) && !off, `${on} ${first} ${alone} | ${off}`);
+});
+test('loading-place', async check => {
+    // A Live TV channel, its quality changed, left as the new stream loads: the server keeps no place for it.
+    const t = await streamStops('f=&c=loading-place');
+    t.pm.currentItem(t.player).Type = 'TvChannel';
+    await t.change(); await t.info(); await t.encodings(); await t.elsewhere(); await followed();
+    check('loading-place: a Live TV channel left as its new quality loads: nothing counted or judged', !appliedCount(t.w, 'loading-place') && !checksOf(t), `${appliedCount(t.w, 'loading-place')} ${checksOf(t)}`);
+});
+test('loading-place', async check => {
     // A film picked twice, each pick fetching the item for itself, and the first pick's answer the last to come:
     // skipped-load keeps that play from starting. Left at 1:40, as its new quality loads.
     const t = await firstStop('f=loading-place,skipped-load', { slow: true, film: true, registered: true });

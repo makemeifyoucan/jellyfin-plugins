@@ -31,7 +31,7 @@ function loadingPlayer(player) {
 // put back on the player still has its.
 // - item; openings: its playOptions, noted now: a new press of Resume gives the item its own while this one plays (2353);
 // - stream: the one last noted at its place, none before; ticks: the place, noted there or sought to; paused;
-// - sought: the ticks of the last seek;
+// - sought: the ticks of the last seek, or of the place where Jellyfin was seen to read another (stream-position);
 // - asked, askedAt: the ticks of a seek that asked the server for a stream of its own, still to come, and when;
 // - sent: the stream about to be sent to the item's place (stream-position);
 // - loading-place's: played, once the player has said 'playing' for the item; atZero, once a report may have taken its
@@ -75,8 +75,9 @@ function timeTicks(player) {
 // - the element of one of jellyfin-web's players has something of it, no error, and no seek under way: not one a Pause
 //   made Jellyfin take for started, nor one whose file was refused, which Chromium pauses, nor one that waits for the
 //   part sought to, whose player gives the old time until then (htmlVideoPlayer/plugin.js v12.4 1987-2000);
-// - it is above 0, or at its beginning: at 0, knowing how long the item is. Not a change's stream that hasn't been
-//   above 0 yet: it is still to go to its place.
+// - it is above 0, or at its beginning: at 0, knowing how long the item is. Not a stream that hasn't been above 0 yet
+//   and is still to go to its place: a change's, or one asked to start further on, which jellyfin-web sends there once
+//   it plays (htmlMediaHelper.js 135), long after when the browser refused to start it.
 function streamLoaded(player) {
     var stream = player.streamInfo, notes = placeNotes(player), el = null;
     if (!stream.started || notes.sent === stream || (notes.asked !== undefined && Date.now() - notes.askedAt < SEEK_ANSWERED)) {
@@ -89,7 +90,7 @@ function streamLoaded(player) {
         }
     }
     return (el || { currentTime: player.currentTime() }).currentTime > 0 ||
-        ((!isReload(stream) || notes.stream === stream) && !!player.duration());
+        ((notes.stream === stream || !(isReload(stream) || startOf(stream))) && !!player.duration());
 }
 
 // Where a stream was asked to start.
@@ -104,13 +105,12 @@ function placeOf(player) {
     return ticks === undefined ? startOf(player.streamInfo) : ticks;
 }
 
-// Whether a time read of a player's item, a new stream's start or where it is, is another place than the one noted. One
-// read some seconds before is behind it, as the item played on, and is let be. One from before the last seek isn't: it
-// is short of where that went, or ahead of where the item is by now.
+// Whether a time read of a player's item, a new stream's start or where it is, was read before the last seek: it is
+// short of where that went, or ahead of where the item is by now. Any other behind the item's place is let be, however
+// slow the server: the item played on since it was read.
 function farFromPlace(player, ticks) {
-    var notes = placeNotes(player), ahead = ticks - notes.ticks, near = SOUGHT_NEAR;
-    return notes.ticks !== undefined && (Math.abs(ahead) > POSITION_NEAR ||
-        (notes.sought !== undefined && (ahead > near || (ahead < -near && ticks < notes.sought - near))));
+    var notes = placeNotes(player);
+    return notes.sought !== undefined && (ticks > notes.ticks + SOUGHT_NEAR || ticks < Math.min(notes.sought, notes.ticks) - SOUGHT_NEAR);
 }
 
 // A player's play, before any fix's: a change's stream goes on with the notes of the play it changes; the one a seek
@@ -150,7 +150,7 @@ function letPlaceGo(player) {
     }
 }
 
-// A state read from player: noted if its item is at its place. Answers whether it isn't, and was before.
+// A state read from player: noted if its item is at its place. Answers whether it isn't, and was before, or has played.
 // A stream that has ended is left out: Jellyfin reads it again as the next item is picked, the player emptied.
 function noteRead(play, player) {
     if (!play || !loadingPlayer(player) || !player.streamInfo || streamEnded(player)) {
@@ -158,7 +158,7 @@ function noteRead(play, player) {
     }
     var stream = player.streamInfo, notes = placeNotes(player);
     if (!streamLoaded(player)) {
-        return !!notes.stream;
+        return !!(notes.stream || notes.played);
     }
     if (notes.stream !== stream) {
         // Its start tells, too: one that started right may have played on before it is first read, in a background tab.

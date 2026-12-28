@@ -54,10 +54,10 @@
 // at each stop, unless a progress report may have taken the item to 0:00 before it. Watching, the bug is only told,
 // and the fix is on from then on.
 
-// The item player was handed, of a kind the server keeps a place for (above); else null.
+// The item player was handed, of a kind the server keeps a place for (above), so not a Live TV channel; else null.
 function placedItem(player) {
     var stream = loadingPlayer(player) && player.streamInfo, item = stream && stream.item;
-    return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
+    return item && !channel(item) && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 
 // The saved place the item of a stream was opened at: the one the page fetched with it. 0 where it can't be trusted:
@@ -74,7 +74,7 @@ function openedPlace(stream) {
     return data.PlaybackPositionTicks || 0;
 }
 
-// Each state read (noteRead). away: the item isn't at its place in the player, and was before. args: getPlayerState's;
+// Each state read (noteRead). away: the item isn't at its place in the player, and was before, or has played. args: getPlayerState's;
 // naming its item, the read is the start report's. current: the current player, another device's when the item is being
 // moved there.
 function loadingState(state, player, away, args, current) {
@@ -94,12 +94,13 @@ function loadingState(state, player, away, args, current) {
     var ticks = (timeTicks(player) === own ? play.PositionTicks : own) || 0;
     var fixed = repairing('loading-place');
     if (played) {
+        var at = placeOf(player);
         if (fixed) {
-            play.PositionTicks = notes.ticks;
+            play.PositionTicks = at;
         }
-        if (Math.abs(ticks - notes.ticks) > POSITION_NEAR) {
-            state.__wcfLoading = { bug: true, at: notes.ticks, was: ticks, counted: fixed };
-        } else if (!own && notes.ticks > POSITION_NEAR) {
+        if (Math.abs(ticks - at) > POSITION_NEAR) {
+            state.__wcfLoading = { bug: true, at: at, was: ticks, counted: fixed };
+        } else if (!own && at > POSITION_NEAR) {
             state.__wcfLoading = { clean: true };
         }
         return;
