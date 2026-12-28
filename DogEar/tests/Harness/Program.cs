@@ -806,7 +806,7 @@ if (webMissing.Length > 0)
     return 1;
 }
 
-// At start-up (WebFilePreparation), before any request. audiobooks.js, the first of them, is made to wait here, then to
+// At start-up (WebFilePreparation), before any request. audiobooks.js, the first script of them, is made to wait here, then to
 // fail: the server's start doesn't wait for it, and the other files are still made.
 var clientFiles = (System.Collections.IDictionary)typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
 var lazyFile = clientFiles.GetType().GetGenericArguments()[1];
