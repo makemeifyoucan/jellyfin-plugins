@@ -2170,7 +2170,8 @@ run(async () => {
                 return getJSON(url);
             }
             state.at.push(performance.now());
-            return state.down ? REFUSED() : getJSON(url);
+            const answer = () => (state.down ? REFUSED() : getJSON(url));
+            return state.slow ? wait(state.slow).then(answer) : answer();
         };
     };
     {
@@ -2211,6 +2212,18 @@ run(async () => {
         const gaps = state.at.slice(1).map((t, i) => (t - state.at[i]) / 1000);
         check('home rows refused each time: asked again at once, then after 1 s, 2, 4 and 8, not more often', gaps.length === 5 && gaps[0] < 1
             && [1, 2, 4, 8].every((s, i) => gaps[i + 1] >= s && gaps[i + 1] < s + 1.5), gaps.map(g => g.toFixed(1)).join(','));
+        w.close();
+    }
+    {
+        const state = { down: true, at: [], slow: 3000 };
+        const { w, doc } = await setup('#/home', { __before: refuseHome(state) });
+        await waitFor(() => state.at.length === 4, 30000);
+        const pauses = state.at.slice(1).map((t, i) => (t - state.at[i]) / 1000 - 3);
+        state.down = false;
+        await wait(10000);
+        const rows = doc.querySelectorAll('.abp-shelf').length > 0;
+        check('... each answer 3 s on its way (a weak signal): the waits count from it, and once the rows have come no more is asked', rows && state.at.length === 4
+            && [1, 2, 4].every((s, i) => pauses[i] >= s && pauses[i] < s + 1.5), { pauses: pauses.map(g => g.toFixed(1)).join(','), rows, asks: state.at.length });
         w.close();
     }
     {

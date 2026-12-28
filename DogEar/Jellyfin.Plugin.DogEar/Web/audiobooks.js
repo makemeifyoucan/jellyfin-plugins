@@ -9860,8 +9860,8 @@
             safely('book buttons', detailButtons);
             safely('way back', countWayBack);
             // Live updates keep the rows current; polling is the fallback for when the connection is down, and a failed
-            // request is asked again sooner (refreshShelf).
-            if (isHome() && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)
+            // request is asked again sooner (refreshShelf). Not while one is on its way: it would be asked again at its end.
+            if (isHome() && !shelfLoading && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)
                 || (shelfFailed && elapsed(shelfFailed.at) > shelfFailed.wait))) {
                 refreshShelf();
             }
