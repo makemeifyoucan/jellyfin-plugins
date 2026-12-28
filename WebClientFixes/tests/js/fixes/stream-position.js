@@ -103,6 +103,18 @@ test('stream-position', async check => {
     await wait(30);
     check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.reads().join() === AT_826 + ',' + AT_826 && !checks(t.posts).length && !appliedCount(t.w, 'stream-position'), checksOf(t));
 });
+test('stream-position', async check => {
+    // The first change made while the film's first stream loads, opened at 5:00: Jellyfin reads 0:00.
+    const opened = async (f, start = 3000000000) => { const t = await streamChanges(f, { loading: true, start }); await t.change(() => t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }, t.player)); return t; };
+    const [on, off, checked, beginning] = await Promise.all([opened('f=stream-position'), opened('f='), opened('f=&c=stream-position'), opened('f=&c=stream-position', 0)]);
+    await on.reload(); await on.plays();
+    on.media.advance(on.elem, 20);
+    check('stream-position: a change while a film opened at 5:00 first loads: the new stream starts at 5:00, counted', on.reads().join() === '3000000000' && appliedCount(on.w, 'stream-position') === 1, on.reads().join());
+    check('stream-position: ...once it plays, the player\'s own time again', on.player.currentTime() === on.ownTime() && on.ownTime() === 320000 && !on.player.__wcfCurrentTime, `${on.player.currentTime()} ${on.ownTime()}`);
+    check('stream-position: ...off: at 0:00 (the bug)', off.reads().join() === '0', off.reads().join());
+    check('stream-position: ...checking: the bug, and at 5:00', checked.reads().join() === '3000000000' && checksOf(checked) === 'stream-position:bug', `${checked.reads()} ${checksOf(checked)}`);
+    check('stream-position: ...a film opened at its beginning: at 0:00, nothing counted or judged', beginning.reads().join() === '0' && !appliedCount(beginning.w, 'stream-position') && !checksOf(beginning), `${beginning.reads()} ${checksOf(beginning)}`);
+});
 // A kept position applies only to its own change's reload (bug review). Each case: the later change during a reload
 // reads what Jellyfin reads, as there is nothing right to keep.
 test('stream-position', async check => {

@@ -10,7 +10,8 @@
 // playing while a later change's is still to come (it hasn't started loading) leaves the position kept for that one,
 // so a third quick change, during the second reload, still finds it. A kept position belongs to its item and player,
 // and a seek replaces it; a change that reloads nothing within 15 s lets it go, so no later, unrelated reload
-// (another video's, a seek's) takes it. Only jellyfin-web's video player and its element (video.htmlvideoplayer),
+// (another video's, a seek's) takes it. A change made while an item's first stream still loads reads 0 the same way:
+// it finds the place that stream was to start at. Only jellyfin-web's video player and its element (video.htmlvideoplayer),
 // whose reload the kept position waits for: Jellyfin's other players reload no video element on the page (the audio
 // player reloads its <audio>, which this fix has never followed; the desktop app's and the Android app's players
 // play outside the page). Another plugin's player and its element are left alone.
@@ -84,6 +85,12 @@ function positionPlay(streamInfo, play, player) {
     return play();
 }
 
+function keepPosition(player, p, own, name) {
+    if (answerPosition(player, p, own)) {
+        applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(own) + ')');
+    }
+}
+
 function beforeStreamChange(pm, player, name) {
     if (!jellyfinPlayer(player) || player.id !== 'htmlvideoplayer') {
         return;
@@ -94,7 +101,14 @@ function beforeStreamChange(pm, player, name) {
     var p = pendingFor(player, item);
     if (!p) {
         // The current stream plays: Jellyfin's position is right. Kept for a change during the reload.
-        reloadPending = { player: player, item: item, ticks: ticks, reloading: false, since: Date.now(), expected: 1 };
+        reloadPending = p = { player: player, item: item, ticks: ticks, reloading: false, since: Date.now(), expected: 1 };
+        // Unless it is the item's first, still loading: read at 0, it would have started at its place (past a second).
+        var stream = player.streamInfo, start = !ticks && stream && !isReload(stream) && !stream.started && stream.playerStartPositionTicks;
+        if (start > 10000000 && bug('stream-position', name + ' while an item first loads: Jellyfin read 0:00 instead of ' + clock(start))) {
+            p.ticks = start;
+            p.reloading = true;
+            keepPosition(player, p, ticks, name);
+        }
         return;
     }
     p.since = Date.now();
@@ -110,8 +124,8 @@ function beforeStreamChange(pm, player, name) {
         evidence('stream-position', 'clean', 'Jellyfin kept the position through a change during a reload');
         return;
     }
-    if (bug('stream-position', name + ' during a reload: Jellyfin read ' + clock(ticks) + ' instead of ' + clock(p.ticks)) && answerPosition(player, p, ticks)) {
-        applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(ticks) + ')');
+    if (bug('stream-position', name + ' during a reload: Jellyfin read ' + clock(ticks) + ' instead of ' + clock(p.ticks))) {
+        keepPosition(player, p, ticks, name);
     }
 }
 
