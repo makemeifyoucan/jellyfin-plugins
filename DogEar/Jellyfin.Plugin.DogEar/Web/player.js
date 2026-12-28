@@ -199,10 +199,10 @@
         }
 
         // DogEar's hook hub[name], where audiobooks.js set it, and its answer. A failure in it is thrown on its own.
-        function tellDogEar(name, data, more, last) {
+        function tellDogEar(name, data) {
             if (typeof hub[name] === 'function') {
                 try {
-                    return hub[name](data, more, last);
+                    return hub[name](data);
                 } catch (e) {
                     setTimeout(function () { throw e; }, 0);
                 }
@@ -462,7 +462,7 @@
             // taken: the break is DogEar's (its answer): it asks for it, or, the book paused, a Play will. One that
             // isn't (a SyncPlay group, a book it doesn't follow, no page) is jellyfin-web's alone, as without this
             // player's asking.
-            return (brokenOff.taken = heard && !!tellDogEar('streamLost', brokenOff.left, !!end, when));
+            return (brokenOff.taken = heard && !!tellDogEar('streamLost', { left: brokenOff.left, at: when, ended: !!end }));
         }
 
         // A new stream whose start failed (name: its play()'s error) with no failure to answer jellyfin-web with:
@@ -503,8 +503,8 @@
         // told when DogEar takes the break: DogEar asks instead, some seconds on and a few times at most, and an ask
         // (again: DogEar's, or a Play's) starts the retries over.
         function failBreak(again) {
-            if (!again && brokenOff.taken && hub.clock() - brokenOff.at > 60000) {
-                return; // found late (a page frozen in a silence): DogEar asks first whether the book went on elsewhere
+            if (!again && brokenOff.taken && hub.clock() - brokenOff.at > SILENT_LOOKS_STARTING * SILENCE_LOOK_MS + 60000) {
+                return; // found over a minute late (a page frozen in a silence): DogEar asks first whether the book went on elsewhere
             }
             if (loadAgain(again)) {
                 return;
@@ -1205,7 +1205,7 @@
                 cut.again = true; // see ended
                 failBreak(true);
                 if (!byDogEar) {
-                    cut.taken = !!tellDogEar('streamLost', cut.left); // should this ask fail too
+                    cut.taken = !!tellDogEar('streamLost', { left: cut.left, at: cut.at }); // should this ask fail too
                 }
             } else if (!cut.play) {
                 cut.play = setTimeout(function () {

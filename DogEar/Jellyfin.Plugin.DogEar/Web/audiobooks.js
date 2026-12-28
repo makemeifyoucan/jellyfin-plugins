@@ -3058,8 +3058,8 @@
         tickSoon();
     }
 
-    // The player's stream broke off (hub.streamLost), of a file that has played here, the sound stopped at left (by
-    // hub.clock: see the player's broke), the stream broken off at `at` (the same, but for a paused book). Answers
+    // The player's stream broke off (hub.streamLost: {left, at, ended}), of a file that has played here. By hub.clock,
+    // the sound stopped at left (see the player's broke), and this break, or a Play's ask for it, was at `at`. Answers
     // whether the break is DogEar's: the player then keeps from jellyfin-web what it would stop the book for. Not in a
     // SyncPlay group, whose devices go on together, nor of a file DogEar doesn't follow.
     // DogEar asks for it (a record stands), unless the book stands paused (the player says so: hub.brokeOff), by the
@@ -3070,8 +3070,8 @@
     // (jellyfin-web alone stops the book at the third).
     // ended: the file is at its end, and waits for the server (player.js, ended). Not one whose end goes no further: a
     // start of DogEar's is on its way, or the book ended already, at its skipped end credits.
-    function streamLost(left, ended, at) {
-        var pm = localPlayer(), file = playingId(), r = reconnecting();
+    function streamLost(how) {
+        var at = how.at, ended = !!how.ended, pm = localPlayer(), file = playingId(), r = reconnecting();
         if (!r) {
             if (fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar() || (ended && (planPending() || endHandled(state.detail)))) {
                 return false;
@@ -3080,7 +3080,7 @@
                 return true;
             }
             var b = lostBefore, same = !!b && !ended && !askedSince(b) && at - b.back < LOST_SAME_MS;
-            r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: left,
+            r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: how.left,
                 at: same ? at - (b.back - b.at) : at, tries: same ? b.tries : 0, looks: same ? b.looks : 0, told: same && b.told };
             countPicks(r);
             diag('stream lost', { ended: ended });

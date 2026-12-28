@@ -126,7 +126,7 @@ async function setup(o = {}) {
     const hub = w.__dogearPlayer = {
         // DogEar asks for the break (rec.declines: it doesn't). ended: the file is at its end, and its server answers at once
         // (rec.away: it doesn't, until the test's own hub.askAgain).
-        streamLost: (left, ended) => {
+        streamLost: ({ left, ended }) => {
             (ended ? rec.ends : rec.lost).push(left);
             if (ended && !rec.away && !rec.declines) { hub.askAgain(); }
             return !rec.declines;
@@ -1020,6 +1020,7 @@ run(async () => {
         await t.wait(4);
         check('converted, a new stream with no data at all, asked for while paused: given its minute too', waited && t.cuts() === 1 && t.at() === 1200,
             { waited, cuts: t.cuts(), at: t.at() });
+        check('converted, a new stream with no data at all, asked for while paused: its cut is a break as any other, so jellyfin-web is asked at once', t.pm.errors.length === 1, t.pm.errors);
         done(t, 'converted, silent as it starts, paused');
     }
     for (const [method, start] of [['direct', directPlay], ['converted', convertedPlay]]) {

@@ -4299,6 +4299,12 @@ run(async () => {
                 && t.hub.brokeOff() === false && toasts.join('|') === LOST + '|' + STILL, { paused: t.player.paused(), toasts });
             await wait(60000);
             check('a stream broke off, the server away for long: nothing is asked after that', t.asked.length === over && t.pm.errors.length === 1, t.asked.length - over);
+            t.pm.unpause();
+            await wait(4 * 60000);
+            const again = t.player.paused() === false && t.asked.length > over;
+            await wait(2 * 60000);
+            check('a stream broke off, given up on, then Play with the server still away: asked for five minutes more, then given up on again', again && t.player.paused() === true
+                && toasts.join('|') === [LOST, STILL, LOST, STILL].join('|'), { again, paused: t.player.paused(), toasts });
             t.answer = NO;
             t.back();
             t.pm.unpause();
