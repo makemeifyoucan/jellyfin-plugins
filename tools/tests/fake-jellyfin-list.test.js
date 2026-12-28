@@ -568,12 +568,12 @@ async function aSavedLimit() {
         saved = Object.fromEntries(settings.map);
         return [first, last(t.pm.playbackInfos).maxBitrate];
     };
-    const again = page();
-    makeDeps(again.window, again.pm, { settings: { 'enableautobitratebitrate-Video-true': 'false', 'maxbitrate-Video-true': 2000000 } });
-    await again.play(film('f'));
-    pinned('quality: a page opened with a saved limit plays under it', last(again.pm.playbackInfos).maxBitrate, 2000000);
     pinned('quality: a limit kept for a video, and for music away from home only', [await limits(true, film('f')), await limits(true, song('s')), await limits(false, song('s'))],
         [[140000000, 3000000], [140000000, 140000000], [140000000, 3000000]]);
+    const again = page();
+    makeDeps(again.window, again.pm, { settings: saved });
+    await again.play(film('f'));
+    pinned('quality: a page opened later plays under the limit saved', last(again.pm.playbackInfos).maxBitrate, 3000000);
     pinned('quality: saved under 12.4\'s keys', saved, {
         'maxbitrate-Video-true': '3000000', 'enableautobitratebitrate-Video-true': 'false',
         'enableautobitratebitrate-Audio-true': 'true',
