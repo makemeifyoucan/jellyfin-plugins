@@ -5098,7 +5098,9 @@
     var pageHref = location.href;   // the page the open plugin pages belong to
     var nativeScroll = 0;   // where Jellyfin's page under them was
     var nativeFocus = null; // and, in the TV layout, what had the focus there (noteFocus)
-    var places = {};        // where a closed page was, by its key: {y, focus, under and underFocus (nativeScroll and nativeFocus then), later (laterPart), view (openScreen)}, for Back/Forward
+    // Where a closed page was, by its key, for Back/Forward: {y, focus, later (laterPart), view (openScreen), under and
+    // underFocus (nativeScroll and nativeFocus then)}.
+    var places = {};
     var nativePushState = window.history.pushState, nativeReplaceState = window.history.replaceState;
 
     function newKey(prefix) {
@@ -5586,12 +5588,21 @@
         first.focus();
     }
 
-    // TV layout: a dialog whose controls come after it opened (Edit metadata, Combine) had only its header's Back to give the
-    // focus to: on to its first control, unless the focus has left Back.
-    function focusFilled(d) {
-        if (isTvLayout() && document.activeElement === d.el.querySelector('.btnCancel')) {
-            focusFirst([firstControl(d.el)]);
-        }
+    // A dialog open before its content has come (Edit metadata, Combine): what request answers is drawn in it, unless it was
+    // closed meanwhile; failed, box says so (why). In the TV layout it had only its header's Back to give the focus to: on
+    // to its first control, unless the focus has left Back.
+    function fillDialog(d, box, request, draw, why) {
+        return request.then(function (answer) {
+            if (d.closed || d.closing) {
+                return;
+            }
+            draw(answer);
+            if (isTvLayout() && document.activeElement === d.el.querySelector('.btnCancel')) {
+                focusFirst([firstControl(d.el)]);
+            }
+        }, function () {
+            box.innerHTML = '<p class="fieldDescription">' + why + '</p>';
+        });
     }
 
     // ---- the focus, and a dialog closed
@@ -7099,11 +7110,11 @@
             return '';
         }
         return '<div class="detailSectionContent"><p class="overview' + (open ? '' : ' detail-clamp-text') + '"><bdi>' + esc(text).replace(/\n/g, '<br>') + '</bdi></p>' +
-            '<div class="overview-controls"><a href="#" class="overview-expand emby-button' + (open ? '' : ' hide') + '" data-act="overview">' + overviewLink(open) + '</a></div></div>';
+            '<div class="overview-controls"><a href="#" class="overview-expand emby-button' + (open ? '' : ' hide') + '" data-act="overview">' + esc(overviewLink(open)) + '</a></div></div>';
     }
 
     function overviewLink(open) {
-        return esc(open ? L('ShowLess', 'Show less') : L('ShowMore', 'Show more'));
+        return open ? L('ShowLess', 'Show less') : L('ShowMore', 'Show more');
     }
 
     // As Jellyfin does: "Show more" only when the clamped overview actually overflows. An open one overflows nothing, and
@@ -7231,7 +7242,7 @@
             case 'author': openBookLink(act.getAttribute('data-act'), b, act.getAttribute('data-arg')); break;
             case 'overview':
                 s.view.overview = !s.el.querySelector('.overview').classList.toggle('detail-clamp-text');
-                act.innerHTML = overviewLink(s.view.overview);
+                act.textContent = overviewLink(s.view.overview);
                 break;
         }
     }
@@ -7513,11 +7524,9 @@
     // buttons on the right, then the cards; here in collapsible groups (author, series, …) that are remembered.
     SCREENS.browser = function (s) {
         var opts = s.arg || {};
-        var st = s.view; // what is picked: group, mode, search and, collapsed while searching, searchShut (collapse)
+        // What is picked, as it was left. Collapsed while searching: searchShut (collapse).
+        var st = s.view = Object.assign({ group: store('browser.group') || 'author', mode: opts.mode || 'all', search: opts.search || '' }, s.view);
         var lib = s.lib = { all: [], withPeople: false, shownKeys: [], groups: {} };
-        st.group = st.group || store('browser.group') || 'author';
-        st.mode = st.mode || opts.mode || 'all';
-        st.search = st.search == null ? opts.search || '' : st.search;
         if (!nameOf(GROUPS, st.group)) {
             st.group = 'author';
         }
@@ -8720,15 +8729,10 @@
     function openEdit(book) {
         var d = formDialog(L('EditMetadata', 'Edit metadata'), '<div class="fieldDescription">Loading…</div>', 'abp-edit');
         var box = d.el.querySelector('.dialog-content-centered');
-        return api.get('Books/' + book.Id + '/Edit').then(function (e) {
-            if (!d.closed && !d.closing) {
-                box.innerHTML = editFormHtml(book, e);
-                wireEdit(d, book, e);
-                focusFilled(d);
-            }
-        }, function () {
-            box.innerHTML = '<p class="fieldDescription">Could not load this book for editing (admins only).</p>';
-        });
+        return fillDialog(d, box, api.get('Books/' + book.Id + '/Edit'), function (e) {
+            box.innerHTML = editFormHtml(book, e);
+            wireEdit(d, book, e);
+        }, 'Could not load this book for editing (admins only).');
     }
 
     // The edit dialog's cover and its Save (e: the server's Edit answer).
@@ -9036,9 +9040,7 @@
                 });
             }
         });
-        api.get('Books/' + book.Id + '/Combine').then(function (s) { show(s); focusFilled(d); }, function () {
-            box.innerHTML = '<p class="fieldDescription">Could not load the files of this book.</p>';
-        });
+        fillDialog(d, box, api.get('Books/' + book.Id + '/Combine'), show, 'Could not load the files of this book.');
         return d;
     }
 

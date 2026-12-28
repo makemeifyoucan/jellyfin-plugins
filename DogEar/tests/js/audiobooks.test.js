@@ -568,6 +568,39 @@ async function pick(doc, id) { [...doc.querySelectorAll('.abp-menu')].pop().quer
 async function setSleep(doc, id) { doc.querySelector('.abp-player [data-act="sleep"]').click(); await wait(20); await pick(doc, id); }
 async function setSpeed(doc, id) { doc.querySelector('.abp-player [data-act="speed"]').click(); await wait(20); await pick(doc, id); }
 
+// jellyfin-web's inputManager (inputManager.js 12.4, 24-28 and 54-118): a TV remote's Back, whichever its key, and a
+// remote control's come to handleCommand('back'), which tells the listeners and, unless one takes it, goes back or,
+// on home, leaves the app (exits, here).
+const inputManager = () => {
+    const im = { listeners: 0, exits: 0,
+        on(scope, fn) { im.listeners++; scope.addEventListener('command', fn); },
+        back(w) {
+            const at = w.document.activeElement;
+            if (!im.listeners || at.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) im.exits++;
+        } };
+    return im;
+};
+
+// Requests whose address matches re go through answer(go), go sending them on.
+const intercept = (t, re, answer) => {
+    const ajax = t.w.ApiClient.ajax;
+    t.w.ApiClient.ajax = req => (re.test(req.url) ? answer(() => ajax(req)) : ajax(req));
+};
+// The same for what is read, by its path; gives what ends it.
+const interceptGet = (t, re, answer) => {
+    const getJSON = t.w.ApiClient.getJSON;
+    t.w.ApiClient.getJSON = url => (re.test(new URL(url).pathname) ? answer(() => getJSON(url)) : getJSON(url));
+    return () => { t.w.ApiClient.getJSON = getJSON; };
+};
+
+// jsdom doesn't scroll: scrollTo sets the page's place here. Gives a function that reads it or, given a number, sets it.
+const fakeScroll = w => {
+    let y = 0;
+    Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
+    w.scrollTo = (x, to) => { y = to; };
+    return to => { y = to == null ? y : to; return y; };
+};
+
 // Jellyfin's now-playing bar as nowPlayingBar.js and emby-slider drive it: the slider sends valueset for each value set
 // by script (emby-input makes every input's value setter send it), its change seeks by percent
 // (playbackManager.seekPercent), getBubbleText gives the time shown while dragging, setBufferedRanges paints what is
@@ -3251,9 +3284,8 @@ run(async () => {
     // page, marked hidden, and closes the top one at an Escape): Escape, the app's back and a remote's close the menu,
     // not the page, and never leave the app (dogear-bug-pages-review-low, 6)
     for (const how of ['Escape', 'the app\'s back', 'a remote\'s back']) {
-        let exits = 0;
-        const { w, doc } = await setup('#/home', { __deps: { inputManager: { on: (scope, fn) => scope.addEventListener('command', fn) } } });
-        w.NavigationHelper = { goBack: () => { exits++; } };
+        const im = inputManager(), { w, doc } = await setup('#/home', { __deps: { inputManager: im } });
+        w.NavigationHelper = { goBack: () => { im.exits++; } };
         await wait(1200);
         const muiMenu = () => {
             const m = doc.createElement('div');
@@ -3277,8 +3309,8 @@ run(async () => {
                 (closed() ? doc.body : menu.querySelector('li')).dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
             } else if (how === 'the app\'s back') {
                 w.NavigationHelper.goBack();
-            } else if (doc.body.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) {
-                exits++;
+            } else {
+                im.back(w);
             }
             await wait(100);
         };
@@ -3286,15 +3318,15 @@ run(async () => {
         await wait(150);
         menu.open();
         await back();
-        const first = { closed: closed(), page: doc.querySelectorAll('.abp-book').length, exits };
+        const first = { closed: closed(), page: doc.querySelectorAll('.abp-book').length, exits: im.exits };
         await back(); // the menu still fading out
         await wait(200);
         check('a header menu open over a book\'s page, ' + how + ' twice: the menu closes, then the page', first.closed && first.page === 1 && !first.exits
-            && !doc.querySelector('.abp-book') && exits === 0, { first, then: doc.querySelectorAll('.abp-book').length, exits });
+            && !doc.querySelector('.abp-book') && im.exits === 0, { first, then: doc.querySelectorAll('.abp-book').length, exits: im.exits });
         if (how === 'the app\'s back') {
             menu.open();
             await back();
-            check('... over Jellyfin\'s own page: left to Jellyfin', !closed() && exits === 1, { closed: closed(), exits });
+            check('... over Jellyfin\'s own page: left to Jellyfin', !closed() && im.exits === 1, { closed: closed(), exits: im.exits });
         }
         w.close();
     }
@@ -3342,27 +3374,16 @@ run(async () => {
 
     // ---------------- Edit metadata on a slow connection: open at once, its fields once they come. Opened by the answer, it
     // came up over whatever showed by then, and once for each press (dogear-bug-pages-review-low, 8)
-    for (const refused of [false, true]) {
-        const { w, doc } = await setup('#/home');
+    {
+        const t = await setup('#/home'), { w, doc } = t, answers = [];
         await wait(900);
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
         await wait(150);
-        const getJSON = w.ApiClient.getJSON, answers = [];
-        w.ApiClient.getJSON = url => (/\/Edit$/.test(url) ? new Promise((resolve, reject) => { answers.push({ give: () => resolve(getJSON(url)), refuse: () => reject({ status: 403 }) }); }) : getJSON(url));
+        interceptGet(t, /\/Edit$/, go => new Promise((resolve, reject) => { answers.push({ give: () => resolve(go()), refuse: () => reject({ status: 403 }) }); }));
         const forms = () => doc.querySelectorAll('.abp-edit.formDialog').length, page = () => doc.querySelector('.abp-book:not(.hide)');
         const ask = async () => { page().querySelector('[data-act="more"]').click(); await wait(50); await pick(doc, 'edit'); await wait(50); };
         const said = () => (doc.querySelector('.abp-edit .dialog-content-centered') || {}).textContent;
         await ask();
-        if (refused) {
-            answers.pop().refuse();
-            await wait(100);
-            check('Edit metadata refused: the dialog says so', forms() === 1 && /^Could not load this book for editing/.test(said()) && !doc.querySelector('.abp-edit form'), said());
-            w.location.hash = '#/mypreferencesmenu';
-            await wait(500);
-            check('... and goes with its page', forms() === 0 && !doc.querySelector('.abp-page'));
-            w.close();
-            continue;
-        }
         const early = { forms: forms(), text: said() };
         answers.pop().give();
         await wait(100);
@@ -3377,6 +3398,13 @@ run(async () => {
         answers.pop().give();
         await wait(100);
         check('a slow Edit metadata closed before its fields came: it stays closed', closed === 0 && forms() === 0 && !!page(), { closed, forms: forms() });
+        await ask();
+        answers.pop().refuse();
+        await wait(100);
+        check('Edit metadata refused: the dialog says so', forms() === 1 && /^Could not load this book for editing/.test(said()) && !doc.querySelector('.abp-edit form'), said());
+        w.location.hash = '#/mypreferencesmenu';
+        await wait(500);
+        check('... and goes with its page', forms() === 0 && !doc.querySelector('.abp-page'));
         w.close();
     }
 
@@ -11438,19 +11466,6 @@ run(async () => {
         w.close();
     }
 
-    // jellyfin-web's inputManager (inputManager.js 12.4, 24-28 and 54-118): a TV remote's Back, whichever its key, and a
-    // remote control's come to handleCommand('back'), which tells the listeners and, unless one takes it, goes back or,
-    // on home, leaves the app (exits, here).
-    const inputManager = () => {
-        const im = { listeners: 0, exits: 0,
-            on(scope, fn) { im.listeners++; scope.addEventListener('command', fn); },
-            back(w) {
-                const at = w.document.activeElement;
-                if (!im.listeners || at.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) im.exits++;
-            } };
-        return im;
-    };
-
     // ---------------- a TV remote's Back (dogear-bug-tv-remote-gaps) closes DogEar's top page or dialog, as Escape
     // does: jellyfin-web, told nothing, left the app, home being under the page
     {
@@ -12874,12 +12889,11 @@ run(async () => {
     // entry as jellyfin-web's router makes it, its key in the state, or as a plain link does, with no state.
     const placed = async more => {
         const t = await setup('#/home', more), { w, doc } = t;
-        let y = 0, n = 0;
-        Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
-        w.scrollTo = (x, to) => { y = to; };
+        let n = 0;
+        const y = fakeScroll(w);
         await wait(900);
         return Object.assign(t, {
-            y: to => { y = to == null ? y : to; return y; },
+            y,
             go: async (to, plain) => {
                 if (plain) {
                     w.location.hash = to;
@@ -16376,17 +16390,6 @@ run(async () => {
     }
 
     // ================================================================ Wave 3: the player's and the pages' known bugs
-    // Requests whose address matches re go through answer(go), go sending them on.
-    const intercept = (t, re, answer) => {
-        const ajax = t.w.ApiClient.ajax;
-        t.w.ApiClient.ajax = req => (re.test(req.url) ? answer(() => ajax(req)) : ajax(req));
-    };
-    // The same for what is read, by its path; gives what ends it.
-    const interceptGet = (t, re, answer) => {
-        const getJSON = t.w.ApiClient.getJSON;
-        t.w.ApiClient.getJSON = url => (re.test(new URL(url).pathname) ? answer(() => getJSON(url)) : getJSON(url));
-        return () => { t.w.ApiClient.getJSON = getJSON; };
-    };
     const sleepLabelOf = t => (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
     const slowly = go => wait(1500).then(go);
     const toastsOf = t => (t.doc.querySelector('.abp-toasts') || {}).textContent || '';
