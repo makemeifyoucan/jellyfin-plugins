@@ -582,12 +582,15 @@
     // another device changes that setting: the server has a value it can't have without that.
     function settingsArrived(d, asked) {
         SETTINGS.forEach(function (name) {
-            var k = settingKnown(d, name), pick = k.pick;
+            var k = settingKnown(d, name), pick = k.pick, first = !k.asked;
             if (!d.Settings || asked < k.asked) {
                 return; // a later answer came first
             }
             k.asked = asked;
             k.served = settingKept(d.Settings[name]);
+            if (first && pick) {
+                pick.was.push(k.served); // picked before anything was known of it (anyones)
+            }
             if (pick && pick.failed && asked > pick.made && pick.was.indexOf(k.served) < 0) {
                 k.pick = null;
             }
@@ -847,7 +850,7 @@
             resolveNewFile(id);
             return;
         }
-        askAsTheirs();
+        askOwed();
         if (seekLandedInPlan) {
             seekLandedInPlan = false;
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
@@ -859,27 +862,27 @@
         render();
     }
 
-    // The details of the book in the player as another user signed in, the last user's (forgetUser), until this user's own
-    // have come, asked for every 5 s while it plays: their speed, boost and bookmarks. One they can't open plays on as it is.
-    var lastUsers = { detail: null, at: 0, asking: false };
+    // The book playing as another user signs in plays on, with its sleep timer, as anyone's: without what was the last
+    // user's in its details (forgetUser). owed: this user's own details of it are asked for, every 5 s while it plays. One
+    // they can't open stays as it is.
+    function anyones(d) {
+        return Object.assign({}, d, {
+            Book: Object.assign({}, d.Book, { IsFavorite: false, TimesFinished: 0, Progress: null, NextInSeries: false }),
+            Bookmarks: [], NextBook: null, Settings: {},
+            owed: { at: 0, asking: false }
+        });
+    }
 
-    function askAsTheirs() {
-        var held = lastUsers, d = held.detail;
-        if (!d || state.detail !== d || held.asking || notYet(held.at + 5000)) {
+    function askOwed() {
+        var owed = state.detail.owed;
+        if (!owed || owed.asking || notYet(owed.at + 5000)) {
             return;
         }
-        held.asking = true;
-        loadDetail(d.Book.Id, true).then(function (theirs) {
-            if (held === lastUsers && state.detail === d) {
-                held.detail = null;
-                showAgain(theirs);
-                applySavedSound();
-                render();
-                tickSoon();
-            }
-        }, function (err) {
-            held.asking = notFound(err);
-            held.at = Date.now();
+        owed.asking = true;
+        reloadShown(state.detail.Book.Id).then(null, function (err) {
+            owed.asking = notFound(err);
+            owed.at = Date.now();
+            tickSoon(); // to wake for the next
         });
     }
 
@@ -1676,6 +1679,9 @@
             clearSleep();
         }
         heardAt = jump = null; // Play starts it at the place it was stopped at
+        if (state.detail && state.detail.owed) {
+            state.detail = null; // of a last user's book (anyones), stopped
+        }
         render();
         updateBar();
         if (state.detail) {
@@ -7126,18 +7132,30 @@
     function bookChanged(id) {
         delete detailCache[id];
         if (detailIs(id)) {
-            loadDetail(id, true).then(function (fresh) {
-                if (detailIs(id)) {
-                    // This device's speed and boost stay while the book plays on here: another device's are taken at a
-                    // Play (playBook).
-                    fresh.Settings = state.detail.Settings;
-                    showAgain(fresh);
-                    render();
-                    tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
-                }
-            }, function () {});
+            reloadShown(id).catch(function () {});
         }
         refreshAll();
+    }
+
+    // The player's book, its details loaded afresh.
+    function reloadShown(id) {
+        return loadDetail(id, true).then(function (fresh) {
+            if (!detailIs(id)) {
+                return;
+            }
+            var owed = state.detail.owed;
+            if (!owed) {
+                // This device's speed and boost stay while the book plays on here: another device's are taken at a Play
+                // (playBook).
+                fresh.Settings = state.detail.Settings;
+            }
+            showAgain(fresh);
+            if (owed) {
+                applySavedSound();
+            }
+            render();
+            tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
+        });
     }
 
     // ------------------------------------------------------------------ home rows
@@ -7624,7 +7642,7 @@
         };
         s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
         wireCards(s.el, function (bid) { return s.books[bid]; });
-        if (!s.later.page && detailIs(id) && state.detail !== lastUsers.detail) {
+        if (!s.later.page && detailIs(id) && !state.detail.owed) {
             s.later.page = JSON.stringify(state.detail); // the book in the player (Go to book): its details are here
         }
         s.refresh();
@@ -9969,17 +9987,22 @@
             leaveRemote(true);
         }
         // The last user's book goes too, with what was theirs in it (speed, a credits chapter picked, the sleep timer),
-        // unless it plays here: it plays on, with its timer, until this user's details of it come (askAsTheirs).
+        // unless it plays here (anyones). A file in the player that isn't known as a book's is looked up again as this
+        // user's (look).
         settingsKnown = {};
-        lastUsers = { detail: state.itemId ? state.detail : null, at: 0, asking: false };
-        if (state.itemId) {
-            tickSoon();
+        if (state.itemId && fileIndexOf(state.itemId) >= 0) {
+            state.detail = anyones(state.detail);
         } else {
+            if (!state.itemId) {
+                clearSleep();
+            }
             state.detail = null;
             state.creditsAllowed = null;
-            clearSleep();
-            render();
+            state.itemId = null;
+            state.resolving = null;
         }
+        render();
+        tickSoon();
         earlyHome = null;
         shelfAt = 0;
         shelfFailed = null;

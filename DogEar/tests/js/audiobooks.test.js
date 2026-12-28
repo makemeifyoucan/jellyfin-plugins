@@ -14763,6 +14763,69 @@ run(async () => {
             }
             t.w.close();
         }
+        // Another user, signed in with no signal as the first one's book plays.
+        const other = async (more, mine = { Speed: 1.25 }) => {
+            const t = await signal(Object.assign({ 'Audiobooks/Books/book1': Object.assign(FIRST(), { Bookmarks: [{ Id: 'b1', FileIndex: 0, PositionTicks: 0, Note: 'First.' }] }) }, more));
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: mine });
+            t.fail = B1;
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(1500);
+            return Object.assign(t, { a });
+        };
+        {
+            const t = await other();
+            await wait(20000);
+            const before = t.a.playbackRate;
+            t.fail = null;
+            await wait(6500);
+            check('... the signal back: their speed within seconds, the player\'s page closed', before === 1.5 && t.a.playbackRate === 1.25, { before, rate: t.a.playbackRate });
+            t.w.close();
+        }
+        {
+            const t = await other();
+            await openQueue(t.w);
+            const heart = t.doc.querySelector('.abp-player [data-act="favorite"]');
+            t.fail = null;
+            heart.click();
+            await wait(500);
+            check('... a favourite set, the signal back: at their speed, not the first one\'s', t.a.playbackRate === 1.25, t.a.playbackRate);
+            t.w.close();
+        }
+        {
+            const t = await other();
+            await openQueue(t.w);
+            const plays = t.doc.querySelector('.abp-player').textContent;
+            t.pm.stop();
+            await wait(1000);
+            const player = t.doc.querySelector('.abp-player');
+            check('... stopped: the player doesn\'t show the book any more', /Project Hail Mary/.test(plays) && !(player && /Project Hail Mary/.test(player.textContent)), { plays: plays.slice(0, 60), stopped: player && player.textContent.slice(0, 60) });
+            t.w.close();
+        }
+        {
+            const t = await other(), end = intercept(t, /\/Settings$/, OFFLINE);
+            t.pm.setPlaybackRate(2);
+            await wait(100);
+            end();
+            t.fail = null;
+            await wait(6500);
+            check('... a speed picked meanwhile: it stays', t.a.playbackRate === 2, t.a.playbackRate);
+            t.w.close();
+        }
+        {
+            // A file that is no book for the first user is one for the other.
+            const t = await signal(), book = t.routes['Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111'];
+            delete t.routes['Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111'];
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            t.routes['Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111'] = book;
+            t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 1.25 } });
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(2500);
+            check('a file of no book DogEar shows one user, another signed in who has it: it is their book', a.playbackRate === 1.25, a.playbackRate);
+            t.w.close();
+        }
         {
             // A sleep timer in minutes runs out also while the book playing isn't known: the next in Jellyfin's queue, say.
             const t = await signal();
