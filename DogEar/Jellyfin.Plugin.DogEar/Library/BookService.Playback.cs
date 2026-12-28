@@ -255,6 +255,25 @@ public sealed partial class BookService
         Unheard.Asked(user.Id, deviceId, file.Id, ticks, fromStart, _store.Get(user.Id, file.Id) is null ? CopyInJellyfin(user, file) : null);
 
     /// <summary>
+    /// The file picked in a list on this device plays there already, the start having been told before the pick
+    /// (<see cref="TakeLatePick"/>): marked finished moments ago, and started since, it is that play that counts.
+    /// </summary>
+    public void PickedAfterStart(User user, BaseItem file, long ticks, string? deviceId)
+    {
+        if (Unheard.StartedAt(user.Id, deviceId, file.Id, ticks) is { } play)
+        {
+            PlayedAgain(user.Id, file.Id, play.Id, play.Since);
+        }
+    }
+
+    /// <summary>
+    /// The listener picked a place in the file that plays on this device: its player only moves there. Marked finished
+    /// moments ago, the file is listened to all the same.
+    /// </summary>
+    public void PickedAsItPlays(User user, BaseItem file, string? deviceId) =>
+        PlayedAgain(user.Id, file.Id, Unheard.PlayingAs(user.Id, deviceId, file.Id), DateTime.UtcNow);
+
+    /// <summary>
     /// A play of a file asked for on this device ended with nothing heard. When it never started, what waited for it goes:
     /// the pick of the file, and the "Play from beginning".
     /// </summary>
@@ -327,6 +346,22 @@ public sealed partial class BookService
     /// </summary>
     public void AwaitStartOver(Book book, User user, string? deviceId) => _startOvers.Set((user.Id, book.Id), KeptDevice(deviceId));
 
+    /// <summary>
+    /// The book is to go on from its place (Resume) just after a "Play from beginning" whose play started, with nothing heard
+    /// yet: that is the place it cleared. (jellyfin-web tells of a play that plays within half a second, seen live 28 Dec.)
+    /// </summary>
+    public void TakeBackStartOver(Book book, User user)
+    {
+        if (UnheardStartOver(book, user) is { } cleared)
+        {
+            PutBackCleared(book, user, cleared.File, cleared.PlayId);
+        }
+    }
+
+    // What the last "Play from beginning" cleared, for as long as nobody heard its play.
+    private ClearedPlace? UnheardStartOver(Book book, User user) =>
+        _clearedPlaces.TryGet((user.Id, book.Id), out var cleared) && !Unheard.Heard(user.Id, cleared.Device, cleared.File, cleared.PlayId, cleared.At) ? cleared : null;
+
     /// <summary>Drops a "Play from beginning" still waiting: another play of the book (Resume, a chapter), or one not delivered.</summary>
     public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
 
@@ -342,13 +377,14 @@ public sealed partial class BookService
             return false;
         }
 
-        // Pressed again with nothing heard since: it is still the first one's to put back.
-        var places = _clearedPlaces.TryGet((user.Id, book.Id), out var earlier) && book.Files.All(f => _store.StillCleared(user.Id, f.Id, earlier.At))
-            ? earlier.Places
-            : book.Files.Select(f => _store.Keep(user.Id, f.Id) with { Copy = CopyInJellyfin(user, f) }).ToList();
-        _listening.Settle(user.Id, book.Id); // a new listen: a finish marked just before it stays
+        // Pressed again, the first one unheard: what that one cleared, and is still so, is to be put back too.
+        var earlier = UnheardStartOver(book, user);
+        var places = book.Files.Select(f => earlier?.Places.FirstOrDefault(p => p.Item == f.Id) is { } kept && _store.StillCleared(user.Id, f.Id, earlier.At)
+            ? kept
+            : _store.Keep(user.Id, f.Id) with { Copy = CopyInJellyfin(user, f) }).ToList();
+        var slip = _listening.Settle(user.Id, book.Id) ?? earlier?.Slip; // a new listen: a finish marked just before it stays
         ResetProgress(book, user);
-        _clearedPlaces.Set((user.Id, book.Id), new ClearedPlace(fileId, playId ?? string.Empty, DateTime.UtcNow, places));
+        _clearedPlaces.Set((user.Id, book.Id), new ClearedPlace(deviceId, fileId, playId ?? string.Empty, DateTime.UtcNow, places, slip));
         return true;
     }
 }

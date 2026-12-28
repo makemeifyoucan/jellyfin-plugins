@@ -163,12 +163,26 @@ public sealed partial class BookService
         && (mark.Play is null ? record.F : mark.Play != playId);
 
     /// <summary>
-    /// The file starts on the device it was asked for on at <paramref name="askedAt"/>. Marked finished moments ago, and
-    /// before that, the listener went back to it: this play counts, and still no other.
+    /// The listener went to the file, <paramref name="at"/> that time, in this play of it. Marked finished moments ago, and
+    /// before that, they went back to it: this play counts, and still no other.
     /// </summary>
-    public void PlayedAgain(Guid userId, Guid fileId, string? playId, DateTime askedAt)
+    public void PlayedAgain(Guid userId, Guid fileId, string? playId, DateTime at)
     {
-        if (!string.IsNullOrEmpty(playId) && _justFinished.TryGet((userId, fileId), out var mark) && askedAt > mark.At)
+        if (!string.IsNullOrEmpty(playId) && _justFinished.TryGet((userId, fileId), out var mark) && at > mark.At)
+        {
+            mark.Play = playId;
+        }
+    }
+
+    /// <summary>
+    /// A report has a new play session id, on a device whose last new one was <paramref name="before"/>: the same play, once a
+    /// seek or a failed load had its file converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529). It counts as that
+    /// one does (<see cref="PlayedAgain"/>). Only a report tells it: a Stop with a new id can be the late one of the play
+    /// before.
+    /// </summary>
+    public void PlaysOnAs(Guid userId, Guid fileId, string before, string playId)
+    {
+        if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play == before)
         {
             mark.Play = playId;
         }
@@ -376,20 +390,34 @@ public sealed partial class BookService
     public bool PutBackCleared(Book book, User user, Guid fileId, string? playId)
     {
         var key = (user.Id, book.Id);
-        if (!_clearedPlaces.TryGet(key, out var cleared) || cleared.File != fileId || cleared.PlayId != playId
+        if (!_clearedPlaces.TryGet(key, out var cleared) || cleared.File != fileId || cleared.PlayId != (playId ?? string.Empty)
             || !_clearedPlaces.TryTake(key, c => c == cleared))
         {
             return false;
         }
 
         var files = book.Files.ToDictionary(f => f.Id);
+        var heardSince = false;
         foreach (var kept in cleared.Places)
         {
-            if (files.TryGetValue(kept.Item, out var file) && _store.PutBack(user.Id, kept, cleared.At)
-                && kept.Copy is { } copy && (copy.Played || copy.PositionTicks > 0 || copy.LastPlayedUtc is not null))
+            if (!files.TryGetValue(kept.Item, out var file))
+            {
+                continue;
+            }
+
+            if (!_store.PutBack(user.Id, kept, cleared.At))
+            {
+                heardSince = true;
+            }
+            else if (kept.Copy is { } copy && (copy.Played || copy.PositionTicks > 0 || copy.LastPlayedUtc is not null))
             {
                 PutBackCopy(user, file, copy);
             }
+        }
+
+        if (cleared.Slip is { } slip)
+        {
+            _listening.Unsettle(user.Id, book.Id, slip, heardSince);
         }
 
         return true;

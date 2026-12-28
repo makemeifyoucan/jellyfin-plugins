@@ -27,7 +27,7 @@ public sealed class ListeningLog : IDisposable
     private readonly Storage.BatchedSave _save;
     private ListeningData _data;
     private readonly Dictionary<(Guid User, Guid Book), double> _carry = new(); // parts of a second, counted with the next report
-    private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore, (int File, long Ticks)? From, bool Anew)> _undoable = new(); // see UndoFinish; Anew: a new listen reopened the book
+    private readonly Dictionary<(Guid User, Guid Book), HandMark> _undoable = new(); // see UndoFinish
     private string? _prunedBefore;
 
     public ListeningLog(IApplicationPaths paths, ILogger<ListeningLog> logger)
@@ -129,7 +129,7 @@ public sealed class ListeningLog : IDisposable
             user.SinceFinished.Remove(bookId, out var heardBefore);
             if (undoable)
             {
-                _undoable[(userId, bookId)] = (atUtc, heardBefore, from, false);
+                _undoable[(userId, bookId)] = new HandMark(atUtc, heardBefore, from, false);
             }
             else
             {
@@ -197,13 +197,36 @@ public sealed class ListeningLog : IDisposable
     }
 
     /// <summary>A finish marked by hand stays from here on: the book played to its end, or was started over.</summary>
-    public void Settle(Guid userId, Guid bookId)
+    /// <returns>The mark, if there was one, for <see cref="Unsettle"/>.</returns>
+    public HandMark? Settle(Guid userId, Guid bookId)
     {
         lock (_lock)
         {
-            _undoable.Remove((userId, bookId));
+            _undoable.Remove((userId, bookId), out var mark);
+            return mark;
         }
     }
+
+    /// <summary>
+    /// The start over that settled this mark wasn't heard: it can be taken back again, while it is still the book's last
+    /// finish. <paramref name="anew"/>: the book was reopened meanwhile.
+    /// </summary>
+    public void Unsettle(Guid userId, Guid bookId, HandMark mark, bool anew)
+    {
+        lock (_lock)
+        {
+            if (_data.Users.TryGetValue(userId, out var user) && user.Finished.TryGetValue(bookId, out var list) && list.LastOrDefault() == mark.At)
+            {
+                _undoable.TryAdd((userId, bookId), mark with { Anew = mark.Anew || anew });
+            }
+        }
+    }
+
+    /// <summary>
+    /// A finish marked by hand (<see cref="Finish"/>): when, how much of the book was heard before it, where the listener was
+    /// then, and whether a new listen has reopened the book since.
+    /// </summary>
+    public sealed record HandMark(DateTime At, double HeardBefore, (int File, long Ticks)? From, bool Anew);
 
     /// <summary>How much of the book was heard since it last turned finished, in seconds of the book (0: never finished).</summary>
     public double ListenedSinceFinished(Guid userId, Guid bookId)
@@ -323,8 +346,10 @@ public sealed class ListeningLog : IDisposable
 
             foreach (var key in _undoable.Keys.Where(k => k.Book == fromBook).ToList())
             {
-                _undoable.Remove(key, out var mark);
-                _undoable.TryAdd((key.User, toBook), mark);
+                if (_undoable.Remove(key, out var mark))
+                {
+                    _undoable.TryAdd((key.User, toBook), mark);
+                }
             }
 
             if (moved)

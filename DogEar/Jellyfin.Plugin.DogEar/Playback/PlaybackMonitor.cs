@@ -232,15 +232,16 @@ public sealed partial class PlaybackMonitor : IHostedService
                     _books.PlayedAgain(u.Id, item.Id, playId, askedAt);
                 }
 
-                // Not at the start of another play asked for before it: that one's own is to come.
-                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId))
+                // Not at the start of another play asked for before it, whose own is to come, nor at one nobody asked for further
+                // on in the book.
+                if ((start.FromStart || (start.AskedAt is null && item.Id == book.Files[0].Id)) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId))
                 {
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
 
                 NotePlayId((u.Id, e.Session.Id), playId);
 
-                FinishPrevious(book, u, e.Session, item.Id, page);
+                FinishPrevious(book, u, e.Session, item.Id, page, asked: start.AskedAt is not null);
                 var played = _books.PlayedInJellyfin(u, item);
                 bool? elsewhere = _store.Get(u.Id, item.Id) is null ? PlaceElsewhere(book, u, item, startedAt, played) : null;
                 if (elsewhere == true && startedAt < StartedAtBeginningTicks && !played)
@@ -321,7 +322,11 @@ public sealed partial class PlaybackMonitor : IHostedService
                 return;
             }
 
-            NotePlayId((user.Id, session.Id), playId);
+            var before = NotePlayId((user.Id, session.Id), playId);
+            if (before is not null)
+            {
+                _books.PlaysOnAs(user.Id, itemId, before, playId);
+            }
         }
 
         var last = LastPlaceOrStanding(e, user, ref book);
@@ -334,23 +339,24 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
+        var page = PageOf(e.PlaySessionId);
+        DateTime? playing = e.IsPaused ? null : ListeningClock();
         if (session is not null)
         {
             var told = _books.Unheard.Reported(user.Id, session.DeviceId, itemId, playId, pos, e.IsPaused, ListeningClock());
             if (told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
             {
-                return; // nothing of this play was heard yet
+                // Nothing of this play was heard yet; but its device is there (Outdated).
+                NoteHeardFrom((user.Id, session.Id, itemId), last, pos, page, playing);
+                return;
             }
         }
 
         CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book, last);
-        var page = PageOf(e.PlaySessionId);
-        DateTime? playing = e.IsPaused ? null : ListeningClock();
-        if (session is not null && last is { } known)
+        if (session is not null)
         {
-            // Recorded below or not: the app's Stop can come there.
-            NotePlace((user.Id, session.Id, itemId), known with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
+            NoteHeardFrom((user.Id, session.Id, itemId), last, pos, page, playing); // recorded below or not: the app's Stop can come there
         }
 
         var existing = _store.Get(user.Id, itemId);
@@ -389,6 +395,15 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (session is not null)
         {
             NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing) { Start = last?.Start });
+        }
+    }
+
+    // A report of a play came, whatever it is worth: its last place, if one is known, was told there and now.
+    private void NoteHeardFrom((Guid User, string Session, Guid Item) key, LastPlace? last, long pos, string? page, DateTime? playing)
+    {
+        if (last is { } known)
+        {
+            NotePlace(key, known with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
         }
     }
 

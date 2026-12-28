@@ -14,8 +14,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// - or the start came, and the Stop did within <see cref="LoadTime"/> of it, still at the start's place. jellyfin-web
 ///   reports a file it couldn't load as started and, a moment on, stopped there (lines 2770-2779), and the Stop of a
 ///   converted file only comes once its conversion has ended (PlaystateController.cs v12.4 lines 251-258).
-/// - or the start came, and what is told at its place has another play session id: that of a conversion tried after the
-///   file didn't load as it is (lines 3512-3529), however long that takes to begin.
+/// - or the start came, and what is told at its place within <see cref="ConversionTime"/> has another play session id: that
+///   of a conversion tried after the file didn't load as it is (lines 3512-3529), which can be slow to begin.
 /// The start of a play that was left can come after its Stop (seen live), and a report after both: by its play session id
 /// the play stays unheard, for as long as it tells no other place.
 /// A "Play from beginning" clears the book's place as its play starts, and that is back when nobody heard the play
@@ -30,6 +30,15 @@ public sealed class UnheardPlays
     /// </summary>
     public static readonly TimeSpan LoadTime = TimeSpan.FromSeconds(9);
 
+    /// <summary>
+    /// The same for one with another id since: longer than a conversion takes to begin. Not without end: a seek back to the
+    /// start's place in a converted file takes a new id too, and can be left paused there.
+    /// </summary>
+    public static readonly TimeSpan ConversionTime = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long after its Stop a play's start can still come: an app can give all its plays one id.</summary>
+    public static readonly TimeSpan LateStart = TimeSpan.FromSeconds(30);
+
     // How many plays of a file are kept for a device: its tabs' and those asked for one after another.
     private const int Kept = 8;
 
@@ -39,6 +48,9 @@ public sealed class UnheardPlays
     // A file's plays on a device, in the order they were asked for or started. Kept long: one that never starts counts only
     // for a Stop or a report at that very place.
     private readonly ExpiringCache<(Guid User, string Device, Guid File), List<Play>> _plays = new(TimeSpan.FromHours(12), 1000);
+
+    // The play session id a device last told of a file it plays: a seek in a converted file gives its play a new one.
+    private readonly ExpiringCache<(Guid User, string Device, Guid File), string> _ids = new(TimeSpan.FromHours(12), 1000);
 
     private readonly object _lock = new();
 
@@ -75,8 +87,9 @@ public sealed class UnheardPlays
         var key = KeyOf(user, device, file);
         lock (_lock)
         {
+            NoteId(key, playId);
             var plays = PlaysOf(key);
-            if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.State == State.Left && p.Id == playId && Same(p.Ticks, ticks)) is { } left)
+            if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.State == State.Left && p.Id == playId && Same(p.Ticks, ticks) && now - p.At < LateStart) is { } left)
             {
                 return new Start { Left = true, Before = left.Before };
             }
@@ -104,34 +117,35 @@ public sealed class UnheardPlays
 
     /// <summary>
     /// What a report tells of its play. Nobody has heard it yet at the place it was asked for with no start seen, or left;
-    /// or at its start's, paused or with another play session id, as jellyfin-web tells of a file that doesn't load.
+    /// or at its start's, for as long as its file can be loading: not once it says it plays there, under its start's id.
     /// </summary>
     public Told Reported(Guid user, string? device, Guid file, string? playId, long ticks, bool paused, DateTime now)
     {
         var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            return _plays.TryGet(key, out var plays) && Find(plays, playId, ticks) is { } play
-                ? Tell(play, playId, ticks, loading: paused && now - play.At < LoadTime, ends: false)
+            NoteId(key, playId);
+            return _plays.TryGet(key, out var plays) && Find(plays, playId, ticks, now) is { } play
+                ? Tell(play, playId, ticks, now, plays: !paused, ends: false)
                 : default;
         }
     }
 
     /// <summary>
-    /// What a Stop tells of the play it ends: nobody heard it when it is still where it was asked for or, for
-    /// <see cref="LoadTime"/> or in a conversion that hasn't begun, started.
+    /// What a Stop tells of the play it ends: nobody heard it when it is still where it was asked for or, for as long as its
+    /// file can be loading, started.
     /// </summary>
     public Told Stopped(Guid user, string? device, Guid file, string? playId, long ticks, DateTime now)
     {
         var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            if (!_plays.TryGet(key, out var plays) || Find(plays, playId, ticks) is not { } play)
+            if (!_plays.TryGet(key, out var plays) || Find(plays, playId, ticks, now) is not { } play)
             {
                 return default;
             }
 
-            var told = Tell(play, playId, ticks, loading: now - play.At < LoadTime, ends: true);
+            var told = Tell(play, playId, ticks, now, plays: false, ends: true);
             if (!told.Unheard)
             {
                 return default;
@@ -144,6 +158,7 @@ public sealed class UnheardPlays
             }
 
             play.State = State.Left;
+            play.At = now;
             var later = plays.Skip(plays.IndexOf(play) + 1).ToList();
             return told with
             {
@@ -154,17 +169,44 @@ public sealed class UnheardPlays
         }
     }
 
-    // What a report or a Stop at this place tells of the play. loading: started, and still there, it can be one that didn't
-    // load. Moved from there it is heard for good, and so it is when it ends (a Stop) and isn't unheard.
-    private static Told Tell(Play play, string? playId, long ticks, bool loading, bool ends)
+    /// <summary>The play session id of what plays the file on this device, as far as it told; null: none known.</summary>
+    public string? PlayingAs(Guid user, string? device, Guid file) => _ids.TryGet(KeyOf(user, device, file), out var id) ? id : null;
+
+    /// <summary>The play of the file that started last on this device, there: its play session id, and when it did; null: none.</summary>
+    public (string Id, DateTime Since)? StartedAt(Guid user, string? device, Guid file, long ticks)
+    {
+        var key = KeyOf(user, device, file);
+        lock (_lock)
+        {
+            return _plays.TryGet(key, out var plays) && plays.FindLast(p => p.State is State.Started or State.Heard) is { } play && Same(play.Ticks, ticks)
+                ? (play.Id, play.Made)
+                : null;
+        }
+    }
+
+    /// <summary>Whether anything was heard of the last play of the file with this id that had started by then.</summary>
+    public bool Heard(Guid user, string? device, Guid file, string playId, DateTime by)
+    {
+        var key = KeyOf(user, device, file);
+        lock (_lock)
+        {
+            return _plays.TryGet(key, out var plays) && plays.FindLast(p => p.State != State.Asked && p.Id == playId && p.Made <= by) is { State: State.Heard };
+        }
+    }
+
+    // What a report or a Stop at this place tells of the play. Started, and still there, it can be one that didn't load.
+    // Moved from there it is heard for good, and so it is when a report says it plays or a Stop ends it, and it isn't
+    // unheard.
+    private static Told Tell(Play play, string? playId, long ticks, DateTime now, bool plays, bool ends)
     {
         var same = Same(play.Ticks, ticks);
-        if (play.State != State.Heard && same && (play.State != State.Started || loading || play.Converts(playId)))
+        var loading = play.Converts(playId) ? now - play.At < ConversionTime : !plays && now - play.At < LoadTime;
+        if (play.State != State.Heard && same && (play.State != State.Started || loading))
         {
             return new Told { Unheard = true, Before = play.Before };
         }
 
-        if (ends || !same)
+        if (ends || plays || !same)
         {
             play.State = State.Heard;
         }
@@ -176,9 +218,9 @@ public sealed class UnheardPlays
     // being converted; else one asked for there, not started yet; else the file's latest here, as some apps send no id. Not
     // when both have one and it is told at another place: it can be the late Stop of the play before, with the id a seek in
     // a conversion gave that (playbackmanager.js v12.4 line 1672).
-    private static Play? Find(List<Play> plays, string? playId, long ticks) =>
+    private static Play? Find(List<Play> plays, string? playId, long ticks, DateTime now) =>
         (string.IsNullOrEmpty(playId) ? null : plays.FindLast(p => p.Id == playId))
-        ?? plays.FindLast(p => p.State == State.Started && p.Converts(playId) && Same(p.Ticks, ticks))
+        ?? plays.FindLast(p => p.State == State.Started && p.Converts(playId) && Same(p.Ticks, ticks) && now - p.At < ConversionTime)
         ?? plays.Find(p => p.State == State.Asked && Same(p.Ticks, ticks))
         ?? (plays.FindLast(p => p.State != State.Asked) is { } latest && (!latest.Converts(playId) || Same(latest.Ticks, ticks)) ? latest : null);
 
@@ -197,6 +239,14 @@ public sealed class UnheardPlays
 
     // Made before the lock is taken: a very long device id takes a while to hash.
     private static (Guid User, string Device, Guid File) KeyOf(Guid user, string? device, Guid file) => (user, KeptId.Of(device ?? string.Empty), file);
+
+    private void NoteId((Guid User, string Device, Guid File) key, string? playId)
+    {
+        if (!string.IsNullOrEmpty(playId))
+        {
+            _ids.Set(key, playId);
+        }
+    }
 
     private List<Play> PlaysOf((Guid User, string Device, Guid File) key)
     {
@@ -242,7 +292,7 @@ public sealed class UnheardPlays
         public string? PlayId { get; init; }
     }
 
-    // At: when it was asked for or, once it started, that. Id: its play session id, "" when it has none or none is known.
+    // At: when it was asked for or, once it started or was left, that. Id: its play session id, "" when it has none or none is known.
     private sealed class Play(State state, string id, long ticks, DateTime at, WatchState.Entry? before)
     {
         public State State { get; set; } = state;
@@ -251,9 +301,12 @@ public sealed class UnheardPlays
 
         public long Ticks { get; } = ticks;
 
-        public DateTime At { get; } = at;
+        public DateTime At { get; set; } = at;
 
         public WatchState.Entry? Before { get; } = before;
+
+        // By the server's own clock, as the store dates places.
+        public DateTime Made { get; } = DateTime.UtcNow;
 
         // Asked for as a "Play from beginning": what a start of it does is told by Start.FromStart.
         public bool FromStart { get; init; }

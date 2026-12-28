@@ -2,7 +2,9 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Http;
@@ -49,9 +51,10 @@ public sealed class PlaybackController : DogEarControllerBase
     /// <paramref name="sessionId"/>, which it controls: a book's file, or a disc's folder in it, which plays from its first
     /// file. The book's own folder is a plain Play, and so is one disc that holds all of it. Nothing for an item of no book,
     /// or a player that is no session: a page can't always tell. <paramref name="from"/>: where in the file it is to start.
+    /// <paramref name="playing"/>: a place in the file that plays there, which its player only moves to: nothing starts.
     /// </summary>
     [HttpPost("Picked/{itemId}")]
-    public ActionResult Picked([FromRoute] Guid itemId, [FromQuery] string? sessionId = null, [FromQuery] long? from = null)
+    public ActionResult Picked([FromRoute] Guid itemId, [FromQuery] string? sessionId = null, [FromQuery] long? from = null, [FromQuery] bool playing = false)
     {
         if (!TryResolve(itemId, out var user, out var book, out var error))
         {
@@ -76,12 +79,23 @@ public sealed class PlaybackController : DogEarControllerBase
             file = book.IndexOf(inside[0].Id);
         }
 
+        if (playing)
+        {
+            if (file >= 0)
+            {
+                Books.PickedAsItPlays(user, book.Files[file], device);
+            }
+
+            return NoContent();
+        }
+
         if (file >= 0)
         {
             Books.NotePick(user.Id, book, file, null, device, from ?? 0);
             if (from is { } start)
             {
-                Books.NoteAsked(user, book.Files[file], start, device);
+                NoteAsked(user, book.Files[file], start, device);
+                Books.PickedAfterStart(user, book.Files[file], start, device);
             }
         }
         else
@@ -122,6 +136,10 @@ public sealed class PlaybackController : DogEarControllerBase
         if (!fromStart)
         {
             Books.CancelStartOver(book, user);
+            if (chapterIndex is null && bookPositionTicks is null && fileId is null)
+            {
+                Books.TakeBackStartOver(book, user);
+            }
         }
 
         if (pressed && fileId is Guid known && book.IndexOf(known) < 0)
@@ -143,7 +161,7 @@ public sealed class PlaybackController : DogEarControllerBase
         {
             if (plan.ItemIds.Length > 0)
             {
-                Books.NoteAsked(user, book.Files[plan.StartIndex], plan.StartPositionTicks, device, fromStart);
+                NoteAsked(user, book.Files[plan.StartIndex], plan.StartPositionTicks, device, fromStart);
             }
 
             if (fromStart)
@@ -202,6 +220,20 @@ public sealed class PlaybackController : DogEarControllerBase
         }
 
         return Ok(plan);
+    }
+
+    // For those listening along in the device's session too (SessionInfo.AdditionalUsers): Jellyfin saves its reports for them
+    // all (SessionManager.cs v12.4 lines 590-604). The "Play from beginning" is only the asker's.
+    private void NoteAsked(User user, BaseItem file, long ticks, string? device, bool fromStart = false)
+    {
+        Books.NoteAsked(user, file, ticks, device, fromStart);
+        foreach (var along in Books.FindSession(user.Id, device)?.AdditionalUsers ?? [])
+        {
+            if (Users.GetUserById(along.UserId) is { } other)
+            {
+                Books.NoteAsked(other, file, ticks, device);
+            }
+        }
     }
 
     /// <summary>Seek / stop / pause etc. on the calling device's player.</summary>

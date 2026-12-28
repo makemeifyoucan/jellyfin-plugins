@@ -3246,6 +3246,10 @@
         if (at && at.file === place().file && audioEl() && !planPlaced()) { // see seekBook
             seekInFile(at.pos);
             retargetSleep(c);
+            if (!how) {
+                // No Play tells the server: just marked listened, the file would stay so (BookService.PickedAsItPlays).
+                api.post('Picked/' + state.detail.Files[at.file].ItemId, { from: at.pos, playing: true }).then(null, function () { /* untold, then */ });
+            }
         } else {
             start.pressed = !!how;
             startMove(start); // in none of the files known here: the server knows, or says the chapters have changed

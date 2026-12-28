@@ -15,8 +15,9 @@ public sealed partial class PlaybackMonitor
     // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
     // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
     // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
-    // complete stop is a place again.
-    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page)
+    // complete stop is a place again. Asked for (UnheardPlays), the listener went to it, and the file before didn't end:
+    // neither is kept or used.
+    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page, bool asked)
     {
         var sessionId = session.Id;
         var at = book.IndexOf(startedId);
@@ -27,7 +28,13 @@ public sealed partial class PlaybackMonitor
         }
 
         var previous = book.Files[at - 1];
-        if (!_completeStops.TryTake((user.Id, sessionId, previous.Id)))
+        var complete = _completeStops.TryTake((user.Id, sessionId, previous.Id));
+        if (asked)
+        {
+            return;
+        }
+
+        if (!complete)
         {
             _starts.Set((user.Id, sessionId, startedId), true);
             return;
@@ -74,15 +81,16 @@ public sealed partial class PlaybackMonitor
 
         // A client's failed start (Failed; without it, a Stop with no position counts as a completion: SessionManager.cs
         // v12.4 lines 1176-1199): no place to record. Recorded at the place before, it would be a new listen of a finished
-        // book.
+        // book. What a "Play from beginning" cleared as it started is back.
+        Book? book = null;
         if (e.PlaybackPositionTicks is null && !e.PlayedToCompletion)
         {
-            return false;
+            book = e.Session is null ? null : _books.Index.FindByAnyId(e.Item.Id);
+            return book is not null && e.Users.Count(u => PutBackCleared(book, u, e.Session!, e.Item.Id, playId)) > 0; // ! : checked
         }
 
         var ticks = e.PlaybackPositionTicks ?? 0;
         var runtime = e.Item.RunTimeTicks ?? 0;
-        Book? book = null;
         var jumpPending = (e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed) && Covers(landed, e.Item.Id, ticks))
             || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
@@ -191,11 +199,7 @@ public sealed partial class PlaybackMonitor
         if ((book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } asked)
         {
             _books.DropAsked(user.Id, asked, e.Item.Id, session.DeviceId, told);
-            cleared = _books.PutBackCleared(asked, user, e.Item.Id, told.PlayId);
-            if (cleared)
-            {
-                _startedOver.TryTake((user.Id, session.Id, asked.Id)); // what the plays before it tell counts again
-            }
+            cleared = PutBackCleared(asked, user, session, e.Item.Id, told.PlayId);
         }
 
         if (_books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
@@ -209,6 +213,18 @@ public sealed partial class PlaybackMonitor
         }
 
         return cleared;
+    }
+
+    // The place a "Play from beginning" cleared as this play started is back, and what the plays before it tell counts again.
+    private bool PutBackCleared(Book book, User user, SessionInfo session, Guid file, string? playId)
+    {
+        if (!_books.PutBackCleared(book, user, file, playId))
+        {
+            return false;
+        }
+
+        _startedOver.TryTake((user.Id, session.Id, book.Id));
+        return true;
     }
 
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this
@@ -555,14 +571,18 @@ public sealed partial class PlaybackMonitor
         public long? Start { get; init; }
     }
 
-    // A device's play session id from a start or report, when it has one and it is new (_playIds). Under _lateStop.
-    private void NotePlayId((Guid User, string Session) key, string? id)
+    // A device's play session id from a start or report, when it has one and it is new (_playIds): then the one new before
+    // it, if any, is returned. Under _lateStop.
+    private string? NotePlayId((Guid User, string Session) key, string? id)
     {
         var ids = _playIds.TryGet(key, out var known) ? known : [];
-        if (!string.IsNullOrEmpty(id) && !ids.Contains(id))
+        if (string.IsNullOrEmpty(id) || ids.Contains(id))
         {
-            _playIds.Set(key, ids.Prepend(id).Take(PlayIdsKept).ToList());
+            return null;
         }
+
+        _playIds.Set(key, ids.Prepend(id).Take(PlayIdsKept).ToList());
+        return ids.Count > 0 ? ids[0] : null;
     }
 
     // A "Play from beginning" carried out: the play session ids of the device's plays before it (_before, from
