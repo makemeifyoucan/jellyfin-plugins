@@ -54,11 +54,12 @@
 // at each stop, unless a progress report may have taken the item to 0:00 before it. Watching, the bug is only told,
 // and the fix is on from then on.
 
-// The item player was handed, of a kind the server keeps a place for (above), or a Live TV channel, whose stop before it
-// plays the server would count as watched; else null.
+// The item player was handed, of a kind the server keeps a place for (above), or a Live TV channel, radio included: the
+// server would set the last-played date of one stopped before it plays, and tell its plugins it was played to its end
+// (it has no length, SessionManager.cs v12.4 1178-1197); else null.
 function placedItem(player) {
     var stream = loadingPlayer(player) && player.streamInfo, item = stream && stream.item;
-    return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
+    return item && (channel(item) || item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 
 // The saved place the item of a stream was opened at: the one the page fetched with it. 0 where it can't be trusted:
@@ -122,7 +123,7 @@ function loadingState(state, player, away, args, current) {
         if (stream.started && play.PositionTicks === 0) { // a progress report may have said so: the place is gone
             notes.atZero = true;
         }
-        read.counted = !notes.atZero;
+        read.counted = !notes.atZero && !channel(item);
     }
 }
 

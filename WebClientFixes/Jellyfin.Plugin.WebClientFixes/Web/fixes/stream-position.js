@@ -76,8 +76,8 @@ function startAtPlace(stream, player) {
 function tellPosition(stream, player) {
     var change = player.__wcfChange, read = change && (change.read || player.__wcfTimeRead), kept = repairing('stream-position');
     player.__wcfChange = player.__wcfTimeRead = null;
-    if (!read || !isReload(stream) || Math.abs(startOf(stream) - (kept ? read.place : read.was)) > 10000000) {
-        return; // none, or not started from there
+    if (!read || !isReload(stream) || (!change.read && change.sought !== placeNotes(player).sought) || Math.abs(startOf(stream) - (kept ? read.place : read.was)) > 10000000) {
+        return; // none, or not started from there; or sought since, and which came first, that or the read, isn't known
     }
     if (!read.wrong) {
         evidence('stream-position', 'clean', 'Jellyfin kept the position through a change while a stream loaded');
@@ -111,7 +111,7 @@ function hookStreamChanges(pm) {
                 // the player can change it itself, but not this one (1352). Else at once, or nothing is reloaded.
                 // One it can change reloads nothing, and the next reload is judged in its stead (an error's retry).
                 if (name === 'setMaxStreamingBitrate' || player.__wcfTimeRead || later) {
-                    player.__wcfChange = { name: later ? 'a reload after ' + name : name, read: player.__wcfTimeRead };
+                    player.__wcfChange = { name: later ? 'a reload after ' + name : name, read: player.__wcfTimeRead, sought: placeNotes(player).sought };
                 }
                 return result;
             };

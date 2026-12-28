@@ -273,8 +273,7 @@ test('stream-position', async check => {
     // A film converted over plain HTTP, its quality changed on a slow server, 15 s played on as it answers: from where
     // the change was asked for, as Jellyfin has it, and not converted once more.
     const t = await streamChanges('f=stream-position', { http: true });
-    await bitrate(t);
-    for (let i = 0; i < 15; i++) { t.media.advance(t.elem, 1); t.position(); }
+    await bitrate(t); t.media.advance(t.elem, 15); t.position(); // no read between: a page held up meanwhile
     await t.reload(); await t.plays(); t.media.advance(t.elem, 1); await settle(); await wait(10);
     check('stream-position: a film 15 s on as a slow server answers its change: not sent for again, nothing counted', t.reads().join() === String(AT_826) && !appliedCount(t.w, 'stream-position'), `${t.reads()} ${appliedCount(t.w, 'stream-position')}`);
 });
@@ -292,6 +291,11 @@ test('stream-position', async check => {
     // set the element's time with no word to Jellyfin.
     const drag = to => restarted('f=stream-position', { before: t => { t.elem.currentTime = to; t.position(); } });
     const [on, back] = await Promise.all([drag(540), drag(500)]);
+    const steps = await streamChanges('f=stream-position', { hls: true });
+    steps.pm.pause(steps.player); await bitrate(steps);
+    for (let i = 0; i < 3; i++) { steps.elem.currentTime += 10; await settle(); steps.position(); }
+    await steps.reload();
+    check('stream-position: ...in three steps of 10 s, the film paused: at 8:56', steps.player.streamInfo.playerStartPositionTicks === AT_826 + 300000000, String(steps.player.streamInfo.playerStartPositionTicks));
     check('stream-position: a place taken by the browser\'s own controls after a change was asked for: the new stream starts there', on.start === NINE && back.start === 5000000000, `${on.start} ${back.start}`);
 });
 test('stream-position', async check => {
@@ -305,11 +309,22 @@ test('stream-position', async check => {
 });
 test('stream-position', async check => {
     // Watching, where the browser changes sound tracks itself. A converted film, whose time Jellyfin reads at once and
-    // right, then 9:00 sought: no bug. And a track it can change, nothing reloaded: a later reload isn't named after it.
-    const t = await streamChanges('f=&w=stream-position', { hls: true });
+    // right, then 9:00 sought: no bug. The same behind a track of a direct file that the browser changed, nothing reloaded.
+    // And after that one, the file failing: Jellyfin's retry isn't named after the track alone.
+    const [t, own, retry] = await Promise.all([1, 2, 3].map(() => streamChanges('f=&w=stream-position', { hls: true })));
+    for (const x of [own, retry]) {
+        x.elem.audioTracks = []; x.player.streamInfo.playMethod = 'DirectPlay';
+        x.pm.changes.length = 0; x.player.getDeviceProfile = () => Promise.resolve({ DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', AudioCodec: 'aac,ac3,dts' }] });
+        await audioTrack(x); await settle();
+    }
     t.elem.audioTracks = [];
-    await audioTrack(t); hangs(t, () => toNine(t)); t.position(); await t.reload();
+    const none = own.reads().length + retry.reads().length;
+    await audioTrack(t); await subtitles(own, 4);
+    for (const x of [t, own]) { hangs(x, () => toNine(x)); x.position(); await x.reload(); }
     check('stream-position: watching: a sound track\'s change read right, 9:00 sought since: no bug told', !checksOf(t) && t.reads().join() === String(AT_826), `${t.reads()} ${checksOf(t)}`);
+    check('stream-position: ...a change read right after a track the browser changed itself: the same', !none && !checksOf(own) && own.reads().join() === String(AT_826), `${none} ${own.reads()} ${checksOf(own)}`);
+    await retry.givesUp(); await retry.change(() => retry.w.Events.trigger(retry.player, 'error', [{ type: 'SERVER_ERROR' }])); await retry.reload();
+    check('stream-position: ...Jellyfin\'s retry after that, read at 0:00: the bug, named a reload after it', retry.reads().join() === '0' && /a reload after setAudioStreamIndex/.test(JSON.stringify(retry.posts)), `${retry.reads()} ${checksOf(retry)}`);
 });
 test('stream-position', async check => {
     // Watching: the bug told, and the fix on from then on: the stream Jellyfin asked for at 0:00 starts at 8:26 too.

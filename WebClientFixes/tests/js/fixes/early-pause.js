@@ -364,13 +364,26 @@ test('early-pause', async check => {
     t.player.streamInfo = Object.assign({}, stream); // the second one's
     await t.plays(); await settle();
     check('early-pause: a paused film\'s quality changed twice, the second stream still to reach the element: the first one paused', t.player.paused() && appliedCount(t.w, 'early-pause') === 1, `${t.player.paused()} ${appliedCount(t.w, 'early-pause')}`);
-    const refused = await streamChanges('f=early-pause', { start: 3000000000, loading: true });
-    refused.elem.play = () => Promise.reject(Object.assign(new Error(), { name: 'NotAllowedError' }));
-    refused.player.streamInfo.started = true; refused.elem.pause();
-    Object.defineProperties(refused.elem, { readyState: { get: () => 4 }, duration: { get: () => 600 }, currentTime: { configurable: true, get: () => 0, set() {} } });
-    refused.position();
-    await refused.change(() => refused.pm.setAudioStreamIndex(2, refused.player)); await refused.reload();
-    check('early-pause: a film opened at 5:00 that the browser refused to start: known to be paused', refused.player.streamInfo.__wcfNotes.paused === true, String(refused.player.streamInfo.__wcfNotes.paused));
+    // again: Stop and Resume instead of the change, the browser starting it this time.
+    const refusing = async again => {
+        const r = await streamChanges('f=early-pause', { start: 3000000000, loading: true }), own = Object.getOwnPropertyDescriptors(r.elem);
+        r.player.streamInfo.started = true; r.elem.pause();
+        Object.defineProperties(r.elem, { readyState: { configurable: true, get: () => 4 }, duration: { configurable: true, get: () => 600 }, currentTime: { configurable: true, get: () => 0, set() {} } });
+        r.position();
+        for (const name of ['readyState', 'duration', 'currentTime']) { delete r.elem[name]; if (own[name]) { Object.defineProperty(r.elem, name, own[name]); } }
+        if (again) {
+            const before = r.pm.streamInfos.length;
+            r.pm.play({ items: [r.pm.currentItem(r.player)], startPositionTicks: 3000000000 });
+            await until(() => r.pm.streamInfos.length > before, 30000); await settle();
+        } else {
+            await r.change(() => r.pm.setAudioStreamIndex(2, r.player)); await r.reload();
+        }
+        await r.plays(); await settle();
+        return `${r.player.paused() ? 'paused' : 'playing'} ${appliedCount(r.w, 'early-pause')}`;
+    };
+    const [refused, resumed] = await Promise.all([refusing(false), refusing(true)]);
+    check('early-pause: a film opened at 5:00 that the browser refused to start, its sound changed: paused still, counted', refused === 'paused 1', refused);
+    check('early-pause: ...picked again instead: it plays', resumed === 'playing 0', resumed);
 });
 test('early-pause', async check => {
     // Another plugin's wrappers of the three commands (marked, as DogEar's are), put on before the fix's or after:

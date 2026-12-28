@@ -31,7 +31,7 @@ function loadingPlayer(player) {
 // put back on the player still has its.
 // - item; openings: its playOptions, noted now: a new press of Resume gives the item its own while this one plays (2353);
 // - stream: the one last noted at its place, none before; ticks: the place, noted there or sought to; paused;
-// - sought: the ticks of the last seek, Jellyfin's or by the browser's own controls (noteRead), or of the place where
+// - sought: the ticks of the last seek, Jellyfin's or by the browser's own controls (noteSeeking), or of the place where
 //   Jellyfin was seen to read another (stream-position);
 // - asked, askedAt: the ticks of a seek that asked the server for a stream of its own, still to come, and when;
 // - sent: the stream about to be sent to the item's place (stream-position);
@@ -134,6 +134,7 @@ function handedOver(stream, play, player) {
     } else {
         if (same && !notes.played && notes.ticks === undefined) {
             notes.openings.push(stream.item.playOptions);
+            notes.paused = undefined; // a new pick's own
         } else {
             notes = newNotes(stream);
         }
@@ -178,8 +179,6 @@ function noteRead(play, player) {
             notes.sent = stream;
             return true;
         }
-    } else if (play.PositionTicks < notes.ticks - SOUGHT_NEAR || play.PositionTicks > notes.ticks + POSITION_NEAR) {
-        notes.sought = play.PositionTicks; // by the browser's own controls (an iPhone's full screen, picture in picture)
     }
     notes.ticks = play.PositionTicks;
     notes.paused = play.IsPaused;
@@ -204,12 +203,23 @@ function noteSeek(player, ticks) {
     }
 }
 
+// An element of the page seeks. By the browser's own controls (an iPhone's full screen, picture in picture) no
+// playbackManager.seek says so. Jellyfin's own seeks come here too, at the place already noted. Not while a stream goes
+// to its start: it hasn't been at its place yet.
+function noteSeeking(e) {
+    var player = foundPm && currentPlayer(foundPm), stream = webPlayer(player) && player.streamInfo, notes = stream && placeNotes(player);
+    if (notes && notes.stream === stream && notes.sent !== stream && e.target === loadElement(player)) {
+        notes.ticks = notes.sought = Math.floor(e.target.currentTime * 10000000) + (stream.transcodingOffsetTicks || 0);
+    }
+}
+
 // Called as each fix that reads a place starts.
 function followPlaces() {
     if (placesFollowed) {
         return;
     }
     placesFollowed = true;
+    document.addEventListener('seeking', noteSeeking, true);
     withPlaybackManager(function (pm) {
         afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
             var current = currentPlayer(pm), player = args[0] || current, away = noteRead(state && state.PlayState, player);

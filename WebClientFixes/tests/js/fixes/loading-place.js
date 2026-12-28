@@ -505,11 +505,15 @@ test('loading-place', async check => {
     check('loading-place: a Live TV channel left as its new quality loads: nothing counted or judged', !appliedCount(t.w, 'loading-place') && !checksOf(t), `${appliedCount(t.w, 'loading-place')} ${checksOf(t)}`);
 });
 test('loading-place', async check => {
-    // One left before it starts: marked failed, or the server would have it as watched.
-    const t = await loadingAt('f=loading-place', { start: 0, saved: 0 });
-    t.pm.streamInfos[1].item.Type = 'TvChannel';
-    await t.pm.stop(); await followed();
-    check('loading-place: a Live TV channel stopped as it loads: failed', /failed$/.test(t.stopped()), t.stopped());
+    // One stopped before it starts, television or radio: marked failed, or the server would set its last-played date and
+    // tell its plugins that it was played to its end.
+    const [tv, radio] = await Promise.all([{ Type: 'TvChannel' }, { Type: 'LiveTvChannel', MediaType: 'Audio' }].map(async kind => {
+        const t = await loadingAt('f=loading-place', { start: 0, saved: 0, song: kind.MediaType === 'Audio' });
+        Object.assign(t.pm.streamInfos[1].item, kind);
+        await t.pm.stop(); await followed();
+        return t;
+    }));
+    check('loading-place: a Live TV channel stopped as it loads, television or radio: failed, not counted', [tv, radio].every(t => /failed$/.test(t.stopped()) && !appliedCount(t.w, 'loading-place')), `${tv.stopped()} ${radio.stopped()} ${appliedCount(tv.w, 'loading-place')}`);
 });
 test('loading-place', async check => {
     // A film picked twice, each pick fetching the item for itself, and the first pick's answer the last to come:
