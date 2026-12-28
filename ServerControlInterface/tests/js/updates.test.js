@@ -151,7 +151,16 @@ run(async () => {
         page.doc.querySelector('#SciUpdatesPage').dispatchEvent(new page.w.Event('pageshow'));
         await wait(20);
         check('shown again while it installs: still said, nothing to press', /^Installing/.test(page.text('sciResult')) && page.update('b2').textContent === 'Installing…' && page.update('h8').disabled && page.doc.querySelector('#sciCheck').disabled);
+        // Restart… meanwhile, refused as Jellyfin has restarted since: what installs is still said.
+        const installed = page.shown.release;
+        page.w.confirm = () => true;
+        page.doc.querySelector('#sciRestart').click();
+        page.shown.post = 412;
         page.shown.release();
+        await wait(20);
+        check('Restart… refused while it installs: still said', /already restarted/.test(page.shown.alerts[0]) && /^Installing/.test(page.text('sciResult')), page.text('sciResult'));
+        page.shown.post = 204;
+        installed();
         await wait(20);
         check('and settled once it is done', !/^Installing/.test(page.text('sciResult')) && !page.doc.querySelector('#sciCheck').disabled);
         page.close();

@@ -102,7 +102,7 @@ run(async () => {
         check('fine: no missing folders, acceleration in the Sessions page\'s words', !/Not there/.test(doc.querySelector('#sciStorage').textContent) &&
             /Hardware acceleration.*Intel Quick Sync/.test(doc.querySelector('#sciServer').textContent) && !/qsv/.test(doc.querySelector('#sciServer').textContent) &&
             /Under 1m/.test(doc.querySelector('#sciServer').textContent), doc.querySelector('#sciServer').textContent);
-        const unread = await open([Object.assign({}, sick, { FailedTasks: [], UnreadTasks: ['Scan <b>'] }), Object.assign({}, sick, { UnreadTasks: ['Clean'] })]);
+        const unread = await open([Object.assign({}, sick, { FailedTasks: [], UnreadTasks: [{ Name: 'Scan <b>' }] }), Object.assign({}, sick, { UnreadTasks: [{ Name: 'Clean' }] })]);
         const tasks = () => unread.doc.querySelector('#sciTasks').textContent;
         const alone = tasks();
         unread.doc.querySelector('#sciCheck').click();

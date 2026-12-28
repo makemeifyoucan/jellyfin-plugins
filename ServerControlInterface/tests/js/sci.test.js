@@ -3423,17 +3423,15 @@ run(async () => {
         server.boot = 'boot-2';
         server.waiting = [];
         const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
-        server.statusDelay = 100;
         t.click(go());
-        // Pressed twice: the second press is before what it says now is there, so it isn't an answer to that.
-        await until(() => t.dialog() && /nothing was done/.test(t.dialog().textContent), 500);
+        // A double click: the second press comes once it shows the server as it is now, before anyone has read that.
+        await wait(200);
         const twice = !!go() && go().disabled;
         if (go()) { t.click(go()); }
-        await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent), 500);
+        await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent) && !go().disabled, 2000);
         const words = t.dialog() ? t.dialog().textContent : 'no dialog';
         check('dialog: ' + (held ? 'another\'s request held, ' : '') + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
             twice && /has restarted, or another restart was scheduled, since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
-        server.statusDelay = 0;
         if (go()) { t.click(go()); }
         await until(() => !t.dialog() && (!held || answered), 500);
         check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
@@ -3529,7 +3527,7 @@ run(async () => {
         server.boot = 'boot-2';
         const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
         t.click(go());
-        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent), 500);
+        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent) && !go().disabled, 2000);
         const refused = !server.restartRequests && !!go() && !go().disabled;
         t.click(go());
         await until(() => !t.dialog(), 500);
@@ -3546,7 +3544,7 @@ run(async () => {
         server.plan = { Mode: 'at', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
         t.click(t.dialog().querySelector('[data-mode="countdown"]'));
         t.click(t.dialog().querySelector('[data-act="go"]'));
-        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent) && /Already scheduled/.test(t.dialog().textContent), 500);
+        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent) && /Already scheduled/.test(t.dialog().textContent) && !t.dialog().querySelector('[data-act="go"]').disabled, 2000);
         const kept = server.plan.By === 'Sam' && !!t.dialog() && /Already scheduled: .*This replaces it/.test(t.dialog().textContent);
         if (t.dialog()) {
             t.click(t.dialog().querySelector('[data-act="go"]'));

@@ -553,7 +553,8 @@ static class Services
             string.Join(" | ", (failing.Alerts ?? new()).Select(a => a.Key)) + " / " + failedReport.StorageError);
         // A task's runs are followed as they end, so one that succeeds and fails again between two checks is told again.
         TaskResult? lastRun = null;
-        var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => lastRun, _ => null });
+        var denied = false; // its history file can't be opened
+        var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => denied ? throw new IOException("denied") : lastRun, _ => null });
         EventHandler<TaskCompletionEventArgs>? completed = null;
         EventHandler<GenericEventArgs<IScheduledTaskWorker>>? executing = null;
         HealthService Follow() => Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, tasks: Fake<ITaskManager>.Of((m, args) =>
@@ -687,6 +688,16 @@ static class Services
 
         others.Dispose();
         check("alerts: a task whose last result can't be read is said, the rest checked", saysUnread && checkedOthers.Contains("task:Scan:", StringComparison.Ordinal) && checkedOthers.Contains("plugin:Broken", StringComparison.Ordinal), checkedOthers);
+        // Jellyfin restarts, and a failing task's last result can't be read any more: its alert is the same one.
+        following = Follow();
+        var readable = await TaskAlertAsync();
+        following.Dispose();
+        denied = true;
+        following = Follow();
+        var notReadable = await TaskAlertAsync();
+        following.Dispose();
+        denied = false;
+        check("alerts: a failing task whose last result can't be read after a restart keeps its alert", readable is not null && notReadable == readable, $"{readable} {notReadable}");
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
         File.Delete(failingFile);

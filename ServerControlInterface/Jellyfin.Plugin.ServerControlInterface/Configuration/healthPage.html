@@ -276,8 +276,8 @@
                 var tasks = list(report.FailedTasks), unread = list(report.UnreadTasks);
                 var html = '';
                 if (unread.length) {
-                    html += panel(unread.map(function (name) {
-                        return '<p>' + marked(1, esc(name) + ': its last result couldn\'t be read.') + '</p>';
+                    html += panel(unread.map(function (t) {
+                        return '<p>' + marked(1, esc(t.Name) + ': its last result couldn\'t be read.') + '</p>';
                     }).join(''));
                 }
                 if (tasks.length) {

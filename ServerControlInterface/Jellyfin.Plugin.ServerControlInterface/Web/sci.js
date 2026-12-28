@@ -73,7 +73,7 @@
         server: (param('s') || '').toLowerCase() // this server's id
     };
     // Timings, in milliseconds; tests shorten them.
-    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000, quietLook: 1000 };
+    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000, quietLook: 1000, readFirst: 1000 };
     for (var timing in window.SCI_TEST_TIMING) {
         T[timing] = window.SCI_TEST_TIMING[timing];
     }
@@ -2404,6 +2404,15 @@
     // another administrator's plan. Asked once more it is sent, whether or not the server can be read by then.
     function refusedAsOld(d) {
         d.asks = null;
+        // Nor is anything sent for a second, however soon the server is read: a double click would answer words not read yet.
+        var mine = d.looking = {};
+        setTimeout(function () {
+            if (d.looking === mine) {
+                d.looking = null;
+                updateDialog(d);
+                giveFocus(d.part.go, d.focused);
+            }
+        }, T.readFirst);
         failLooking(d, 'Jellyfin has restarted, or another restart was scheduled, since this opened, so nothing was done. See above what it says now, and send it again if you still want to.');
     }
 

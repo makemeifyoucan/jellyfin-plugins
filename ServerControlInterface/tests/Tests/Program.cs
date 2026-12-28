@@ -621,22 +621,19 @@ var lastAlerts = new List<AlertLine>
     new() { Key = "plugin:Broken:1.0:Malfunctioned", Problem = true, Text = "plugin" }, new() { Key = "task:Scan:1", Text = "task" },
 };
 var nowFound = new List<Finding> { new() { Level = Level.Warning, Key = "task:Scan:2", Text = "task again" }, new() { Level = Level.Warning, Area = "Log", Text = "no key" } };
-string Published(bool storage, bool plugins, List<AlertLine>? last = null) => string.Join(",", HealthService.Publish(nowFound, last ?? lastAlerts, storage, plugins, []).Select(a => a.Key));
+string Published(bool storage, bool plugins, List<AlertLine>? last = null) => string.Join(",", HealthService.Publish(nowFound, last ?? lastAlerts, storage, plugins).Select(a => a.Key));
 Check("alerts: a whole check tells what it found, nothing kept from the last", Published(false, false) == "task:Scan:2", Published(false, false));
 Check("alerts: a storage check that didn't answer keeps the last disks and folders, problems first",
     Published(true, false) == "missing:Shows:/media/shows,task:Scan:2,disk:d1:Warning", Published(true, false));
 Check("alerts: a plugin list that couldn't be read keeps the last plugins", Published(false, true) == "plugin:Broken:1.0:Malfunctioned,task:Scan:2", Published(false, true));
-Check("alerts: nothing to keep before the first check", HealthService.Publish(nowFound, null, true, true, ["Scan"]).Select(a => a.Key).SequenceEqual(new[] { "task:Scan:2" }));
-var kept = HealthService.Publish(nowFound, lastAlerts, true, false, []).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
-var keptAgain = HealthService.Publish(nowFound, new List<AlertLine> { kept }, true, false, []).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
+Check("alerts: nothing to keep before the first check", HealthService.Publish(nowFound, null, true, true).Select(a => a.Key).SequenceEqual(new[] { "task:Scan:2" }));
+var kept = HealthService.Publish(nowFound, lastAlerts, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
+var keptAgain = HealthService.Publish(nowFound, new List<AlertLine> { kept }, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
 Check("alerts: what is kept says it is from an earlier check, once", kept.Text == "disk (From an earlier check.)" && keptAgain.Text == kept.Text, keptAgain.Text);
-var unreadReport = new HealthReport { FfmpegPath = "/ffmpeg", UnreadTasks = { "Scan" } };
+var unreadReport = new HealthReport { FfmpegPath = "/ffmpeg", UnreadTasks = { new() { Name = "Scan" }, new() { Name = "Clean", FailingSinceUtc = new DateTime(1) } } };
 var unreadFound = HealthService.Findings(unreadReport, [], false);
-Check("health: a task whose last result couldn't be read is said, and its last alert kept, not another's",
-    unreadFound is [{ Level: Level.Warning, Key: null } unreadLine] && unreadLine.Text.Contains("Scan", StringComparison.Ordinal) &&
-    HealthService.Publish(unreadFound, [.. lastAlerts, new() { Key = "task:Scan more:1", Text = "other" }], false, false, unreadReport.UnreadTasks) is [{ Key: "task:Scan:1" }]);
-Check("alerts: a failed task and an unread one of the same name: one alert of one key",
-    HealthService.Publish([new() { Level = Level.Warning, Key = "task:Scan:1", Text = "now" }], lastAlerts, false, false, ["Scan"]) is [{ Text: "now" }]);
+Check("health: a task whose last result couldn't be read is said, an alert only when it was failing, and then the same one",
+    unreadFound is [{ Level: Level.Warning, Key: null } unreadLine, { Key: "task:Clean:1" }] && unreadLine.Text.Contains("Scan", StringComparison.Ordinal));
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 

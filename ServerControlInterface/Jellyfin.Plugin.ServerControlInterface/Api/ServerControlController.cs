@@ -107,7 +107,7 @@ public sealed class ServerControlController : ControllerBase
     }
 
     // A restart already under way (or Jellyfin stopping) takes no plan: 409, saying why. Nor is a plan replaced that the
-    // asker wasn't shown: 412.
+    // asker wasn't shown, unless it was missed: 412.
     private ActionResult Scheduled(RestartPlan plan, RestartRequest request) =>
         _restart.Schedule(plan, request.Replaces) ? Ok(PlanLine.From(plan))
             : _restart.IsRestarting ? Conflict(Refused) : StatusCode(StatusCodes.Status412PreconditionFailed);
@@ -153,7 +153,7 @@ public sealed class RestartRequest
 
     /// <summary>
     /// Gets or sets the id of the plan the asker was shown (<see cref="RestartPlan.Id"/>), empty for none, or null: with
-    /// another there, a new plan doesn't take its place, and the answer is 412.
+    /// another there, a new plan doesn't take its place, unless it was missed, and the answer is 412.
     /// </summary>
     public string? Replaces { get; set; }
 

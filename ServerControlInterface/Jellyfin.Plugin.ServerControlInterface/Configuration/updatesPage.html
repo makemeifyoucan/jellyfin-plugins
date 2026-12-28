@@ -442,7 +442,7 @@
                     }, function (r) {
                         if (r && r.status === 412) { // asked of the start the page showed
                             Dashboard.alert('Jellyfin has already restarted since this page was opened, so it wasn\'t restarted again.');
-                            say('');
+                            if (!installing && !installed) { say(''); }
                             check();
                             return;
                         }
