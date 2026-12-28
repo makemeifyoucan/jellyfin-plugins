@@ -132,12 +132,6 @@ test('early-pause', async check => {
             await r.user();
             await r.arrive();
         }, r => r.pm.starts[1] === 'song2 playing' && !r.audio.quiet && r.count() === 0),
-        both('early-pause: a quality change on a paused video: the reload plays as Jellyfin has it, not a start', async r => {
-            await r.playing([r.film(1)]);
-            r.pm.pause(r.video);
-            await r.changes(r.video);
-            await r.load();
-        }, r => !r.video.quiet && r.video.pauses === 1 && r.count() === 0),
         both('early-pause: a play the browser refuses (the element paused): not paused again, nothing counted', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.pause(); await r.arrive(); },
             r => r.pm.starts.join() === 'song1 paused' && r.audio.pauses === 0 && r.count() === 0, { refused: true }),
         both('early-pause: in a SyncPlay group: a Pause as an item loads is left to SyncPlay', async r => { r.pm.play({ items: [r.song(1)] }); r.pm.pause(); await r.arrive(); },
@@ -245,8 +239,8 @@ test('early-pause', async check => {
     // start. Until then the fix takes Play/Pause for Play (with or without a Pause pressed before, noPause): the
     // failed element is paused, and Jellyfin's state says so (shows, below), as seen live in Chromium. The press
     // asks the failed element to play, which it can't, and the retry plays.
-    // Known (wcf-limit-early-pause-failed-play-firefox): Firefox leaves the failed element not paused (opts.firefox), so
-    // the state says playing and the press is a Pause: it pauses the failed element, and the retry plays all the same.
+    // Firefox leaves the failed element not paused (opts.firefox), so the state says playing and the press is a Pause:
+    // it pauses the failed element, and the retry comes paused.
     // A paused video whose quality is changed has its item in hand while it reloads: Next then, and the button (it
     // shows Pause) counts as Pause.
     const failing = async (fixes, press, { noPause, firefox } = {}) => {
@@ -270,7 +264,7 @@ test('early-pause', async check => {
     check('early-pause: a video\'s first play failing: nothing paused then; the retry comes paused, counted once', kept.atFail === 'film1 paused 0 0' && kept.video.quiet && kept.count() === 1, kept.atFail + ' ' + kept.count());
     const says = runs => runs.map(r => `${r.shows} ${r.pressed} ${r.video.quiet} ${r.count()}`).join(' | ');
     check('early-pause: ...Play/Pause before the retry (Jellyfin\'s state says paused, the press is Play): the retry plays', [toggled, alone].every(r => r.shows === 'Play' && r.pressed === 0 && !r.video.quiet && r.count() === 0), says([toggled, alone]));
-    check('early-pause: ...the same in Firefox (the state says playing, and Jellyfin pauses the failed element): the retry plays', [inFirefox, aloneInFirefox].every(r => r.shows === 'Pause' && r.pressed === 1 && !r.video.quiet && r.count() === 0), says([inFirefox, aloneInFirefox]));
+    check('early-pause: ...the same in Firefox (the state says playing, and Jellyfin pauses the failed element): the retry comes paused', [inFirefox, aloneInFirefox].every(r => r.shows === 'Pause' && r.pressed === 1 && r.video.quiet && r.count() === 1), says([inFirefox, aloneInFirefox]));
     check('early-pause: ...off: the retry plays', !off.video.quiet && off.video.pauses === 0);
     const reloading = await earlyPauses(['early-pause']);
     await reloading.playing([reloading.film(1), reloading.film(2)]);
@@ -280,6 +274,57 @@ test('early-pause', async check => {
     reloading.pm.playPause(reloading.video);
     await reloading.arrive();
     check('early-pause: Next as a paused video reloads, then its button (it shows Pause): the next video comes paused', reloading.pm.starts[1] === 'film2 paused' && reloading.count() === 1, reloading.pm.starts.join());
+});
+test('early-pause', async check => {
+    // Rule 6: a film or song's quality changed. before: as it is then ('pause': paused); during: what is pressed as the
+    // new stream loads; again: changed a second time as it loads. came: paused or playing once it has loaded, how often
+    // the script paused it, and the count.
+    const changed = async (fixes, { before, during, again, item = 'film', syncPlay } = {}) => {
+        const r = await earlyPauses(fixes, { syncPlay }), played = r[item](1), player = r.playerFor(played);
+        await r.playing([played]);
+        if (before) { r.pm.pause(player); await elementTurns(); }
+        const pauses = player.pauses;
+        await r.changes(player);
+        if (during) { r.pm[during](player); await elementTurns(); }
+        r.pressed = player.pauses - pauses;
+        if (again) { await r.changes(player); }
+        await r.load();
+        r.came = `${player.quiet ? 'paused' : 'playing'} ${player.pauses - pauses - r.pressed} ${r.count()}`;
+        return Object.assign(r, { player });
+    };
+    const fix = ['early-pause'], paused = { before: true }, PAUSED = 'paused 1 1', PLAYS = 'playing 0 0';
+    const runs = await Promise.all([changed(fix, paused), changed('f=', paused), changed(fix, { before: true, item: 'song' }), changed(fix, { before: true, again: true }), changed(fix),
+        changed(fix, { during: 'pause' }), changed(fix, { during: 'pause', again: true }), changed('f=', { during: 'pause', again: true }), changed(fix, { before: true, during: 'unpause' }),
+        changed(fix, { before: true, syncPlay: true })]);
+    const [film, off, song, twice, playing, pressed, pressedTwice, pressedOff, resumed, group] = runs.map(r => r.came);
+    check('early-pause: a paused film\'s quality changed: the new stream comes paused, counted once', film === PAUSED, film);
+    check('early-pause: ...off: it plays on (Jellyfin\'s bug)', off === PLAYS, off);
+    check('early-pause: ...a song: the same', song === PAUSED, song);
+    check('early-pause: ...changed again as the new stream loads: paused', /^paused/.test(twice), twice);
+    check('early-pause: ...a film that plays: it plays on, nothing counted', playing === PLAYS, playing);
+    check('early-pause: a Pause as the new stream loads: paused, by Jellyfin\'s own pause where the element holds it, else by the fix', /^paused/.test(pressed), pressed);
+    check('early-pause: ...the quality changed once more: still paused; off, it plays', /^paused/.test(pressedTwice) && /^playing/.test(pressedOff), `${pressedTwice} | ${pressedOff}`);
+    check('early-pause: a paused film\'s quality changed, Play pressed as the new stream loads: it plays', resumed === PLAYS, resumed);
+    check('early-pause: a paused film changed in a SyncPlay group: left to SyncPlay', group === PLAYS, group);
+    check('early-pause: ...Play pressed on the film that came paused: it plays', await (async () => { const r = runs[0]; r.pm.unpause(r.player); await elementTurns(); return !r.player.quiet; })());
+});
+test('early-pause', async check => {
+    // Rule 6: only the user's pause is kept. failed: a film that plays, its new stream refused, which leaves the
+    // element paused: Jellyfin's retry plays. pausedFailed: a paused one: the retry comes paused. picked: a paused film
+    // changed, and another film picked as its new stream loads: that one plays.
+    const run = async (pause, then) => {
+        const r = await earlyPauses(['early-pause']);
+        await r.playing([r.film(1), r.film(2)]);
+        if (pause) { r.pm.pause(r.video); await elementTurns(); }
+        await r.changes(r.video);
+        await then(r);
+        return r;
+    };
+    const retried = async r => { const back = r.retried(); await r.load('fail'); r.after = r.video.quiet; await back; await r.load(); };
+    const [failed, pausedFailed, picked] = await Promise.all([run(false, retried), run(true, retried), run(true, async r => { await r.gone(() => r.pm.nextTrack()); await r.arrive(); })]);
+    check('early-pause: a film that plays, its new stream refused (the element left paused): Jellyfin\'s retry plays, nothing counted', failed.after && !failed.video.quiet && failed.count() === 0, `${failed.after} ${failed.video.quiet} ${failed.count()}`);
+    check('early-pause: ...a paused film: the retry comes paused', pausedFailed.video.quiet && pausedFailed.count() === 1, `${pausedFailed.video.quiet} ${pausedFailed.count()}`);
+    check('early-pause: a paused film\'s quality changed, Next as its new stream loads: the next film plays', picked.pm.starts.join() === 'film1 playing,film2 playing' && !picked.video.quiet && picked.count() === 0, `${picked.pm.starts} ${picked.count()}`);
 });
 test('early-pause', async check => {
     // Another plugin's wrappers of the three commands (marked, as DogEar's are), put on before the fix's or after:

@@ -8,6 +8,10 @@
 // following another, and a video's first play that failed and was retried. The senders naming no player are the
 // keyboard and other devices (inputManager.js 170 to 178) and the Android app's notification, headset button and
 // unplugged headphones; the now-playing bar's and the video page's buttons name the current player.
+// And a paused film or song plays on when its quality, sound or burned-in subtitles are changed, and a Pause pressed
+// while the new stream loads is undone: changeStream hands the player the new stream, which every player starts to play
+// (htmlMediaHelper.js v12.4 198-219, by the element's autoplay too), and nothing remembers the pause. Seen live on 12.4
+// with no plugin.
 // Here two values are kept, both no at first. pauseWanted: the item on its way is to come paused. pausedBefore:
 // roughly whether Jellyfin's Play/Pause button shows Play while the item is on its way, which only playPause reads.
 // 1. An ask to play (playbackManager's play, nextTrack, previousTrack, setCurrentPlaylistItem) sets pauseWanted to
@@ -26,16 +30,21 @@
 // 4. When a first play() succeeds on one of Jellyfin's two web players with pauseWanted yes and the player not
 //    paused, that player's pause() is called, before Jellyfin reports the start. Either way pausedBefore becomes
 //    whether the player is paused.
-// 5. A first play() that fails (or its retry failing) pauses nothing and sets pausedBefore to yes: Jellyfin reports
-//    that start all the same (2777) and may retry. That player is remembered: until a retry succeeds, or rule 1 or 2
-//    applies, it has no item in hand, and its retry's success is rule 4's start.
+// 5. A first play() that fails (or its retry failing) pauses nothing and sets pausedBefore to whether the player is
+//    paused, as Jellyfin's state says (Chromium pauses an element whose play fails, Firefox 153 doesn't): Jellyfin
+//    reports that start all the same (2777) and may retry. That player is remembered: until a retry succeeds, or
+//    rule 1 or 2 applies, it has no item in hand, and its retry's success is rule 4's start.
+// 6. A change's stream (isReload) of an item that has played comes as the item was: paused when its player was last
+//    read paused with something loaded (shared/last-read.js), or by a command since, else playing. Its play() is
+//    rule 4's with that in place of pauseWanted. Not player.paused() as the stream is handed over: a player whose
+//    stream failed reads paused by itself.
 // A player has an item in hand when it is one of Jellyfin's two web players, its stream hasn't ended and has either
-// started (streamInfo.started, set once the start is reported, 3398) or is a reload of the item it plays (isReload).
+// started (streamInfo.started, set once the start is reported, 3398) or is a change of the item it plays (isReload).
 // A command counts only while no player is current or the current one is one of the two, naming no player, the
 // current one, or, with none current, one of the two; never in a SyncPlay group (playbackManager.syncPlayEnabled,
 // syncPlay/ui/players/NoActivePlayer.js 79 and 111, which also puts its own functions in place of these three). It
-// always goes on to Jellyfin unchanged. A stream reloaded while its item plays is not a start. No other player is
-// ever called, not even to ask whether it is paused: another plugin's player sees to its own items.
+// always goes on to Jellyfin unchanged. No other player is ever called, not even to ask whether it is paused: another
+// plugin's player sees to its own items.
 // Not checked after an upgrade: when the play settles, a Jellyfin that had fixed this might not have paused the
 // player yet, and a player found paused might only have been refused its play by the browser (app-autoplay's
 // case), so neither the bug nor a clean pass can be told. Retired by a plugin release (FixedIn).
@@ -44,6 +53,14 @@ var pauseWanted = false, pausedBefore = false, pauseFailed = null; // pauseFaile
 function itemInHand(player) {
     var stream = webPlayer(player) && player.streamInfo;
     return !!stream && (!!stream.started || isReload(stream)) && !stream.ended && player !== pauseFailed;
+}
+
+// Rule 6: whether an item in hand is paused. While a change's stream loads, the emptied element may read paused for an
+// item that played (its button still shows Pause), and one that was paused no more once it is asked to play (its button
+// then shows Pause too): paused only when both say so.
+function handPaused(player) {
+    var last = !player.streamInfo.started && lastOf(player);
+    return !!player.paused() && !(last && !last.paused);
 }
 
 // Rule 1.
@@ -55,7 +72,7 @@ function earlyPauseAsk(pm, name) {
     if (!webPlayer(current)) {
         pausedBefore = false;
     } else if (itemInHand(current)) {
-        pausedBefore = !!current.paused();
+        pausedBefore = handPaused(current);
     }
     pauseWanted = false;
     pauseFailed = null;
@@ -74,30 +91,47 @@ function earlyPauseCommand(pm, name, player) {
     if (name !== 'playPause') {
         return name === 'pause';
     }
-    return itemInHand(current) ? !current.paused() : !pausedBefore;
+    return itemInHand(current) ? !handPaused(current) : !pausedBefore;
 }
 
-// Rules 4 and 5, at each play of one of Jellyfin's two web players: Jellyfin's own answer to the play comes after
+// Rule 6: a command while a change's stream loads is what that stream is to come as.
+function noteCommand(pm, paused) {
+    var current = currentPlayer(pm), last = current && lastOf(current);
+    if (last) {
+        last.paused = paused;
+    }
+}
+
+// Rules 4 to 6, at each play of one of Jellyfin's two web players: Jellyfin's own answer to the play comes after
 // this one, added to the same promise later.
 function earlyPausePlay(streamInfo, play, player) {
-    var result = play();
-    if ((isReload(streamInfo) && pauseFailed !== player) || !result || typeof result.then !== 'function') {
+    forgetLast(player, streamInfo);
+    var last = lastOf(player), result = play(); // last: only for a change's stream, of an item that has played
+    if (!result || typeof result.then !== 'function') {
         return result;
     }
     result.then(function () {
         attempt('a player\'s start', function () {
+            if (last && player.__wcfLast !== last) {
+                return; // a later stream plays already, or another item has the player
+            }
             if (pauseFailed === player) {
                 pauseFailed = null;
             }
-            if (pauseWanted && repairing('early-pause') && !(foundPm && foundPm.syncPlayEnabled) && !player.paused()) {
+            if ((last ? last.paused : pauseWanted) && repairing('early-pause') && !(foundPm && foundPm.syncPlayEnabled) && !player.paused()) {
                 player.pause();
-                applied('early-pause', 'paused an item whose Pause came while it was loading (' + player.id + ')');
+                applied('early-pause', last ? 'kept an item paused through a change of its stream (' + player.id + ')' :
+                    'paused an item whose Pause came while it was loading (' + player.id + ')');
             }
-            pausedBefore = !!player.paused();
+            if (!last) {
+                pausedBefore = !!player.paused();
+            }
         }, []);
     }, function () {
-        pauseFailed = player;
-        pausedBefore = true;
+        if (!last) {
+            pauseFailed = player;
+            pausedBefore = !!player.paused();
+        }
     });
     return result;
 }
@@ -120,6 +154,7 @@ function hookEarlyPause(pm) {
                 var result = method.apply(this, arguments);
                 if (next !== null) {
                     pauseWanted = pausedBefore = next;
+                    noteCommand(pm, next);
                 }
                 return result;
             };
@@ -136,6 +171,7 @@ function hookEarlyPause(pm) {
 }
 
 FIXES['early-pause'] = function () {
+    withPlaybackManager(noteReads);
     withPlaybackManager(hookEarlyPause);
     onEachPlayer(function (player) {
         if (webPlayer(player)) {
