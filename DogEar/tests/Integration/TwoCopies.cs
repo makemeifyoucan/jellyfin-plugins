@@ -10,7 +10,6 @@
 using System.Net;
 using System.Reflection;
 using System.Runtime.Loader;
-using Jellyfin.Data.Events.Users;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar;
 using Jellyfin.Plugin.DogEar.Api;
@@ -194,6 +193,8 @@ static class TwoCopies
             var clientSetUps = bothApp.Services.GetService<IOptionsMonitor<HttpClientFactoryOptions>>()?.Get("Audiobooks");
             check($"copies ({order}): no named client of the plugin's own for both copies to set up (the metadata lookups use Jellyfin's, with their headers on each request)",
                 clientSetUps is null || clientSetUps.HttpClientActions.Count == 0, clientSetUps is null ? "no client factory" : clientSetUps.HttpClientActions.Count.ToString());
+            var latest = LatestOf(bothApp, both.LibraryId);
+            check($"copies ({order}): Jellyfin's Recently Added has nothing for the audiobook library", latest == 0, latest.ToString());
             LastStart = null;
             var startSent = await http.PostAsync(bothBase + "/Sessions/Playing", new StringContent("{}"));
             var (numberA, sequenceA) = TurnOfStart(bothApp, copyA);
@@ -242,7 +243,6 @@ static class TwoCopies
         asideFileType?.GetProperty("ReadAgainEvery")?.SetValue(null, TimeSpan.FromMilliseconds(100));
         var linesC = new List<string>();
         var pluginC = NewPlugin(copyC, PathsIn(asideDir), jellyfinSerializer, manager, linesC); // Jellyfin runs A
-        In(copyC, typeof(NewUserConsumer)).GetProperty(nameof(NewUserConsumer.Delay))!.SetValue(null, TimeSpan.FromMilliseconds(10));
         var aside = new Server(users: true);
         var (asideApp, asideBase) = await Host(asideDir, aside, manager, copyC);
         var asidePage = await http.GetAsync(asideBase + "/web/index.html");
@@ -250,6 +250,8 @@ static class TwoCopies
         check("copies: standing aside, config.json goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/config.json") == WebConfig, null);
         var asidePlayer = await http.GetAsync(asideBase + Player);
         check("copies: standing aside, its controllers are left out", asidePlayer.StatusCode == HttpStatusCode.NotFound, asidePlayer.StatusCode.ToString());
+        var asideLatest = LatestOf(asideApp, aside.LibraryId);
+        check("copies: standing aside, Jellyfin's Recently Added is Jellyfin's own", asideLatest == 1, asideLatest.ToString());
         aside.Ready = false;
         var asideAtStart = http.GetAsync(asideBase + Player);
         await Task.WhenAny(asideAtStart, Task.Delay(TimeSpan.FromSeconds(5)));
@@ -259,20 +261,12 @@ static class TwoCopies
             !((IHasWebPages)pluginC).GetPages().Any() && linesC.Count(l => l.StartsWith("Warning: DogEar " + pluginC.Version + " stands aside", StringComparison.Ordinal)) == 1, string.Join(" | ", linesC));
         check("copies: standing aside, its services listen to no playback and no new files", aside.Listeners(copyC) == "ItemAdded:BookIndex,ItemRemoved:BookIndex,ItemUpdated:BookIndex,UserDataSaved:WatchState", aside.Listeners(copyC));
 
-        // Every way in: Jellyfin's events (a Mark played among them), a new user, the scheduled tasks and the post-scan
+        // Every way in: Jellyfin's events (a Mark played among them), the scheduled tasks and the post-scan
         // task, the metadata provider, the Audible id and link.
         var book = new AudioBook { Id = Guid.NewGuid(), Path = "/media/Audiobooks/Andy Weir/Project Hail Mary/Project Hail Mary.m4b", Name = "Project Hail Mary", RunTimeTicks = TimeSpan.FromHours(16).Ticks };
         book.SetProviderId(ProviderKeys.Audible, "B08G9PRS1K");
         aside.Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = aside.Listener.Id, Item = book, UserData = new UserItemData { Key = "k", Played = true }, SaveReason = UserDataSaveReason.TogglePlayed });
         aside.Raise("ItemAdded", new ItemChangeEventArgs { Item = book });
-        using (var scope = asideApp.Services.CreateScope())
-        {
-            foreach (var consumer in scope.ServiceProvider.GetServices<IEventConsumer<UserCreatedEventArgs>>())
-            {
-                await consumer.OnEvent(new UserCreatedEventArgs(aside.Listener));
-            }
-        }
-
         foreach (var task in Tasks(asideApp, copyC))
         {
             await task.Task.ExecuteAsync(new Progress<double>(), CancellationToken.None);
@@ -292,7 +286,7 @@ static class TwoCopies
             !metadata.HasMetadata && !found.Any() && !((IRemoteImageProvider)provider).Supports(book) && !audibleId.Supports(book) && !audibleLink.GetExternalUrls(book).Any()
             && aside.Lookups.Count == 0, aside.Lookups.Count.ToString());
         asidePendingHold.Dispose(); // read again: the hold ends
-        await Task.Delay(300); // past the new user's delay, and the pending list's read again
+        await Task.Delay(300); // past the pending list's read again
         check("copies: standing aside with a combine file held, it never cleans up after a stopped change",
             File.Exists(Path.Combine(asideBook, ".audiobooks-originals", "01 One.mp3")) && File.Exists(Path.Combine(asideBook, "01 One.m4b"))
             && File.Exists(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-running.json")), null);
@@ -352,8 +346,7 @@ static class TwoCopies
             SkipBackIn(copyD) == 30 && linesD.Count == 1 && linesD[0].StartsWith("Error: DogEar couldn't read its settings file", StringComparison.Ordinal)
             && File.ReadAllText(brokenFile) == "<PluginConfiguration><SkipBackSeconds>", string.Join(" | ", linesD));
 
-        // Until settings are saved, the defaults stay in the plugin: Recently Added's pass doesn't apply them (they keep
-        // every Books library out of every user's Recently Added) and nothing saves them over the file. Then both again.
+        // Until settings are saved, the defaults stay in the plugin: Recently Added's pass doesn't go by them, and nothing saves them over the file. Then both again.
         var brokenServer = new Server(users: true);
         var brokenServices = new ServiceCollection();
         brokenServices.AddLogging();
@@ -373,9 +366,9 @@ static class TwoCopies
             ((IHasPluginConfiguration)runningD).UpdateConfiguration(NewSettings(copyD, 27));
             await Pass();
             var savedSince = File.ReadAllText(brokenFile);
-            check("copies: once settings are saved, the file has them and Recently Added's pass runs, its record saved",
-                brokenServer.UserUpdates == 1 && savedSince.Contains("<SkipBackSeconds>27</SkipBackSeconds>", StringComparison.Ordinal)
-                && savedSince.Contains(brokenServer.Listener.Id.ToString(), StringComparison.Ordinal), brokenServer.UserUpdates + " " + savedSince);
+            check("copies: once settings are saved, the file has them and the pass runs, the libraries it follows saved",
+                brokenServer.UserUpdates == 0 && savedSince.Contains("<SkipBackSeconds>27</SkipBackSeconds>", StringComparison.Ordinal)
+                && savedSince.Contains(brokenServer.LibraryId.ToString(), StringComparison.Ordinal), brokenServer.UserUpdates + " " + savedSince);
         }
 
         var emptyDir = NewDir();
@@ -689,6 +682,10 @@ static class TwoCopies
         .Select(f => Path.GetRelativePath(root, f) + ":" + File.ReadAllText(f).GetHashCode()));
 
     // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked.
+    // How many items a library's row of Jellyfin's Recently Added has: Jellyfin's own stand-in always gives one.
+    private static int LatestOf(WebApplication app, Guid library) =>
+        app.Services.GetRequiredService<IUserViewManager>().GetLatestItems(new MediaBrowser.Model.Querying.LatestItemsQuery { ParentId = library, User = StartsBy }, new MediaBrowser.Controller.Dto.DtoOptions()).Count;
+
     private static async Task<(WebApplication App, string Url)> Host(string root, Server server, IPluginManager manager, params Assembly[] copies)
     {
         var web = NewDir();
@@ -706,6 +703,7 @@ static class TwoCopies
         services.AddSingleton(Fake<ILibraryManager>.Create(server.Answer));
         services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Create(server.Answer));
         services.AddSingleton(Fake<IUserManager>.Create(server.Answer));
+        services.AddSingleton<IUserViewManager, LatestRowsTests.Jellyfins>();
         services.AddSingleton(Fake<ISessionManager>.Create(server.Answer));
         services.AddSingleton(Fake<IUserDataManager>.Create(server.Answer));
         services.AddSingleton(Fake<IServerConfigurationManager>.Create(server.Answer));
