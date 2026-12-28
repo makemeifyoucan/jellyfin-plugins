@@ -86,7 +86,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             _last.Remove(was.Id);
         }
 
-        var missed = _missed.Values.ToLookup(StillThere); // one can be back
+        var missed = _missed.Values.ToLookup(IsBack); // one can be back
         foreach (var was in _last.Values.Concat(missed[true].Where(w => !_last.ContainsKey(w.Id))))
         {
             if (was.Files.Exists(f => !index.ContainsKey(f.Id)) && !converted(books[was.Id]) && !beingRead(books[was.Id]))
@@ -255,7 +255,10 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     public bool Waiting(Guid id) => _waiting.Contains(id);
 
     /// <summary>The same by the path it had.</summary>
-    public bool WaitingAt(string path) => _waiting.Any(id => WaitingBook(id).Path == path);
+    public bool WaitingAt(string path) => WaitingPaths.Contains(path);
+
+    /// <summary>The paths of those that wait: the book at one now can be another.</summary>
+    public IEnumerable<string> WaitingPaths => _waiting.Select(id => WaitingBook(id).Path);
 
     /// <summary>The same by the item of a file it had.</summary>
     public bool WaitingFile(Guid file) => _waitingFiles.Contains(file);
@@ -288,8 +291,9 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         foreach (var book in _books.Values.Where(b => !beingRead(b)))
         {
             // One that waits for its own files to be read stays as it was.
-            if (_waiting.Contains(book.Id) && WaitingBook(book.Id) is var waits && StillThere(waits))
+            if (_waiting.Contains(book.Id) && (!_missed.TryGetValue(book.Id, out var missed) || IsBack(missed)))
             {
+                var waits = WaitingBook(book.Id);
                 _last[book.Id] = waits with { Missed = GoneAt(waits) };
                 _missed.Remove(book.Id);
                 continue;
@@ -313,18 +317,25 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
 
     // ---------- which book fits
 
-    // A book that has one of its files where it was is there still. One that was gone is back only when a file is the same
-    // for certain: Jellyfin makes another book's files there anew, and has yet to measure them.
-    private bool StillThere(Last was) =>
-        _books.TryGetValue(was.Id, out var book)
-        && was.Files.Exists(f => ReferenceEquals(_missed.GetValueOrDefault(was.Id), was) ? IsIn(book, f) == true : MayBeIn(book, f));
+    // Whether a book of the last pass is there still: one of its files is where it was.
+    private bool StillThere(Last was) => _books.TryGetValue(was.Id, out var book) && was.Files.Exists(f => MayBeIn(book, f));
+
+    // Whether one that was gone is back: only when a file is the same for certain. Jellyfin makes another book's files there
+    // anew, and has yet to measure them.
+    private bool IsBack(Last was) => _books.TryGetValue(was.Id, out var book) && was.Files.Exists(f => IsIn(book, f) == true);
 
     // Whether a file is in a book where it was, and not another one that has its name now: that has another size and another
     // length. Null: it can't be told, as one of the two wasn't measured.
-    private static bool? IsIn(Book book, LastFile file) =>
-        book.IndexOf(file.Id) is not (>= 0 and var at) ? false
-            : book.KeyAt(at)?.Size == file.Key?.Size ? true
-            : SameLength(file, book.Files[at]);
+    private static bool? IsIn(Book book, LastFile file)
+    {
+        var at = book.IndexOf(file.Id);
+        if (at < 0)
+        {
+            return false;
+        }
+
+        return book.KeyAt(at)?.Size == file.Key?.Size ? true : SameLength(file, book.Files[at]);
+    }
 
     private static bool MayBeIn(Book book, LastFile file) => IsIn(book, file) != false;
 
@@ -340,7 +351,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     // Since when a book is where it is; null when it is one there was before, or was there at the first pass.
     private DateTime? Came(Book book) =>
         _last.TryGetValue(book.Id, out var last) ? last.Since
-            : _missed.TryGetValue(book.Id, out var missed) && StillThere(missed) ? missed.Since : _now;
+            : _missed.TryGetValue(book.Id, out var missed) && IsBack(missed) ? missed.Since : _now;
 
     // Of the books that fit one, those that came as it went or after that; when none did, those that came just before, as a
     // pass can come between: a scan can add the new folder before it takes out the old one.
@@ -357,8 +368,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
 
     // Those that came with most of its files where they were (Grew).
     private Func<Last, IEnumerable<Book>> ByItems(List<Book> came) =>
-        was => was.Files.Select(f => _index.TryGetValue(f.Id, out var at) && IsIn(at.Book, f) == true ? at.Book : null).OfType<Book>()
-            .GroupBy(b => b).Where(b => b.Count() * 2 > was.Files.Count && came.Contains(b.Key)).Select(b => b.Key);
+        was => was.Files.Where(f => _index.TryGetValue(f.Id, out var at) && IsIn(at.Book, f) == true).GroupBy(f => _index[f.Id].Book)
+            .Where(b => b.Count() * 2 > was.Files.Count && came.Contains(b.Key)).Select(b => b.Key);
 
     // Those that came with the sizes of most of its files. Two sizes at least, for a book of several files: parts cut to one
     // length can have the same size in any book.

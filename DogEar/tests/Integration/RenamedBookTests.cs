@@ -706,8 +706,7 @@ static class RenamedBookTests
         private readonly Dictionary<string, List<AudioBook>> _files = new();
         private readonly Dictionary<string, Folder> _folders = new();
         private readonly HashSet<string> _hidden = new();
-        private readonly Dictionary<Guid, UserItemData> _watched = new();
-        private readonly Dictionary<Guid, UserItemData> _watchedBySecond = new();
+        private readonly Dictionary<(Guid User, Guid Item), UserItemData> _watched = new();
         private readonly User _user = new("listener", "Default", "Default");
         private readonly User _second = new("another", "Default", "Default");
         private readonly IUserDataManager _userData;
@@ -729,7 +728,7 @@ static class RenamedBookTests
                 "GetItemById" or "RetrieveItem" when a is [Guid id] => id == FailItem ? throw new InvalidOperationException("database is locked") : _files.Values.SelectMany(f => f).Concat<BaseItem>(_folders.Values).Append(library).FirstOrDefault(i => i.Id == id),
                 "add_ItemAdded" => _made += (EventHandler<ItemChangeEventArgs>)a![0]!, // ! : an event's own method has its handler
                 "GetPeople" => new List<PersonInfo>(),
-                "GetItemIds" => (a is [InternalItemsQuery { User: { } by }] && by.Id == _second.Id ? _watchedBySecond : _watched).Where(w => w.Value.IsFavorite).Select(w => w.Key).ToList(),
+                "GetItemIds" when a is [InternalItemsQuery { User: { } by }] => _watched.Where(w => w.Key.User == by.Id && w.Value.IsFavorite).Select(w => w.Key.Item).ToList(),
                 _ => Fakes.Nothing(m, a)
             });
             BaseItem.LibraryManager = manager;
@@ -743,7 +742,7 @@ static class RenamedBookTests
             _userData = Fake<IUserDataManager>.Create((m, a) => m.Name switch
             {
                 "add_UserDataSaved" => _saved += (EventHandler<UserDataSaveEventArgs>)a![0]!, // ! : an event's own method has its handler
-                "GetUserData" when a is [User by, BaseItem i] => DataOf(i, by.Id == _second.Id),
+                "GetUserData" when a is [User by, BaseItem i] => DataOf(by, i),
                 "SaveUserData" when a is [User user, BaseItem i, UserItemData d, UserDataSaveReason why, CancellationToken] => Save(user, i, d, why),
                 _ => Fakes.Nothing(m, a)
             });
@@ -821,7 +820,7 @@ static class RenamedBookTests
         {
             _files.Remove(name, out var files);
             _folders.Remove(name);
-            return files!.Select(f => new Track(f.Path[(_author.Length + name.Length + 1)..], f.Size!.Value, f.RunTimeTicks / (double)Minute)).ToArray(); // ! : a book put there, whose files have sizes
+            return files!.Select(f => new Track(Path.GetRelativePath(_author + name, f.Path), f.Size!.Value, f.RunTimeTicks / (double)Minute)).ToArray(); // ! : a book put there, whose files have sizes
         }
 
         public void Read(string name, Track[] files)
@@ -914,12 +913,12 @@ static class RenamedBookTests
 
         public void SetFavorite(string name, bool on, bool second = false)
         {
-            var item = Of(name)!.Representative; // ! : put there
-            DataOf(item, second).IsFavorite = on;
-            Save(second ? _second : _user, item, DataOf(item, second), UserDataSaveReason.UpdateUserRating);
+            var (user, item) = (second ? _second : _user, Of(name)!.Representative); // ! : put there
+            DataOf(user, item).IsFavorite = on;
+            Save(user, item, DataOf(user, item), UserDataSaveReason.UpdateUserRating);
         }
 
-        public bool HasFavorite(string name, bool second = false) => DataOf(Of(name)!.Representative, second).IsFavorite; // ! : put there
+        public bool HasFavorite(string name, bool second = false) => DataOf(second ? _second : _user, Of(name)!.Representative).IsFavorite; // ! : put there
 
         // What a book has: its title, whether it is a favourite (in Jellyfin and in DogEar), its speed, place, bookmarks and
         // chapters.
@@ -932,7 +931,7 @@ static class RenamedBookTests
 
             var place = Books.GetResume(book, _user);
             var marks = _store.GetBookmarks(_user.Id, book.Id).Select(b => $"{b.FileIndex + 1} at {b.PositionTicks / Minute}");
-            var favorite = DataOf(book.Representative).IsFavorite && Books.IsFavorite(_user, book);
+            var favorite = DataOf(_user, book.Representative).IsFavorite && Books.IsFavorite(_user, book);
             return $"{book.Title}, {(favorite ? "favourite" : "not favourite")}, {(_store.GetSettings(_user.Id, book.Id).Book.Speed is { } speed ? speed + "x" : "no speed")}, "
                 + $"{(place.IsStarted ? $"place {place.FileIndex + 1} at {place.PositionTicks / Minute}" : "no place")}, {(marks.Any() ? "bookmark " + string.Join(" and ", marks) : "no bookmarks")}"
                 + (book.Files.Count > 1 ? $", chapters {string.Join(",", Books.GetChapters(book, out _).Select(c => c.Title))}" : string.Empty);
@@ -959,10 +958,10 @@ static class RenamedBookTests
             return (q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? _folders.Where(f => !_hidden.Contains(f.Key)).Select(f => (BaseItem)f.Value) : _files.Where(f => !_hidden.Contains(f.Key)).SelectMany(f => f.Value)).ToList();
         }
 
-        private UserItemData DataOf(BaseItem item, bool second = false)
+        private UserItemData DataOf(User user, BaseItem item)
         {
-            var watched = second ? _watchedBySecond : _watched;
-            return watched.TryGetValue(item.Id, out var data) ? data : watched[item.Id] = new UserItemData { Key = item.Id.ToString() };
+            var key = (user.Id, item.Id);
+            return _watched.TryGetValue(key, out var data) ? data : _watched[key] = new UserItemData { Key = item.Id.ToString() };
         }
 
         private object? Save(User user, BaseItem item, UserItemData data, UserDataSaveReason why)

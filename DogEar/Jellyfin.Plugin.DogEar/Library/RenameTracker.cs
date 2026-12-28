@@ -250,6 +250,10 @@ public sealed class RenameTracker : IHostedService
 
             _went.Look(byId, files, readAt, keyed.BeingRead, _books.RecordMoves);
             _waits = _went.Waits;
+            foreach (var path in _went.WaitingPaths.ToList())
+            {
+                byPath.Remove(path); // what is stored for that path isn't the book's that is there now
+            }
 
             // Where a file of a book is in it now, by a key stored earlier. Null: it isn't in the book (its files may be
             // moving, others left behind), or it can't be said yet: Jellyfin is still reading the book, or the one that was
@@ -272,7 +276,7 @@ public sealed class RenameTracker : IHostedService
             moved += _store.RepointBookmarks(Now);
 
             moved += MoveByFirstFile(byId, files, keyed);
-            OweToItemsMadeAgain(books); // first: it forgets a match in the way, of another recording that was there
+            OweToItemsMadeAgain(byPath.Values); // first: it forgets a match in the way, of another recording that was there
             moved += MoveOverrides(byPath, keyed, files);
             _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
@@ -318,14 +322,11 @@ public sealed class RenameTracker : IHostedService
             return stored is null || stored == first ? first : now(id, stored)?.Key; // the first file's as a rule: no search
         }
 
-        // None while the one that was there waits: the book there now is another.
-        Book? BookAt(string path) => _went.WaitingAt(path) ? null : byPath.GetValueOrDefault(path);
-
         _store.RefreshKeys(id => files.TryGetValue(id, out var at) && !_went.WaitingFile(id) && !keyed.SeenBeingRead(at.Book) ? keyed.KeyOf(id) : null, TiedFile);
         _books.Listening.RefreshKeys(TiedFile);
         if (_overrides.RefreshKeys(
-            (path, stored) => BookAt(path) is { } book ? TiedFile(book.Id, stored) : null,
-            (path, chapters) => BookAt(path) is not { } book || keyed.SeenBeingRead(book) ? null
+            (path, stored) => byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null,
+            (path, chapters) => byPath.GetValueOrDefault(path) is not { } book || keyed.SeenBeingRead(book) ? null
                 : chapters.For(book.FileKeys()) // its files, in another order perhaps
                     ?? (PlacesNow(book, chapters.Files) is { } at ? chapters.Moved(book.FileKeys(), at) : null)
                     ?? _went.Chapters(book, chapters)))
@@ -639,12 +640,12 @@ public sealed class RenameTracker : IHostedService
             var users = _users.GetUsers().ToList();
             // Whose they are is asked before any is given, and once: a book can be where another was, whose marks it would seem
             // to have.
-            foreach (var (from, owed) in _favorites.Where(f => f.Value.Users is null).ToList())
+            foreach (var (from, owed) in _favorites.Where(f => f.Value.Users is null))
             {
                 _favorites[from] = owed with { Users = users.Where(u => _books.IsFavorite(u, from)).Select(u => u.Id).ToList() };
             }
 
-            foreach (var (from, (to, given, whose)) in _favorites.ToList())
+            foreach (var (from, (to, given, whose)) in _favorites)
             {
                 if (!books.TryGetValue(to, out var book))
                 {
@@ -683,7 +684,7 @@ public sealed class RenameTracker : IHostedService
     // Also what is still owed to the old one: it was renamed again before that was given.
     private void OweFavorites(Guid from, Guid to)
     {
-        foreach (var (first, owed) in _favorites.Where(f => f.Value.To == from).ToList())
+        foreach (var (first, owed) in _favorites.Where(f => f.Value.To == from))
         {
             _favorites[first] = owed with { To = to };
         }
@@ -758,7 +759,7 @@ public sealed class RenameTracker : IHostedService
     // A book's own item that Jellyfin has made since the last pass, the book where it was (a renamed book's record is
     // owed by its move, MoveOverrides): the match, the edit and the cover kept for the book are owed to it. An item that is
     // no book's own yet (a folder made before its files, a library not ticked yet) is looked for again while it is kept.
-    private void OweToItemsMadeAgain(IReadOnlyList<Book> books)
+    private void OweToItemsMadeAgain(IEnumerable<Book> books)
     {
         if (_made.Count == 0)
         {
@@ -767,9 +768,9 @@ public sealed class RenameTracker : IHostedService
 
         // Asked before the store's lock is taken: the answer takes the combiner's. Not yet of a book that may be the one that
         // was there (its file renamed, with other tags): its match would be forgotten.
-        // Nor of one where another was whose record has yet to move from there (MoveOverrides), or waits: a later pass asks.
+        // Nor of one where another was whose record has yet to move from there (MoveOverrides): the next pass asks.
         var leaves = _went.Moves.Where(m => m.Path != m.To.Key).Select(m => m.Path).ToHashSet();
-        var made = books.Where(b => !_went.MayBe(b.Id) && !_went.WaitingAt(b.Key) && !leaves.Contains(b.Key) && _made.TryTake(b.Id)).Select(b => (b, _went.WasThere(b) || _books.RecordMoves(b))).ToList();
+        var made = books.Where(b => !_went.MayBe(b.Id) && !leaves.Contains(b.Key) && _made.TryTake(b.Id)).Select(b => (b, _went.WasThere(b) || _books.RecordMoves(b))).ToList();
         if (_overrides.ItemsMadeAgain(made))
         {
             _index.Invalidate();
@@ -785,9 +786,9 @@ public sealed class RenameTracker : IHostedService
         var left = false;
         foreach (var (path, o) in _overrides.Owed())
         {
-            if (!books.TryGetValue(path, out var book) || _went.WaitingAt(path))
+            if (!books.TryGetValue(path, out var book))
             {
-                continue; // the one there now can be another book than the record's
+                continue;
             }
 
             try
