@@ -833,6 +833,16 @@ test('server-wait', async check => {
     check('queue: an entry tapped, another then put before it: the one tapped plays', t.starts.join() === 'song1,song2', t.detail());
 });
 test('server-wait', async check => {
+    // An entry clicked, and again as it waits.
+    for (const [name, fixes] of EVERY) {
+        const t = await queue(songs(), { fixes }), click = () => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[2].PlaylistItemId, t.pm.getCurrentPlayer());
+        t.server.status = 0;
+        click(); await wait(5000); click(); await wait(5000);
+        await t.back(5000);
+        check(`queue: an entry clicked again as it waits for the server: it plays (${name})`, t.starts.join() === 'song1,song3' && !t.said(), t.detail());
+    }
+});
+test('server-wait', async check => {
     // Answered at the first ask, with a play on its way that never settles: nothing waited, so nothing is asked again.
     const t = await queue(songs()), asked = t.asked.length;
     t.server.fetch = () => wait(50).then(() => fetched(200));

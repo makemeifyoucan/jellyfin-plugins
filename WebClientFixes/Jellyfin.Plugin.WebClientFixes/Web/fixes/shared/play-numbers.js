@@ -15,7 +15,7 @@
 //    plugin's to end. It only counts, in step 2, as something picked after the older plays. With no such player there
 //    (DogEar's didn't load), nothing reads the mark once the call has returned: the play is numbered as any other. A fix that holds a play
 //    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
-//    (keepPlayNumber); a press of Next, Previous or a queue's entry has one beside its play (notePress).
+//    (keepPlayNumber). A press of Next, Previous or a queue's entry has a number the same way (numberPress).
 //    A video played from its start, which 12.4 may ask the server's intros for (getIntros, 265-270), goes on as a copy
 //    of the item handed over (ownItem): an intro played first reads the play's number from that item (step 2), where
 //    each play's options take the last one's place (2353), and a film's page hands over its one item at every press
@@ -33,10 +33,8 @@
 //    item played again from the queue has none.
 // A play that made no stream (refused in step 2, or failed after it) keeps its number on the copy of its options the
 // item picked has (2353): another press of that item object, from a place, may still have it to read (the app's
-// player's list), so it isn't taken out. Such an item, played again from a queue, has that number on its stream (3222,
-// 2761) till step 3 takes it out: its entry's press, being later, is what it goes by (numberOf).
-// A play with no number is as it was without them, but for that of a press of Next, Previous or a queue's entry
-// (notePress).
+// player's list), so it isn't taken out. Such an item, played again from a queue, goes by that press's number.
+// A play with no number (in a SyncPlay group) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop goes no further: playsNumbered at that Stop). server-wait goes by step 2 alone (onPlayChosen).
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
@@ -50,7 +48,6 @@ var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last add
 var playChosenFns = []; // and (onPlayChosen)
 var askedNow = null; // the options the players are being asked about, for a play (playAsks)
 var askedAhead = null; // those of the queue's next entry, asked about for no play in the turn of a playbackstop (3469, 3584)
-var playsSettled = 0; // how many calls of playbackManager.play have settled
 var playKept = 0; // the number kept for the play being made (withPlayNumber)
 var markedPlays = Object.create(null); // the numbers of those with another plugin's mark, by their mark
 
@@ -83,8 +80,9 @@ function olderPlay(n) {
     return false;
 }
 
-// Play n is over: its playbackManager.play has settled, or a press's play failed, or it was withheld. Failed before a player had it, it never counted: the newest play is the
-// one before it again, which an older one still on its way is measured against (with none before, it may play).
+// Play n is over: its playbackManager.play has settled, a press's play has failed, or its stream was withheld. Over
+// before a player had it, it never counted: the newest play is the one before it again, which an older one still on its
+// way is measured against (with none before, it may play).
 function playSettled(n) {
     if (n === newestPlay && !newestHanded) {
         var before = earlierPlays.pop() || [0, false];
@@ -94,7 +92,7 @@ function playSettled(n) {
     } else {
         earlierPlays = earlierPlays.filter(function (p) { return p[0] !== n || p[1]; });
     }
-    if (newestFailed && !playPending() && queuePresses.every(pressOver)) {
+    if (newestFailed && !playPending() && !presses.some(function (p) { return p.own && !isOutdone(p.n); })) {
         stopLetGo(); // nothing is to come in place of what the player let go of had (skipped-load, rule 8)
     }
 }
@@ -112,7 +110,7 @@ function playHanded(n) {
     }
 }
 
-// A play's number, kept from its press by a fix that holds the play before step 1, or beside its play (notePress):
+// A play's number, kept from its press by a fix that holds the play before step 1, or for numberPress:
 // counted from then on, so that a Stop pressed meanwhile comes after it. Never used when the fix drops the play.
 function keepPlayNumber() {
     return ++playsNumbered;
@@ -181,7 +179,6 @@ function countPlay(n, run, mark) {
         if (mark && markedPlays[mark] === n) {
             delete markedPlays[mark];
         }
-        playsSettled++;
         playSettled(n);
     });
 }
@@ -234,7 +231,7 @@ function playAsks(options) {
 }
 
 // Step 2: asked(n, item) for each play playbackManager is about to choose a player for. n is 0 for one with no
-// number, or with another plugin's mark (that plugin ends its own). It answers true for a play that isn't to go on. The
+// number, or with another plugin's mark (that plugin ends its own), but for a press's (numberPress). It answers true for a play that isn't to go on. The
 // last added is asked first: next-stop's, after skipped-load's, so that a play a Stop ended is refused before
 // skipped-load takes it for the newest.
 function onPlayAsked(asked) {
@@ -260,14 +257,15 @@ function numberAskedPlays(player) {
         return function (item, options) {
             var asks = playAsks(options);
             if (asks) {
-                var n = asks > 1 ? 0 : numberAsked(options); // again: a number there is an older press's
+                var marked = markedPlays[options.aspectRatio] || 0;
+                var n = asks > 1 ? 0 : numberAsked(options) || (pressOf(marked) ? marked : 0); // again: a number there is an older press's
                 if (playAskedFns.some(function (asked) {
                     return attempt('a player asked for an item', asked, [n, item]) === true;
                 })) {
-                    (pressFor(n, item) || {}).done = true;
+                    playOver(n);
                     throw new Error('Web Client Fixes: a play that isn\'t to go on');
                 }
-                n = n || markedPlays[options.aspectRatio] || 0;
+                n = n || marked;
                 playChosenFns.forEach(function (chosen) {
                     attempt('a player asked for an item', chosen, [n, item]);
                 });
@@ -302,45 +300,106 @@ function playNumber(stream) {
     return stream.__wcfPlay;
 }
 
-// A press of Next, Previous or a queue's entry has a number too, but its play none: it is told by the entry it goes on
-// to, which its stream names. Every play of an entry is asked for by those three, Jellyfin's own next one as an item ends
-// too, so an entry's last press is what its play is for.
-var queuePresses = []; // the last one of each entry, oldest first: { entry, n, own: Jellyfin's, since, chosen, done }
+// Next, Previous and a queue's entry (nextTrack, previousTrack, setCurrentPlaylistItem) are plays too, each with a number:
+// playbackManager hands such a play the options the queue's item has (3099, 3222, 3250), one object for all its plays.
+// While the call runs, the item has a copy of them instead, with the press's number, which that play alone goes on with
+// (steps 2 and 3, as any); then its own again, with what playbackManager changed. Jellyfin's own next item, as one ends,
+// is such a press, but no pick of the user's (own).
+var presses = []; // { n, own, since: the newest play at the item's end, for an own one, done: come, refused or failed }
 var PRESSES_AT_MOST = 20;
-var ownNextDue = null; // Jellyfin's own Next of an item's end, still to make (3594-3599: it waits for the user): { at, newest: the newest play then }
-var OWN_NEXT_WAITS = 30000;
+var PRESS_CHANGES = ['fullscreen', 'isFirstItem', 'mediaSourceId', 'startPositionTicks'];
+var ownNext = {}; // Jellyfin's own Next, at the last end: { state: that end's, newest: the newest play then, due: still to make }
+var cancelling = false; // in the turn of a playbackcancelled
 
-// One asked for (queueItemAsked's arguments). Jellyfin's own names no player.
-function notePress(pm, method, asked) {
-    var due = method === 'nextTrack' && !asked && ownNextDue, own = !!due && Date.now() - due.at < OWN_NEXT_WAITS;
-    if (own) {
-        ownNextDue = null;
+// At an item's end, next coming (3594-3599: once the user is known, and a video only with "Play next episode
+// automatically" on). The end is told twice where the next one is for another player (3601-3608).
+function ownNextComes(state, next) {
+    if (ownNext.state === state) {
+        return;
     }
-    var item = queueItemAsked(pm, method, asked), entry = item && item.PlaylistItemId;
-    if (entry) {
-        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry; }).slice(1 - PRESSES_AT_MOST);
-        var n = keepPlayNumber();
-        queuePresses.push({ entry: entry, n: n, own: own, since: own ? due.newest : n, chosen: false, done: false });
+    var end = ownNext = { state: state, newest: newestPlay, due: true }, never = function () { end.due = false; };
+    if (next.MediaType === 'Video') {
+        window.ApiClient.getCurrentUser().then(function (user) {
+            if (!user.Configuration.EnableNextEpisodeAutoPlay) {
+                never();
+            }
+        }).catch(never);
     }
 }
 
-// The press a play of item is for, or null. n: the play's own number, if it has one: an older press that failed may have left
-// it on the item (above).
-function pressFor(n, item) {
-    var press = item && queuePresses.filter(function (p) { return p.entry === item.PlaylistItemId; })[0];
-    return press && press.n > n ? press : null;
+// The options a press's play goes on with. Jellyfin sets fullscreen as the play begins (2389), and reads it last once
+// the play has failed (2413), in the turn it is cancelled in (2435): nothing else tells whose play a cancelled one is.
+function pressOptions(press, options) {
+    var copy = copyOf(options || { fullscreen: true }), fullscreen = copy.fullscreen; // getDefaultPlayOptions
+    if (copy.aspectRatio && !numberIn(copy.aspectRatio)) {
+        markedPlays[copy.aspectRatio] = press.n; // another plugin's mark
+    } else {
+        copy.aspectRatio = playMark(press.n);
+    }
+    return Object.defineProperty(copy, 'fullscreen', {
+        configurable: true,
+        enumerable: true,
+        get: function () {
+            if (cancelling) {
+                playOver(press.n);
+            }
+            return fullscreen;
+        },
+        set: function (value) {
+            press.made = true;
+            fullscreen = value;
+        }
+    });
 }
 
-// The number of a play of item: its own (n), or its press's.
-function numberOf(n, item) {
-    var press = pressFor(n, item);
-    return press ? press.n : n;
+// A call of one of those three (name; args: its arguments), run by run. Jellyfin's own names no player.
+function numberPress(pm, name, args, run) {
+    var item = playsHere(pm) && attempt(name, queueItemAsked, [pm, name, args[0]]), options = item && item.playOptions;
+    if (!item || (options && options.aspectRatio === 'cover')) {
+        return run();
+    }
+    var own = name === 'nextTrack' && !args[0] && !!ownNext.due;
+    var press = { n: keepPlayNumber(), own: own, since: own ? ownNext.newest : 0, done: false, made: false };
+    var mine = item.playOptions = pressOptions(press, options);
+    ownNext.due = ownNext.due && !own;
+    try {
+        return run();
+    } finally {
+        item.playOptions = options;
+        if (press.made) {
+            presses = presses.concat(press).slice(-PRESSES_AT_MOST);
+            PRESS_CHANGES.forEach(function (name) {
+                if (options && name in mine) {
+                    options[name] = mine[name];
+                }
+            });
+        }
+    }
 }
 
-// Whether a press's play goes no further: come already, refused or failed (done: an entry pressed twice has two plays), or
-// something newer has been picked: than the press, or, for Jellyfin's own, than the newest at the item's end (since).
-function pressOver(press) {
-    return press.done || press.since < newestPlay;
+// The press play n is of, or undefined.
+function pressOf(n) {
+    return presses.filter(function (p) { return p.n === n; })[0];
+}
+
+// Whether play n is Jellyfin's own next item.
+function isOwnNext(n) {
+    return !!n && !!(pressOf(n) || {}).own;
+}
+
+// Whether play n goes no further: something newer has been picked, for Jellyfin's own since the item's end.
+function isOutdone(n) {
+    var press = pressOf(n);
+    return press && press.own ? press.done || press.since < newestPlay : isOlder(n);
+}
+
+// Play n comes to nothing, or, Jellyfin's own, has come.
+function playOver(n) {
+    var press = pressOf(n);
+    if (press) {
+        press.done = true;
+    }
+    playSettled(n);
 }
 
 // Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
@@ -358,8 +417,11 @@ if (on['skipped-load'] || on['next-stop']) {
             };
         });
         (on['next-stop'] ? [] : ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem']).forEach(function (name) {
-            beforeMethod(pm, name, function (self, args) { // else in next-stop's own step there
-                notePress(pm, name, args[0]);
+            chainMethod(pm, name, function (method) { // else in next-stop's own step there
+                return function () {
+                    var self = this, args = arguments;
+                    return numberPress(pm, name, args, function () { return method.apply(self, args); });
+                };
             });
         });
     });
@@ -373,9 +435,15 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             // the item about to play, asked about already (3643).
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
-            ownNextDue = next ? { at: Date.now(), newest: newestPlay } : ownNextDue;
+            if (next) {
+                attempt('playbackstop', ownNextComes, [info.state, next]);
+            }
             Promise.resolve().then(function () { askedAhead = null; });
             reported(info);
+        });
+        onPlaybackEvent(pm, 'playbackcancelled', function () {
+            cancelling = true;
+            setTimeout(function () { cancelling = false; }, 0);
         });
     });
     onEachPlayer(numberAskedPlays);

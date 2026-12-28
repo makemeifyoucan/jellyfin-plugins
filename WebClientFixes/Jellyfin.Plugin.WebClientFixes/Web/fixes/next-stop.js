@@ -146,7 +146,7 @@ function otherQueuedPlayer(player) {
 //
 // Of several items picked over the one playing, a Stop in a gap or a move is for all: every play asked for before it
 // goes no further, by the plays' numbers, as after a Stop before a first start (rule 1 there), but for one a player
-// already has. A play of Next, Previous or a queue entry goes by its press's number (numberOf).
+// already has. Next, Previous and a queue entry are such plays too (numberPress).
 // (With skipped-load on, the gap may be of an item that a later pick has kept from playing already: held
 // alone, the later pick played.)
 //
@@ -505,15 +505,15 @@ function stopWords(s) {
         { bug: 'Stop pressed just after Next or a pick: the new item played after it', kept: 'kept an item from playing after a Stop pressed just after Next or a pick' };
 }
 
-// Rule 1, where the players are asked (onPlayAsked): whether play n (0: one with no number, a queue's by item's entry)
-// goes no further. A queue's after a Stop in a gap of another plugin's player is left to that player (nextPlay holds it
-// if it comes in one of Jellyfin's), but for one that would stop something picked since.
+// Rule 1, where the players are asked (onPlayAsked): whether play n goes no further. A press's (numberPress) after a
+// Stop in a gap of another plugin's player is left to that player (nextPlay holds it if it comes in one of Jellyfin's),
+// but for one that would stop something picked since.
 function askedAfterStop(n, item) {
-    var s = stoppedBefore(numberOf(n, item));
-    if (!s || (!n && s.other && !s.picked) || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
+    var s = stoppedBefore(n), press = pressOf(n);
+    if (!s || (press && s.other && !s.picked) || (!currentPlayer(foundPm) && foundPm.getPlayers().some(otherLocalPlayer)) || !notedBug(s, stopWords(s).bug)) {
         return false;
     }
-    if (!n && heldGap && heldGap.item === item.Id) {
+    if (press && heldGap && heldGap.item === item.Id) {
         heldGap = null; // its one play
     }
     stepped(s, stopWords(s).kept);
@@ -667,14 +667,14 @@ function heldPlay(g, play, player, streamInfo) {
 
 // ------------------------------------------------------------------ next-stop: the next item's plays
 
-// A play that comes after a Stop: one asked for before it (by its number, or by the entry Next went on to), the held
+// A play that comes after a Stop: one asked for before it (by its number), the held
 // gap's item (held: whether this play is its item's; its one play), or the move's (a Stop in it). Its answer, in an
 // array (not started, unless the fix only watches), or null: the play goes on. The move is over, but not for one asked
 // for before the Stop: the move may be of a pick made since.
 function playAfterStop(held, play, player, streamInfo) {
-    var n = numberOf(playNumber(streamInfo), streamInfo.item), s = stoppedBefore(n);
+    var n = playNumber(streamInfo), s = stoppedBefore(n);
     if (held) {
-        s = s || (n > heldGap.plays ? null : heldGap); // null: asked for since that Stop (an album that begins with it)
+        s = s || (n > heldGap.plays && !isOwnNext(n) ? null : heldGap); // null: asked for since that Stop (an album that begins with it)
         heldGap = null; // its one play, whichever Stop keeps it from starting
     }
     if (!s) {
@@ -908,6 +908,26 @@ function noneHeld(h, current) {
     return !!h && (h.first || (h === move && !current && h.from === letGoPlayer));
 }
 
+// A playbackstart in player.
+function startHeard(player) {
+    if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
+        themeOwed = themeTaken = false; // something that isn't a theme's has started, late or not (themeMediaPlayer.js v12.4 135-141)
+    }
+    if (!lateStart(player)) {
+        gap = null;
+        // Kept as a song starts in its own fade-out: Jellyfin still stops that player (3622, 3640).
+        if (dropped && (player !== dropped.player || listening(player, 'stopped'))) {
+            dropped = null;
+        }
+        if (move) {
+            endMove(move);
+        }
+    }
+    if (queuedPlayer(player)) {
+        player.__wcfPlaying = player.streamInfo || null;
+    }
+}
+
 function hookNextStops(pm) {
     if (typeof pm.stop !== 'function' || typeof pm.getPlayers !== 'function') {
         return;
@@ -949,33 +969,21 @@ function hookNextStops(pm) {
     // Jellyfin's own nextTrack at an item's end (and setCurrentPlaylistItem, wrapping round the queue) comes in the
     // gap that end opened: part of it.
     ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
-        beforeMethod(pm, name, function (self, args) {
-            attempt(name, notePress, [pm, name, args[0]]);
-            if (!gap) {
-                beginMove(pm);
-            }
+        chainMethod(pm, name, function (method) {
+            return function () {
+                var self = this, args = arguments;
+                if (!gap) {
+                    attempt(name, beginMove, [pm]);
+                }
+                return numberPress(pm, name, args, function () { return method.apply(self, args); });
+            };
         });
     });
     onPlaybackEvent(pm, 'playbackstop', function (e, info) {
         onNextStop(pm, info, stop);
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) {
-        if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
-            themeOwed = themeTaken = false; // something that isn't a theme's has started, late or not (themeMediaPlayer.js v12.4 135-141)
-        }
-        if (!lateStart(player)) {
-            gap = null;
-            // Kept as a song starts in its own fade-out: Jellyfin still stops that player (3622, 3640).
-            if (dropped && (player !== dropped.player || listening(player, 'stopped'))) {
-                dropped = null;
-            }
-            if (move) {
-                endMove(move);
-            }
-        }
-        if (queuedPlayer(player)) {
-            player.__wcfPlaying = player.streamInfo || null;
-        }
+        startHeard(player);
     });
     ['playbackcancelled', 'playbackerror'].forEach(function (type) {
         onPlaybackEvent(pm, type, function () {

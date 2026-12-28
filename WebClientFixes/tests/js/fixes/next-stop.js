@@ -1037,6 +1037,12 @@ test('next-stop', async check => {
     await followed();
     check('next-stop: a film picked while a theme video plays, the bar\'s Stop while its file loads: the film not reported playing, counted once', !!film.el && stoppedFilm(film) && checksOf(film) === 'next-stop:bug' && !film.w.__webClientFixes.failed.length, film.detail());
 });
+test('next-stop', async check => {
+    // A book of another plugin's player that tells nothing of its stop ends, and Stop comes before Jellyfin's own Next.
+    const book = await nextStops(['next-stop'], 'book');
+    await book.ends(); await book.stop(); await book.user(); await book.fetch(); await wait(3000);
+    check('next-stop: a Stop as another plugin\'s book ends, before Jellyfin asks for the next song: the song isn\'t started', book.startedItems() === 'book1' && !book.src(book.audio) && !book.spinner.shown, nextStopDetail(book));
+});
 // The calls of a player's stop from here on.
 const countStops = player => {
     let n = 0;
@@ -1885,7 +1891,6 @@ test('next-stop', async check => {
 test('next-stop', async check => {
     // Previous back to the first item picked, whose options are the pick's own, then Stop and a pick: the pick plays,
     // alone. Pressed twice too; and with Repeat All, Next goes round to it.
-    // (Previous before the Stop and after it: which play is whose can't be told, so both play, one song starting over.)
     const run = async ([steps, wanted, fixes = 'f=next-stop']) => {
         const t = await firstStop(fixes, { registered: true }), { pm } = t;
         await playFirst(t, ['song1', 'song2'].map(songItem));
@@ -1899,7 +1904,7 @@ test('next-stop', async check => {
         const player = pm.getCurrentPlayer();
         return t.startedItems() === 'song1,song2' + (wanted ? ',' + wanted : '') && t.plays() === !!wanted && !!(player && player.streamInfo) === !!wanted && quiet(t) ? '' : `${fixes}: ${steps}: ${t.detail()}`;
     };
-    const cases = [['prev stop song3', 'song3'], ['next stop song3', 'song3'], ['prev prev stop song3', 'song3'], ['prev stop fade song3', 'song3'], ['prev stop', ''], ['prev stop prev', 'song1,song1'],
+    const cases = [['prev stop song3', 'song3'], ['next stop song3', 'song3'], ['prev prev stop song3', 'song3'], ['prev stop fade song3', 'song3'], ['prev stop', ''], ['prev stop prev', 'song1'],
         ['prev stop song3', 'song3', 'f=next-stop,skipped-load'], ['prev ask prev', 'song1'], ['prev', 'song1']];
     const wrong = (await Promise.all(cases.map(run))).filter(Boolean);
     check('next-stop: Previous, or Next with Repeat All, to the queue\'s first item, Stop, then a pick: the pick plays, alone', !wrong.length, `${wrong.length} of ${cases.length}: ${wrong.join(' | ')}`);

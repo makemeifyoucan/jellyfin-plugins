@@ -52,6 +52,7 @@ async function setup(fixes, opts = {}) {
     if (opts.apiClient !== false) {
         w.ApiClient = {
             accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: (p, query) => 'http://srv/' + p + (query ? '?' + new URLSearchParams(query) : ''),
+            getCurrentUser: () => Promise.resolve({ Configuration: { EnableNextEpisodeAutoPlay: true } }),
             ajax(req) { posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
         };
     }
