@@ -369,27 +369,37 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Puts back the place a "Play from beginning" cleared as it started, nobody having heard anything of it: in DogEar and
-    /// in Jellyfin. Not once the book has another place, or was cleared by hand since.
+    /// Puts back the place a "Play from beginning" cleared as this play of the file started, nobody having heard anything of
+    /// it, in DogEar and in Jellyfin. Not in a file that has a place since, or was changed by hand.
     /// </summary>
-    public void PutBackCleared(Book book, User user, ClearedPlace cleared)
+    /// <returns>Whether it was that play that cleared it.</returns>
+    public bool PutBackCleared(Book book, User user, Guid fileId, string? playId)
     {
-        var ids = book.Files.Select(f => f.Id).ToList();
-        if (cleared.Copies.Count != ids.Count
-            || _store.Get(user.Id, ids).Any(p => p is not null) || ids.Exists(id => _store.ChangedByHandSince(user.Id, id, cleared.At)))
+        if (!_clearedPlaces.TryGet((user.Id, book.Id), out var cleared) || cleared.File != fileId || cleared.PlayId != playId)
         {
-            return;
+            return false;
         }
 
-        _store.PutBack(user.Id, cleared.Places);
-        foreach (var (file, copy) in book.Files.Zip(cleared.Copies))
+        _clearedPlaces.TryTake((user.Id, book.Id));
+        var files = book.Files.ToDictionary(f => f.Id);
+        foreach (var kept in cleared.Places)
         {
-            if (copy is { } had && (had.Played || had.PositionTicks > 0 || had.LastPlayedUtc is not null))
+            if (files.TryGetValue(kept.Item, out var file) && StillCleared(user, kept.Item, cleared.At))
             {
-                PutBackCopy(user, file, had);
+                _store.PutBack(user.Id, kept);
+                if (kept.Copy is { } copy && (copy.Played || copy.PositionTicks > 0 || copy.LastPlayedUtc is not null))
+                {
+                    PutBackCopy(user, file, copy);
+                }
             }
         }
+
+        return true;
     }
+
+    private bool StillCleared(Book book, User user, ClearedPlace cleared) => book.Files.All(f => StillCleared(user, f.Id, cleared.At));
+
+    private bool StillCleared(User user, Guid file, DateTime at) => _store.Get(user.Id, file) is null && !_store.ChangedByHandSince(user.Id, file, at);
 
     // Saved as a progress: see PutBackJellyfinCopy.
     private void PutBackCopy(User user, BaseItem file, WatchState.Entry copy) =>

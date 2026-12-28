@@ -237,28 +237,24 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>Puts places back as they were (<see cref="Keep"/>).</summary>
-    public void PutBack(Guid userId, IReadOnlyList<KeptPlace> places)
+    /// <summary>Puts a file's place back as it was (<see cref="Keep"/>).</summary>
+    public void PutBack(Guid userId, KeptPlace kept)
     {
         lock (_lock)
         {
-            foreach (var (item, place, cleared) in places)
+            if (kept.Place is not null)
             {
-                if (place is not null)
-                {
-                    Put(userId, item, place);
-                }
-                else if (cleared is not null)
-                {
-                    _cleared[(userId, item)] = cleared;
-                }
-                else
-                {
-                    _cleared.Remove((userId, item));
-                }
+                Put(userId, kept.Item, kept.Place);
+                MarkDirty();
             }
-
-            MarkDirty();
+            else if (kept.Cleared is not null)
+            {
+                _cleared[(userId, kept.Item)] = kept.Cleared;
+            }
+            else
+            {
+                _cleared.Remove((userId, kept.Item));
+            }
         }
     }
 

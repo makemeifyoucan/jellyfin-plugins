@@ -233,9 +233,8 @@ public sealed partial class PlaybackMonitor : IHostedService
                 }
 
                 // Not at the start of another play asked for before it: that one's own is to come.
-                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId) is { } cleared)
+                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId))
                 {
-                    _books.Unheard.NoteCleared(u.Id, e.Session.DeviceId, item.Id, cleared);
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
 

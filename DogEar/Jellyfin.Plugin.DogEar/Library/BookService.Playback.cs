@@ -24,6 +24,10 @@ public sealed partial class BookService
     // (NotePick). Long enough for a slow connection to load it.
     private readonly Storage.ExpiringCache<(Guid User, Guid Book, string Device), Pick> _picks = new(TimeSpan.FromMinutes(1), 1000);
 
+    // What a "Play from beginning" cleared last, until its play is known not to have been heard (PutBackCleared): as long as
+    // a slow conversion is waited for.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Book), ClearedPlace> _clearedPlaces = new(TimeSpan.FromMinutes(5), 100);
+
     /// <summary>Gets the plays asked for that nobody heard anything of (<see cref="NoteAsked"/>).</summary>
     public UnheardPlays Unheard { get; } = new();
 
@@ -330,18 +334,21 @@ public sealed partial class BookService
     /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
     /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
-    /// <returns>The place that was cleared, for <see cref="PutBackCleared"/>; null when none was.</returns>
-    public ClearedPlace? StartedPlaying(Book book, User user, string? deviceId)
+    /// <returns>Whether the place was cleared. What it was is kept a while, for <see cref="PutBackCleared"/>.</returns>
+    public bool StartedPlaying(Book book, User user, string? deviceId, Guid fileId = default, string? playId = null)
     {
         if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || asked == KeptDevice(deviceId)))
         {
-            return null;
+            return false;
         }
 
-        var copies = book.Files.Select(f => CopyInJellyfin(user, f)).ToList();
+        // Pressed again with nothing heard since: it is still the first one's to put back.
+        var places = _clearedPlaces.TryGet((user.Id, book.Id), out var earlier) && StillCleared(book, user, earlier)
+            ? earlier.Places
+            : _store.Keep(user.Id, book.Files.Select(f => f.Id)).Zip(book.Files, (kept, f) => kept with { Copy = CopyInJellyfin(user, f) }).ToList();
         _listening.Settle(user.Id, book.Id); // a new listen: a finish marked just before it stays
-        var places = _store.Keep(user.Id, book.Files.Select(f => f.Id));
         ResetProgress(book, user);
-        return new ClearedPlace(places, copies, DateTime.UtcNow);
+        _clearedPlaces.Set((user.Id, book.Id), new ClearedPlace(fileId, playId ?? string.Empty, DateTime.UtcNow, places));
+        return true;
     }
 }

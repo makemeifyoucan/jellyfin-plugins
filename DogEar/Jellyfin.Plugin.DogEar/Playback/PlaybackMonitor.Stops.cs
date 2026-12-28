@@ -187,12 +187,14 @@ public sealed partial class PlaybackMonitor
             return false;
         }
 
+        var cleared = false;
         if ((book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } asked)
         {
             _books.DropAsked(user.Id, asked, e.Item.Id, session.DeviceId, told);
-            if (told.Cleared is { } cleared)
+            cleared = _books.PutBackCleared(asked, user, e.Item.Id, told.PlayId);
+            if (cleared)
             {
-                _books.PutBackCleared(asked, user, cleared);
+                _startedOver.TryTake((user.Id, session.Id, asked.Id)); // what the plays before it tell counts again
             }
         }
 
@@ -201,13 +203,12 @@ public sealed partial class PlaybackMonitor
             return true;
         }
 
-        if (told.Cleared is null)
+        if (cleared)
         {
-            return false;
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked); // its place is back, but for the date its start gave it
         }
 
-        _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked); // its place is back, but for the date its start gave it
-        return true;
+        return cleared;
     }
 
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this

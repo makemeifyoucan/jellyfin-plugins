@@ -18,8 +18,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 ///   file didn't load as it is (lines 3512-3529), however long that takes to begin.
 /// The start of a play that was left can come after its Stop (seen live), and a report after both: by its play session id
 /// the play stays unheard, for as long as it tells no other place.
-/// A "Play from beginning" clears the book's place as its play starts (BookService.StartedPlaying): what that was is kept
-/// with the play (<see cref="NoteCleared"/>), and is back when nobody heard it.
+/// A "Play from beginning" clears the book's place as its play starts, and that is back when nobody heard the play
+/// (BookService.PutBackCleared).
 /// </summary>
 public sealed class UnheardPlays
 {
@@ -102,19 +102,6 @@ public sealed class UnheardPlays
         }
     }
 
-    /// <summary>The start just told (<see cref="Started"/>) cleared the book's place, for a "Play from beginning".</summary>
-    public void NoteCleared(Guid user, string? device, Guid file, ClearedPlace cleared)
-    {
-        var key = KeyOf(user, device, file);
-        lock (_lock)
-        {
-            if (_plays.TryGet(key, out var plays) && plays.LastOrDefault() is { State: State.Started } play)
-            {
-                play.Cleared = cleared;
-            }
-        }
-    }
-
     /// <summary>
     /// What a report tells of its play. Nobody has heard it yet at the place it was asked for with no start seen, or left;
     /// or at its start's, paused or with another play session id, as jellyfin-web tells of a file that doesn't load.
@@ -158,30 +145,18 @@ public sealed class UnheardPlays
 
             play.State = State.Left;
             var later = plays.Skip(plays.IndexOf(play) + 1).ToList();
-            var cleared = play.Cleared;
-            play.Cleared = null;
-            if (cleared is not null && later.FindLast(p => p.FromStart && p.State is State.Started or State.Heard) is { } again)
-            {
-                // Started from the beginning again since: the place stays cleared, unless nobody hears that one either.
-                if (again.State == State.Started)
-                {
-                    again.Cleared = again.Cleared?.Over(cleared) ?? cleared;
-                }
-
-                cleared = null;
-            }
-
             return told with
             {
                 NeverStarted = neverStarted && !later.Exists(p => p.State == State.Asked),
                 NotFromStart = neverStarted && play.FromStart && !later.Exists(p => p.FromStart),
-                Cleared = cleared
+                PlayId = play.Id
             };
         }
     }
 
     // What a report or a Stop at this place tells of the play. loading: started, and still there, it can be one that didn't
-    // load. Moved from there it is heard for good, and so it is when it ends (a Stop) and isn't unheard.
+    // load. Moved from there it is heard for good, and so it is when it ends (a Stop) and isn't unheard; but not by one with
+    // another id told elsewhere: that can be the late Stop of the play before it, with the id a seek gave that.
     private static Told Tell(Play play, string? playId, long ticks, bool loading, bool ends)
     {
         var same = Same(play.Ticks, ticks);
@@ -190,10 +165,9 @@ public sealed class UnheardPlays
             return new Told { Unheard = true, Before = play.Before };
         }
 
-        if (ends || !same)
+        if (same ? ends : !play.Converts(playId))
         {
             play.State = State.Heard;
-            play.Cleared = null;
         }
 
         return default;
@@ -264,8 +238,8 @@ public sealed class UnheardPlays
         /// <summary>Gets a value indicating whether that play was a "Play from beginning", with no other asked for later.</summary>
         public bool NotFromStart { get; init; }
 
-        /// <summary>Gets the place a Stop's play had cleared as it started, to be put back.</summary>
-        public ClearedPlace? Cleared { get; init; }
+        /// <summary>Gets the play session id a Stop's play started with, or, never started, was stopped with; "": none known.</summary>
+        public string? PlayId { get; init; }
     }
 
     // At: when it was asked for or, once it started, that. Id: its play session id, "" when it has none or none is known.
@@ -283,10 +257,7 @@ public sealed class UnheardPlays
 
         public bool FromStart { get; init; }
 
-        // What its start cleared, or an earlier one's that is this one's to put back, until it is heard or left.
-        public ClearedPlace? Cleared { get; set; }
-
-        // Whether an id is of a conversion tried for it: not its start's, both known.
+        // Whether an id can be of a conversion of it: not its start's, both known.
         public bool Converts(string? playId) => Id.Length > 0 && !string.IsNullOrEmpty(playId) && playId != Id;
     }
 }

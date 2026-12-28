@@ -6103,6 +6103,16 @@ void JellyfinReport(int file, double minutes)
     await Unheard("Play from beginning, slow to start (the note of the plugin's own start used up)", "0 0.1",
         async () => { await Ask(0, null, fromStart: true); svc.ConsumeIntent(user.Id, againFiles[0].Id, false); Begins(0, 0, "dogear-u-1"); await Task.Delay(500); Later(6); Tells(0, 0.1, "dogear-u-1"); });
     Check("unheard: ... it isn't sent back to the old place", sentPlay.Count == 0, sentPlay.Count.ToString());
+    await Unheard("Play from beginning that didn't load, after the late Stop of the play before it, with an id only a seek gave it", "0 20",
+        async () => { Begins(0, 19, "conv-1"); await Ask(0, null, fromStart: true); Begins(0, 0, "conv-2"); Stops(0, 20, "conv-1b"); Later(0.3); Stops(0, 0, "conv-2"); });
+    Check("unheard: ... and the book's other places are back", RecordOf(1)?.P == Min(5), RecordOf(1)?.P.ToString());
+    await Unheard("Play from beginning that didn't load, another device playing on in file 3 meanwhile", "2 12",
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); OnPhone(2, 10, 12); Stops(0, 0, "9631e5ac"); });
+    Check("unheard: ... and the book's other places are back", RecordOf(1)?.P == Min(5), RecordOf(1)?.P.ToString());
+    await Unheard("Play from beginning that didn't load, then the late Stop of the chapter playing before it", "2 10.1",
+        async () => { await Ask(2, 10); Begins(2, 10, "conv-1"); Later(6); await Ask(0, null, fromStart: true); Begins(0, 0, "conv-2"); Later(0.3); Stops(0, 0, "conv-2"); Stops(2, 10.1, "conv-1"); });
+    await Unheard("Play from beginning twice, neither loading, the book marked unplayed between", "none",
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); await Task.Delay(20); svc.MarkUnplayed(relisten, user); await Task.Delay(20); await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-2"); Stops(0, 0, "dogear-u-1"); Stops(0, 0, "dogear-u-2"); });
     await Unheard("Play from beginning that didn't load, the book marked played as it fails", "finished",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); svc.MarkFinished(relisten, user); Stops(0, 0, "9631e5ac"); });
     await Unheard("... or unplayed", "none",
