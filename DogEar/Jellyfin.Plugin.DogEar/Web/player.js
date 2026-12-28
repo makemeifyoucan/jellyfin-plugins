@@ -167,6 +167,7 @@
         var el = null;
         var opts = null;          // the stream playing (jellyfin-web's streamInfo); null when nothing plays
         var startMs = 0;          // where in the file a transcode starts (0 for direct play: the file itself)
+        var playedFrom = 0;       // the place the stream loaded last started at, in ms (see playedMs)
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there (or cutSilent's place)
         var startSeek = false;    // its seek there (goToStart's, or the browser's for #t=) is to come: not the listener's
@@ -246,9 +247,9 @@
             return t + shiftMs();
         }
 
-        // How long the stream loaded last has played, in ms, by the places it started at and is at: 0 until it has.
+        // How long the stream loaded last has played, in ms: 0 until it has. A seek in it moves both places (currentTime).
         function playedMs() {
-            return fileMs() - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS;
+            return fileMs() - playedFrom;
         }
 
         // How far the stream's clock is behind the file's, in ms: a transcode's relative clock starts at 0, not at startMs.
@@ -530,11 +531,12 @@
         // at one spot, may play converted. Only a break DogEar takes (broke): nobody else would ask again. As video.js's
         // reload-source-on-error and nup's audio-wrapper.ts do (dogear-idea-player-reloads-direct-stream).
         function loadAgain(again) {
-            if (!direct() || !brokenOff.taken || (again && brokenOff.loads > 2 && (opts.mediaSource || {}).SupportsTranscoding !== false)) {
+            var loads = brokenOff.loads || (again ? 1 : 0); // the one at the break, and the asks: that one counts made or not (a break found late)
+            if (!direct() || !brokenOff.taken || (again && loads > 2 && (opts.mediaSource || {}).SupportsTranscoding !== false)) {
                 return false;
             }
-            if (!brokenOff.loads || again) {
-                brokenOff.loads++;
+            if (!loads || again) {
+                brokenOff.loads = loads + 1;
                 reload();
             }
             return true;
@@ -980,7 +982,8 @@
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
             var startTicks = streamInfo.playerStartPositionTicks || 0;
-            startMs = transcode ? startTicks / TICKS_PER_MS : 0;
+            playedFrom = startTicks / TICKS_PER_MS;
+            startMs = transcode ? playedFrom : 0;
             absolute = null;
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
             startSeek = pendingStartS >= 0.5;
@@ -1120,6 +1123,7 @@
         self.currentTime = function (ms) {
             if (ms != null) {
                 if (opts && el) {
+                    playedFrom += ms - fileMs();
                     pendingStartS = null;
                     seeking(ms, true);
                     el.currentTime = streamSeconds(Math.max(0, ms));

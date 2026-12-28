@@ -832,6 +832,21 @@ run(async () => {
             && t.at() === 690 + played && t.player.paused() === false && t.pm.errors.length === 0, { more, at: t.at() });
         done(t, 'direct, a second break');
     }
+    for (const [to, played, atOnce] of [[5, 70, true], [20, 10, false]]) {
+        // A seek in the file isn't time played: neither one back, whose minute counts, nor one on, which makes none.
+        const t = await directPlay();
+        await t.breaks();
+        t.pm.seek(to * MIN);
+        await turns();
+        t.media.advance(t.el(), played);
+        await t.breaks();
+        const more = t.loads.length - 1;
+        t.hub.askAgain();
+        await turns();
+        check(`direct, a break, a seek to ${to}:00, ${played} s played, another break: ${atOnce ? 'loaded again at once' : 'loaded again at the next ask'}`, more === (atOnce ? 1 : 0)
+            && t.at() === to * 60 + played && t.player.paused() === false && t.pm.errors.length === 0, { more, at: t.at() });
+        done(t, 'direct, a break, a seek, another');
+    }
     {
         // Firefox answers play() before there is sound: a file refused then is still the break, loaded again at the asks.
         const t = await directPlay();
@@ -1100,6 +1115,26 @@ run(async () => {
         await turns();
         check(`${method}, gone silent, the page frozen for hours: DogEar's ask brings it back in its place`, near(t.at(), 690, 1) && t.player.paused() === false, { at: t.at() });
         done(t, method + ', silent, frozen');
+    }
+    {
+        // Found late, nothing is loaded at once; the third ask in a row is jellyfin-web's all the same.
+        const t = canGoSilent(await directPlay());
+        t.silent('waiting');
+        await t.wait(11);
+        t.later(5 * 60000);
+        t.away = true;
+        await t.wait(5);
+        for (let i = 0; i < 2; i++) {
+            t.hub.askAgain();
+            await turns();
+        }
+        const direct = t.cuts() === 1 && t.loads.length === 2 && t.pm.errors.length === 0;
+        t.away = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, gone silent, found late, the file refused then: the third ask converts it', direct && t.pm.errors.length === 1 && last(t.pm.streamInfos).playMethod === 'Transcode'
+            && near(t.at(), 690, 1) && t.player.paused() === false, { direct, loads: t.loads.length, errors: t.pm.errors, at: t.at() });
+        done(t, 'direct, silent, found late, refused');
     }
     {
         // The source taken away pauses the element before its failure comes: no pause of the listener's.
