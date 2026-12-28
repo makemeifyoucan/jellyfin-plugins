@@ -39,8 +39,8 @@ For code, tests, tools and docs alike:
   (*Findings*); any other new behaviour the review leads to is.
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
-- **Flags:** `--include-nits` in every round, and `--include-pre-existing` too in round 1 and the final round. Without
-  them the command leaves out what it finds minor, a rare limit included, and bugs and limits older than the batch.
+- **Flags:** `--include-pre-existing --include-nits` in every round. Without them the command leaves out bugs and limits
+  older than the batch, and nits.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
   range, and the round's level as its effort.
 
@@ -71,14 +71,14 @@ over 2,000 lines gets its own run, and the round is every lane's run; a fix roun
 - Confirm each error and gap as step 2 of a batch's review says, and fix it yourself, nits included. Name any that
   proved wrong.
 - A limit is a case that the reviewed code should handle and doesn't, or handles badly. It counts as a bug, never as a
-  nit for being rare, also when it is older than the batch or already written down (a comment, an item). Fix it in the
-  same batch: never end a review by recording it instead. When its fix is a redesign or a feature of its own (a new
+  nit for being rare, also when it is older than the batch or already written down (a comment, an item, a
+  `rejected` ledger entry). Fix it in the same batch: never end a review by recording it instead. When its fix is a redesign or a feature of its own (a new
   setting, button or page), ask the user, and don't just file it.
 - A limit stays only for one of these reasons, checked as a claim is (`CLAUDE.md` *Check claims*): nothing tells the
   cases apart; it lies in Jellyfin or the device where the plugin can't reach (needing a device to test it is no
   reason); a fix that was tried did more harm; or the user chose to keep it. Write the reason in its `known` item in
   Plugin TODOs. It then counts as a nit, and later rounds don't file or count it again while that item is open. An older
-  item that gives none of these reasons doesn't excuse its limit: fix it.
+  item or ledger entry that gives none of these reasons doesn't excuse its limit: fix it.
 - A finding, a limit included, that isn't yours to fix (`CLAUDE.md` *One plugin per conversation*) goes in an item in
   Plugin TODOs. It then counts as a nit, and while that item is open, later rounds don't file or count it again.
 - A finding that needs the user's decision is put to the user, and the next round waits for the answer. The change made
