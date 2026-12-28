@@ -145,7 +145,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 - **Feature:** a plan in an item (problem, examples (below), Jellyfin code it relies on, commits, tests, live checks,
   effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
 - **Review fixes:** one commit per round (but see step 5 in `docs/reviews.md`). The message names each behaviour
-  change's failing test, or the probe that showed it. A new behaviour the review leads to gets a commit of its own.
+  change's failing test, or the probe that showed it. A new behaviour the review leads to, other than a
+  limit's fix, gets a commit of its own.
 - **Release:** version and changelog, then the manifest (README *Releasing*).
 
 A test that passes on the old code (pinning a path) goes first, in its own commit; a fix's test goes in the fix. The

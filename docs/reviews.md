@@ -35,7 +35,8 @@ For code, tests, tools and docs alike:
   gets no round unless the user asks for one: tell the user what it changed, and any bug it fixed. What `/simplify`
   finds is not a finding, but a bug it finds is still a fix.
 - **Added work:** work added during the review starts it again from round 1; work added after it ended gets a review of
-  its own. The review's fixes and their `/simplify` are not added work; a new behaviour the review leads to is.
+  its own. The review's fixes and their `/simplify` are not added work, the fix of a limit included
+  (*Findings*); any other new behaviour the review leads to is.
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
@@ -45,8 +46,8 @@ For code, tests, tools and docs alike:
 
 When a batch's or a whole plugin's review has ended (or the user said to go on after the stop) and the build passes, one
 question for all its work: "Push and merge?". Never one each for the push and the merge.
-- It says what the rounds found, which changes no round has read (or that there are none), and whether an area was
-  replaced with something simpler (step 5).
+- It says what the rounds found, which changes no round has read (or that there are none), whether an area was replaced
+  with something simpler (step 5), and each limit that stays, with why.
 - A yes covers the push, the pull request and the merge of that work. Without a yes, push nothing.
 - After a yes, ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns
   up.
@@ -62,11 +63,17 @@ over 2,000 lines gets its own run, and the round is every lane's run; a fix roun
 
 ## Findings
 
-- Class each: an error (a bug, or a statement that is wrong), a gap (something the change should say, decide or test and
-  doesn't) or a nit (neither). Name the classes in the round's commit message, or, with no commit, in the item or the
-  report to the user.
+- Class each: an error (a bug, a limit, or a statement that is wrong), a gap (something the change should say, decide or
+  test and doesn't) or a nit (neither). Name the classes in the round's commit message, or, with no commit, in the item
+  or the report to the user.
 - Confirm each error and gap as step 2 of a batch's review says, and fix it yourself, nits included. Name any that
   proved wrong.
+- A limit is a case the reviewed code doesn't handle, or handles less well than it should. It counts as a bug, also when
+  it is older than the batch or already written down (a comment, an item): fix it in the same batch, and never end a
+  review by recording it instead. One stays only when it can't be fixed (nothing tells the cases apart, or Jellyfin or
+  the device decides it) or when the user chose to keep it. Check that as you would a claim (`CLAUDE.md` *Check
+  claims*), and write why in its `known` item in Plugin TODOs. It then counts as a nit, and while that item is open,
+  later rounds don't file or count it again.
 - One that isn't yours to fix (`CLAUDE.md` *One plugin per conversation*) goes in an item in Plugin TODOs. It then
   counts as a nit, and while that item is open, later rounds don't file or count it again.
 - One that needs the user's decision is put to the user, and the next round waits for the answer. The change made on the
