@@ -53,9 +53,10 @@ public sealed partial class PlaybackMonitor
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0 && !picked)
         {
-            // Without its queue, as long as the client's body, as a jump can be held for hours: whether the start is a move
-            // within it (JumpAsync) is asked once, not again for the jump worked out at Play.
-            var jump = new PendingJump(user.Id, item.Id) { Turn = turn with { Play = null } };
+            // A jump can be held for hours, and a queue is as long as the client's body: kept with the entries JumpAsync asks
+            // about, the book's later files.
+            var later = book.Files.Skip(1).Select(f => f.Id).ToHashSet();
+            var jump = new PendingJump(user.Id, item.Id) { Turn = turn with { Play = turn.Play?.Only(later) } };
             if (!_turns.IfLive(turn, item.Id, () => _jumps.Set(session.Id, jump)))
             {
                 return;
@@ -63,7 +64,7 @@ public sealed partial class PlaybackMonitor
 
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.PlanAt(book, rp);
-            _ = JumpAsync(session, jump, turn, plan, book, released ? TimeSpan.Zero : ReplanDelay);
+            _ = JumpAsync(session, jump, plan, book, released ? TimeSpan.Zero : ReplanDelay);
         }
     }
 
@@ -122,7 +123,7 @@ public sealed partial class PlaybackMonitor
         return true;
     }
 
-    private async Task JumpAsync(SessionInfo session, PendingJump jump, Turn turn, Api.PlayPlanDto plan, Book book, TimeSpan delay)
+    private async Task JumpAsync(SessionInfo session, PendingJump jump, Api.PlayPlanDto plan, Book book, TimeSpan delay)
     {
         var title = book.Title;
         try
@@ -130,7 +131,7 @@ public sealed partial class PlaybackMonitor
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
             // Previous, or file 1 picked in Jellyfin's queue, from a later file of the book: file 1 is what the listener
             // asked for (dogear-bug-native-app-previous-jumps-back). Its first 10 s aren't the place yet (StillElsewhere).
-            if (await _turns.MovedAsync(turn, book.Files.Skip(1).Select(f => f.Id).ToHashSet().Contains).ConfigureAwait(false))
+            if (jump.Turn is not { } turn || await _turns.MovedAsync(turn, id => book.IndexOf(id) > 0).ConfigureAwait(false))
             {
                 return;
             }

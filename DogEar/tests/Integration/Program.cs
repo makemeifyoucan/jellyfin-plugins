@@ -904,18 +904,36 @@ Check("folder play paused during the wait: no jump while paused, and the jump at
     && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks,
     $"{heldTillPlay} {sentPlay.Count}");
 
-// Its start's queue is as long as the client's body (dogear-limit-client-text-any-length): not kept while it is held, up to
-// 12 hours, and the jump still goes at Play.
+// Its start's queue is as long as the client's body (dogear-limit-client-text-any-length): while it is held, up to 12 hours,
+// only the entries of the book's later files are kept, and the jump still goes at Play.
 var queuedStart = StartOf(ch[0]);
-Arrivals.ArriveInQueue(session, user, queuedStart, ch, 7000);
+Arrivals.ArriveInQueue(session, user, queuedStart, [.. ch, song, song], 7000);
 var heldInQueue = await PausedDuringWait(queuedStart);
 var heldJumps = Inside<object>(monitor, "_jumps");
 var heldJump = new object?[] { session.Id, null };
 heldJumps.GetType().GetMethod("TryGet")!.Invoke(heldJumps, heldJump);
 var heldTurn = heldJump[1]?.GetType().GetProperty("Turn")!.GetValue(heldJump[1]) as Turn;
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
-Check("folder play paused during the wait: its start's queue isn't kept while the jump is held, and the jump goes at Play",
-    heldInQueue && heldTurn is { Play: null } && JumpedTo(1), $"{heldInQueue} {heldTurn} {sentPlay.Count}");
+var heldQueue = heldTurn?.Play?.NowPlayingQueue?.Select(e => e.Id).ToArray() ?? [];
+Check("folder play paused during the wait: of its start's queue only the book's later files are kept while the jump is held, and the jump goes at Play",
+    heldInQueue && heldQueue.SequenceEqual(ch.Skip(1).Select(c => c.Id)) && JumpedTo(1), $"{heldInQueue} {heldQueue.Length} {sentPlay.Count}");
+
+// Previous from file 2, then a pause, while another device's opening is looked up for longer than the wait: it may be this
+// device's, so the jump is held. Told by Play that it wasn't, file 1 plays on (review round 1).
+Arrivals.Begin(session, user).End(ch[1].Id, Arrivals.InQueue(ch[1].Id, 7100, ch.Select(c => c.Id).ToArray()).Entry);
+var slowOpening = Arrivals.Shared.Opening();
+var previousStart = StartOf(ch[0]);
+Arrivals.ArriveInQueue(session, user, previousStart, ch, 7100);
+Arrivals.SetLookupLimit(TimeSpan.FromMilliseconds(50));
+var heldPrevious = await PausedDuringWait(previousStart);
+await Task.Delay(200);
+Arrivals.Shared.Ended(slowOpening);
+Arrivals.SetLookupLimit(TimeSpan.FromSeconds(1));
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Check("Previous to file 1 paused, an opening looked up only after the wait: no jump at Play", heldPrevious && sentPlay.Count == 0, $"{heldPrevious} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // file 1 played on, and is the place no more
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
 var heldTillStop = await PausedDuringWait();
 Raise("PlaybackStopped", Stop(ch[0], 0.5)); // moved within file 1, then stopped
