@@ -4584,6 +4584,24 @@ run(async () => {
                 { paused: t.player.paused() });
             t.w.close();
         }
+        for (const [what, press] of [['a headset\'s skip', t => t.player.fastForward()], ['DogEar\'s own skip', t => t.doc.querySelector('.abp-player [data-act="fwd"]').click()]]) {
+            // A skip into the next file while the stream is away: its start gets no answer for some seconds, then fails.
+            // The book goes on by itself all the same, from where it was.
+            const t = await brokenOff(NONE, { at: 290, screen: true });
+            const was = t.at();
+            let starts = 0;
+            intercept(t, /\/Books\/book2\/Play(\?|$)/, () => { starts++; return wait(8000).then(OFFLINE); });
+            await wait(3000);
+            press(t);
+            await wait(7000); // DogEar's look at 5 s comes meanwhile
+            const meanwhile = t.asked.length;
+            t.answer = NO;
+            t.pm.unhold('changeInfo'); // from now on: jellyfin-web's own request at the break is never answered
+            await wait(22000);
+            check(`a stream broke off, then ${what} over the file's end, refused: the book goes on by itself from where it was`, was >= 280 && was < 300 && starts === 1 && meanwhile === 0
+                && t.hub.brokeOff() === false && t.a.paused === false && t.at() >= was - 1 && t.at() <= was + 1, { was, starts, meanwhile, at: t.at(), brokeOff: t.hub.brokeOff(), asked: t.asked.length });
+            t.w.close();
+        }
         {
             // The server away for long: asked for five minutes, by the clock, then the book stands paused, and says so.
             const t = await brokenOff(NONE);
@@ -5229,6 +5247,25 @@ run(async () => {
         {
             const t = await elsewhere({ Speed: 1.5 }, { slow: 1000, meanwhile: t => t.pm.setPlaybackRate(1.25) });
             check('a speed picked here while such a Play is on its way stays', t.now.rate === 1.25 && t.now.playing, t.now);
+            t.w.close();
+        }
+        {
+            // A speed picked here whose save got no answer: the server's details, which come with the Play, don't know it.
+            const t = await paused(YES, { audio: true }), ajax = t.w.ApiClient.ajax;
+            t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { Speed: 1 } });
+            t.w.ApiClient.ajax = req => (/\/Settings$/.test(req.url) ? OFFLINE() : ajax(req));
+            t.pm.setPlaybackRate(1.5);
+            await wait(100);
+            t.w.ApiClient.ajax = ajax;
+            t.pm.unpause();
+            await wait(3500);
+            const started = posted(t.calls, 'Audiobooks/Books/book2/Play').length;
+            check('a speed picked here whose save failed, then a start in the same file: it stays', started === 1 && t.a.playbackRate === 1.5 && !t.player.paused(), { started, rate: t.a.playbackRate });
+            await openQueue(t.w);
+            t.doc.querySelector('.abp-player [data-act="boost"]').click();
+            await wait(100);
+            const saves = posted(t.calls, 'Audiobooks/Books/book2/Settings').map(c => JSON.stringify(c.body)).join();
+            check('...and goes with the next save', saves === '{"Speed":1.5,"DefaultSpeed":1.5,"Boost":true}', saves);
             t.w.close();
         }
         for (const [name, answer] of [['nothing elsewhere', NO], ['no answer in time', () => null], ['an answer that isn\'t DogEar\'s', () => '<html>']]) {
@@ -14636,6 +14673,27 @@ run(async () => {
             t.w.close();
         }
         {
+            // Played as last shown, started again and heard for a while since: Played, tapped before the answer has come,
+            // clears nothing. Still played, it does.
+            for (const again of [true, false]) {
+                const t = await signal(), done = f => Object.assign({}, single, { Book: Object.assign({}, single.Book, { Progress: Object.assign({}, single.Book.Progress, f) }) });
+                t.routes['Audiobooks/Books/book1'] = done({ IsFinished: true });
+                await t.go(BOOK1);
+                await t.go('#/movies');
+                if (again) {
+                    t.routes['Audiobooks/Books/book1'] = done({ IsFinished: false });
+                }
+                interceptGet(t, /\/Books\/book1$/, go => wait(2000).then(go));
+                await t.back();
+                t.page().querySelector('[data-act="played"]').click();
+                await wait(5000);
+                const cleared = t.calls.filter(c => c.type === 'DELETE' && /book1\/Progress$/.test(c.path)).length;
+                check(`a book's page showing it as played, Played tapped before the server has answered${again ? ', the book started again since: its place stays' : ': not played any more'}`,
+                    cleared === (again ? 0 : 1) && posted(t.calls, 'Audiobooks/Books/book1/Finished').length === 0, { cleared });
+                t.w.close();
+            }
+        }
+        {
             // Back to it, the server's answer the same: drawn once (a tap on it as the answer comes isn't lost), and its
             // parts asked for as at any other opening. The row alone refused: it comes with the signal.
             const t = await seen(), ROW = /Audiobooks\/Books\?/;
@@ -14669,6 +14727,18 @@ run(async () => {
             t.doc.querySelector('.abp-player [data-act="info"]').click();
             await wait(300);
             check('the playing book\'s page with no signal: shown from the player\'s details', t.page().classList.contains('abp-book') && t.page().querySelectorAll('.abp-chapters [data-chapter]').length === 3, t.text().slice(0, 60));
+            t.w.close();
+        }
+        {
+            // ... but not to another user, signed in while the last one's book is still in the player.
+            const t = await signal();
+            await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(1500);
+            t.fail = B1;
+            await t.go(BOOK1);
+            check('the page of a book the last user left in the player, with no signal: nothing of theirs shows', !!t.page() && !t.page().querySelector('.abp-chapters') && !!t.again(), t.text().slice(0, 60));
             t.w.close();
         }
         {

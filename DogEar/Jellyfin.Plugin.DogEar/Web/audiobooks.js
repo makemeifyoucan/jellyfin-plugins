@@ -523,14 +523,16 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
-    // {book, at}: the book whose settings were last changed here, and when the server answered the save (Infinity until
-    // then: details asked for meanwhile may not hold the change). saveSettings, planAnswered.
+    // {book, at, saved, changes}: the book whose settings were last changed here, when the server answered the save
+    // (Infinity until then: details asked for meanwhile may not hold the change), whether it took it, and what was
+    // changed, with what it hadn't taken before: that goes with the next save. saveSettings, planAnswered.
     var settingsChanged = null;
 
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
-        var c = settingsChanged = { book: d.Book.Id, at: Infinity };
-        api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); })
+        var was = settingsChanged, unsaved = was && was.book === d.Book.Id && !was.saved ? was.changes : null;
+        var c = settingsChanged = { book: d.Book.Id, at: Infinity, saved: false, changes: Object.assign({}, unsaved, changes) };
+        api.post('Books/' + d.Book.Id + '/Settings', null, c.changes).then(function () { c.saved = true; }, function () { diag('settings not saved', c.changes); })
             .then(function () { c.at = Date.now(); });
     }
 
@@ -2303,10 +2305,10 @@
                 return true; // sent all the same: the book is shown once it plays (look)
             }
             // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
-            // answered by then, may not be in these details: it stays.
+            // answered by then, may not be in these details: it stays. Nor is one whose save failed.
             var c = settingsChanged;
-            if (c && c.at > start.pressedAt && c.book === d.Book.Id && detailIs(c.book)) {
-                d.Settings = state.detail.Settings;
+            if (c && c.book === d.Book.Id && detailIs(c.book)) {
+                d.Settings = c.at > start.pressedAt ? state.detail.Settings : c.saved ? d.Settings : Object.assign({}, d.Settings, c.changes);
             }
             showDetail(d);
             state.fileIndex = plan.StartIndex || 0;
@@ -2997,9 +2999,14 @@
     }
 
     // Whether anything was asked for since p was noted ({file, sent, starts}: countPicks), for its file: a Stop, another
-    // item, a start of DogEar's, the book's end. The one rule for a Play that waits and for a stream that broke off.
+    // item, a start of DogEar's, the book's end. The one rule for a Play that waits and for a stream that broke off; that
+    // one outlives a start the server hasn't answered (startUnanswered), which may be refused.
     function askedSince(p) {
-        return picksOver(p).since || planPending() || playingId() !== p.file || endHandled(state.detail);
+        return picksOver(p).since || (planPending() && !(p === lost && startUnanswered())) || playingId() !== p.file || endHandled(state.detail);
+    }
+
+    function startUnanswered() {
+        return planPending() && !state.planned.file;
     }
 
     // The player's Play, from any control, the book left at that time (hub.leftAt): whether it waits here. A second one
@@ -3133,7 +3140,7 @@
     var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play goes there
 
     // The break that still counts, or null. One rule, as waiting() is for a Play: anything asked for since ends it (a
-    // Stop, another item, a start of DogEar's, the book's end), and so do five minutes with the stream still broken
+    // Stop, another item, a start of DogEar's once the server has answered it, the book's end), and so do five minutes with the stream still broken
     // off, by the clock: a page the phone froze asks nothing hours later. Not while the stream asked for last is
     // loading: its start, or its failure, settles it. A new stream that stands paused does too (the browser paused it
     // as it loaded: a call, the headphones unplugged): the book is paused.
@@ -3223,7 +3230,7 @@
         }
         r.looks++;
         lostSoon(r);
-        if (pressGoes(r)) {
+        if (pressGoes(r) || startUnanswered()) {
             return;
         }
         if (!hub.brokeOff() || r.asking) {
@@ -3254,7 +3261,7 @@
         r.asking = true;
         askElsewhere(r.book, hub.clock() - r.left, function (moved, answered) {
             r.asking = false;
-            if (reconnecting() !== r || !hub.brokeOff() || pressGoes(r)) {
+            if (reconnecting() !== r || !hub.brokeOff() || pressGoes(r) || startUnanswered()) {
                 return;
             }
             if (!answered) {
@@ -6798,9 +6805,12 @@
 
     // ------------------------------------------------------------------ book actions (cards, buttons, menus)
 
+    // Marking it not played clears the listener's place, so the server is asked first whether it is played still: what shows
+    // can be older (a page's kept copy, loadScreen; a card), the book started again since.
     function togglePlayed(b) {
-        var finished = isFinished(b);
-        var req = finished ? api.del('Books/' + b.Id + '/Progress') : api.post('Books/' + b.Id + '/Finished');
+        var req = !isFinished(b) ? api.post('Books/' + b.Id + '/Finished') : loadDetail(b.Id, true).then(function (d) {
+            return isFinished(d.Book) ? api.del('Books/' + b.Id + '/Progress') : null;
+        });
         return req.then(function () {
             bookChanged(b.Id);
         }, function () { toast('Could not update progress'); });
@@ -7543,7 +7553,7 @@
         };
         s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
         wireCards(s.el, function (bid) { return s.books[bid]; });
-        if (!s.later.page && detailIs(id)) {
+        if (!s.later.page && detailIs(id) && state.detail !== lastUsers) {
             s.later.page = JSON.stringify(state.detail); // the book in the player (Go to book): its details are here
         }
         s.refresh();
@@ -9860,6 +9870,8 @@
 
     // Someone else signed in without the page reloading (Jellyfin's sign out and in): nothing kept for the last user
     // may show, not the cached books, the rows, nor where their items lead.
+    var lastUsers = null; // the details of the book a former user left playing: never shown as this one's page
+
     function forgetUser() {
         clearTimeout(configRetry.timer);
         configRetry = { ms: 1000, timer: null };
@@ -9891,6 +9903,7 @@
         }
         // The last user's book goes too, with what was theirs in it (speed, a credits chapter picked, the sleep timer),
         // unless it plays here: a file of it the new user plays from Jellyfin's pages is looked up as theirs.
+        lastUsers = state.detail;
         if (!state.itemId) {
             state.detail = null;
             state.creditsAllowed = null;
