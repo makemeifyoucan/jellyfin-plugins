@@ -45,7 +45,20 @@ public static partial class TextMatch
     [GeneratedRegex(@"[\(\[].*?[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketRegex();
 
-    [GeneratedRegex(@"<[^>]+>", RegexOptions.CultureInvariant)]
+    // The tags a description is written with, so that "<3" or "<untitled>" in a plain one isn't taken for HTML.
+    [GeneratedRegex(@"</?(p|br|hr|b|i|u|em|strong|small|sup|sub|font|center|span|div|ul|ol|li|a|h[1-6]|blockquote)(\s[^<>]*)?/?>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlRegex();
+
+    // Where HTML starts a line: line breaks, rules and blocks opening and closing, one after the other, are one start (a
+    // closing tag can be left out), with the source's own white space around them (the lookbehind: a long run of it is
+    // looked at once). Group blank: with a blank line, for a paragraph or a line break that ends no text.
+    private const string LineTag = @"</?((?<blank>p|br)|hr|div|ul|ol|li|h[1-6]|blockquote)(\s[^<>]*)?/?>\s*";
+    [GeneratedRegex(@"(?<!\s)\s*(<br(\s[^<>]*)?/?>\s*(" + LineTag + ")*|(" + LineTag + ")+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    private static partial Regex LineStartRegex();
+
+    // Any tag, declaration or whole comment, but not a "<" that starts none ("ages <3 and up"). A quoted attribute can hold
+    // either sign.
+    [GeneratedRegex(@"<!--.*?-->|</?[a-z!?](?>=""[^""]*""|='[^']*'|[^<>])*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex TagRegex();
 
     [GeneratedRegex(@"\s{2,}", RegexOptions.CultureInvariant)]
@@ -334,6 +347,33 @@ public static partial class TextMatch
         Math.Max(Similarity(title, candidateTitle), Similarity(title, (candidateTitle + " " + candidateSubtitle).Trim()));
 
     /// <summary>
+    /// A description Jellyfin has, as the text DogEar's pages show: Jellyfin keeps the HTML a file's tags hold, and its
+    /// own page renders it. One without HTML stays as it is, but for the signs written as entities.
+    /// </summary>
+    public static string? PlainText(string? overview) =>
+        overview is not null && HtmlRegex().IsMatch(overview) ? HtmlToText(overview) : WebUtility.HtmlDecode(overview);
+
+    /// <summary>
+    /// The description to keep for a text typed where <paramref name="was"/> was shown (<see cref="PlainText"/>). Left as
+    /// it was shown, but for the line ends (a text box has its own), it is <paramref name="was"/>, its HTML with it. Else it
+    /// is the text typed, which can be HTML as in Jellyfin's own editor; but where tags or entities were shown as text,
+    /// they are kept as text.
+    /// </summary>
+    public static string? FromPlainText(string? typed, string? was)
+    {
+        typed = typed?.Trim();
+        if (string.IsNullOrEmpty(typed))
+        {
+            return null;
+        }
+
+        var shown = PlainText(was)?.Trim();
+        return typed.ReplaceLineEndings() == shown?.ReplaceLineEndings() ? was
+            : shown is null || shown == PlainText(shown) ? typed
+            : typed.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Converts HTML descriptions to plain text with paragraph breaks; null when there is no text in it.
     /// </summary>
     public static string? HtmlToText(string? html)
@@ -343,10 +383,7 @@ public static partial class TextMatch
             return null;
         }
 
-        var s = html.Replace("<br>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("<br/>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("<br />", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</p>", "\n\n", StringComparison.OrdinalIgnoreCase);
+        var s = LineStartRegex().Replace(html, m => m.Groups["blank"].Success ? "\n\n" : "\n");
         s = TagRegex().Replace(s, string.Empty);
         s = WebUtility.HtmlDecode(s);
         var lines = s.Split('\n').Select(l => l.Trim());

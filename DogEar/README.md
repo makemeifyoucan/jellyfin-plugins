@@ -66,8 +66,8 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
   - A book you've finished more than once says so on its page ("Finished twice"). Finishing it again counts once at least half of it has been heard since the last finish, at any speed. Playing its end again, or marking it unplayed and then finished, doesn't count. Mark unplayed right after a mistaken Mark played takes that finish back.
 - **File changes.** With Jellyfin's *Real-time monitoring* on, new books get metadata and chapters about 90 s after Jellyfin adds them. Renaming or moving a book's folder or files keeps everyone's progress, finished state, bookmarks, favourites, speed and voice boost, edits and uploaded cover. Jellyfin itself treats a rename as a new item and forgets all of that.
 - **Audiobook libraries.** The server fixes Jellyfin's library content types, so a plugin can't add an "Audiobooks" type. Instead, the Books libraries you pick get audiobook behaviour. Each of these is a toggle:
-  - Jellyfin's own Continue Listening row is hidden.
-  - The libraries are kept out of Jellyfin's Recently Added rows.
+  - Jellyfin's own Continue Listening row is hidden, while DogEar's own is on.
+  - The libraries are kept out of Jellyfin's Recently Added rows. Jellyfin has one list for both, so its own Continue Listening leaves them out too, in every app.
   - Jellyfin's own audiobook views show DogEar's pages instead. Opening the library, an author or series folder, or a book or chapter page from anywhere (header, sidebar, search, links) shows DogEar's page at the same address. So Back and Forward work as everywhere else. The ⋮ menu's **Open in Jellyfin** still reaches Jellyfin's own page.
 - **Metadata without logins or API keys:** Audible (its public catalog plus Audnexus), iTunes Search, Open Library and Google Books. Matching is automatic, and admins get an **Identify** screen.
 
