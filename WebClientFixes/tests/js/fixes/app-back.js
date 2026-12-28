@@ -38,7 +38,9 @@ async function backSetup(fixes, opts = {}) {
             doc.addEventListener('touchend', e => stack.filter(m => m.swipe).forEach(m => {
                 const fling = m.swipe === 'fling' && e.changedTouches.length === 1;
                 m.swipe = null;
-                if (fling) { closed.push(m.name); off(m); m.el.firstChild.style.pointerEvents = 'none'; }
+                if (fling) { // React applies it once the script has run (a microtask)
+                    win.queueMicrotask(() => { if (stack.includes(m)) { closed.push(m.name); off(m); } });
+                }
             }));
             doc.addEventListener('touchmove', () => leaked.push('touchmove')); // jellyfin-web's lyrics, which stop following the song
             win.addEventListener('keydown', e => leaked.push(e.key)); // jellyfin-web's keyboardNavigation

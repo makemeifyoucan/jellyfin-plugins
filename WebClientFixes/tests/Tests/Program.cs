@@ -80,8 +80,8 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
 // Every fix is named and logged with the issue it works around (twenty-seven were never reported to Jellyfin), and checked for
-// evidence before it retires but for those with nothing to watch without letting the bug happen (app-links, app-back,
-// app-notification, video-landscape, edge-swipe, dashboard-pages, sidebar-links, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, empty-images, keep-sign-in); native-subtitles', mkv-sound's and next-up-list's checks are settled by one look,
+// evidence before it retires but for those with nothing to watch without letting the bug happen (none, listed in the check
+// below); native-subtitles', mkv-sound's and next-up-list's checks are settled by one look,
 // which their Waiting says they wait for.
 var unreported = new[] { "app-back", "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "edge-swipe", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);

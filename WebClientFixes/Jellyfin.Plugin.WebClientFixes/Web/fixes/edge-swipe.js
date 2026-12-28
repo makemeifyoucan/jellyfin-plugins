@@ -13,17 +13,17 @@
 // with moves (setPosition gives it a transition of its visibility too).
 // Not checked after upgrades: finding out would mean leaving the menu held over the page, for the next tap to open.
 // Stepping in counts once per page load: every Back swipe would push the other fixes' entries out of the log.
-var menuTouchMoved = false; // whether the page got a move of the last touch
+var menuTouchMoved = false; // whether the page got a move of the last touch the menu followed
 
 function letMenuGo() {
-    var menu = document.querySelector('.MuiDrawer-root.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])');
+    var menu = document.querySelector('.MuiDrawer-root.MuiModal-root');
     if (!menu) {
         return;
     }
-    var held = sideMenuShut(menu);
+    var held = sideMenuShut(menu) && !menu.matches('.MuiModal-hidden, [aria-hidden="true"]');
     // A plain touchend opens or closes the menu when the touch was fast or came past half of it (handleBodyTouchEnd). A
     // move to no place leaves MUI no speed to go by. Only after a real move: jellyfin-web's lyrics stop following the
-    // song at any (lyrics.js v12.4, onWheelOrTouchMove).
+    // song at any (lyrics.js v12.4, 236 to 238 and 251).
     if (menuTouchMoved) {
         touchNowhere('touchmove');
     }
@@ -37,11 +37,12 @@ FIXES['edge-swipe'] = function () {
     addStyle('.wcf-edge-swipe .MuiDrawer-root.MuiModal-root[aria-hidden="true"] { pointer-events: none; }');
     ruleOn('edge-swipe');
     var moved = function () { menuTouchMoved = true; };
-    document.addEventListener('touchstart', function (e) {
-        if (e.touches.length === 1) { // not a second finger beside the one MUI follows
+    // On window, after MUI's own listener on the document, which marks a touch it follows.
+    window.addEventListener('touchstart', function (e) {
+        if (e.defaultMuiPrevented && e.touches.length === 1) { // not a second finger beside the first
             menuTouchMoved = false;
             document.addEventListener('touchmove', moved, { capture: true, passive: true, once: true });
         }
-    }, { capture: true, passive: true });
+    }, { passive: true });
     document.addEventListener('touchcancel', function () { attempt('a touch taken over', letMenuGo, []); }, true);
 };
