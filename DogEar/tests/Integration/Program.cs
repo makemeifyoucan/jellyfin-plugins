@@ -760,9 +760,9 @@ ResetPlaces();
 // which jumps. A client that doesn't tell its queue: that may be Previous, so file 1 plays on.
 void AppOpened() => Arrivals.Open(session, user);
 void Planned(int file) => svc.RecordIntent(user.Id, svc.PlanAt(mist, new ResumePoint { IsStarted = true, FileIndex = file }));
-void StartIn(BaseItem[]? queue, BaseItem file, double minutes, int firstName)
+void StartIn(BaseItem[]? queue, BaseItem file, double minutes, int firstName, string? playId = null)
 {
-    var start = StartOf(file, minutes);
+    var start = StartOf(file, minutes, playId);
     if (queue is null)
     {
         Raise("PlaybackStart", start);
@@ -6149,7 +6149,17 @@ void JellyfinReport(int file, double minutes)
         stop.Users = new List<User> { user, secondUser };
         Raise("PlaybackStopped", stop);
     });
-    Check("unheard: ... nor does the other one's place move", svc.GetResume(relisten, secondUser) is { FileIndex: 2 } theirs && theirs.PositionTicks == Min(5), svc.GetResume(relisten, secondUser).ToString());
+    Check("unheard: ... nor does the other one's place move", svc.GetResume(relisten, secondUser) is { FileIndex: 2 } theirs && theirs.PositionTicks == Min(5), svc.GetResume(relisten, secondUser).FileIndex.ToString());
+    await Unheard("a chapter tapped and heard for 3 s, two listening together", "0 10.05", async () =>
+    {
+        await Ask(0, 10);
+        var (start, stop) = (StartOf(againFiles[0], 10, Id("dogear-u-1")), Stop(againFiles[0], 10.05, playSessionId: Id("dogear-u-1")));
+        start.Users = stop.Users = new List<User> { user, secondUser };
+        Raise("PlaybackStart", start);
+        Later(3);
+        Raise("PlaybackStopped", stop);
+    });
+    Check("unheard: ... it is the other one's place too", svc.GetResume(relisten, secondUser) is { FileIndex: 0 } both && both.PositionTicks == Min(10.05), svc.GetResume(relisten, secondUser).FileIndex.ToString());
     session.AdditionalUsers = [];
     secondUser = null;
     await Unheard("Play from beginning twice, neither loading, another device's place between", "2 3", async () =>
@@ -6189,6 +6199,9 @@ void JellyfinReport(int file, double minutes)
     listening.MoveBook(history, relisten.Id);
     await Unheard("Play from beginning that didn't load, in an app that tells a failure and no place", "1 5",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false, playSessionId: Id("app"))); });
+    await Unheard("Play from beginning heard, then failing in such an app", "0 1",
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Tells(0, 1, "app"); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false)); });
+    Check("unheard: ... the book's other places stay cleared", RecordOf(1) is null, RecordOf(1)?.P.ToString());
     await Unheard("Play from beginning that plays, stopped before it moves", "0 0",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(2); Tells(0, 0, "dogear-u-1"); Later(1); Stops(0, 0, "dogear-u-1"); });
     Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
@@ -6209,25 +6222,16 @@ void JellyfinReport(int file, double minutes)
     sentPlay.Clear();
     await Unheard("the book's folder played and stopped at once, and again a minute later, by an app with one id", "1 5", async () =>
     {
-        async Task Folder(int first)
-        {
-            var folder = StartOf(againFiles[0], playSessionId: "one-id");
-            Arrivals.ArriveInQueue(session, user, folder, againFiles, first);
-            Raise("PlaybackStart", folder, arrived: false);
-            await Task.CompletedTask;
-        }
-
         await Ask(0, 0);
         svc.ConsumeIntent(user.Id, againFiles[0].Id, false);
-        await Folder(9100);
+        StartIn([.. againFiles], againFiles[0], 0, 9100, "one-id");
         Raise("PlaybackStopped", Stop(againFiles[0], 0, playSessionId: "one-id"));
         await Task.Delay(300);
         sentPlay.Clear();
         Later(60);
-        await Folder(9200);
-        await Task.Delay(300);
+        StartIn([.. againFiles], againFiles[0], 0, 9200, "one-id");
     });
-    Check("unheard: ... it goes on from the place", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, sentPlay.Count.ToString());
+    Check("unheard: ... it goes on from the place", await JumpsSent() == 1 && sentPlay[0].StartIndex == 1, sentPlay.Count.ToString());
     await Unheard("Play from beginning that didn't load, the book marked played as it fails", "finished",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); svc.MarkFinished(relisten, user); Stops(0, 0, "9631e5ac"); });
     await Unheard("... or unplayed", "none",
@@ -6290,7 +6294,7 @@ void JellyfinReport(int file, double minutes)
         Later(60);
         Tells(0, 21, "dogear-u-1");
         Marked();
-        fromPixel.Picked(againFiles[0].Id, from: Min(10), playing: true);
+        fromPixel.Picked(againFiles[0].Id, playing: true);
         Later(6);
         Stops(0, 10.1, "dogear-u-1");
         return Task.CompletedTask;
@@ -6301,7 +6305,7 @@ void JellyfinReport(int file, double minutes)
         Later(60);
         Tells(0, 5, "conv-2");
         Marked();
-        fromPixel.Picked(againFiles[0].Id, from: Min(10), playing: true);
+        fromPixel.Picked(againFiles[0].Id, playing: true);
         Later(6);
         Tells(0, 10.1, "conv-3");
         Later(6);
@@ -6311,7 +6315,7 @@ void JellyfinReport(int file, double minutes)
     await Unheard("... a chapter in it tapped, then marked", "1 0", () =>
     {
         Begins(0, 20, "dogear-u-1");
-        fromPixel.Picked(againFiles[0].Id, from: Min(10), playing: true);
+        fromPixel.Picked(againFiles[0].Id, playing: true);
         Marked();
         Later(6);
         Stops(0, 10.1, "dogear-u-1");

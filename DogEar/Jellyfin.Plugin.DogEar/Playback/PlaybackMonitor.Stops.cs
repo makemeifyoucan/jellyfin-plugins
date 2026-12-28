@@ -81,12 +81,16 @@ public sealed partial class PlaybackMonitor
 
         // A client's failed start (Failed; without it, a Stop with no position counts as a completion: SessionManager.cs
         // v12.4 lines 1176-1199): no place to record. Recorded at the place before, it would be a new listen of a finished
-        // book. What a "Play from beginning" cleared as it started is back.
+        // book. Nobody heard the play, unless it was heard before.
         Book? book = null;
         if (e.PlaybackPositionTicks is null && !e.PlayedToCompletion)
         {
-            book = e.Session is null ? null : _books.Index.FindByAnyId(e.Item.Id);
-            return book is not null && e.Users.Count(u => PutBackCleared(book, u, e.Session!, e.Item.Id, playId)) > 0; // ! : checked
+            foreach (var user in e.Users)
+            {
+                NeverHeard(e, playId, user, ref book, marked: false);
+            }
+
+            return true;
         }
 
         var ticks = e.PlaybackPositionTicks ?? 0;
@@ -189,8 +193,14 @@ public sealed partial class PlaybackMonitor
     // start cleared nothing, it counts, as any other.
     private bool NeverHeard(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, bool marked)
     {
-        if (e.PlaybackPositionTicks is not long ticks || e.Session is not { } session
-            || _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, ticks, ListeningClock()) is not { Unheard: true } told)
+        if (e.Session is not { } session || (e.PlaybackPositionTicks is null && e.PlayedToCompletion))
+        {
+            return false;
+        }
+
+        var told = _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, e.PlaybackPositionTicks, ListeningClock());
+        NoteHeard(told, user, e.Item.Id, ref book);
+        if (!told.Unheard)
         {
             return false;
         }
@@ -571,18 +581,18 @@ public sealed partial class PlaybackMonitor
         public long? Start { get; init; }
     }
 
-    // A device's play session id from a start or report, when it has one and it is new (_playIds): then the one new before
-    // it, if any, is returned. Under _lateStop.
-    private string? NotePlayId((Guid User, string Session) key, string? id)
+    // A device's play session id from a start or report, when it has one and it is new (_playIds): whether it was. Under
+    // _lateStop.
+    private bool NotePlayId((Guid User, string Session) key, string? id)
     {
         var ids = _playIds.TryGet(key, out var known) ? known : [];
         if (string.IsNullOrEmpty(id) || ids.Contains(id))
         {
-            return null;
+            return false;
         }
 
         _playIds.Set(key, ids.Prepend(id).Take(PlayIdsKept).ToList());
-        return ids.Count > 0 ? ids[0] : null;
+        return true;
     }
 
     // A "Play from beginning" carried out: the play session ids of the device's plays before it (_before, from

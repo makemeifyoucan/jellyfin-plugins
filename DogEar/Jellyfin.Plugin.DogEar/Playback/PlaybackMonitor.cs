@@ -70,11 +70,11 @@ public sealed partial class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
 
     // The play session ids each device's book plays carried last (PlayIdsKept of them, the latest first), by user and session
-    // (whatever book it was), from starts and reports that have one: the plays before a "Play from beginning" (StartOver),
-    // so kept whether or not one is under way. More than one: tabs of one browser are one session, and a book open in another
-    // one goes on reporting; and the new play's first report can come before its start's event (a start is raised on the
-    // thread pool, a report at once: SessionManager.cs v12.4 lines 826-834, 961). Written only when one is new; older than
-    // 12 h counts as not known.
+    // (whatever book it was), from starts and reports that have one: the plays before a "Play from beginning" (StartOver)
+    // and those that go on under a new id (BookService.PlaysOnAs), so kept whether or not one is under way. More than one:
+    // tabs of one browser are one session, and a book open in another one goes on reporting; and the new play's first report
+    // can come before its start's event (a start is raised on the thread pool, a report at once: SessionManager.cs v12.4
+    // lines 826-834, 961). Written only when one is new; older than 12 h counts as not known.
     private readonly ExpiringCache<(Guid User, string Session), IReadOnlyList<string>> _playIds = new(TimeSpan.FromHours(12), 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
@@ -232,9 +232,8 @@ public sealed partial class PlaybackMonitor : IHostedService
                     _books.PlayedAgain(u.Id, item.Id, playId, askedAt);
                 }
 
-                // Not at the start of another play asked for before it, whose own is to come, nor at one nobody asked for further
-                // on in the book.
-                if ((start.FromStart || (start.AskedAt is null && item.Id == book.Files[0].Id)) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId))
+                // Not at the start of another play asked for before it: that one's own is to come.
+                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId))
                 {
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
@@ -322,10 +321,9 @@ public sealed partial class PlaybackMonitor : IHostedService
                 return;
             }
 
-            var before = NotePlayId((user.Id, session.Id), playId);
-            if (before is not null)
+            if (NotePlayId((user.Id, session.Id), playId))
             {
-                _books.PlaysOnAs(user.Id, itemId, before, playId);
+                _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId);
             }
         }
 
@@ -343,22 +341,22 @@ public sealed partial class PlaybackMonitor : IHostedService
         DateTime? playing = e.IsPaused ? null : ListeningClock();
         if (session is not null)
         {
+            // Recorded below or not, nor heard yet: the app's Stop can come there, and its device is there (Outdated).
+            if (last is { } known)
+            {
+                NotePlace((user.Id, session.Id, itemId), known with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
+            }
+
             var told = _books.Unheard.Reported(user.Id, session.DeviceId, itemId, playId, pos, e.IsPaused, ListeningClock());
+            NoteHeard(told, user, itemId, ref book);
             if (told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
             {
-                // Nothing of this play was heard yet; but its device is there (Outdated).
-                NoteHeardFrom((user.Id, session.Id, itemId), last, pos, page, playing);
-                return;
+                return; // nothing of this play was heard yet
             }
         }
 
         CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book, last);
-        if (session is not null)
-        {
-            NoteHeardFrom((user.Id, session.Id, itemId), last, pos, page, playing); // recorded below or not: the app's Stop can come there
-        }
-
         var existing = _store.Get(user.Id, itemId);
         var elsewhere = StillElsewhere(book, user, e.Item, pos, existing is not null, last)
             && !TakesPlace(e, user, ref book, ref existing, last);
@@ -398,12 +396,12 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
     }
 
-    // A report of a play came, whatever it is worth: its last place, if one is known, was told there and now.
-    private void NoteHeardFrom((Guid User, string Session, Guid Item) key, LastPlace? last, long pos, string? page, DateTime? playing)
+    // The first anyone heard of a play: what a "Play from beginning" cleared as it started stays so.
+    private void NoteHeard(UnheardPlays.Told told, User user, Guid itemId, ref Book? book)
     {
-        if (last is { } known)
+        if (told.HeardFirst && (book ??= _books.Index.FindByAnyId(itemId)) is { } heard)
         {
-            NotePlace(key, known with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
+            _books.DropCleared(heard, user, itemId, told.PlayId);
         }
     }
 

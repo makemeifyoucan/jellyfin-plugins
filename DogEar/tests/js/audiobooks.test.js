@@ -15223,7 +15223,7 @@ run(async () => {
         const next = await toldBy('[data-act="next"]'), at = a.currentTime;
         const tapped = await toldBy('.abp-chapter-list [data-chapter="0"]');
         check('a chapter tapped in the file playing: the server is told, and not of a Next', next === '' && at > 130 && a.currentTime < 5
-            && tapped === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"from":"0","playing":"true"}', { next, at, tapped, now: a.currentTime });
+            && tapped === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true"}', { next, at, tapped, now: a.currentTime });
         t.w.close();
     }
     // A file picked in Jellyfin's own lists, or played by itself, is told too; no other play is, nor any in a SyncPlay

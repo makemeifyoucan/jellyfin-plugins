@@ -3248,7 +3248,7 @@
             retargetSleep(c);
             if (!how) {
                 // No Play tells the server: just marked listened, the file would stay so (BookService.PickedAsItPlays).
-                api.post('Picked/' + state.detail.Files[at.file].ItemId, { from: at.pos, playing: true }).then(null, function () { /* untold, then */ });
+                postPicked(state.detail.Files[at.file].ItemId, { playing: true });
             }
         } else {
             start.pressed = !!how;
@@ -4137,8 +4137,12 @@
     // its type.
     function tellPicked(pm, item, from, there) {
         if (item && (!item.Id || item.Type === 'AudioBook' || item.IsFolder) && !pm.syncPlayEnabled) {
-            api.post('Picked/' + (item.Id || item), there ? { from: from, sessionId: there.id } : { from: from }).then(null, function () { /* untold, then */ });
+            postPicked(item.Id || item, there ? { from: from, sessionId: there.id } : { from: from });
         }
+    }
+
+    function postPicked(id, query) {
+        api.post('Picked/' + id, query).then(null, function () { /* untold, then */ });
     }
 
     // A file picked in one of Jellyfin's lists, or played by itself from its page or card: a play of one item, or of a

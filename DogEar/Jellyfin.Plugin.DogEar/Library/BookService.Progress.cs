@@ -19,8 +19,8 @@ public sealed partial class BookService
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 
-    // Files marked finished moments ago, for a moment (see JustFinished): when, and the play of one asked for since
-    // (PlayedAgain). Room for the longest books, of over 1,000 files.
+    // Files marked finished moments ago, for a moment (see JustFinished): when, and the play that counts since (PlayedAgain,
+    // PlaysOnAs). Room for the longest books, of over 1,000 files.
     private readonly Storage.ExpiringCache<(Guid User, Guid File), FinishMark> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
 
     /// <summary>
@@ -151,12 +151,13 @@ public sealed partial class BookService
     /// the player ending the book (at its skipped end credits, or Start now in Up next) and then stopping it or starting
     /// the next book. Jellyfin's reports for the file that follow (its stop, a last progress report) carry the position
     /// from before the finish, short of the end, and are not a new listen: they mustn't reopen the book. The file started
-    /// again meanwhile counts at once by its play session id, <paramref name="playId"/>, when it was asked for since
-    /// (<see cref="PlayedAgain"/>), else once the time is up: a start alone doesn't tell the listener's own from the queue of
-    /// a device that was playing the book, nor its reports from the late Stop of the play before it. Jellyfin saves them on the session's own copy of the file, read
-    /// before the finish, so its played mark is lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines
-    /// 973, 998, 1184, 1201) and is put back (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back:
-    /// Jellyfin's own Mark unplayed removes the finished record (WatchState).
+    /// again meanwhile counts at once by its play session id, <paramref name="playId"/>, when the listener went to it since
+    /// (<see cref="PlayedAgain"/>, <see cref="PlaysOnAs"/>), else once the time is up: a start alone doesn't tell the
+    /// listener's own from the queue of a device that was playing the book, nor its reports from the late Stop of the play
+    /// before it. Jellyfin saves them on the session's own copy of the file, read before the finish, so its played mark is
+    /// lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines 973, 998, 1184, 1201) and is put back
+    /// (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back: Jellyfin's own Mark unplayed removes the
+    /// finished record (WatchState).
     /// </summary>
     public bool JustFinished(Guid userId, Guid fileId, string? playId = null) => _justFinished.TryGet((userId, fileId), out var mark)
         && _store.Get(userId, fileId) is { } record
@@ -175,14 +176,13 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// A report has a new play session id, on a device whose last new one was <paramref name="before"/>: the same play, once a
-    /// seek or a failed load had its file converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529). It counts as that
-    /// one does (<see cref="PlayedAgain"/>). Only a report tells it: a Stop with a new id can be the late one of the play
-    /// before.
+    /// A report has a play session id new to its device: the play the file had there goes on, once a seek or a failed load had
+    /// it converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529), and counts as before (<see cref="PlayedAgain"/>).
+    /// Only a report tells it: a Stop with a new id can be the late one of the play before.
     /// </summary>
-    public void PlaysOnAs(Guid userId, Guid fileId, string before, string playId)
+    public void PlaysOnAs(Guid userId, Guid fileId, string? deviceId, string playId)
     {
-        if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play == before)
+        if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play is { } play && play == Unheard.PlayingAs(userId, deviceId, fileId))
         {
             mark.Play = playId;
         }
@@ -390,12 +390,23 @@ public sealed partial class BookService
     public bool PutBackCleared(Book book, User user, Guid fileId, string? playId)
     {
         var key = (user.Id, book.Id);
-        if (!_clearedPlaces.TryGet(key, out var cleared) || cleared.File != fileId || cleared.PlayId != (playId ?? string.Empty)
-            || !_clearedPlaces.TryTake(key, c => c == cleared))
+        if (!_clearedPlaces.TryGet(key, out var cleared) || !IsOf(cleared, fileId, playId) || !_clearedPlaces.TryTake(key, c => c == cleared))
         {
             return false;
         }
 
+        PutBack(book, user, cleared);
+        return true;
+    }
+
+    /// <summary>A play of the file was heard: what a "Play from beginning" cleared as it started stays cleared.</summary>
+    public void DropCleared(Book book, User user, Guid fileId, string? playId) =>
+        _clearedPlaces.TryTake((user.Id, book.Id), c => IsOf(c, fileId, playId));
+
+    private static bool IsOf(ClearedPlace cleared, Guid fileId, string? playId) => cleared.File == fileId && cleared.PlayId == (playId ?? string.Empty);
+
+    private void PutBack(Book book, User user, ClearedPlace cleared)
+    {
         var files = book.Files.ToDictionary(f => f.Id);
         var heardSince = false;
         foreach (var kept in cleared.Places)
@@ -419,8 +430,6 @@ public sealed partial class BookService
         {
             _listening.Unsettle(user.Id, book.Id, slip, heardSince);
         }
-
-        return true;
     }
 
     // Saved as a progress: see PutBackJellyfinCopy.
