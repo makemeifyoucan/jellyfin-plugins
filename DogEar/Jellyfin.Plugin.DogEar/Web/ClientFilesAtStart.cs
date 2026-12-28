@@ -19,9 +19,10 @@ namespace Jellyfin.Plugin.DogEar.Web;
 /// ready, all else worked: books had no DogEar until the page was reloaded.
 /// </para>
 /// <para>
-/// So requests for those files wait here, outside Jellyfin's 503, until it is ready. DogEar's scripts are deferred and come
-/// before jellyfin-web's own (<see cref="WebClientInjectionStartupFilter.Inject"/>), so the whole page waits with them, and
-/// a fast device no longer finds the server unavailable either. A device that has the files already asks for none.
+/// So requests for the scripts wait here, outside Jellyfin's 503, until it is ready. They are deferred and come before
+/// jellyfin-web's own (<see cref="WebClientInjectionStartupFilter.Inject"/>), so the whole page waits with them, showing
+/// Jellyfin's logo, and a fast device no longer finds the server unavailable either. A device that has the files already
+/// asks for none.
 /// </para>
 /// </summary>
 public sealed class ClientFilesAtStart : IStartupFilter
@@ -45,20 +46,22 @@ public sealed class ClientFilesAtStart : IStartupFilter
         return app =>
         {
             // Asked of every request: once Jellyfin is ready, that one check is all.
-            app.Use((context, rest) => !_host.CoreStartupHasCompleted && IsClientFile(context.Request) && !Plugin.StandsAside
+            app.Use((context, rest) => !_host.CoreStartupHasCompleted && IsHeld(context.Request) && !Plugin.StandsAside
                 ? WaitThenAsync(context, rest)
                 : rest(context));
             next(app);
         };
     }
 
-    // One of the files index.html names (ClientController's), under any base URL. Not Client/Config: audiobooks.js asks for
+    // DogEar's scripts, and the styles they load, under any base URL. Not audiobooks.css: index.html links it, and a
+    // browser paints nothing, Jellyfin's logo neither, before a linked stylesheet is answered. audiobooks.js moves that link
+    // as it starts (loadStyles), and the browser then asks for the file again. Nor Client/Config: audiobooks.js asks for
     // that again by itself.
-    private static bool IsClientFile(HttpRequest request) =>
+    private static bool IsHeld(HttpRequest request) =>
         HttpMethods.IsGet(request.Method)
         && request.Path.Value is { } path
         && path.Contains("/Audiobooks/Client/", StringComparison.OrdinalIgnoreCase)
-        && (path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".css", StringComparison.OrdinalIgnoreCase));
+        && (path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/jellyfin-fallback.css", StringComparison.OrdinalIgnoreCase));
 
     // Ends too when the device has gone or Jellyfin stops again.
     private async Task WaitThenAsync(HttpContext context, RequestDelegate rest)

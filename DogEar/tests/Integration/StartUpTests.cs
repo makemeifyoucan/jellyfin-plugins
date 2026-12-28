@@ -17,14 +17,14 @@ static class StartUpTests
 {
     public static async Task Run(Action<string, bool, string?> check)
     {
-        string[] files = ["/Audiobooks/Client/player.js", "/Audiobooks/Client/audiobooks.js", "/jellyfin/audiobooks/client/audiobooks.css", "/Audiobooks/Client/jellyfin-fallback.css"];
+        string[] files = ["/Audiobooks/Client/player.js", "/Audiobooks/Client/audiobooks.js", "/jellyfin/audiobooks/client/jellyfin-fallback.css"];
         var server = new Server();
         var held = files.Select(path => server.Get(path)).ToList();
-        (string Method, string Path)[] others = [("GET", "/Audiobooks/Client/Config"), ("GET", "/Audiobooks/Books"), ("GET", "/System/Info/Public"), ("GET", "/web/main.js"), ("POST", files[0])];
+        (string Method, string Path)[] others = [("GET", "/Audiobooks/Client/audiobooks.css"), ("GET", "/Audiobooks/Client/Config"), ("GET", "/Audiobooks/Books"), ("GET", "/System/Info/Public"), ("GET", "/web/main.js"), ("POST", files[0])];
         var refused = others.Select(o => server.Get(o.Path, o.Method)).ToList();
-        check("start-up: any request but one for DogEar's files is answered at once", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
+        check("start-up: any request but one for DogEar's scripts is answered at once (audiobooks.css too: a page waiting for it shows nothing)", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
         await Task.Delay(300);
-        check("start-up: DogEar's scripts and styles wait while Jellyfin starts, under a base URL too", held.All(r => !r.IsCompleted), Say(held));
+        check("start-up: DogEar's scripts, and the styles they load, wait while Jellyfin starts, under a base URL too", held.All(r => !r.IsCompleted), Say(held));
         server.Ready = true;
         await Settle(Task.WhenAll(held));
         check("start-up: they are sent once it is ready", held.All(r => r.IsCompletedSuccessfully && r.Result == 200), Say(held));
