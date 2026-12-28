@@ -17,11 +17,11 @@
  *   jellyfin-web's objects, playback, where a player last was, the query cache, the Chromecast player, Web Audio);
  * - fixes/<id>.js: a fix each, in the settings page's order (Android, phones, TVs, computers, every device), ending with
  *   FIXES['<id>'], the function that installs its hooks. playing-favorite, late-stop, remote-sessions,
- *   app-script-cache, sessions-hardware, library-add-scan, delete-folder, transcode-folder, cache-folder, unflagged-sound and
- *   empty-images have none: they work on the server alone
+ *   app-script-cache, sessions-hardware, library-add-scan, delete-folder, transcode-folder, cache-folder, unflagged-sound,
+ *   empty-images and plugin-scripts have none: they work on the server alone
  *   (Web/PlayingFavorite.cs, Web/LateStop.cs, Web/RemoteSessions.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
  *   Web/LibraryAddScan.cs, Web/DeleteFolder.cs, Web/TranscodeFolder.cs, Web/CacheFolder.cs, Web/UnflaggedSound.cs,
- *   Web/EmptyImages.cs).
+ *   Web/EmptyImages.cs, Web/PluginScripts.cs).
  * Then the start calls the functions of the fixes that are on, each on its own so one failing can't stop the others.
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
@@ -40,7 +40,8 @@
     var perf = window.performance, startedAt = perf && perf.now ? perf.now() : null;
     var tag = document.currentScript || document.querySelector('script[src*="WebClientFixes/fixes.js"]');
     var src = (tag && tag.src) || '';
-    // data-f/-c/-w on the tag; a page from before 0.14 put them in the URL (?f=&c=&w=).
+    // data-f/-c/-w on the tag, and data-v where a page sent while Jellyfin started has no ?v=; a page from before 0.14 put
+    // them all in the URL (?f=&c=&w=).
     var setting = function (name) {
         var data = tag && tag.getAttribute && tag.getAttribute('data-' + name);
         if (data !== null && data !== undefined) {

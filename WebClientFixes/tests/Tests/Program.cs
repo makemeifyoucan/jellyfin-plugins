@@ -59,7 +59,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-back,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,edge-swipe,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,next-up-list,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,next-episode-box,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,episode-poster,empty-images,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-back,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,video-landscape,description-select,edge-swipe,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,mkv-sound,letter-bar,card-overlay,narrow-bar,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,next-up-list,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,shuffle-order,filtered-play,repeat-mode,library-flash,back-place,random-sort,genres-refresh,stream-position,stream-speed,stream-stop,stream-early,server-wait,next-twice,next-repeat,playlist-twice,old-segments,next-episode-box,skipped-load,next-stop,loading-place,early-tracks,unflagged-sound,early-pause,playing-favorite,late-stop,stop-answered,remote-sessions,audio-fade,still-watching,server-name,ui-language,movie-posters,episode-poster,empty-images,plugin-scripts,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -79,13 +79,13 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (twenty-seven were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (twenty-eight were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (none, listed in the check
 // below); native-subtitles', mkv-sound's and next-up-list's checks are settled by one look,
 // which their Waiting says they wait for.
-var unreported = new[] { "app-back", "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "edge-swipe", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound" };
+var unreported = new[] { "app-back", "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "edge-swipe", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "server-wait", "next-stop", "loading-place", "early-tracks", "early-pause", "next-twice", "skipped-load", "queue-space", "sessions-hardware", "library-add-scan", "late-stop", "stop-answered", "unflagged-sound", "plugin-scripts" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-CheckEqual("catalogue: evidence-checked but app-links, app-back, app-script-cache, app-notification, video-landscape, edge-swipe, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, empty-images and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-back:none,app-script-cache:none,app-notification:none,video-landscape:none,edge-swipe:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,transcode-folder:none,cache-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,next-episode-box:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,empty-images:none,keep-sign-in:none");
+CheckEqual("catalogue: evidence-checked but app-links, app-back, app-script-cache, app-notification, video-landscape, edge-swipe, dashboard-pages, sidebar-links, library-options, landing-tab, book-reader, list-pick, deleted-rows, delete-folder, transcode-folder, cache-folder, filtered-play, server-wait, next-repeat, old-segments, next-episode-box, skipped-load, unflagged-sound, early-pause, stop-answered, still-watching, empty-images, plugin-scripts and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-back:none,app-script-cache:none,app-notification:none,video-landscape:none,edge-swipe:none,dashboard-pages:none,sidebar-links:none,library-options:none,landing-tab:none,book-reader:none,list-pick:none,deleted-rows:none,delete-folder:none,transcode-folder:none,cache-folder:none,filtered-play:none,server-wait:none,next-repeat:none,old-segments:none,next-episode-box:none,skipped-load:none,unflagged-sound:none,early-pause:none,stop-answered:none,still-watching:none,empty-images:none,plugin-scripts:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles, mkv-sound and next-up-list are settled by one look, and say what they wait for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer,mkv-sound:a video played in a Chromium browser on a computer,next-up-list:someone opening the full Next Up list, from its heading on the home screen");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -703,9 +703,12 @@ foreach (var (name, users) in new[] { ("before", string.Empty), ("null", ", \"Us
 }
 
 var sc = Controller(log2);
-sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
+sc.HttpContext.Request.QueryString = new QueryString($"?v={typeof(Plugin).Assembly.GetName().Version}&f=stale-player");
 var script = sc.GetScript() as FileContentResult;
 var text = script is null ? string.Empty : Encoding.UTF8.GetString(script.FileContents);
+var another = Controller(log2);
+another.HttpContext.Request.QueryString = new QueryString("?v=0.1.0.0"); // a page from just before an update
+Check("api: fixes.js isn't kept as another version's", another.GetScript() is FileContentResult && another.Response.Headers.CacheControl == "no-cache", another.Response.Headers.CacheControl);
 Check("api: fixes.js served, immutable when versioned", script is not null && text.Contains("__webClientFixes", StringComparison.Ordinal) && sc.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal) && string.IsNullOrEmpty(sc.Response.Headers.ContentEncoding));
 var gz = Controller(log2);
 gz.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
@@ -742,7 +745,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "delete-folder", "transcode-folder", "cache-folder", "unflagged-sound", "empty-images" };
+var serverOnly = new[] { "playing-favorite", "late-stop", "remote-sessions", "app-script-cache", "sessions-hardware", "library-add-scan", "delete-folder", "transcode-folder", "cache-folder", "unflagged-sound", "empty-images", "plugin-scripts" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 // A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
 // and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
@@ -876,6 +879,7 @@ async Task<(WebApplication App, string Url)> TestHost(Action<IServiceCollection>
     var hostBuilder = WebApplication.CreateBuilder();
     hostBuilder.Logging.ClearProviders();
     hostBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+    hostBuilder.Services.AddSingleton(Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? true : null)); // a test's own goes before it
     services(hostBuilder.Services);
     hostBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
     var host = hostBuilder.Build();
@@ -939,7 +943,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-back,app-script-cache,app-notification,video-landscape,edge-swipe,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,filtered-play,server-wait,next-repeat,old-segments,next-episode-box,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,empty-images,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-back", "app-script-cache", "app-notification", "video-landscape", "edge-swipe", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "transcode-folder", "cache-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "next-episode-box", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "empty-images", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), the unchecked ones (none) left on (f=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,app-back,app-script-cache,app-notification,video-landscape,edge-swipe,dashboard-pages,sidebar-links,library-options,landing-tab,book-reader,list-pick,deleted-rows,delete-folder,transcode-folder,cache-folder,filtered-play,server-wait,next-repeat,old-segments,next-episode-box,skipped-load,unflagged-sound,early-pause,stop-answered,still-watching,empty-images,plugin-scripts,keep-sign-in\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "app-back", "app-script-cache", "app-notification", "video-landscape", "edge-swipe", "dashboard-pages", "sidebar-links", "library-options", "landing-tab", "book-reader", "list-pick", "deleted-rows", "delete-folder", "transcode-folder", "cache-folder", "filtered-play", "server-wait", "next-repeat", "old-segments", "next-episode-box", "skipped-load", "unflagged-sound", "early-pause", "stop-answered", "still-watching", "empty-images", "plugin-scripts", "keep-sign-in", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -3115,6 +3119,9 @@ await EmptyImagesTests.Run((name, ok, detail) => Check(name, ok, detail), id => 
 // ---------------- the script asked for while Jellyfin starts
 await ScriptAtStartTests.Run((name, ok, detail) => Check(name, ok, detail));
 
+// ---------------- plugin-scripts on the server: another plugin's script asked for while Jellyfin starts
+await PluginScriptsTests.Run((name, ok, detail) => Check(name, ok, detail), id => Retirement(id), id => RetiredByJellyfin(id));
+
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
 LongIdTests.Run((name, ok, detail) => Check(name, ok, detail), Retirement("late-stop"));
@@ -3377,6 +3384,11 @@ var spacedCounted = Enumerable.Range(0, FixLog.MaxLogged + 10).Count(i => spaced
 var phoneSoon = spacedLog.RecordSpaced("app-script-cache", "ua-phone", "Pixel 8", "Jellyfin Android", "x", TimeSpan.FromHours(1), now.AddMinutes(5));
 var laterDevice = spacedLog.RecordSpaced("parental-refusal", "dev-later", "Device later", "Jellyfin Web", "x", TimeSpan.FromMinutes(1), now.AddHours(2));
 Check("0.17.2 FixLog: a minute's spacing pruned past MaxLogged keeps an hour's; new devices past MaxLogged not counted until spacings end", spacedCounted == FixLog.MaxLogged && !phoneSoon && laterDevice, $"{spacedCounted} {phoneSoon} {laterDevice}");
+// Of a page's requests, which come at the same moment, one may read the clock before another and be counted after it.
+var atOnceLog = new FixLog(NullLogger<FixLog>.Instance);
+bool AtOnce(double seconds) => atOnceLog.RecordSpaced("parental-refusal", "dev", null, null, "x", TimeSpan.FromMinutes(1), now.AddSeconds(seconds));
+var atOnceCounted = $"{AtOnce(0)} {AtOnce(-0.005)} {AtOnce(30)} {AtOnce(-3600)}";
+Check("FixLog: of requests at the same moment one is counted, whichever read the clock first; a clock set back counts again", atOnceCounted == "True False False True", atOnceCounted);
 var floodLogger = new ListLogger();
 var floodLog = new FixLog(floodLogger);
 foreach (var i in Enumerable.Range(0, FixLog.MaxLogged + 100))
@@ -3880,6 +3892,15 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         && bothPage.Headers.ETag?.Tag.StartsWith("\"wcf-", StringComparison.Ordinal) == true, bothBody);
     var bothScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js?v=1");
     Check("copies: fixes.js answers (both copies' routes, the one standing aside left out: not ambiguous)", bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__webClientFixes", StringComparison.Ordinal), bothScript.StatusCode.ToString());
+    // Pages sent while Jellyfin starts, and once it is ready.
+    copyServerReady = false;
+    var starting = await copiesHttp.GetAsync(bothBase + "/web/index.html");
+    var startingBody = await starting.Content.ReadAsStringAsync();
+    copyServerReady = true;
+    var ownScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js");
+    var readyPage = await copiesHttp.GetStringAsync(bothBase + "/web/index.html");
+    Check("start-up: a page sent while Jellyfin starts names the script by an address no device keeps, so that every device asks for it and waits; one sent later by its version's",
+        startingBody.Contains("src=\"../WebClientFixes/fixes.js\" data-v=\"", StringComparison.Ordinal) && starting.Headers.ETag?.Tag != bothPage.Headers.ETag?.Tag && ownScript.StatusCode == HttpStatusCode.OK && ownScript.Headers.CacheControl?.ToString() == "no-cache" && readyPage == bothBody, startingBody);
     CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "NamedConfigurationUpdating:1,SessionActivity:1,SessionStarted:1,TaskExecuting:2,UserDataSaved:1");
     // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
     var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
@@ -3900,9 +3921,11 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     Check("copies: standing aside, its controller is left out", asideScript.StatusCode == HttpStatusCode.NotFound, asideScript.StatusCode.ToString());
     copyServerReady = false;
     var asideAtStart = copiesHttp.GetAsync(asideBase + "/WebClientFixes/fixes.js?v=1");
-    var asideWaited = await Task.WhenAny(asideAtStart, Task.Delay(5_000)) != asideAtStart;
+    var otherAtStart = copiesHttp.GetAsync(asideBase + "/jellyemu/assets/injection/bundle.js");
+    var bothAtStart = Task.WhenAll(asideAtStart, otherAtStart);
+    var asideWaited = await Task.WhenAny(bothAtStart, Task.Delay(5_000)) != bothAtStart;
     copyServerReady = true;
-    Check("copies: standing aside, it holds no request for the script while Jellyfin starts", !asideWaited && (await asideAtStart).StatusCode == HttpStatusCode.NotFound);
+    Check("copies: standing aside, it holds no plugin's script while Jellyfin starts, its own neither", !asideWaited && (await bothAtStart).All(r => r.StatusCode == HttpStatusCode.NotFound));
     await asideApp.StopAsync();
     Check("copies: standing aside, its services listen to nothing and write nothing", heardAside.Count == 0 && Directory.GetFileSystemEntries(asideDir, "*", SearchOption.AllDirectories).Length == 0, Heard(heardAside));
 }

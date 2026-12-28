@@ -33,6 +33,10 @@ test('set-up', async check => {
     check('0.14 set-up: an empty data-f means no fixes (not the URL\'s)', Object.keys(w.__webClientFixes.modes).length === 0);
 });
 test('set-up', async check => {
+    const { w } = await setup([], { data: { f: 'pause-key', v: '0.33.0.0' } });
+    check('set-up: a page sent while Jellyfin starts has the version in data-v, not in the URL', w.__webClientFixes.version === '0.33.0.0', w.__webClientFixes.version);
+});
+test('set-up', async check => {
     // A fix that fails as it starts (here: the app's shell throws when read) doesn't stop the others.
     const { w } = await setup(['app-fullscreen', 'wake-audio'], {
         before: win => { Object.defineProperty(win, 'NativeShell', { get() { throw new Error('broken shell'); }, configurable: true }); }

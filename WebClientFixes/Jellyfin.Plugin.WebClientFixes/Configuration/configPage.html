@@ -981,6 +981,15 @@
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/17135" target="_blank" rel="noopener">jellyfin #17135</a>.</div>
                                 </details>
                             </div>
+                            <div class="wcfFix" data-fix="plugin-scripts">
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixPluginScripts"><span>Other plugins are missing from a page opened while Jellyfin starts</span></label></div>
+                                <div class="wcfResult"></div>
+                                <details class="fieldDescription wcfAbout">
+                                    <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
+                                    <div>In the first seconds of a start or restart, Jellyfin's pages open, but what other plugins add to them (JellyEmu's Play button, say) is missing until the page is reloaded.</div>
+                                    <div>Jellyfin sends its own pages before it is ready, and refuses the plugins' files until then; a page never asks for them again. With the fix, on the server, a request for another plugin's script or style waits until Jellyfin is ready. With a plugin that puts its style in the page itself, the page can stay blank for those seconds. This plugin's own script always waits, whatever this switch says.</div>
+                                </details>
+                            </div>
                             <div class="wcfFix" data-fix="cast-repair">
                                 <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixCastRepair"><span>Chromecast can't be picked again after Disconnect (Chrome, Edge and the Android app)</span></label></div>
                                 <div class="wcfResult"></div>

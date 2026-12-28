@@ -20,17 +20,17 @@ static class ScriptAtStartTests
     public static async Task Run(Action<string, bool, string?> check)
     {
         var server = new Server();
-        var held = new[] { Script, "/jellyfin/webclientfixes/fixes.js" }.Select(path => server.Get(path)).ToList();
+        var held = new[] { Script, "/jellyfin/webclientfixes/fixes.js" }.Select(path => server.Get(path)).ToArray();
         (string Method, string Path)[] others = [("GET", "/WebClientFixes/Status"), ("POST", "/WebClientFixes/AppliedAll"), ("POST", Script), ("GET", "/Other" + Script + "/more"), ("GET", "/System/Info/Public"), ("GET", "/web/main.js")];
-        var refused = others.Select(o => server.Get(o.Path, o.Method)).ToList();
-        check("start-up: any request but one for the script gets Jellyfin's own answer at once", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
+        var refused = others.Select(o => server.Get(o.Path, o.Method)).ToArray();
+        check("start-up: any request but one for the script gets Jellyfin's own answer at once", Got(503, refused), Say(refused));
         await Task.Delay(300);
         check("start-up: the script waits while Jellyfin starts, under a base URL too", held.All(r => !r.IsCompleted), Say(held));
         server.Ready = true;
         await Settle(Task.WhenAll(held));
-        check("start-up: it is sent once Jellyfin is ready", held.All(r => r.IsCompletedSuccessfully && r.Result == 200), Say(held));
+        check("start-up: it is sent once Jellyfin is ready", Got(200, held), Say(held));
         var after = server.Get(Script);
-        check("start-up: nothing waits after that", after.IsCompletedSuccessfully && after.Result == 200, Say([after]));
+        check("start-up: nothing waits after that", Got(200, after), Say([after]));
 
         // A start that never ends.
         server = new Server();
@@ -39,23 +39,25 @@ static class ScriptAtStartTests
         var watch = Stopwatch.StartNew();
         var limited = server.Get(Script);
         await Settle(limited);
-        check("start-up: past that, it gets Jellyfin's own answer", limited.IsCompletedSuccessfully && limited.Result == 503 && watch.ElapsedMilliseconds >= 250, $"{Say([limited])} {watch.ElapsedMilliseconds} ms");
+        check("start-up: past that, it is sent all the same", Got(200, limited) && server.Sent > 10_000 && watch.ElapsedMilliseconds >= 250, $"{Say([limited])} {watch.ElapsedMilliseconds} ms");
         server.Filter.ReadyWait = TimeSpan.FromSeconds(30);
         using var gone = new CancellationTokenSource();
         var left = server.Get(Script, gone: gone.Token);
         var stopped = server.Get(Script);
         gone.Cancel();
         await Settle(left);
-        check("start-up: the wait ends when the device has gone, for that device alone", left.IsCompleted && !stopped.IsCompleted, Say([left, stopped]));
+        check("start-up: the wait ends when the device has gone, for that device alone, and nothing is sent to it", Got(200, left) && server.Sent == 0 && !stopped.IsCompleted, Say([left, stopped]));
         server.Lifetime.StopApplication();
         await Settle(stopped);
         check("start-up: and when Jellyfin stops", stopped.IsCompleted, Say([stopped]));
     }
 
     // Ended, or given up on: a wait that never ends fails its check.
-    private static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
+    internal static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
 
-    private static string Say(IEnumerable<Task<int>> requests) => string.Join(" ", requests.Select(r => r.IsCompletedSuccessfully ? r.Result.ToString() : r.Status.ToString()));
+    internal static bool Got<T>(T status, params Task<T>[] requests) => requests.All(r => r.IsCompletedSuccessfully && Equals(r.Result, status));
+
+    internal static string Say<T>(IEnumerable<Task<T>> requests) => string.Join(" ", requests.Select(r => r.IsCompletedSuccessfully ? $"{r.Result}" : r.Status.ToString()));
 
     private sealed class Server
     {
@@ -87,6 +89,9 @@ static class ScriptAtStartTests
 
         public bool Ready { set => _ready = value; }
 
+        // The last answer's size: nothing from the stand-in for Jellyfin.
+        public long Sent { get; private set; }
+
         public ScriptAtStart Filter { get; }
 
         public ApplicationLifetime Lifetime { get; } = new(NullLogger<ApplicationLifetime>.Instance);
@@ -96,7 +101,9 @@ static class ScriptAtStartTests
         {
             var context = new DefaultHttpContext { RequestAborted = gone };
             (context.Request.Method, context.Request.Path) = (method, path);
+            context.Response.Body = new MemoryStream();
             await _run(context);
+            Sent = context.Response.Body.Length;
             return context.Response.StatusCode;
         }
     }
