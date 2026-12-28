@@ -100,14 +100,16 @@ public sealed partial class BookService
     {
         // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
         // renders that, and a combine writes it to the tag.
-        var shown = OverviewOf(book);
-        var overview = Metadata.TextMatch.FromPlainText(req.Overview, shown);
-        var (described, sorted) = (!string.IsNullOrWhiteSpace(shown), GenresOf(book).Length > 0);
-        var narrated = TryNarrators(book, _library.GetPeople) is not { Length: 0 }; // not known now: taken as emptied, as the dialog could read them
+        var description = OverviewOf(book);
+        var overview = Metadata.TextMatch.FromPlainText(req.Overview, description);
+        var shown = (
+            Overview: !string.IsNullOrWhiteSpace(description),
+            Genres: GenresOf(book).Length > 0,
+            Narrators: TryNarrators(book, _library.GetPeople) is not { Length: 0 }); // not known now: taken as shown, as the dialog could read them
         BringRecord(book); // after the read above: the dialog showed the item without it
 
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
-        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, (described, sorted, narrated)))!; // never null: Edited returns it
+        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, shown))!; // never null: Edited returns it
     }
 
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
@@ -167,9 +169,9 @@ public sealed partial class BookService
         o.Overview = overview;
         o.Genres = Names(req.Genres);
         // Emptied, what the book showed stays empty, and what its files give; left empty on a book that showed none, what its
-        // files are given later still shows (as the year above).
+        // files are given later still shows (as the year above). An item's own "" hides its files' description.
         o.OverviewEmptied = o.Overview is null && (shown.Overview || o.OverviewEmptied || FilesOverview(book, book.Files) is not null);
-        o.GenresEmptied = o.Genres.Length == 0 && (shown.Genres || o.GenresEmptied || FilesGenres(book, book.Files).Length > 0);
+        o.GenresEmptied = o.Genres.Length == 0 && (shown.Genres || o.GenresEmptied);
         o.Narrators = Names(req.Narrators); // each whole: a name can hold a comma, and the dialog splits those typed
         o.NarratorsEmptied = o.Narrators.Length == 0 && (shown.Narrators || o.NarratorsEmptied);
         o.Publisher = Trimmed(req.Publisher);
@@ -760,9 +762,9 @@ public sealed partial class BookService
 
     /// <summary>
     /// Sets an uploaded cover; false (nothing changed or kept) unless it is a JPEG, PNG, GIF or WebP image: it starts as one
-    /// does (<see cref="ImageExtensionOf"/>), and Jellyfin can read it (<see cref="Metadata.CoverDownloader.IsPicture"/>). Its type is its bytes', not the request's: a client can name an image type over
-    /// any body (jellyfin-web's ApiClient sends a File given as a request's data as text: jellyfin-apiclient 1.11.0,
-    /// `src/apiClient.js:103-110`).
+    /// does (<see cref="ImageExtensionOf"/>), and Jellyfin can read it (<see cref="Metadata.CoverDownloader.IsPicture"/>). Its
+    /// type is its bytes', not the request's: a client can name an image type over any body (jellyfin-web's ApiClient sends a
+    /// File given as a request's data as text: jellyfin-apiclient 1.11.0, `src/apiClient.js:103-110`).
     /// </summary>
     public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, CancellationToken ct)
     {
@@ -941,7 +943,7 @@ public sealed partial class BookService
         : head.Length >= 12 && head.StartsWith("RIFF"u8) && head[8..].StartsWith("WEBP"u8) ? ".webp"
         : null;
 
-    private static string MimeFor(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
+    internal static string MimeFor(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".png" => "image/png",
         ".webp" => "image/webp",

@@ -3866,12 +3866,13 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     void Matched(BaseItem row, string id, string? narrator = null) =>
         row.ProviderIds = narrator is null ? new() { [ProviderKeys.Match] = "Audible:" + id } : new() { [ProviderKeys.Match] = "Audible:" + id, [ProviderKeys.Narrators] = narrator };
     void OfFile(Book book, string name) => peopleOf[book.Files[0].Id] = new() { new PersonInfo { Name = name, Type = PersonKind.Narrator } };
-    void Unnamed(Book book, string id, bool owed = false) =>
-        overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = id, Title = "Voiced" }, coverSaved: false), owed); return o; });
+    void Unnamed(Book book, string id, bool owed = false, string? overview = null, string[]? genres = null) =>
+        overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = id, Title = "Voiced", Description = overview, Genres = (genres ?? []).ToList() }, coverSaved: false), owed); return o; });
+    bool Finished(string status) => status.StartsWith("done ", StringComparison.Ordinal) && status.EndsWith(" left ", StringComparison.Ordinal);
     void VoicedIs(string what, (string Status, BookOverride? Record) made, string expected)
     {
         var said = made.Record is null ? "no record" : $"{made.Record.Match?.Id} [{string.Join(",", (made.Record.HasItemEdits ? made.Record.Narrators : made.Record.Match?.Narrators) ?? [])}]";
-        Check("a combined book's narrators, " + what, made.Status.StartsWith("done ", StringComparison.Ordinal) && made.Status.EndsWith(" left ", StringComparison.Ordinal) && said == expected, $"{made.Status} | {said}");
+        Check("a combined book's narrators, " + what, Finished(made.Status) && said == expected, $"{made.Status} | {said}");
     }
 
     VoicedIs("a match picked meanwhile that names none: not the ones of the match before",
@@ -3906,37 +3907,36 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     // Its description and genres too (dogear-bug-combine-empties-details): written in the new file as the page shows them, and
     // then emptied by the record. Seen live on 12.4 for a match without any, and for an edit saved in 0.11.0.0.
     void Says(BaseItem item, string? overview, params string[] genres) => (item.Overview, item.Genres) = (overview, genres);
-    void FileSays(Book book, string? overview, params string[] genres) => Says((BaseItem)listRows.WithId(book.Files[0].Id)!, overview, genres); // ! : listed
+    void FileSays(Book book) => Says((BaseItem)listRows.WithId(book.Files[0].Id)!, "From the file.", "Fantasy"); // ! : listed
     void PickTold(Book book, BaseItem row, string id, string? overview = null, string[]? genres = null, bool owed = false)
     {
         if (!owed) { Matched(row, id); Says(row, overview, genres ?? []); } // else a scan has saved the item as it was before
-        var pick = new BookCandidate { Source = "Audible", Id = id, Title = "Told", Description = overview, Genres = (genres ?? []).ToList() };
-        overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(pick, coverSaved: false), owed); return o; });
+        Unnamed(book, id, owed, overview, genres);
     }
     void ToldIs(string what, (string Status, BookOverride? Record) made, string expected)
     {
         var said = made.Record is not { } r ? "no record" : r.HasItemEdits ? $"[{r.Overview}] [{string.Join(",", r.Genres ?? [])}]" : $"[{r.Match?.Description}] [{string.Join(",", r.Match?.Genres ?? [])}]";
-        Check("a combined book's description and genres, " + what, made.Status.StartsWith("done ", StringComparison.Ordinal) && made.Status.EndsWith(" left ", StringComparison.Ordinal) && said == expected, $"{made.Status} | {said}");
+        Check("a combined book's description and genres, " + what, Finished(made.Status) && said == expected, $"{made.Status} | {said}");
     }
 
-    BookOverride Edit011() => new() { HasItemEdits = true, Overview = null, Genres = [], Narrators = [] }; // its dialog showed the files' as none
-    ToldIs("a picked match without any: its files'", await Voiced("Told Picked", (b, row) => { PickTold(b, row, "B0FIRST001"); FileSays(b, "From the file.", "Fantasy"); }), "[From the file.] [Fantasy]");
+    BookOverride Edit011() => new() { HasItemEdits = true, Genres = [], Narrators = [] }; // its dialog showed the files' as none
+    ToldIs("a picked match without any: its files'", await Voiced("Told Picked", (b, row) => { PickTold(b, row, "B0FIRST001"); FileSays(b); }), "[From the file.] [Fantasy]");
     ToldIs("a picked match without genres: its own description, and its files' genres",
-        await Voiced("Told Half", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's."); FileSays(b, "From the file.", "Fantasy"); }), "[The match's.] [Fantasy]");
-    ToldIs("a picked match with both: its own", await Voiced("Told Whole", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's.", ["Epic"]); FileSays(b, "From the file.", "Fantasy"); }), "[The match's.] [Epic]");
+        await Voiced("Told Half", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's."); FileSays(b); }), "[The match's.] [Fantasy]");
+    ToldIs("a picked match with both: its own", await Voiced("Told Whole", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's.", ["Epic"]); FileSays(b); }), "[The match's.] [Epic]");
     ToldIs("a picked match without any, which its item has got since: those",
-        await Voiced("Told Since", (b, row) => { PickTold(b, row, "B0FIRST001"); Says(row, "Found since.", "Epic"); FileSays(b, "From the file.", "Fantasy"); }), "[Found since.] [Epic]");
+        await Voiced("Told Since", (b, row) => { PickTold(b, row, "B0FIRST001"); Says(row, "Found since.", "Epic"); FileSays(b); }), "[Found since.] [Epic]");
     ToldIs("a match without any picked meanwhile: not those of the match before",
         await Voiced("Told Repicked", (b, row) => PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]), (b, row) => PickTold(b, row, "B0SECOND01")), "[] []");
     ToldIs("...its files' still",
-        await Voiced("Told Repicked Tagged", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b, "From the file.", "Fantasy"); }, (b, row) => PickTold(b, row, "B0SECOND01")), "[From the file.] [Fantasy]");
+        await Voiced("Told Repicked Tagged", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b); }, (b, row) => PickTold(b, row, "B0SECOND01")), "[From the file.] [Fantasy]");
     ToldIs("...still owed to its item, which has the match before: its files'",
-        await Voiced("Told Owed", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b, "From the file.", "Fantasy"); }, (b, row) => PickTold(b, row, "B0SECOND01", owed: true)), "[From the file.] [Fantasy]");
-    ToldIs("an edit of 0.11.0.0 without any: its files'", await Voiced("Told Edited", (b, _) => { overrides.Set(b.Key, Edit011()); FileSays(b, "From the file.", "Fantasy"); }), "[From the file.] [Fantasy]");
+        await Voiced("Told Owed", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b); }, (b, row) => PickTold(b, row, "B0SECOND01", owed: true)), "[From the file.] [Fantasy]");
+    ToldIs("an edit of 0.11.0.0 without any: its files'", await Voiced("Told Edited", (b, _) => { overrides.Set(b.Key, Edit011()); FileSays(b); }), "[From the file.] [Fantasy]");
     ToldIs("...given one in Jellyfin's own editor since: that one",
-        await Voiced("Told Edited Since", (b, row) => { overrides.Set(b.Key, Edit011()); Says(row, "Jellyfin's own."); FileSays(b, "From the file.", "Fantasy"); }), "[Jellyfin's own.] [Fantasy]");
+        await Voiced("Told Edited Since", (b, row) => { overrides.Set(b.Key, Edit011()); Says(row, "Jellyfin's own."); FileSays(b); }), "[Jellyfin's own.] [Fantasy]");
     ToldIs("emptied in an edit: none",
-        await Voiced("Told Emptied", (b, _) => { var o = Edit011(); (o.OverviewEmptied, o.GenresEmptied) = (true, true); overrides.Set(b.Key, o); FileSays(b, "From the file.", "Fantasy"); }), "[] []");
+        await Voiced("Told Emptied", (b, _) => { var o = Edit011(); (o.OverviewEmptied, o.GenresEmptied) = (true, true); overrides.Set(b.Key, o); FileSays(b); }), "[] []");
     ToldIs("one file, a picked match without any: none", await Voiced("Told One", (b, row) => { Says(row, "From the file.", "Fantasy"); PickTold(b, row, "B0FIRST001"); }, files: 1), "[] []");
     ToldIs("one file, an edit of 0.11.0.0 without any, and one given in Jellyfin's own editor as it is encoded: that one",
         await Voiced("Told One Given", (b, _) => overrides.Set(b.Key, Edit011()), encoding: (_, row) => Says(row, "Jellyfin's own.", "Epic"), files: 1), "[Jellyfin's own.] [Epic]");
@@ -9081,6 +9081,27 @@ using (var pickCombiner = OwedConvert(Guid.NewGuid(), narrators: pickShown))
     Check("...one that named no narrators: the ones the book showed go on with it, not none", pickVoices == string.Join(",", pickShown) && !PickOwed(), $"[{pickVoices}] {PickOwed()}");
 }
 
+// ...and a pick without any that came after its item was noted for the last time, with the match before on it: not that one's.
+(pickUnnamed.Description, pickUnnamed.Genres) = (null, new());
+overrides.Update(owedDir, o => { o!.Match = PickedMatch.Of(pickUnnamed, coverSaved: false); return o; }); // ! : as above
+var pickBefore = new M4bCombiner.PendingMigration
+{
+    NewPath = owedParts[0].Path, NewPaths = new() { owedParts[0].Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys(),
+    Match = new() { [ProviderKeys.Match] = "Audible:B0BEFORE01" }, MatchNarrators = new[] { "Voice Before" }, Overview = "Before.", Genres = new[] { "Before" }, FileMatch = "Audible:B0BEFORE01", FileNarrators = new[] { "File Voice" }, FileGenres = new[] { "File genre" }
+};
+using (var pickCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { pickBefore })))))
+{
+    allItems.Remove(owedParts[1]);
+    index.Invalidate();
+    var pickApplied = await pickCombiner.ApplyPendingAsync(index.GetBooks());
+    var pickKept = overrides.Get(owedDir)?.Match;
+    Check("...one picked after the match before was noted: none of that match's description, genres and narrators, but its files' genres",
+        pickApplied == 1 && pickKept is { Narrators: [], Genres: ["File genre"], Description: null }, $"{pickApplied} [{string.Join(",", pickKept?.Narrators ?? [])}] [{string.Join(",", pickKept?.Genres ?? [])}] {pickKept?.Description}");
+    allItems.Add(owedParts[1]);
+    index.Invalidate();
+    await renames.MigrateAsync();
+}
+
 // Its cover not saved at the put-back: the match goes on without it, once, and the cover once it can be saved.
 await Pick();
 PickRename("Picked (10)");
@@ -11507,9 +11528,9 @@ Check("cover upload endpoint: an image is saved (204) by its bytes' type, under 
 // Over the endpoint's limit, reading the request throws, before its first byte or after many (dogear-bug-cover-too-large-no-reason).
 (uploadCover, var uploadCopies) = (overrides.Get(cutBook.Key)?.CoverFile, Directory.GetFiles(overrides.CoverDirectory).Length);
 var tooLarge = new List<string>();
-foreach (var start in new[] { Array.Empty<byte>(), Png(4, 5, 6).ToArray() })
+foreach (var sent in new[] { Array.Empty<byte>(), Png(4, 5, 6).ToArray() })
 {
-    uploadRequest.Body = new TooLargeBody(start);
+    uploadRequest.Body = new FailingStream(sent, new Microsoft.AspNetCore.Http.BadHttpRequestException("Request body too large. The max request body size is 25000000 bytes.", 413)); // Kestrel's
     tooLarge.Add(await Asked(() => abandonEdits.UploadImageAsync(cutBook.Id, default), r => r is Microsoft.AspNetCore.Mvc.ObjectResult o ? $"{o.StatusCode} {o.Value}" : $"{r}"));
 }
 
@@ -14205,13 +14226,6 @@ public sealed class ImageHosts
     }
 }
 
-// A request's body past the endpoint's size limit, as Kestrel reads it: what fits, then its exception.
-public sealed class TooLargeBody(byte[] start) : MemoryStream(start)
-{
-    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-        await base.ReadAsync(buffer, cancellationToken) is > 0 and var read ? read : throw new Microsoft.AspNetCore.Http.BadHttpRequestException("Request body too large. The max request body size is 25000000 bytes.", 413);
-}
-
 public class NotFoundHandler : System.Net.Http.HttpMessageHandler
 {
     protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
@@ -14375,20 +14389,17 @@ public sealed class Watch : ILogger
     }
 }
 
-// A stream that gives its bytes, then throws an I/O error (a read that fails part-way). Not seekable, as a file on a
+// A stream that gives its bytes, then throws an I/O error, or the one given (a read that fails part-way). Not seekable, as a file on a
 // failing mount may be: an XmlReader then reads as it is made, and an empty head fails there, unwrapped.
-public class FailingStream : MemoryStream
+public class FailingStream(byte[] head, Exception? why = null) : MemoryStream(head)
 {
-    public FailingStream(byte[] head)
-        : base(head)
-    {
-    }
+    private readonly Exception _why = why ?? new IOException("test: the read fails part-way");
 
     public override bool CanSeek => false;
 
-    public override int Read(byte[] buffer, int offset, int count) => Position < Length ? base.Read(buffer, offset, count) : throw new IOException("test: the read fails part-way");
+    public override int Read(byte[] buffer, int offset, int count) => Position < Length ? base.Read(buffer, offset, count) : throw _why;
 
-    public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw new IOException("test: the read fails part-way");
+    public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw _why;
 }
 
 // An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say),

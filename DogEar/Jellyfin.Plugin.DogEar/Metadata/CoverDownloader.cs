@@ -96,7 +96,7 @@ public sealed class CoverDownloader
         var image = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         if (BookService.ImageExtensionOf(image) is { } kind)
         {
-            mimeType = MimeTypes.GetMimeType("cover" + kind); // its bytes', as an upload's
+            mimeType = BookService.MimeFor(kind);
         }
 
         // Jellyfin measures a file, and reads one as an SVG by its name alone. The temporary folder can be missing (a cache

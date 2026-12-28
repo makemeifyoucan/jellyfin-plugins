@@ -141,9 +141,9 @@ public sealed partial class M4bCombiner
         {
             (m.Overview, m.Genres) = _books.OwnDetails(book, item);
             (m.FileOverview, m.FileGenres) = BookService.FilesDetails(book);
+            m.MatchNarrators = BookMetadataService.NarratorsOn(item);
         }
 
-        m.MatchNarrators = m.Paths.Count == 1 ? BookMetadataService.NarratorsOn(item) : Array.Empty<string>();
         if (!item.SupportsPeople)
         {
             return;
@@ -550,9 +550,7 @@ public sealed partial class M4bCombiner
             if (o is not null)
             {
                 FollowFiles(o, m, book);
-                var match = m.Match.GetValueOrDefault(ProviderKeys.Match);
-                var (overview, genres) = BookService.DetailsUnder(o.Match, match, (m.Overview, m.Genres), (m.FileOverview, m.FileGenres));
-                o.KeepShown(overview, genres, BookService.NarratorsUnder(o.OwedMatch, match, m.MatchNarrators, m.FileMatch, () => m.FileNarrators));
+                KeepShown(o, m);
                 if (book.Id != m.OldBookId)
                 {
                     o.ItemMadeAgain(); // a folder whose files were each converted kept its item, and what is on it
@@ -566,6 +564,24 @@ public sealed partial class M4bCombiner
             BookService.ChaptersChanged();
             _index.Invalidate();
         }
+    }
+
+    // What the book shows where its record names none, as the record is now: its own item's, else its files' (as
+    // BookService.OverviewOf and NarratorsOf have it). Not the item's when another match has been picked since it was noted: a
+    // pick takes them off it.
+    private static void KeepShown(BookOverride o, PendingMigration m)
+    {
+        var match = m.Match.GetValueOrDefault(ProviderKeys.Match);
+        var own = (m.Overview, m.Genres, Narrators: m.MatchNarrators);
+        if (o.Match is { } pick && !string.Equals(pick.MatchId, match, StringComparison.OrdinalIgnoreCase))
+        {
+            (match, own) = (pick.MatchId, (null, Array.Empty<string>(), Array.Empty<string>()));
+        }
+
+        o.KeepShown(
+            own.Overview ?? m.FileOverview,
+            own.Genres.Length > 0 ? own.Genres : m.FileGenres,
+            BookService.NarratorsUnder(o.OwedMatch, match, own.Narrators, m.FileMatch, () => m.FileNarrators));
     }
 
     /// <summary>
@@ -778,7 +794,7 @@ public sealed partial class M4bCombiner
 
         /// <summary>
         /// Gets or sets the description the book's own item had, when the book becomes one file (BookService.OwnDetails). With the
-        /// files', it is what the book shows under its record, as that is once the edits move (BookService.DetailsUnder). None in
+        /// files', it is what the book shows under its record, as that is once the edits move (KeepShown). None in
         /// entries written before it was kept, and so for the three below.
         /// </summary>
         public string? Overview { get; set; }

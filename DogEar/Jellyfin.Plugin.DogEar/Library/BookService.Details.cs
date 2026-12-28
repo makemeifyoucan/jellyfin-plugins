@@ -235,10 +235,11 @@ public sealed partial class BookService
     /// <param name="ofFile">The first file's narrators, asked for only when they count.</param>
     public static string[] NarratorsUnder(PickedMatch? pick, string? match, string[] matched, string? fileMatch, Func<string[]> ofFile)
     {
+        static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         var books = pick?.MatchId ?? match;
         return pick is { Narrators.Length: > 0 } ? pick.Narrators
-            : matched.Length > 0 && SameMatch(books, match) ? matched // the picked match's too, when they were found later
-            : string.IsNullOrEmpty(fileMatch) || string.IsNullOrEmpty(books) || SameMatch(books, fileMatch) ? ofFile()
+            : matched.Length > 0 && Same(books, match) ? matched // the picked match's too, when they were found later
+            : string.IsNullOrEmpty(fileMatch) || string.IsNullOrEmpty(books) || Same(books, fileMatch) ? ofFile()
             : Array.Empty<string>();
     }
 
@@ -252,8 +253,6 @@ public sealed partial class BookService
         return book.Representative.SupportsPeople && (edit.Owed is not null || edit.Narrators is { Length: > 0 }) ? (null, Array.Empty<string>())
             : (MatchOf(book.Files[0]), NarratorsIn(_library.GetPeople(book.Files[0])));
     }
-
-    private static bool SameMatch(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private static string? MatchOf(BaseItem item) => item.GetProviderId(Metadata.ProviderKeys.Match);
 
@@ -344,25 +343,14 @@ public sealed partial class BookService
 
     /// <summary>
     /// The description and genres of the book's own item (<paramref name="item"/>, as it is now), for a change of the book's
-    /// files to keep (<see cref="DetailsUnder"/>). None while its record's are owed to it: it has another match's then, or an
-    /// older copy's.
+    /// files to keep (M4bCombiner.KeepShown). None while its record's are owed to it: it has another match's then, or an older
+    /// copy's.
     /// </summary>
     public (string? Overview, string[] Genres) OwnDetails(Book book, BaseItem item) =>
         _overrides.ItemEdit(book.Key).Owed is null ? (item.Overview, item.Genres ?? Array.Empty<string>()) : (null, Array.Empty<string>());
 
     /// <summary>The description and genres the book's files give it where its own item has none, for the same.</summary>
     public static (string? Overview, string[] Genres) FilesDetails(Book book) => (FilesOverview(book, book.Files), FilesGenres(book, book.Files));
-
-    /// <summary>
-    /// The description and genres a book has where its record names none (<see cref="OverviewOf"/>): its own item's, else its
-    /// files'. Not the item's from before the match was picked, which that pick took off it.
-    /// </summary>
-    /// <param name="pick">The picked match, or null.</param>
-    /// <param name="match">The id of the item's match as <paramref name="own"/> was read.</param>
-    /// <param name="own">The item's (<see cref="OwnDetails"/>).</param>
-    /// <param name="files">The files' (<see cref="FilesDetails"/>).</param>
-    public static (string? Overview, string[] Genres) DetailsUnder(PickedMatch? pick, string? match, (string? Overview, string[] Genres) own, (string? Overview, string[] Genres) files) =>
-        pick is not null && !SameMatch(pick.MatchId, match) ? files : (own.Overview ?? files.Overview, own.Genres.Length > 0 ? own.Genres : files.Genres);
 
     // What the files give a book whose own item isn't one of them: none for a book that is its one file, whose item has
     // them itself.

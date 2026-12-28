@@ -146,15 +146,15 @@ public sealed class BookOverride
     }
 
     /// <summary>
-    /// Keeps the description, genres and narrators the book has under this record (BookService.DetailsUnder and
-    /// NarratorsUnder), before the record goes on an item that has its own (a book combined into one file): what is put on
-    /// it, the edit or else the match, would empty those it names none of. What an edit emptied stays so.
+    /// Keeps the description, genres and narrators the book has where this record names none, before the record goes on an
+    /// item that has its own (a book combined into one file): what is put on it, the edit or else the match, would empty
+    /// them. What an edit emptied stays so.
     /// </summary>
     public void KeepShown(string? overview, string[] genres, string[] narrators)
     {
-        static string[]? Kept(string[]? own, bool emptied, string[] shown) => own is { Length: > 0 } || emptied || shown.Length == 0 ? own : shown;
         if (HasItemEdits)
         {
+            static string[]? Kept(string[]? own, bool emptied, string[] shown) => own is { Length: > 0 } || emptied || shown.Length == 0 ? own : shown;
             Overview ??= OverviewEmptied ? null : overview;
             Genres = Kept(Genres, GenresEmptied, genres);
             Narrators = Kept(Narrators, NarratorsEmptied, narrators);
@@ -164,8 +164,8 @@ public sealed class BookOverride
             Match = match with
             {
                 Description = match.Description ?? overview,
-                Genres = Kept(match.Genres, false, genres)!, // ! : null only for none
-                Narrators = Kept(match.Narrators, false, narrators)!
+                Genres = match.Genres.Length > 0 ? match.Genres : genres,
+                Narrators = match.Narrators.Length > 0 ? match.Narrators : narrators
             };
         }
     }
@@ -291,7 +291,10 @@ public sealed record PickedMatch
     /// <summary>Gets the authors that go on the item (<see cref="BookMetadataService.Credited"/>).</summary>
     public string[] Authors { get; init; } = Array.Empty<string>();
 
-    /// <summary>Gets the narrators that go on the item: the match's, or those kept with it (<see cref="BookOverride.KeepShown"/>), as for the description and genres.</summary>
+    /// <summary>
+    /// Gets the narrators that go on the item: the match's, or those kept with it (<see cref="BookOverride.KeepShown"/>), as
+    /// for the description and genres.
+    /// </summary>
     public string[] Narrators { get; init; } = Array.Empty<string>();
 
     public string? Description { get; init; }

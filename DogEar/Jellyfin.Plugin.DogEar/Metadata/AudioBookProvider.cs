@@ -16,8 +16,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// <summary>
 /// Plugs the key-free sources into Jellyfin's normal metadata pipeline for AudioBook items, so Refresh Metadata works.
 /// Jellyfin has no Identify of its own for them (jellyfin-web v12.4 itemHelper.js lines 132-146, and no search address in
-/// ItemLookupController.cs): DogEar's does that. Enable "DogEar" under the library's AudioBook metadata/image fetchers. In a copy of the
-/// plugin that stands aside (see the remarks on <see cref="Plugin"/>), it finds nothing and offers no images, so each
+/// ItemLookupController.cs): DogEar's does that. Enable "DogEar" under the library's AudioBook metadata/image fetchers. In a
+/// copy of the plugin that stands aside (see the remarks on <see cref="Plugin"/>), it finds nothing and offers no images, so each
 /// book is looked up once, by the other copy's. Nor while DogEar can't read its settings or data
 /// (<see cref="Storage.DataHold.LookupsHeld"/>): a refresh then writes nothing through DogEar, which would look up on the
 /// default sources. Nor while Jellyfin's library list can't be read, with none read before (<see cref="BookIndex.TryGetLibraries"/>):
