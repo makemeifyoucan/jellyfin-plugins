@@ -198,7 +198,7 @@ its size (and name) and moves its data across:
 - the match picked in Identify: its details and its cover, under your edits and your own cover. One picked in 0.12.0.0 or
   earlier isn't in DogEar's record yet: pick it once more to have it follow. A book matched by itself is matched anew, so
   putting a wrong folder name right gives it the right match. So is one you have since matched in Jellyfin's own
-  Identify, and one whose files you replaced by another recording's
+  Identify, and one whose files you replaced by another recording's, under other names
 
 This works when you rename a single m4b too, as long as no other audiobook file has exactly the same size. When the
 match is unclear, DogEar leaves the data alone rather than guess.

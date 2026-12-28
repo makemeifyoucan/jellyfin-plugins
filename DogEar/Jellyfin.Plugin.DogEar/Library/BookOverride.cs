@@ -59,6 +59,13 @@ public sealed class BookOverride
     public PickedMatch? Match { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether a match picked in Identify started this record where it is: the book may have
+    /// an earlier one, left at the path it had, to take over (<see cref="TakeOver"/>). Any other record can be the older of
+    /// the two, and what it would replace is then the later choice: an edit, a cover.
+    /// </summary>
+    public bool StartedByPick { get; set; }
+
+    /// <summary>
     /// Gets or sets the file name of the copy kept of an uploaded cover (or of one from an address, when it was owed to the
     /// item: <see cref="Owed"/>), in the plugin's covers folder
     /// (<see cref="BookOverrides.CoverCopy"/> finds it). Records of 0.11.0.0 and earlier have its whole path there.
@@ -171,12 +178,15 @@ public sealed class BookOverride
     }
 
     /// <summary>
-    /// Takes over what this record lacks and a pick leaves of the book's earlier one, <paramref name="before"/>, left at the
-    /// path the book had: the match was picked at the new path before the record had followed the book there. Returns the cover's copy (<see cref="CoverFile"/>) that no record keeps any more, or null.
+    /// Takes over what a pick leaves of the book's earlier record, <paramref name="before"/>, left at the path the book had:
+    /// the match was picked at the new path before the record had followed the book there, and started this one. Returns the cover's copy (<see cref="CoverFile"/>) that no record keeps any more, or null.
     /// </summary>
     public string? TakeOver(BookOverride before)
     {
-        // One of these set, or an edit made since, says what they all are, by what it leaves out too (BookService.Edited).
+        StartedByPick = false;
+
+        // An edit made since says what they all are, by what it leaves out too (BookService.Edited), also one that another
+        // pick has forgotten the rest of.
         if (!HasItemEdits && Title is null && Author is null && Series is null && SeriesIndex is null && Year is null)
         {
             (Title, Author, Series, SeriesIndex, Year) = (before.Title, before.Author, before.Series, before.SeriesIndex, before.Year);
@@ -317,7 +327,7 @@ public sealed class PickedMatch
     };
 
     /// <summary>Whether an item with this id (<see cref="ProviderKeys.Match"/>) has this match.</summary>
-    public bool IsId(string matchId) => string.Equals(matchId, Source + ":" + Id, StringComparison.OrdinalIgnoreCase);
+    public bool IsId(string? matchId) => string.Equals(matchId, Source + ":" + Id, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The match as Identify had it, to be written as Identify writes one.</summary>
     public BookCandidate ToCandidate() => new()

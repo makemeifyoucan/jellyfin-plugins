@@ -600,9 +600,9 @@ public sealed class RenameTracker : IHostedService
             }
 
             var target = files[fileId].Book;
-            if (_overrides.Get(target.Key) is { Match: null })
+            if (_overrides.Get(target.Key) is { } its && !(its.StartedByPick && its.FirstFile is { } picked && target.Has(picked)))
             {
-                continue; // the new location already has its own edits; one with a match picked there takes what it lacks
+                continue; // the new location already has its own edits, or another book's, not only a match picked for this one
             }
 
             // On Windows a name that changed only its case is still there under the old one.

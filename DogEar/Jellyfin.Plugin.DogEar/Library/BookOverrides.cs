@@ -213,8 +213,9 @@ public sealed class BookOverrides : IDisposable
     /// Moves an override to a new book path (after the folder was renamed or moved), where its match, edit and cover are
     /// owed to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the
     /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
-    /// keeps them, and the moved ones stay where they were; but for one with a match picked
-    /// there, which is given what it lacks of them (<see cref="BookOverride.TakeOver"/>).
+    /// keeps them, and the moved ones stay where they were; but for one that a match
+    /// picked there has started (<see cref="BookOverride.StartedByPick"/>), which is given what a pick leaves of them
+    /// (<see cref="BookOverride.TakeOver"/>).
     /// Returns the cover's copy that no record keeps any more, or null.
     /// </summary>
     public string? Rekey(string from, string to)
@@ -222,7 +223,7 @@ public sealed class BookOverrides : IDisposable
         lock (_lock)
         {
             var there = _items.GetValueOrDefault(to);
-            if (there is { Match: null } || !_items.Remove(from, out var o))
+            if (there is { StartedByPick: false } || !_items.Remove(from, out var o))
             {
                 return null;
             }
@@ -231,6 +232,7 @@ public sealed class BookOverrides : IDisposable
             if (there is null)
             {
                 o.ItemMadeAgain();
+                o.StartedByPick = false; // it was the book's at its old path: another record there may be newer
                 _items[to] = o;
             }
             else

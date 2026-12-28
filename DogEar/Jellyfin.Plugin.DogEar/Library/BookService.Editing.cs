@@ -468,7 +468,7 @@ public sealed partial class BookService
         string? copy = null;
         _overrides.Update(book.Key, o =>
         {
-            o ??= new BookOverride();
+            o ??= new BookOverride { StartedByPick = true };
             copy = coverSaved ? o.CoverFile : null; // the match's cover replaced it: the copy would only take up space
             o.Pick(PickedMatch.Of(c, coverSaved), owed);
             o.TieTo(book.KeyAt(0), replace: true);
