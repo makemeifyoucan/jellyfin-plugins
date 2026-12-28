@@ -2,7 +2,7 @@
 'use strict';
 const { followed, sleep, turns, until, wait } = require('./run');
 const { appliedCount, checksOf } = require('./checks');
-const { filmItem, jellyfinPlayback, songItem } = require('./playback');
+const { filmItem, jellyfinPlayback, liveChannels, songItem } = require('./playback');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) with a queue playing: songs(n) or films(n).
 // An item on its way waits for the server's answer: answer() lets the oldest go, as far as its start; settle()
@@ -92,14 +92,6 @@ async function nextStops(fixes, kind, opts = {}) {
     const spinner = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
     const heads = [];
     let book = null, songs = null, counted = null, held = false;
-    const firesEmpty = (w, player) => {
-        const stop = player.stop;
-        player.stop = function () {
-            if (player._currentSrc) { return stop.apply(this, arguments); }
-            w.Events.trigger(player, 'stopped', [{ src: null }]);
-            return w.Promise.resolve();
-        };
-    };
     const t = await jellyfinPlayback(fixes, {
         app: !!opts.appVideo, hls: true, registered: opts.registered,
         before: win => { win.Loading = spinner; },
@@ -195,7 +187,7 @@ async function firstStop(fixes, opts = {}) {
     t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged
     // Makes what the audio player (or player) is handed next a live stream's, as the server's PlaybackInfo does for a channel.
     // Called after the pick: over the fix's wrapper, put there at the pick.
-    t.goLive = (player = t.audio) => { const play = player.play; player.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); }; };
+    t.goLive = (player = t.audio) => { t.ends = liveChannels(t, [player]).ends; };
     t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} spinner ${spinner.shown} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
     return t;
 }
@@ -235,4 +227,28 @@ function sheetHeld() {
     return { come: () => come(), players: p => { const play = p.video.play; p.video.play = function (s) { return waits.then(() => play.call(this, s)); }; return [p.audio, p.video]; } };
 }
 
-module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introFilm, introTwice, heldBeforeAsked, letOn, sheetHeld };
+// players (as sheetHeld's): the video player's play of item id begins, and answers only once answer() is called, if ever
+// (hls.js's, once ended, never does). Loaded again, it answers as any.
+function unanswered(id) {
+    let answer = null;
+    return { answer: () => answer(), players: p => {
+        const play = p.video.play;
+        p.video.play = function (s) {
+            const played = play.apply(this, arguments);
+            return s.item.Id === id && s.resetSubtitleOffset !== false ? new Promise(resolve => { answer = resolve; }) : played;
+        };
+        return [p.audio, p.video];
+    } };
+}
+
+// A player whose stop fires 'stopped' holding nothing too, as a Jellyfin without the bug would.
+function firesEmpty(w, player) {
+    const stop = player.stop;
+    player.stop = function () {
+        if (player._currentSrc) { return stop.apply(this, arguments); }
+        w.Events.trigger(player, 'stopped', [{ src: null }]);
+        return w.Promise.resolve();
+    };
+}
+
+module.exports = { firesEmpty, nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introFilm, introTwice, heldBeforeAsked, letOn, sheetHeld, unanswered };

@@ -39,7 +39,7 @@ function mediaSessionShim() {
 
 // jellyfin-web's page-change pagehide (a CustomEvent from a view), on its way to window.
 function onPageHide(e) {
-    if (!(e instanceof CustomEvent) || e.target.nodeType !== 1 || !mediaSessionShim()) {
+    if (!(e instanceof CustomEvent) || !sentByView(e) || !mediaSessionShim()) {
         return;
     }
     if (pageChange) {

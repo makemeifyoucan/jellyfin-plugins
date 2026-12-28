@@ -102,7 +102,10 @@ function keepSignIn(input, init, first, send) {
             }
             listen(Promise.resolve(p));
         };
-        var hidden = function () {
+        var hidden = function (e) {
+            if (sentByView(e)) {
+                return;
+            }
             gone = true;
             clearTimeout(timer);
         };

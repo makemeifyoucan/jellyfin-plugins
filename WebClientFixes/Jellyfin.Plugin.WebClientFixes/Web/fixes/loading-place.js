@@ -76,10 +76,9 @@ function openedPlace(stream) {
     return data.PlaybackPositionTicks || 0;
 }
 
-// Each state read (noteRead). away: the item isn't at its place in the player, and was before, or has played. args: getPlayerState's;
-// naming its item, the read is the start report's. current: the current player, another device's when the item is being
-// moved there.
-function loadingState(state, player, away, args, current) {
+// Each state read (noteRead). away: the item isn't at its place in the player, and was before, or has played. named and
+// current: onPlayerState's; the current player is another device's when the item is being moved there.
+function loadingState(state, player, away, named, current) {
     var play = state && state.PlayState, item = play && placedItem(player);
     if (!item) {
         return;
@@ -100,6 +99,9 @@ function loadingState(state, player, away, args, current) {
         if (fixed) {
             play.PositionTicks = at;
         }
+        if (stream === player.__wcfPlace) {
+            return; // skipped-load's copy of one that has stopped (holdPlace): no fault of Jellyfin's
+        }
         if (Math.abs(ticks - at) > POSITION_NEAR) {
             state.__wcfLoading = { bug: true, at: at, was: ticks, counted: fixed };
         } else if (!own && at > POSITION_NEAR) {
@@ -114,7 +116,7 @@ function loadingState(state, player, away, args, current) {
         }
         return;
     }
-    var named = !!args[1], moved = !!current && !current.isLocalPlayer;
+    var moved = !!current && !current.isLocalPlayer;
     // 0, or NaN from a player already torn down
     var read = state.__wcfLoading = { bug: judged };
     if (fixed) {

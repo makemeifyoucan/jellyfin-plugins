@@ -17,7 +17,7 @@ var POSITION_NEAR = 100000000; // 10 s: a time read this near a place is it
 var SOUGHT_NEAR = 20000000; // 2 s: for a time from before the last seek
 var SEEK_ANSWERED = 30000; // a seek's own stream not here by then: the one playing counts again
 var placesFollowed = false;
-var onStateRead = null; // onStateRead(state, player, away, args, current): loading-place's look at each state
+var onStateRead = null; // onStateRead(state, player, away, named, current): loading-place's look at each state
 var onStartedElsewhere = null; // onStartedElsewhere(player, read): stream-position's, for a stream first at its place
 var handedFns = []; // fn(stream, player) as a player is handed a stream
 var readingOwn = false; // the player's own time is asked for, not stream-position's answer
@@ -220,13 +220,13 @@ function followPlaces() {
     }
     placesFollowed = true;
     document.addEventListener('seeking', noteSeeking, true);
+    onPlayerState(function (state, player, named, current) {
+        var away = noteRead(state && state.PlayState, player);
+        if (onStateRead) {
+            onStateRead(state, player, away, named, current);
+        }
+    });
     withPlaybackManager(function (pm) {
-        afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-            var current = currentPlayer(pm), player = args[0] || current, away = noteRead(state && state.PlayState, player);
-            if (onStateRead) {
-                onStateRead(state, player, away, args, current);
-            }
-        }, 'playbackManager.getPlayerState');
         afterMethod(pm, 'seek', null, function (self, args) {
             noteSeek(args[1] || currentPlayer(pm), Math.max(0, parseInt(args[0], 10) || 0)); // as changeStream reads them
         }, 'playbackManager.seek');

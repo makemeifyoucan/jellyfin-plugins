@@ -1,7 +1,7 @@
 // ================================================================ loading-place (not reported)
 'use strict';
 const {
-    appliedCount, AT_826, checksOf, filmItem, firstStop, followed, nextStops, quiet, songItem, streamStops, test, until
+    appliedCount, AT_826, checksOf, filmItem, firstStop, followed, nextStops, quiet, songItem, streamStops, test, until, wait
 } = require('../shared');
 
 // A 10-minute item with a saved place at 5:00, opened there over another one that plays (Jellyfin's bug: over nothing,
@@ -418,9 +418,8 @@ test('loading-place', async check => {
 test('loading-place', async check => {
     // The same two presses, the first's stream playing to 5:30, and the item picked from the queue while the second
     // press is still held (the queue's stream is made with the item's playOptions, playbackmanager.js v12.4 3100).
-    // Stopped as it loads; then the second press let on and stopped as it loads: each was handed to the player and
-    // hasn't played. With next-stop, without which that first Stop leaves the film shown as playing, and reported
-    // stopped once more.
+    // Stopped as it loads; then the second press let on: asked for before that Stop, it goes no further. With next-stop,
+    // without which that Stop leaves the film shown as playing, and reported stopped once more.
     const HALF_A_MINUTE = 300000000;
     const [numbered, stops, alone] = await Promise.all(['f=loading-place,skipped-load,next-stop', 'f=loading-place,next-stop', 'f=loading-place'].map(async f => {
         const t = await loadingAt(f, { twice: true });
@@ -429,14 +428,13 @@ test('loading-place', async check => {
         t.pm.setCurrentPlaylistItem(t.pm.streamInfos[1].item.PlaylistItemId); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
         await t.pm.stop(t.video); await followed();
         t.first = `${t.stopped()} counted ${appliedCount(t.w, 'loading-place')}`;
-        if (f === 'f=loading-place') { return t; }
-        t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
-        await t.pm.stop(t.video); await followed();
+        if (f !== 'f=loading-place') { t.pm.release('precheck'); await followed(); await wait(1500); }
         return t;
     }));
     // later: the second press made once the first's stream has reached its player and plays: the same.
-    // played: the same, but the queue's stream plays before the press goes on: that one is stopped where it is, and the
-    // press's own stream, handed over after it, hasn't played.
+    // played: the same, but the queue's stream plays before the press goes on: with skipped-load the press, the older,
+    // goes no further; without, that stream is stopped where it is, and the press's own, stopped as it loads, hasn't
+    // played.
     const laterPress = (f, played) => loadingAt(f).then(async t => {
         await t.begin(); t.media.advance(t.el, 30); await t.resumedAgain();
         t.pm.unhold('precheck');
@@ -448,20 +446,23 @@ test('loading-place', async check => {
             await t.pm.stop(t.video); await followed();
         }
         t.first = `${t.stopped()} counted ${appliedCount(t.w, 'loading-place')}`;
-        t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.loads();
-        await t.pm.stop(t.video); await followed();
+        t.pm.release('precheck'); await followed(); await wait(1500);
+        if (t.pm.held('playbackInfo')) { await t.loads(); }
+        if (played) { await t.pm.stop(t.video); await followed(); }
         return t;
     });
     const BOTH = ['f=loading-place,skipped-load,next-stop', 'f=loading-place,next-stop'];
     const [later, played] = await Promise.all([Promise.all(BOTH.map(f => laterPress(f, false))), Promise.all(BOTH.map(f => laterPress(f, true)))]);
-    const taken = t => t.first === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT} counted 1` && t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT},${LEFT}` && appliedCount(t.w, 'loading-place') === 2 && sound(t);
-    check('loading-place: an item resumed twice, picked from the queue while the second press is on its way, stopped while it loads, then the press\'s own stream stopped while it loads: each with no position and failed', taken(numbered), `first ${numbered.first}; ${numbered.told()}`);
+    const taken = t => t.first === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT} counted 1` && t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT}` && appliedCount(t.w, 'loading-place') === 1 && !t.pm.getCurrentPlayer() && sound(t);
+    check('loading-place: an item resumed twice, picked from the queue while the second press is on its way, stopped while it loads: no position and failed, and the press goes no further', taken(numbered), `first ${numbered.first}; ${numbered.told()}`);
     check('loading-place: ...next-stop\'s numbers alone: the same', taken(stops), `first ${stops.first}; ${stops.told()}`);
     for (const t of later) {
         check('loading-place: ...the second press made after the first\'s stream reached its player: the same', taken(t), `first ${t.first}; ${t.told()}`);
     }
-    for (const t of played) {
-        check('loading-place: ...and once the queue\'s stream has played: that one stopped where it is, the press\'s own stream, stopped while it loads, with no position and failed', t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},${LEFT}` && appliedCount(t.w, 'loading-place') === 1 && sound(t), t.told());
+    check('loading-place: ...and once the queue\'s stream has played: it plays on, and is stopped where it is', played[0].stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES}` && !appliedCount(played[0].w, 'loading-place') && sound(played[0]), played[0].told());
+    {
+        const t = played[1];
+        check('loading-place: ...next-stop\'s numbers alone: that one stopped where it is, the press\'s own stream, stopped while it loads, with no position and failed', t.stopped() === `${FIVE_MINUTES + HALF_A_MINUTE},${FIVE_MINUTES},${LEFT}` && appliedCount(t.w, 'loading-place') === 1 && sound(t), t.told());
     }
     check('loading-place: ...no fix that numbers the plays on: the queue\'s stream the same', alone.first === `${FIVE_MINUTES + HALF_A_MINUTE},${LEFT} counted 1` && sound(alone), `first ${alone.first}; ${alone.told()}`);
 });

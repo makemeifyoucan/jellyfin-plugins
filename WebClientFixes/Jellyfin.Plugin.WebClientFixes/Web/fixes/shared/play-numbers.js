@@ -15,7 +15,7 @@
 //    plugin's to end. It only counts, in step 2, as something picked after the older plays. With no such player there
 //    (DogEar's didn't load), nothing reads the mark once the call has returned: the play is numbered as any other. A fix that holds a play
 //    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
-//    (keepPlayNumber); next-stop keeps one for each press of Next, Previous or a queue's entry, beside that play.
+//    (keepPlayNumber). A press of Next, Previous or a queue's entry has a number the same way (numberPress).
 //    A video played from its start, which 12.4 may ask the server's intros for (getIntros, 265-270), goes on as a copy
 //    of the item handed over (ownItem): an intro played first reads the play's number from that item (step 2), where
 //    each play's options take the last one's place (2353), and a film's page hands over its one item at every press
@@ -33,18 +33,15 @@
 //    item played again from the queue has none.
 // A play that made no stream (refused in step 2, or failed after it) keeps its number on the copy of its options the
 // item picked has (2353): another press of that item object, from a place, may still have it to read (the app's
-// player's list), so it isn't taken out. Such an item, played again from a queue with no new press (a queue an older
-// press of it left, a later play holding the same item object where it isn't first), has that number on its stream
-// (3222, 2761) and is taken for that play there, once: step 3 takes the number out.
-// Played from the queue while a press of it is still on its way, it has that press's number the same way: it is that
-// press's play for the fixes from then on, and the press's own stream has no number.
-// A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
+// player's list), so it isn't taken out. Such an item, played again from a queue, goes by that press's number.
+// A play with no number (in a SyncPlay group) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop goes no further: playsNumbered at that Stop). server-wait goes by step 2 alone (onPlayChosen).
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
 var newestHanded = false; // whether a player has been handed that one
+var newestFailed = false; // whether one picked after it failed, nothing chosen or handed over since
 var earlierPlays = []; // the newest ones before it, oldest first: [number, handed], for when it fails
 var EARLIER_PLAYS_AT_MOST = 8;
 var playAskedFns = []; // the fixes' parts in step 2 (onPlayAsked), the last added first
@@ -78,20 +75,25 @@ function olderPlay(n) {
             earlierPlays = earlierPlays.concat([[newestPlay, newestHanded]]).slice(-EARLIER_PLAYS_AT_MOST);
         }
         newestPlay = n;
-        newestHanded = false;
+        newestHanded = newestFailed = false;
     }
     return false;
 }
 
-// Play n's playbackManager.play has settled. Failed before a player had it, it never counted: the newest play is the
-// one before it again, which an older one still on its way is measured against (with none before, it may play).
+// Play n is over: its playbackManager.play has settled, a press's play has failed, or its stream was withheld. Over
+// before a player had it, it never counted: the newest play is the one before it again, which an older one still on its
+// way is measured against (with none before, it may play).
 function playSettled(n) {
     if (n === newestPlay && !newestHanded) {
         var before = earlierPlays.pop() || [0, false];
         newestPlay = before[0];
         newestHanded = before[1];
+        newestFailed = true;
     } else {
         earlierPlays = earlierPlays.filter(function (p) { return p[0] !== n || p[1]; });
+    }
+    if (newestFailed && !playPending() && !ownComing()) {
+        stopLetGo(); // nothing is to come in place of what the player let go of had (skipped-load, rule 8)
     }
 }
 
@@ -102,13 +104,14 @@ function playPending() {
 
 // Play n's stream is handed to a player.
 function playHanded(n) {
+    newestFailed = false;
     if (n && n === newestPlay) {
         newestHanded = true;
     }
 }
 
-// A play's number, kept from its press by a fix that holds the play before step 1: counted from then on, so that a
-// Stop pressed meanwhile comes after it. Never used when the fix drops the play.
+// A play's number, kept from its press by a fix that holds the play before step 1, or for numberPress:
+// counted from then on, so that a Stop pressed meanwhile comes after it. Never used when the fix drops the play.
 function keepPlayNumber() {
     return ++playsNumbered;
 }
@@ -206,36 +209,28 @@ function numberAsked(options) {
     return n;
 }
 
-// Whether options are a play's, asked about for its step 2: 1, or 2 for ones an older play was asked about with (the first
-// item picked, played again from the queue); else 0. playbackManager gives a play's options isFirstItem as the play
-// begins (2395), and asks about those of an item that may come next too (askedAhead). Each player is asked within the
-// turn (3054-3071): the first one asked counts.
+// Whether options are a play's, asked about for its step 2. playbackManager gives a play's options isFirstItem as the
+// play begins (2395), and asks about those of an item that may come next too (askedAhead). Each player is asked within
+// the turn (3054-3071): the first one asked counts.
 function playAsks(options) {
     if (!options || !Object.prototype.hasOwnProperty.call(options, 'isFirstItem') || options === askedAhead || options === askedNow) {
-        return 0;
+        return false;
     }
     askedNow = options;
     Promise.resolve().then(function () { askedNow = null; });
-    if (options.__wcfAsked) {
-        return 2;
-    }
-    try {
-        Object.defineProperty(options, '__wcfAsked', { value: true }); // not enumerable: copied nowhere
-    } catch (e) {
-        return 0;
-    }
-    return 1;
+    return true;
 }
 
 // Step 2: asked(n, item) for each play playbackManager is about to choose a player for. n is 0 for one with no
-// number, or with another plugin's mark (that plugin ends its own). It answers true for a play that isn't to go on. The
+// number, or with another plugin's mark (that plugin ends its own), but for a press's (numberPress). It answers true for a play that isn't to go on. The
 // last added is asked first: next-stop's, after skipped-load's, so that a play a Stop ended is refused before
 // skipped-load takes it for the newest.
 function onPlayAsked(asked) {
     playAskedFns.unshift(asked);
 }
 
-// Then chosen(n, item), for each play that goes on: n is a marked one's too, and 0 for one with no number.
+// Then chosen(n, item), for each play that goes on: n is a marked one's too, and 0 for one with no number. The first added
+// is told first: server-wait's (itemChosen) after skipped-load's, which reads the move it still holds.
 function onPlayChosen(chosen) {
     playChosenFns.push(chosen);
 }
@@ -248,14 +243,16 @@ function numberAskedPlays(player) {
         return;
     }
     player.__wcfPlayAsked = true;
+    noteStreams(player); // for the fixes that put a stream back, or close it (closeLive)
     var make = function (before) {
         return function (item, options) {
-            var asks = playAsks(options);
-            if (asks) {
-                var n = asks > 1 ? 0 : numberAsked(options); // again: a number there is an older press's
+            if (playAsks(options)) {
+                // In a SyncPlay group a number there is that of a play from before it, of the same item.
+                var n = playsHere(foundPm) ? options.__wcfPress || numberAsked(options) : 0;
                 if (playAskedFns.some(function (asked) {
                     return attempt('a player asked for an item', asked, [n, item]) === true;
                 })) {
+                    playOver(n);
                     throw new Error('Web Client Fixes: a play that isn\'t to go on');
                 }
                 n = n || markedPlays[options.aspectRatio] || 0;
@@ -293,6 +290,141 @@ function playNumber(stream) {
     return stream.__wcfPlay;
 }
 
+// Next, Previous and a queue's entry (nextTrack, previousTrack, setCurrentPlaylistItem) are plays too, each with a number:
+// playbackManager hands such a play the options the queue's item has (3099, 3222, 3250), one object for all its plays.
+// While the call runs, the item has a copy of them instead, with the press's number, which that play alone goes on with
+// (steps 2 and 3, as any); then its own again, with what playbackManager changed. Jellyfin's own next item, as one ends,
+// is such a press, but no pick of the user's (own).
+var presses = []; // their numbers
+var PRESSES_AT_MOST = 20;
+// Jellyfin's own last one: { n, newest: the newest play at the item's end, done: come, refused or failed }.
+var ownPress = {};
+var PRESS_CHANGES = ['fullscreen', 'isFirstItem', 'mediaSourceId', 'startPositionTicks'];
+var ownNext = null; // in the turn Jellyfin's own Next comes in, if it does: its ownPress
+var cancelling = false; // as a play is cancelled, until what ends it has run
+
+// At an item's end, with a next one. Jellyfin asks for the user right after this (3594-3599), then calls nextTrack, or
+// doesn't (a video with "Play next episode automatically" off, the queue emptied since): that turn is told by the same
+// question asked first, which the API client answers from its cache. In any other turn a Next is the user's, also one
+// that names no player (a keyboard's or a remote's: inputManager.js v12.4 126).
+function ownNextComes() {
+    var end = { n: keepPlayNumber(), newest: newestPlay, done: false }; // numbered here: a Stop from here on is after it
+    window.ApiClient.getCurrentUser().then(function () {
+        ownNext = end;
+        setTimeout(function () {
+            if (ownNext === end) {
+                ownNext = null;
+            }
+        }, 0);
+    }, noop);
+}
+
+// At a playbackcancelled: what ends the play it was made for runs within this turn's promises (2408-2415). No timer:
+// a hidden page's comes late, and another play would go on meanwhile.
+function noteCancelled() {
+    var left = 20;
+    (function next() {
+        cancelling = left-- > 0;
+        if (cancelling) {
+            Promise.resolve().then(next);
+        }
+    })();
+}
+
+// The options a press's play goes on with. Jellyfin sets fullscreen as the play begins (2389), and reads it last once
+// the play has failed (2413), in the turn it is cancelled in (2435): nothing else tells whose play a cancelled one is.
+// begun: called at the first.
+function pressOptions(n, options, begun) {
+    var copy = copyOf(options || { fullscreen: true }), fullscreen = copy.fullscreen; // getDefaultPlayOptions
+    if (!copy.aspectRatio || numberIn(copy.aspectRatio)) {
+        copy.aspectRatio = playMark(n);
+    } // else another plugin's mark: the number is told by the copy alone
+    Object.defineProperty(copy, '__wcfPress', { value: n }); // not enumerable: copied nowhere
+    return Object.defineProperty(copy, 'fullscreen', {
+        configurable: true,
+        enumerable: true,
+        get: function () {
+            if (cancelling) {
+                playOver(n);
+            }
+            return fullscreen;
+        },
+        set: function (value) {
+            begun();
+            fullscreen = value;
+        }
+    });
+}
+
+// A call of one of those three (name; args: its arguments), run by run. Jellyfin's own names no player.
+function numberPress(pm, name, args, run) {
+    var end = name === 'nextTrack' && !args[0] ? ownNext : null;
+    if (end) {
+        ownNext = null;
+    }
+    var item = playsHere(pm) && attempt(name, queueItemAsked, [pm, name, args[0]]), options = item && item.playOptions;
+    if (!item || (options && options.aspectRatio === 'cover')) {
+        return run();
+    }
+    var n = end ? end.n : keepPlayNumber(), made = false;
+    var mine = item.playOptions = pressOptions(n, options, function () { made = true; });
+    try {
+        return run();
+    } finally {
+        item.playOptions = options;
+        if (made) {
+            ownPress = end || ownPress;
+            presses = presses.concat(n).slice(-PRESSES_AT_MOST);
+            (options ? PRESS_CHANGES : []).forEach(function (name) {
+                if (name in mine) {
+                    options[name] = mine[name];
+                }
+            });
+        }
+    }
+}
+
+// numberPress around those three. before(name): a fix's own step ahead of it.
+function hookPresses(pm, before) {
+    ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
+        chainMethod(pm, name, function (method) {
+            return function () {
+                var self = this, args = arguments;
+                before(name);
+                return numberPress(pm, name, args, function () { return method.apply(self, args); });
+            };
+        });
+    });
+}
+
+// Whether play n is a press's.
+function isPress(n) {
+    return presses.indexOf(n) >= 0;
+}
+
+// Whether play n is Jellyfin's own next item.
+function isOwnNext(n) {
+    return !!n && n === ownPress.n;
+}
+
+// Whether that item is still to come.
+function ownComing() {
+    return !ownPress.done && ownPress.newest >= newestPlay;
+}
+
+// Whether play n goes no further: something newer has been picked, for Jellyfin's own since the item's end.
+function isOutdone(n) {
+    return isOwnNext(n) ? !ownComing() : isOlder(n);
+}
+
+// Play n comes to nothing.
+function playOver(n) {
+    if (isOwnNext(n)) {
+        ownPress.done = true;
+    }
+    playSettled(n);
+}
+
 // Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
 function songOrVideoPlayer(player) {
     return jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'));
@@ -301,12 +433,19 @@ function songOrVideoPlayer(player) {
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers, which take
 // them out (step 3): this step into play is the first, so under every fix's.
 if (on['skipped-load'] || on['next-stop']) {
+    onPlayerState(unnameLive);
+    window.addEventListener('pagehide', closeLoading);
+    window.addEventListener('pageshow', reopenPage);
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
             return function () {
                 return numberPlay(pm, play, this, arguments);
             };
         });
+        if (!on['next-stop']) { // else with its own step there
+            hookPresses(pm, noop);
+        }
+        onPlaybackEvent(pm, 'playbackcancelled', noteCancelled);
     });
 }
 
@@ -318,7 +457,11 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             // the item about to play, asked about already (3643).
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
+            if (next && (on['skipped-load'] || on['next-stop'])) {
+                attempt('playbackstop', ownNextComes, []);
+            }
             Promise.resolve().then(function () { askedAhead = null; });
+            reported(info);
         });
     });
     onEachPlayer(numberAskedPlays);

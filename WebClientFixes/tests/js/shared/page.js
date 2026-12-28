@@ -24,8 +24,8 @@ function jellyfinEvents() {
     };
 }
 
-// jellyfin-web's viewManager (dispatchViewEvent): a view event from a view, bubbling (viewbeforehide cancelable).
-const viewEvent = (view, name) => view.dispatchEvent(new view.ownerDocument.defaultView.CustomEvent(name, { detail: { type: view.getAttribute('data-type'), properties: [] }, bubbles: true, cancelable: name === 'viewbeforehide' }));
+// jellyfin-web's viewManager (dispatchViewEvent): a view event from a view, bubbling (viewbeforehide cancelable). more: of its detail.
+const viewEvent = (view, name, more) => view.dispatchEvent(new view.ownerDocument.defaultView.CustomEvent(name, { detail: Object.assign({ type: view.getAttribute('data-type'), properties: [] }, more), bubbles: true, cancelable: name === 'viewbeforehide' }));
 
 // A minimal Web Audio context: the prototype method is what jellyfin-web (and another plugin routing an element) calls.
 function webAudio(w) {
@@ -51,7 +51,8 @@ async function setup(fixes, opts = {}) {
     if (opts.audio !== false) { webAudio(w); }
     if (opts.apiClient !== false) {
         w.ApiClient = {
-            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: p => 'http://srv/' + p,
+            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: (p, query) => 'http://srv/' + p + (query ? '?' + new URLSearchParams(query) : ''),
+            getCurrentUser: () => Promise.resolve({ Configuration: { EnableNextEpisodeAutoPlay: true } }),
             ajax(req) { posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
         };
     }
