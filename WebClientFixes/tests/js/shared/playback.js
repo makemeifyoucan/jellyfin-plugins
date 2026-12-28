@@ -89,22 +89,30 @@ async function jellyfinPlayback(fixes, opts = {}) {
 
 // Each stream players are handed from here on is a Live TV channel's, one the server has opened for it (its media source's
 // LiveStreamId, 12.4 2221 and 2858): 'live1', 'live2'..., or 'live' for all (shared: an M3U channel's viewers). Called once
-// the fixes have wrapped the players' play. (A reload's too is one opened anew.) Returns ends(): what ended each at the server, in order: 'report 1' (a stop
+// the fixes have wrapped the players' play. A stream loaded again (changeStream) keeps the one it had (1720). Returns ends(): what ended each at the server, in order: 'report 1' (a stop
 // report naming the first), or 'encoding 1' and 'close 1' (its play session's transcode, and LiveStreams/Close). With
 // shared, a report or a close says 0.
 function liveChannels(t, players, { shared } = {}) {
     const { w, pm } = t, ends = [], state = pm.getPlayerState, client = w.ApiClient, ajax = client.ajax;
     const number = id => Number(id.slice(4));
     let opened = 0;
+    const live = (s, id) => {
+        opened++;
+        s.liveStreamId = id || (shared ? 'live' : 'live' + opened);
+        s.mediaSource = Object.assign({}, s.mediaSource, { LiveStreamId: s.liveStreamId });
+        s.playSessionId = 'session' + opened;
+    };
     players.forEach(player => {
-        const play = player.play;
+        const play = player.play, given = Object.getOwnPropertyDescriptor(player, 'streamInfo');
+        if (given && given.set) {
+            Object.defineProperty(player, 'streamInfo', { configurable: true, enumerable: true, get: given.get, set(s) {
+                const had = given.get.call(this);
+                if (s && s.resetSubtitleOffset === false && had && had.liveStreamId) { live(s, had.liveStreamId); }
+                given.set.call(this, s);
+            } });
+        }
         player.play = function (s) {
-            if (s.item) {
-                opened++;
-                s.liveStreamId = shared ? 'live' : 'live' + opened;
-                s.mediaSource = Object.assign({}, s.mediaSource, { LiveStreamId: s.liveStreamId });
-                s.playSessionId = 'session' + opened;
-            }
+            if (s.item && !(s.resetSubtitleOffset === false && s.liveStreamId)) { live(s); }
             return play.apply(this, arguments);
         };
     });

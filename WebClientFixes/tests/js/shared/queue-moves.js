@@ -92,14 +92,6 @@ async function nextStops(fixes, kind, opts = {}) {
     const spinner = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
     const heads = [];
     let book = null, songs = null, counted = null, held = false;
-    const firesEmpty = (w, player) => {
-        const stop = player.stop;
-        player.stop = function () {
-            if (player._currentSrc) { return stop.apply(this, arguments); }
-            w.Events.trigger(player, 'stopped', [{ src: null }]);
-            return w.Promise.resolve();
-        };
-    };
     const t = await jellyfinPlayback(fixes, {
         app: !!opts.appVideo, hls: true, registered: opts.registered,
         before: win => { win.Loading = spinner; },
@@ -236,17 +228,27 @@ function sheetHeld() {
 }
 
 // players (as sheetHeld's): the video player's play of item id begins, and answers only once answer() is called, if ever
-// (hls.js's, once ended, never does).
+// (hls.js's, once ended, never does). Loaded again, it answers as any.
 function unanswered(id) {
     let answer = null;
     return { answer: () => answer(), players: p => {
         const play = p.video.play;
         p.video.play = function (s) {
             const played = play.apply(this, arguments);
-            return s.item.Id === id ? new Promise(resolve => { answer = resolve; }) : played;
+            return s.item.Id === id && s.resetSubtitleOffset !== false ? new Promise(resolve => { answer = resolve; }) : played;
         };
         return [p.audio, p.video];
     } };
 }
 
-module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introFilm, introTwice, heldBeforeAsked, letOn, sheetHeld, unanswered };
+// A player whose stop fires 'stopped' holding nothing too, as a Jellyfin without the bug would.
+function firesEmpty(w, player) {
+    const stop = player.stop;
+    player.stop = function () {
+        if (player._currentSrc) { return stop.apply(this, arguments); }
+        w.Events.trigger(player, 'stopped', [{ src: null }]);
+        return w.Promise.resolve();
+    };
+}
+
+module.exports = { firesEmpty, nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introFilm, introTwice, heldBeforeAsked, letOn, sheetHeld, unanswered };

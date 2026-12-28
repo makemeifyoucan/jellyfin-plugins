@@ -1,7 +1,7 @@
 // ================================================================ next-stop (not reported)
 'use strict';
 const {
-    appliedCount, appliedDetails, cachedView, checks, checksOf, filmItem, firstStop, followed, heldBeforeAsked, introFilm, introTwice,
+    appliedCount, appliedDetails, cachedView, checks, checksOf, filmItem, firesEmpty, firstStop, followed, heldBeforeAsked, introFilm, introTwice,
     letOn, liveChannels, modeOf, nextStopDetail, nextStops, quiet, sheetHeld, songItem, test, THEME_PLAY, unanswered, until, viewDefaults, viewKey, wait
 } = require('../shared');
 
@@ -957,9 +957,11 @@ test('next-stop', async check => {
     await failed.pick(songItem('song2')); await failed.fetched();
     check('next-stop: a first play that failed, then a Stop, then a song picked: it plays, nothing counted', failed.startedItems() === 'song2' && !appliedCount(failed.w, 'next-stop'), failed.detail());
 });
+// The theme's page left: jellyfin-web's own stop of the theme, naming no player, comes once another page is shown.
+const leave = t => { t.w.location.hash = '#/music'; return t.stop ? t.stop() : t.pm.stop(); };
 test('next-stop', async check => {
     // jellyfin-web's theme media stops by itself, naming no player (themeMediaPlayer's stopIfPlaying), on a page with
-    // no theme once a theme has played: the first Stop naming none after a theme's play is taken for that one. The next
+    // no theme once a theme has played: the first Stop naming none there after a theme's play is taken for that one. The next
     // is the user's, a first item's too, for as long as the page lasts.
     const t = await firstStop('f=&c=next-stop');
     await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
@@ -970,9 +972,9 @@ test('next-stop', async check => {
     const named = await firstStop('f=next-stop');
     await named.pick(songItem('theme1'), THEME_PLAY); await named.fetched();
     await named.pm.stop(named.pm.getCurrentPlayer()); await named.faded(); // the user's, naming the player: jellyfin-web still owes its own
-    await named.pick(); await named.pm.stop(); await named.fetched();
+    await named.pick(); await leave(named); await named.fetched();
     check('next-stop: a stop naming no player while a first song loads, the first since a theme\'s play: taken for jellyfin-web\'s own, the song left to play', named.startedItems() === 'theme1,song1' && named.leftAlone(), named.detail());
-    await t.pm.stop(); await t.faded(); // the theme's page left
+    await leave(t); await t.faded();
     await t.pick(); await t.pm.stop(); await t.fetched();
     check('next-stop: the theme stopped by jellyfin-web, a Stop while a first song loads is the user\'s: the song isn\'t started, counted once',
         themed && t.startedItems() === 'theme1' && nothingOn(t) && appliedCount(t.w, 'next-stop') === 1, t.detail());
@@ -1071,20 +1073,20 @@ test('next-stop', async check => {
         await until(() => t.startedItems() === 'theme1', 30000);
     }
     await own.pick();
-    await own.pm.stop();
+    await leave(own);
     await own.fetched(); await wait(20);
     check('next-stop: a stop naming no player after an item was picked while a theme played (jellyfin-web\'s own, on leaving the theme\'s page): the item plays, nothing counted or judged',
         own.startedItems() === 'theme1,song1' && own.leftAlone(), own.detail());
     await under.pick(); await under.fetched();
     await until(() => under.loading().length > 0, 5000);
     const el = under.loading().pop();
-    await under.pm.stop();
+    await leave(under);
     if (el) { under.media.metadata(el, 180); }
     await until(() => under.startedItems() === 'theme1,song1', 3000);
     check('next-stop: ...while the item picked loads in the theme\'s player: the item plays, nothing counted or judged', !!el && under.startedItems() === 'theme1,song1' && under.leftAlone(), under.detail());
     await twice.pick(); await twice.fetched();
     await until(() => twice.loading().length > 0, 5000);
-    await twice.pm.stop(); await twice.pm.stop();
+    await leave(twice); await twice.pm.stop();
     if (twice.loading().length) { twice.media.metadata(twice.loading().pop(), 180); }
     await wait(20);
     check('next-stop: ...a second one there: the user\'s, the song not started', twice.startedItems() === 'theme1' && !twice.plays() && appliedCount(twice.w, 'next-stop') === 1, twice.detail());
@@ -1093,7 +1095,7 @@ test('next-stop', async check => {
     await fade.pick(filmItem('film1')); fade.pm.release('playbackInfo'); // a film: the audio player fades out only for another player's item
     await until(() => theme.volume < 1, 3000); // fading out, 0.7 s in all
     fade.fading = theme.volume < 1 && !theme.paused;
-    await fade.pm.stop();
+    await leave(fade);
     const reached = stops(); // onPlaybackChanging's alone
     await until(() => fade.loading().length > 0, 3000);
     if (fade.loading().length) { fade.media.metadata(fade.loading().pop(), 180); }
@@ -1109,7 +1111,7 @@ test('next-stop', async check => {
     const [film, live, off, watched, again, named] = await Promise.all(['f=&c=next-stop', 'f=&c=next-stop', 'f=', 'f=&c=&w=next-stop', 'f=&c=next-stop', 'f=&c=next-stop'].map(f => firstStop(f, { slow: true })));
     for (const t of [film, live, off, watched, again, named]) {
         await filmOverTheme(t, t === live);
-        await t.pm.stop();
+        await leave(t);
         if (t === again) { await t.pm.stop(); }
         if (t === named) { await t.pm.stop(t.video); }
         if (t.el) { t.media.metadata(t.el, 180); }
@@ -1120,7 +1122,7 @@ test('next-stop', async check => {
     await alone.pick(filmItem('themevideo'), THEME_PLAY); await alone.fetched(); await alone.arrive();
     await until(() => alone.startedItems() === 'themevideo', 30000);
     const played = alone.plays();
-    await alone.pm.stop(); await followed();
+    await leave(alone); await followed();
     check('next-stop: a stop naming no player with nothing picked over the theme video: the theme stopped, nothing counted or judged', played && !alone.plays() && !alone.pm.getCurrentPlayer() && !appliedCount(alone.w, 'next-stop') && !checksOf(alone), alone.detail());
     check('next-stop: a stop naming no player while a film loads over a theme video (jellyfin-web\'s own, on leaving the theme\'s page): the film plays, nothing counted or judged', !!film.el && film.startedItems() === 'themevideo,film1' && film.el.isConnected && film.leftAlone(), film.detail());
     check('next-stop: ...a channel: the same', !!live.el && live.startedItems() === 'themevideo,film1' && live.el.isConnected && live.leftAlone(), live.detail());
@@ -1133,14 +1135,14 @@ test('next-stop', async check => {
     check('next-stop: ...only watching for the bug: that stop Jellyfin\'s, the film not reported playing after it, the bug reported', !!watched.el && stoppedFilm(watched) && checksOf(watched) === 'next-stop:bug', watched.detail());
 });
 test('next-stop', async check => {
-    // A remote's Stop as a film loads over a theme video is taken for jellyfin-web's own (answered, the film loads on);
+    // A remote's Stop on another page, as a film loads over a theme video, is taken for jellyfin-web's own (answered, the film loads on);
     // then another film, or the same one, is picked: the first one's late start has jellyfin-web owe its theme no stop
     // any more (themeMediaPlayer.js v12.4 135-141), so a second Stop is the user's, while the server is asked for the
     // film or as its file loads.
     for (const [again, loads] of [['film2', false], ['film2', true], ['film1', true]]) {
         const t = await firstStop('f=next-stop', { slow: true });
         await filmOverTheme(t);
-        await t.pm.stop();
+        await leave(t);
         const n = t.media.loads.length;
         await t.pick(filmItem(again));
         if (loads) { await t.fetched(); await until(() => t.media.loads.length > n, 30000); }
@@ -1157,7 +1159,7 @@ test('next-stop', async check => {
     const stops = countStops(t.audio);
     await t.pick(songItem('song3'));
     const before = stops(); // onPlaybackChanging's
-    await t.stop(); await t.fetch(); await t.probe(); await t.load();
+    await leave(t); await t.fetch(); await t.probe(); await t.load();
     check('next-stop: a stop naming no player after a pick over a theme, the player holding nothing: passed on to Jellyfin\'s stop, the item picked plays, nothing counted or judged',
         before === 1 && stops() === 2 && t.startedItems() === 'song1,song3' && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, `${before} ${stops()} ${nextStopDetail(t)}`);
 });
@@ -1167,7 +1169,7 @@ test('next-stop', async check => {
     const t = await nextStops('f=&c=next-stop', 'audio', { themed: true, precheck: true }); // song1, playing, is a theme; song2 behind it
     await t.pick(songItem('song3'));
     await t.ends(); await t.precheck();
-    await t.stop(); await t.fetch();
+    await leave(t); await t.fetch();
     try { await t.probe(true); await t.load(); } catch (e) { /* held: no file asked for */ }
     check('next-stop: a stop naming no player after a pick over a theme that ended meanwhile: the item picked plays, nothing counted or judged',
         /(^|,)song3$/.test(t.startedItems()) && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, nextStopDetail(t));
@@ -1208,7 +1210,7 @@ test('next-stop', async check => {
     failed.pm.play({ items: [] }).catch(() => {}); await followed();
     failed.pm.release('precheck');
     await until(() => failed.pm.held('playbackInfo') > 0, 30000);
-    await failed.pm.stop();
+    await leave(failed);
     await failed.fetched(); await wait(20);
     check('next-stop: a stop naming no player after a second pick over a theme failed without a word, the first still loading: the first plays, nothing counted or judged',
         failed.startedItems() === 'theme1,song1' && failed.leftAlone(), failed.detail());
@@ -1225,10 +1227,10 @@ test('next-stop', async check => {
     // stop naming no player in that gap may be jellyfin-web's own of its theme, and isn't held: passed on to
     // Jellyfin, the queued song plays, as without the fix.
     const t = await nextStops('f=&c=next-stop', 'audio', { themed: true }); // song1, playing, is a theme
-    await t.ends(); await t.stop(); await t.user(); await t.fetch(); await t.probe(); await t.load();
+    await t.ends(); await leave(t); await t.user(); await t.fetch(); await t.probe(); await t.load();
     check('next-stop: a stop naming no player as a theme ends into a queued song: not held, the song plays, nothing counted or judged', t.startedItems() === 'song1,song2' && !appliedCount(t.w, 'next-stop') && !checks(t.posts).length, nextStopDetail(t));
     const fetched = await nextStops('f=&c=next-stop', 'audio', { themed: true });
-    await fetched.ends(); await fetched.user(); await fetched.stop(); await fetched.fetch(); await fetched.probe(); await fetched.load();
+    await fetched.ends(); await fetched.user(); await leave(fetched); await fetched.fetch(); await fetched.probe(); await fetched.load();
     check('next-stop: ...a stop while the queued song is fetched: the same', fetched.startedItems() === 'song1,song2' && !appliedCount(fetched.w, 'next-stop') && !checks(fetched.posts).length, nextStopDetail(fetched));
 });
 test('next-stop', async check => {
@@ -1386,11 +1388,11 @@ test('next-stop', async check => {
     check('next-stop: ...the song whose late start the server was told: reported stopped too, the server showing nothing', t.stoppedItems() === 'song0,song1,song1', t.stoppedItems());
 });
 test('next-stop', async check => {
-    // A remote's Stop taken for jellyfin-web's own as a film loads over a theme; another film picked, and the page left
+    // A remote's Stop taken for jellyfin-web's own as a film loads over a theme; another film picked, and that page left
     // before Jellyfin stops the first one for it (its pre-play checks): nothing but the theme has started, so
     // jellyfin-web still owes that stop, and it is not the user's.
     const t = await firstStop('f=next-stop', { slow: true });
-    await filmOverTheme(t); await t.pm.stop();
+    await filmOverTheme(t); await leave(t);
     t.pm.hold('precheck'); t.pm.play({ items: [filmItem('film2')] }).catch(() => {}); await until(() => t.pm.held('precheck') > 0, 30000);
     await t.pm.stop(); await followed();
     t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.fetched();
@@ -1504,6 +1506,93 @@ test('next-stop', async check => {
     check('next-stop: ...a song picked the same way', song.under && kept(song), song.detail());
     check('next-stop: ...the film\'s element made only after the Stop', !late.under && kept(late), late.detail());
     check('next-stop: ...off: the film plays (the bug)', off.startedItems() === 'song0,film1' && off.page, off.detail());
+});
+test('next-stop', async check => {
+    // A film whose play never answers once ended (hls.js's), picked over a song, or over a book in another plugin's
+    // player that hears no stop while empty. Stop while it loads, the fix only watching or on: no spinner left. Then a
+    // song picked plays: no player is left current holding nothing, where that pick would be lost (3617).
+    const run = async (fixes, over) => {
+        const { players } = unanswered('film1');
+        const t = await firstStop(fixes, { slow: true, registered: true, players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /^book/.test(item.Id) })].concat(players(p)) });
+        await afterSong(t, songItem(over));
+        await t.pick(filmItem('film1')); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+        await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(1500);
+        t.atStop = `${nothingOn(t)} ${t.spinner.shown}`;
+        await t.pick(songItem('song2')); await t.fetched(); await t.arriveAll();
+        return t;
+    };
+    const [watched, book, bookOn] = await Promise.all([run('f=&c=&w=next-stop', 'song0'), run('f=next-stop', 'book1'), run('f=next-stop,skipped-load', 'book1')]);
+    for (const [t, what] of [[watched, 'over a song, the fix watching'], [book, 'over a book'], [bookOn, 'over a book, skipped-load on']]) {
+        check(`next-stop: a film picked ${what}, Stop while it loads, its play never answered: nothing plays, no spinner, and a song picked then plays`,
+            t.atStop === 'true false' && /,song2$/.test(t.startedItems()) && t.plays() && quiet(t), `${t.atStop} ${t.detail()}`);
+    }
+});
+test('next-stop', async check => {
+    // Checking, on a Jellyfin whose audio player reports its stop while empty: a film ended by the fix at the Stop never
+    // shows whether Jellyfin would have started it, so that Stop is no clean pass. (With nothing loading it is.)
+    const run = async loads => {
+        const t = await firstStop('f=&c=next-stop', { slow: true, registered: true, players: unanswered('film1').players });
+        firesEmpty(t.w, t.audio);
+        await afterSong(t);
+        await t.pick(filmItem('film1')); if (loads) { await t.fetched(); await until(() => t.loading().length > 0, 30000); } else { await wait(1500); }
+        await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(11000);
+        return t;
+    };
+    const [ended, fetched] = await Promise.all([run(true), run(false)]);
+    check('next-stop check: a film ended as it loads by a Stop Jellyfin carries out: no clean pass', !checksOf(ended) && nothingOn(ended), ended.detail());
+    check('next-stop check: ...the film still being fetched: one', checksOf(fetched) === 'next-stop:clean' && nothingOn(fetched), fetched.detail());
+});
+test('next-stop', async check => {
+    // Watching, a film loading at a Stop is ended only once the bug shows, as an item asked for before that Stop comes:
+    // another film picked since in the same player isn't ended with it.
+    const t = await firstStop('f=&c=&w=next-stop', { slow: true, registered: true });
+    await t.pick(filmItem('film1')); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+    t.pm.hold('precheck'); t.pm.play({ items: [songItem('song2')] }).catch(() => {}); await until(() => t.pm.held('precheck') > 0, 30000);
+    await t.pm.stop(); await followed();
+    t.pm.unhold('precheck'); await t.pick(filmItem('film3')); await t.fetched(); await t.arriveAll();
+    const before = t.plays() && t.pm.getCurrentPlayer() === t.video;
+    t.pm.release('precheck'); await followed(); while (t.pm.held('playbackInfo')) { await t.fetched(); } await t.arriveAll();
+    const film = t.elements().find(el => /film3/.test(el.getAttribute('src') || ''));
+    check('next-stop: watching: a film picked after a Stop plays on as the bug shows, another film having loaded in its player at the Stop',
+        before && !!film && film.isConnected && !film.paused && checksOf(t) === 'next-stop:bug' && !t.w.__webClientFixes.failed.length, `${before} ${!!film} ${t.detail()}`);
+});
+test('next-stop', async check => {
+    // A film playing, another picked and being fetched, then a song: skipped-load lets the video player go for the song
+    // and tears it down (rule 8), and a Stop then has no player to reach: carried out at once, not at the song's coming.
+    for (const bar of [false, true]) {
+        const t = await firstStop('f=next-stop,skipped-load', { slow: true, registered: true });
+        await afterSong(t, filmItem('film0'));
+        await t.pick(filmItem('film1')); await wait(3000);
+        await t.pick(songItem('song2')); await wait(1000);
+        await t.pm.stop(bar ? t.video : undefined); await followed();
+        const atStop = `${t.pm.stops.filter(info => !info.nextItem).length} ${t.pm.playlist.length} ${t.spinner.shown} ${!!t.pm.getCurrentPlayer()}`;
+        t.pm.unhold('playbackInfo'); await letOn(t); await t.arriveAll();
+        check(`next-stop: a song picked as a second film is fetched, a Stop ${bar ? 'on the now-playing bar' : 'naming no player'} as the song is: stopped at once, nothing plays`,
+            atStop === '1 0 false false' && t.startedItems() === 'film0' && nothingOn(t), `${atStop} ${t.detail()}`);
+    }
+});
+test('next-stop', async check => {
+    // The user's Stop naming no player on the theme's own page (a remote's) is the user's: jellyfin-web stops its theme
+    // only once another page is shown. home: the theme stopped so, then a film picked, the page left as it loads:
+    // jellyfin-web's own stop, still owed, isn't the user's. film: the film loading over the theme.
+    const [home, film] = await Promise.all([firstStop('f=next-stop', { slow: true }), firstStop('f=next-stop', { slow: true })]);
+    await home.pick(songItem('theme1'), THEME_PLAY); await home.fetched(); await home.arrive(); await until(() => home.startedItems() === 'theme1', 30000);
+    await home.pm.stop(); await home.faded();
+    await home.pick(filmItem('film1')); await leave(home); await home.fetched(); await home.arriveAll();
+    check('next-stop: a theme stopped by a Stop naming no player, a film picked, its page left as it loads: the film plays', home.startedItems() === 'theme1,film1' && home.leftAlone(), home.detail());
+    await filmOverTheme(film); await film.pm.stop(); await followed(); film.media.metadata(film.el, 180); await followed();
+    check('next-stop: a Stop naming no player on the theme\'s page as a film loads over it: the film isn\'t started', stoppedFilm(film), film.detail());
+});
+test('next-stop', async check => {
+    // A channel picked over a film, loaded again (a new quality) before its first play answers, then Stop: Jellyfin's
+    // report names the second stream, which is the one the server opened for the first: not closed again as that answers.
+    const { answer, players } = unanswered('channel'), t = await firstStop('f=next-stop', { slow: true, registered: true, players });
+    await afterSong(t, filmItem('film0'));
+    await t.pick(filmItem('channel')); t.goLive(t.video); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+    const n = t.media.loads.length;
+    t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 }); await until(() => t.media.loads.length > n, 30000); await t.arriveAll();
+    await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); answer(); await followed(); await wait(1500);
+    check('next-stop: a channel loaded again as it loads, then Stop: its stream closed once, by the report', t.ends().split(',').filter(e => /report|close/.test(e)).join() === 'report 1' && nothingOn(t), t.ends() + ' ' + t.detail());
 });
 test('next-stop', async check => {
     // A song playing, a film picked, then another as the first is fetched: skipped-load lets the audio player go for it
@@ -1919,7 +2008,7 @@ test('next-stop', async check => {
     // says 'stopped' within its own stop.
     const run = async closes => {
         let reader = null;
-        const t = await firstStop('f=next-stop', { registered: true, players: p => { reader = Object.assign(p.another('bookplayer'), { canPlayMediaType: type => type === 'Book' }); return [reader, p.audio, p.video]; } }), { pm } = t, song1 = songItem('song1');
+        const t = await firstStop('f=next-stop', { registered: true, players: p => { reader = Object.assign(p.another('dogearplayer'), { canPlayMediaType: type => type === 'Book' }); return [reader, p.audio, p.video]; } }), { pm } = t, song1 = songItem('song1');
         await playFirst(t, [song1, songItem('song2')]);
         pm.nextTrack(); await until(() => t.startedItems() === 'song1,song2', 30000); await followed();
         pm.previousTrack(); pm.stop(); await wait(1500);

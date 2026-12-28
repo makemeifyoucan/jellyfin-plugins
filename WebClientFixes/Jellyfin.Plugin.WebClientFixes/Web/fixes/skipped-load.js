@@ -414,6 +414,7 @@ function hookSkippedLoads(pm) {
         // of another plugin's is handed its stream out of sight).
         playHanded(newestPlay);
     });
+    onPlaybackEvent(pm, 'playbackcancelled', stopLetGo); // the pick that player was let go of for failed (8)
     chainMethod(pm, 'play', function (play) {
         return function () {
             var self = this, args = arguments;

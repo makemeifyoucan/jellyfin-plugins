@@ -660,6 +660,14 @@ test('skipped-load', async check => {
     }));
     check('skipped-load: a song picked as a second film is fetched: the video player\'s box doesn\'t stay in the page', !boxes[0].box && boxes[0].destroyed === 1 && boxes[0].sounding() === 'song2' && !boxes[0].failed(), boxes[0].detail());
     check('skipped-load: ...a third film goes on in it', boxes[1].box && !boxes[1].destroyed && boxes[1].sounding() === 'film3' && !boxes[1].failed(), boxes[1].detail());
+    // A song playing, a film picked, then another song, which the server refuses: nothing plays, as without the fix, and
+    // the queue and the now-playing bar let go of the first song.
+    const refused = await skips('f=skipped-load');
+    await refused.pick(song1); await until(() => refused.now() === 'song1', 9000); await followed();
+    await refused.pickHeld('info', film1); await wait(3000); await refused.pickHeld('info', song2);
+    refused.pm.unhold('playbackInfo'); refused.pm.release('playbackInfo'); refused.pm.release('playbackInfo', new Error('refused')); await followed(); await wait(1500);
+    check('skipped-load: a song picked as a film picked over a playing song is fetched fails: nothing plays, and the queue is let go of, once',
+        !refused.sounding() && !refused.pm.playlist.length && !refused.pm.getCurrentPlayer() && refused.pm.stops.filter(info => !info.nextItem).length === 1 && !refused.failed(), `${refused.pm.playlist.length} ${refused.detail()}`);
     // A song playing, a channel picked, then another song as the channel's stream is opened: the song plays alone, and the channel's stream is closed. Without the fix the song is lost
     // (Jellyfin's), and the channel plays.
     const tuned = async (fixes, twice) => {
