@@ -211,20 +211,25 @@ public sealed partial class PlaybackMonitor
         return places[Math.Max(own, 0)];
     }
 
-    // The same for a report, or a Stop that names its page, with one made up for a play not heard since the server started
-    // (_lastPlaces is only in memory): a player left open sends no new start then. It is taken to have stood where it is
-    // since its device, in that page, last changed the book, as far as progress.json tells: so what it tells first isn't the
-    // place when another play changed the book after that (Outdated; dogear-bug-restart-old-place-back, seen live), and is
-    // otherwise. A Stop that names no page gets none: an app may send its Stop alone, and one with no start seen counts.
+    // The same for a report, with one made up for a play not heard since the server started (_lastPlaces is only in
+    // memory): a player left open sends no new start then. Another page's place doesn't stand in for it when both name
+    // theirs. It is taken to have stood where it is since its device, in that page, last changed the book, as far as
+    // progress.json tells: so what it tells first isn't the place when another play changed the book after that (Outdated;
+    // dogear-bug-restart-old-place-back, seen live), and is otherwise.
+    // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone, and jellyfin-web does for
+    // a file stopped as it loads (playbackmanager.js v12.4 lines 2768-2770, 3571), a place its listener picked.
+    // Known limits (dogear-limit-first-report-after-restart): so a tab left paused, closed before its first report after a
+    // restart, takes the place back; a place picked there before that report counts only once it plays on; and the one
+    // report of an app that sends no start isn't the place once another play changed the book.
     private LastPlace? LastPlaceOrStanding(PlaybackProgressEventArgs e, User user, ref Book? book)
     {
-        if (LastPlaceOf(e, user) is { } last)
+        var page = PageOf(e.PlaySessionId);
+        if (LastPlaceOf(e, user) is { } last && (page is null || last.Page is null || last.Page == page))
         {
             return last;
         }
 
-        var page = PageOf(e.PlaySessionId);
-        if (e.Session is not { } session || (e is PlaybackStopEventArgs && page is null) || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
+        if (e.Session is not { } session || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
         {
             return null;
         }
@@ -278,7 +283,7 @@ public sealed partial class PlaybackMonitor
     // its play's last place. Jellyfin's idle check raises such a Stop 5-10 min after an app died (SessionManager.cs v12.4
     // lines 639-662), and an app that sat paused sends one as it closes.
     private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) =>
-        Outdated(e, user, ref book, LastPlaceOrStanding(e, user, ref book), byHand: true);
+        Outdated(e, user, ref book, LastPlaceOf(e, user), byHand: true);
 
     // Whether a report isn't the place (Outdated). Unlike a Stop, one that repeats its play's last place still undoes a
     // change made by hand: Mark played on a book open here is undone by its next reports (the user's decision,
@@ -308,7 +313,7 @@ public sealed partial class PlaybackMonitor
     // heard again standing still; a place picked there, paused, before the server heard of the play again, which the
     // next reports only repeat; and a client that reports less often than UnheardAfter (Jellyfin sets no interval),
     // which isn't the place while another device plays at once.
-    // known: what LastPlaceOrStanding says of the play.
+    // known: the play's last place, as LastPlaceOf tells it of a Stop, and LastPlaceOrStanding of a report.
     private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, LastPlace? known, bool byHand)
     {
         if (e.Session is not { } session || known is not { } last)

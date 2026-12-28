@@ -5139,7 +5139,7 @@ Raise("PlaybackProgress", CountedOn(9, 3, paused: false), sessionPaused: false);
 Check("two tabs: a report that plays, whole seconds past the other tab's, is its tab's place (played again there)", PlaceNow() == "1 9.05", PlaceNow());
 
 // A file's last places are kept for eight pages of a session (PlaybackMonitor's PagesKept): the tab left paused is still
-// told apart after seven others played on since its last report, and no longer after an eighth.
+// told apart after seven others played on since its last report, and after an eighth, by what changed the book last.
 async Task<string> AfterOtherTabs(int tabs)
 {
     await PausedInTab(1, 6);
@@ -5153,7 +5153,7 @@ async Task<string> AfterOtherTabs(int tabs)
 }
 
 Check("two tabs: the same after seven other tabs played on", await AfterOtherTabs(7) == "1 13", PlaceNow());
-Check("two tabs: ...but after an eighth, the last place of the tab left paused is forgotten, and its report is the place (known limit)", await AfterOtherTabs(8) == "1 6", PlaceNow());
+Check("two tabs: ...and after an eighth, when the last place of the tab left paused is forgotten", await AfterOtherTabs(8) == "1 14", PlaceNow());
 
 // One page is one player: its own next start is no other tab's.
 await PausedInTab(1, 6);
@@ -5532,24 +5532,39 @@ await Restarted();
 BackAt(1, 9.3, paused: false, playId: TabB);
 Check("a restart: ...and the other tab's first report is the place", PlaceNow() == "1 9.3", PlaceNow());
 
-// A Stop as the first word since the restart: the tab is closed before it reports again.
+await PausedInTab(1, 6);
+InOtherTab(1, 6, 9, stops: false);
+await Restarted();
+var afterRestart = new List<string>();
+for (var i = 0; i < 2; i++)
+{
+    PausedReport(1, 9, playId: TabB);
+    afterRestart.Add(PlaceNow());
+    PausedReport(1, 6, playId: TabA);
+    afterRestart.Add(PlaceNow());
+}
+
+Check("a restart: two tabs both left paused, the later one heard first: the place stays where that one stopped", afterRestart.All(place => place == "1 9"), string.Join(", ", afterRestart));
+
+// A Stop with no start or report since the restart counts, whatever changed the book: an app may send its Stop alone,
+// and so does jellyfin-web for a file stopped as it loads.
+await PausedInTab(1, 6);
+Raise("PlaybackStopped", Stop(againFiles[2], 20, playSessionId: "dogear-tabc-1"));
+Check("a file picked in a page just opened, stopped as it loads (a Stop with no start): the place picked is the place", PlaceNow() == "2 20", PlaceNow());
 await PausedInTab(1, 6);
 OnPhone(1, 6, 9);
 await Restarted();
 Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: TabA));
-Check("a restart: the Stop of a tab left paused, before any report, doesn't take the place back", PlaceNow() == "1 9", PlaceNow());
-await PausedInTab(1, 6);
-svc.SetPosition(relisten, user, TimeSpan.FromMinutes(35).Ticks);
-await Restarted();
-Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: TabA));
-Check("a restart: ...nor from a place set by hand", PlaceNow() == "1 5", PlaceNow());
-await PausedInTab(1, 6);
-await Restarted();
-Raise("PlaybackStopped", Stop(againFiles[1], 7, playSessionId: TabA));
-Check("a restart: ...and is the place when nothing else changed the book", PlaceNow() == "1 7", PlaceNow());
+Check("a restart: the Stop of a tab left paused, closed before its first report, takes the place back (known limit)", PlaceNow() == "1 6", PlaceNow());
+
+// Known limits: what the first report since the restart tells may be a place picked meanwhile, or the only one of an app
+// that reports no start. It can't be told from a player left open, or cut off as it played.
 await PausedThroughRestart();
-Raise("PlaybackStopped", Stop(againFiles[1], 6, playSessionId: "tab"));
-Check("a restart: a Stop that names no page counts, as an app may send its Stop alone (known limit)", PlaceNow() == "1 6", PlaceNow());
+PausedReport(1, 12);
+PausedReport(1, 12);
+Check("a restart: a place picked on the device left paused before its first report isn't the place while it stands there (known limit)", PlaceNow() == "1 9", PlaceNow());
+ReportAt(1, 12.2, false);
+Check("a restart: ...and is once it plays on", PlaceNow() == "1 12.2", PlaceNow());
 
 // What is saved, and what an earlier release saved: a place alone.
 await PausedInTab(1, 6);
