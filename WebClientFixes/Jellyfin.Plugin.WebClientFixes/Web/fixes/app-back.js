@@ -9,8 +9,7 @@
 // Here Back is first handed to the menu on top, as the Escape that MUI closes it on. MUI (@mui/material 6.5.0,
 // useModal.js, createHandleKeyDown) stops that Escape at the menu it holds for the top one and no other, so the menus
 // showing are tried from the last in the page until one takes it, a menu still fading out after its close taking none.
-// One that can't be closed (the dashboard's backup in progress) takes it too and stays, as with Escape. With none to
-// take it, or an older dialog open (it is over the menu that opened it), Back does what it did.
+// With none to take it, or an older dialog open (it is over the menu that opened it), Back does what it did.
 // Not checked after upgrades: finding out would mean letting Back leave the page, or the app.
 function tookEscape(menu) {
     var root = document.documentElement, taken = true;
@@ -24,12 +23,23 @@ function tookEscape(menu) {
     return taken;
 }
 
+// Whether an Escape would close it. Not the side menu while MUI holds it open for a swipe that may be starting at the
+// screen's edge, its paper deaf to taps (SwipeableDrawer.js, maybeSwiping): Android takes a Back swipe there over from
+// the page with a touchcancel, which MUI doesn't hear, and jellyfin-web answers the Escape by opening the menu
+// (AppLayout.tsx, onToggleDrawer). Nor the dashboard's backup or restore in progress (BackupProgressDialog.tsx,
+// RestoreProgressDialog.tsx), which stops the Escape but stays, for good if the server doesn't come back.
+function closesAtEscape(menu) {
+    var side = menu.querySelector('.MuiDrawer-paper');
+    return !(side && side.style.pointerEvents === 'none') && !menu.querySelector('.MuiLinearProgress-root');
+}
+
 // Whether a menu took this Back. MUI keeps a closed menu in the page, hidden once it has faded out.
 function backToMenu() {
     if (!repairing('app-back') || document.querySelector('.dialogContainer')) {
         return false;
     }
-    return Array.prototype.slice.call(document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden)')).reverse().some(tookEscape);
+    return Array.prototype.slice.call(document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden)'))
+        .filter(closesAtEscape).reverse().some(tookEscape);
 }
 
 FIXES['app-back'] = function () {

@@ -10,7 +10,8 @@ const { appliedCount, logDetail, setup, test, wait } = require('../shared');
 // body (at: before that menu's, as a kept menu that was in the page first). React hears a keydown on the body and hands
 // it to the menu it was sent on: only the top one takes an Escape (stopping it there), and closes if it may (stuck: no
 // onClose, the backup in progress). Closed, it is off the stack at once and MuiModal-hidden once it has faded out, 225
-// ms on; a dialog (closeAfterTransition) is off the stack only then. s.closed(): the menus closed, in order.
+// ms on; a dialog (closeAfterTransition) is off the stack only then. s.closed(): the menus closed, in order. html: what
+// a menu holds.
 async function backSetup(fixes, opts = {}) {
     const did = [], stack = [], closed = [], leaked = [];
     const s = await setup(fixes, {
@@ -41,6 +42,7 @@ async function backSetup(fixes, opts = {}) {
     s.open = (name, o = {}) => {
         const el = doc.createElement('div');
         el.className = 'MuiModal-root';
+        el.innerHTML = o.html || '';
         doc.body.insertBefore(el, o.at ? stack.find(m => m.name === o.at).el : null);
         stack.push(Object.assign({ name, el }, o));
     };
@@ -87,10 +89,23 @@ test('app-back', async check => {
     check('app-back: the menu on top closes, wherever it stands in the page', t.closed() === 'top' && !t.did.length, t.closed());
 });
 test('app-back', async check => {
+    // The side menu while a touch at the screen's edge may be the start of its swipe (SwipeableDrawer.js, maybeSwiping):
+    // MUI holds it open, its paper past the edge and deaf to taps until it is. Android takes a Back swipe over from the
+    // page with a touchcancel, which MUI doesn't hear, so it is still held as the app calls Back; and jellyfin-web's
+    // onClose for it is a toggle (AppLayout.tsx), which opens it.
     const s = await backSetup(['app-back']);
-    s.open('progress', { stuck: true });
+    s.open('side menu, at a swipe', { html: '<div class="MuiPaper-root MuiDrawer-paper" style="pointer-events: none"></div>' });
     s.back();
-    check('app-back: a dialog that can\'t be closed: it stays, and so does the page', !s.closed() && !s.did.length, s.did.join());
+    check('app-back: a Back swipe from the side menu\'s edge: goes back a page, the menu left closed', s.did.join() === 'back' && !s.closed() && !appliedCount(s.w, 'app-back'), s.did.join() + ' ' + s.closed());
+    const d = await backSetup(['app-back']);
+    d.open('side menu', { html: '<div class="MuiPaper-root MuiDrawer-paper"></div>' });
+    d.back();
+    check('app-back: ...the side menu open: it closes', d.closed() === 'side menu' && !d.did.length, d.did.join());
+    // The dashboard's backup or restore in progress: no Escape closes it, and Back is the way off its page.
+    const p = await backSetup(['app-back']);
+    p.open('progress', { dialog: true, stuck: true, html: '<span class="MuiLinearProgress-root"></span>' });
+    p.back();
+    check('app-back: a dialog that only waits, which can\'t be closed: Back leaves its page, as before', p.did.join() === 'back' && !appliedCount(p.w, 'app-back'), p.did.join());
     // An older dialog of jellyfin-web's, over the menu that opened it: Jellyfin closes it itself (its history entry).
     const o = await backSetup(['app-back'], { home: true });
     o.open('user');
