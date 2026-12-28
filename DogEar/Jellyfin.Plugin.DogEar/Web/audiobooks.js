@@ -4128,8 +4128,9 @@
     // The listener picked this item in Jellyfin's lists or queue, to play from that place on, here or on the device
     // controlled from here (there: remotePlayer's): the server tells a play left before it loads by the place. A file of a
     // book so picked is the book's place from its first seconds, which one Next or Previous comes to isn't (as a chapter
-    // picked: goChapter). Not in a SyncPlay group, whose moves come as picks on every device
-    // (`syncPlay/core/QueueCore.js` 12.4 lines 70-91, 249-258). Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell its type.
+    // picked: goChapter). Not in a SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js`
+    // 12.4 lines 70-91, 249-258). Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell
+    // its type.
     function tellPicked(pm, item, from, there) {
         if (item && (!item.Id || item.Type === 'AudioBook' || item.IsFolder) && !pm.syncPlayEnabled) {
             api.post('Picked/' + (item.Id || item), there ? { from: from, sessionId: there.id } : { from: from }).then(null, function () { /* untold, then */ });

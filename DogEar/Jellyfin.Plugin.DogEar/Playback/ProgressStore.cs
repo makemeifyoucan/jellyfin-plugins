@@ -246,7 +246,7 @@ public sealed class ProgressStore : IDisposable
             {
                 if (place is not null)
                 {
-                    Put(userId, item, place.Copy());
+                    Put(userId, item, place);
                 }
                 else if (cleared is not null)
                 {

@@ -364,7 +364,7 @@ public sealed partial class BookService
             return false;
         }
 
-        SaveWatched(user, file, copy.Played, copy.PositionTicks, copy.LastPlayedUtc, UserDataSaveReason.PlaybackProgress);
+        PutBackCopy(user, file, copy);
         return true;
     }
 
@@ -374,8 +374,9 @@ public sealed partial class BookService
     /// </summary>
     public void PutBackCleared(Book book, User user, ClearedPlace cleared)
     {
-        if (cleared.Copies.Count != book.Files.Count
-            || book.Files.Any(f => _store.Get(user.Id, f.Id) is not null || _store.ChangedByHandSince(user.Id, f.Id, cleared.At)))
+        var ids = book.Files.Select(f => f.Id).ToList();
+        if (cleared.Copies.Count != ids.Count
+            || _store.Get(user.Id, ids).Any(p => p is not null) || ids.Exists(id => _store.ChangedByHandSince(user.Id, id, cleared.At)))
         {
             return;
         }
@@ -385,10 +386,14 @@ public sealed partial class BookService
         {
             if (copy is { } had && (had.Played || had.PositionTicks > 0 || had.LastPlayedUtc is not null))
             {
-                SaveWatched(user, file, had.Played, had.PositionTicks, had.LastPlayedUtc, UserDataSaveReason.PlaybackProgress);
+                PutBackCopy(user, file, had);
             }
         }
     }
+
+    // Saved as a progress: see PutBackJellyfinCopy.
+    private void PutBackCopy(User user, BaseItem file, WatchState.Entry copy) =>
+        SaveWatched(user, file, copy.Played, copy.PositionTicks, copy.LastPlayedUtc, UserDataSaveReason.PlaybackProgress);
 
     // What Jellyfin has of the user's place in a file; null when that can't be read.
     private WatchState.Entry? CopyInJellyfin(User user, BaseItem file)

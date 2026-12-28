@@ -15,7 +15,7 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 ///   reports a file it couldn't load as started and, a moment on, stopped there (lines 2770-2779), and the Stop of a
 ///   converted file only comes once its conversion has ended (PlaystateController.cs v12.4 lines 251-258).
 /// - or the start came, and what is told at its place has another play session id: that of a conversion tried after the
-/// file didn't load as it is (lines 3512-3529), however long that takes to begin.
+///   file didn't load as it is (lines 3512-3529), however long that takes to begin.
 /// The start of a play that was left can come after its Stop (seen live), and a report after both: by its play session id
 /// the play stays unheard, for as long as it tells no other place.
 /// A "Play from beginning" clears the book's place as its play starts (BookService.StartedPlaying): what that was is kept
@@ -84,8 +84,8 @@ public sealed class UnheardPlays
             // It is the first one asked for there, and any before that won't come: a chapter tapped as the first one loads is
             // asked for before that one's start is told. With none asked for there, its player started it elsewhere in the file.
             var waiting = plays.FindAll(p => p.State == State.Asked);
-            var there = waiting.FindAll(p => Same(p.Ticks, ticks));
-            var its = there.FirstOrDefault() ?? waiting.LastOrDefault();
+            var asks = waiting.FindAll(p => Same(p.Ticks, ticks)) is { Count: > 0 } there ? there : waiting.TakeLast(1).ToList();
+            var its = asks.FirstOrDefault();
             foreach (var asked in waiting)
             {
                 plays.Remove(asked);
@@ -96,9 +96,9 @@ public sealed class UnheardPlays
             }
 
             // A "Play from beginning" there can be a later one, the first one's answer dropped by the page.
-            var fromStart = its?.FromStart == true || there.Exists(p => p.FromStart);
+            var fromStart = asks.Exists(p => p.FromStart);
             Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, its?.Before) { FromStart = fromStart });
-            return new Start { AskedAt = (there.LastOrDefault() ?? its)?.At, FromStart = fromStart };
+            return new Start { AskedAt = asks.LastOrDefault()?.At, FromStart = fromStart };
         }
     }
 
@@ -125,7 +125,7 @@ public sealed class UnheardPlays
         lock (_lock)
         {
             return _plays.TryGet(key, out var plays) && Find(plays, playId, ticks) is { } play
-                ? Tell(play, ticks, loading: (paused && now - play.At < LoadTime) || play.Converts(playId))
+                ? Tell(play, playId, ticks, loading: paused && now - play.At < LoadTime, ends: false)
                 : default;
         }
     }
@@ -144,12 +144,10 @@ public sealed class UnheardPlays
                 return default;
             }
 
-            var told = Tell(play, ticks, loading: now - play.At < LoadTime || play.Converts(playId));
+            var told = Tell(play, playId, ticks, loading: now - play.At < LoadTime, ends: true);
             if (!told.Unheard)
             {
-                play.State = State.Heard;
-                play.Cleared = null;
-                return told;
+                return default;
             }
 
             var neverStarted = play.State == State.Asked;
@@ -162,10 +160,14 @@ public sealed class UnheardPlays
             var later = plays.Skip(plays.IndexOf(play) + 1).ToList();
             var cleared = play.Cleared;
             play.Cleared = null;
-            if (later.FindLast(p => p.FromStart && p.State is State.Started or State.Heard) is { } again)
+            if (cleared is not null && later.FindLast(p => p.FromStart && p.State is State.Started or State.Heard) is { } again)
             {
                 // Started from the beginning again since: the place stays cleared, unless nobody hears that one either.
-                again.Cleared = again.State == State.Started ? again.Cleared?.Over(cleared) ?? cleared : null;
+                if (again.State == State.Started)
+                {
+                    again.Cleared = again.Cleared?.Over(cleared) ?? cleared;
+                }
+
                 cleared = null;
             }
 
@@ -179,21 +181,16 @@ public sealed class UnheardPlays
     }
 
     // What a report or a Stop at this place tells of the play. loading: started, and still there, it can be one that didn't
-    // load. Moved from there it is heard for good.
-    private static Told Tell(Play play, long ticks, bool loading)
+    // load. Moved from there it is heard for good, and so it is when it ends (a Stop) and isn't unheard.
+    private static Told Tell(Play play, string? playId, long ticks, bool loading, bool ends)
     {
-        if (play.State == State.Heard)
-        {
-            return default;
-        }
-
         var same = Same(play.Ticks, ticks);
-        if (same && (play.State != State.Started || loading))
+        if (play.State != State.Heard && same && (play.State != State.Started || loading || play.Converts(playId)))
         {
             return new Told { Unheard = true, Before = play.Before };
         }
 
-        if (!same)
+        if (ends || !same)
         {
             play.State = State.Heard;
             play.Cleared = null;
@@ -286,7 +283,7 @@ public sealed class UnheardPlays
 
         public bool FromStart { get; init; }
 
-        // What its start cleared, until it is heard or put back.
+        // What its start cleared, or an earlier one's that is this one's to put back, until it is heard or left.
         public ClearedPlace? Cleared { get; set; }
 
         // Whether an id is of a conversion tried for it: not its start's, both known.

@@ -6097,7 +6097,7 @@ void JellyfinReport(int file, double minutes)
     await Unheard("Play from beginning, Next pressed 5 s on, with no report before", "0 " + (5 / 60d),
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(5); await Ask(1, 0, pressed: true); Stops(0, 5 / 60d, "dogear-u-1"); });
     await Unheard("Play from beginning in an app that tells no places", "none",
-        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = againFiles[0], Users = new List<User> { user }, Session = session }); });
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Raise("PlaybackStopped", Stop(againFiles[0], null)); });
     (PlaybackMonitor.SeekDelay, PlaybackMonitor.ReplanDelay) = (TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
     sentPlay.Clear();
     await Unheard("Play from beginning, slow to start (the note of the plugin's own start used up)", "0 0.1",

@@ -177,8 +177,8 @@ public sealed partial class PlaybackMonitor
     }
 
     // Whether a Stop ends a play nobody heard anything of (UnheardPlays), with what Jellyfin had put back, and the place a
-    // "Play from beginning" cleared at its start: the book stays where it was. When nobody knows what that is, it counts, as
-    // any other.
+    // "Play from beginning" cleared at its start: the book stays where it was. When nobody knows what Jellyfin had, and its
+    // start cleared nothing, it counts, as any other.
     private bool NeverHeard(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, bool marked)
     {
         if (e.PlaybackPositionTicks is not long ticks || e.Session is not { } session

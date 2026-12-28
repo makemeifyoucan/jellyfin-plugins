@@ -11,8 +11,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 public sealed record ClearedPlace(IReadOnlyList<KeptPlace> Places, IReadOnlyList<WatchState.Entry?> Copies, DateTime At)
 {
     /// <summary>What to put back when an earlier "Play from beginning" had cleared the book: what that one did, if there was no place since.</summary>
-    public ClearedPlace Over(ClearedPlace? earlier) =>
-        earlier is null || Places.Any(p => p.Place is not null) || Copies.Any(c => c is { Played: true } or { PositionTicks: > 0 })
+    public ClearedPlace Over(ClearedPlace earlier) =>
+        Places.Any(p => p.Place is not null) || Copies.Any(c => c is { Played: true } or { PositionTicks: > 0 })
             ? this
             : earlier with { At = At };
 }

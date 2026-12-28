@@ -564,7 +564,8 @@ async function pickInQueue(t, index) {
     Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
 }
 // The items the server was told were picked in Jellyfin's lists or queue.
-function pickedIds(t) { return t.calls.map(c => /Audiobooks\/Picked\/([^/?]+)$/.exec(c.path || c.url || '')).filter(Boolean).map(m => m[1]); }
+function pickedCalls(t) { return t.calls.filter(c => /Audiobooks\/Picked\/[^/?]+$/.test(c.path || c.url || '')); }
+function pickedIds(t) { return pickedCalls(t).map(c => (c.path || c.url).split('/').pop()); }
 // The chapter rows' ticks: 'x' for a chapter heard, '-' for one not.
 function doneMarks(rows) { return [...rows].map(r => r.classList.contains('abp-done') ? 'x' : '-').join(''); }
 // An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
@@ -15200,7 +15201,7 @@ run(async () => {
         await waitFor(() => playingItem(t) !== MULTI_IDS[0], 4000);
         await wait(300);
         const told = pickedIds(t).map(id => MULTI_IDS.indexOf(id)).join();
-        const at = t.calls.filter(c => /Audiobooks\/Picked\//.test(c.path)).map(c => c.query.from).join();
+        const at = pickedCalls(t).map(c => c.query.from).join();
         check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && at === (want && from) && playingItem(t) !== MULTI_IDS[0], { told, at, item: playingItem(t) });
         t.w.close();
     }
@@ -15237,7 +15238,7 @@ run(async () => {
         // the file stopped there in its first seconds left the book where it was (dogear-limit-press-keeps-place, 1).
         const toldOf = async options => {
             await play(options);
-            return t.calls.filter(c => /Audiobooks\/Picked\//.test(c.path)).map(c => JSON.stringify(c.query)).join('; ');
+            return pickedCalls(t).map(c => JSON.stringify(c.query)).join('; ');
         };
         const resumed = { items: [files[1]], startPositionTicks: 7200000000 };
         const here = await toldOf(resumed);

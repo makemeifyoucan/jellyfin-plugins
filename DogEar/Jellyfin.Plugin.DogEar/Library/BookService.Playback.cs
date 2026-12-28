@@ -251,8 +251,8 @@ public sealed partial class BookService
         Unheard.Asked(user.Id, deviceId, file.Id, ticks, fromStart, _store.Get(user.Id, file.Id) is null ? CopyInJellyfin(user, file) : null);
 
     /// <summary>
-    /// A play of a file asked for on this device ended with nothing heard: what waited for it goes, the pick of the file,
-    /// when it never started, and the "Play from beginning".
+    /// A play of a file asked for on this device ended with nothing heard. When it never started, what waited for it goes:
+    /// the pick of the file, and the "Play from beginning".
     /// </summary>
     public void DropAsked(Guid userId, Book book, Guid fileId, string? deviceId, UnheardPlays.Told told)
     {
