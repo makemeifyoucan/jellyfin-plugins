@@ -914,6 +914,29 @@ run(async () => {
         done(t, 'direct, a break, places picked');
     }
     {
+        // ...but a new direct stream that played ends the row: a break in it is a new one.
+        const t = await directPlay();
+        t.away = true;
+        await t.breaks();
+        for (let i = 0; i < 2; i++) {
+            t.hub.askAgain();
+            await turns();
+        }
+        t.away = false;
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.clock(20000);
+        t.hub.askAgain();
+        await turns();
+        const there = t.pm.streamInfos.length, before = t.loads.length;
+        t.media.advance(t.el(), 40);
+        await t.breaks();
+        check('direct, a break, a place picked and played for 40 s, then another break: loaded again at once, directly', t.at() === 1240 && t.loads.length === before + 1
+            && t.player.paused() === false && t.pm.streamInfos.length === there && t.pm.streamInfos.every(s => s.playMethod !== 'Transcode'),
+        { at: t.at(), loads: t.loads.length - before, methods: t.pm.streamInfos.map(s => s.playMethod) });
+        done(t, 'direct, a break, a place played');
+    }
+    {
         // A file that can't be decoded where it is loaded again: jellyfin-web's, which converts it.
         const t = await directPlay();
         t.media.playRejects = url => (isStatic(url) ? 'MediaDecodeError' : null);
@@ -1004,6 +1027,44 @@ run(async () => {
         check('converted, a new stream with no data at all: given a minute, then a break, and at DogEar\'s ask it plays from there', waited && cut
             && t.at() === 1200 && t.player.paused() === false, { waited, cut, at: t.at(), lost: t.rec.lost.length, errors: t.pm.errors });
         done(t, 'converted, silent as it starts');
+    }
+    for (const paused of [false, true]) {
+        // ffmpeg's first bytes can be the header alone: the stream has its length then, and hasn't played yet.
+        const t = await convertedPlay();
+        if (paused) {
+            t.pm.pause();
+        }
+        t.o.hangs = true;
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.media.state(t.el()).readyState = 1;
+        t.el().dispatchEvent(new t.w.Event('loadedmetadata'));
+        if (paused) {
+            t.pm.unpause();
+        }
+        await turns();
+        t.silent('waiting');
+        await t.wait(58);
+        check(`converted, a new stream${paused ? ' asked for while paused' : ''} with its header only: given its minute`, t.cuts() === 0 && t.at() === 1200, { cuts: t.cuts(), at: t.at() });
+        done(t, 'converted, silent after its header');
+    }
+    {
+        // Cut, and jellyfin-web's new stream on its way: a Pause and a Play soon after wait for that one.
+        const t = await convertedPlay();
+        t.silent('waiting');
+        t.pm.hold('changeInfo');
+        await t.wait(16);
+        const asked = t.pm.errors.length;
+        t.pm.pause();
+        await t.wait(3);
+        t.pm.unpause();
+        await turns();
+        const more = t.pm.errors.length - asked;
+        t.pm.release('changeInfo');
+        await turns();
+        check('converted, gone silent and asked for again, then Pause and Play: that stream is waited for, not asked for twice', asked === 1 && more === 0
+            && t.pm.streamInfos.length === 2 && near(t.at(), 690, 1) && t.player.paused() === false, { asked, more, streams: t.pm.streamInfos.length, at: t.at() });
+        done(t, 'converted, silent, paused, played');
     }
     {
         // The same started while the book is paused: its play() is nobody's then, and Play is what waits for it.

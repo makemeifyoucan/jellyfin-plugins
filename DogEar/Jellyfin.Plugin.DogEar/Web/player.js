@@ -246,6 +246,11 @@
             return t + shiftMs();
         }
 
+        // How long the stream loaded last has played, in ms, by the places it started at and is at: 0 until it has.
+        function playedMs() {
+            return fileMs() - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS;
+        }
+
         // How far the stream's clock is behind the file's, in ms: a transcode's relative clock starts at 0, not at startMs.
         function shiftMs() {
             return absolute || startMs === 0 ? 0 : startMs;
@@ -446,23 +451,20 @@
         // that played a minute first counts from none again (uncounted), so that jellyfin-web answers its break at once,
         // whatever the failure. end: the stream didn't break off, the file is over ({full, ms}: see ended). Answers taken.
         function broke(end) {
-            var at = placeMs();
             // left: when the sound stopped, by hub.clock as every time here: at the listener's Pause, for a book that
             // stands paused. A new stream that fails before it plays leaves that as it was; one that plays ends it
             // (element). A place picked since doesn't move it: DogEar's own seeks (the smart rewind, a credits skip)
             // come as the listener's do, and a question cut short by one would miss a move elsewhere.
-            var when = silenced || hub.clock();
-            var minute = errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000;
-            // loads: the file's in a row, not the stream's alone: a place picked meanwhile brings another.
-            var last = brokenOff || {};
-            brokenOff = { at: when, stream: opts, end: end, loads: (!minute && last.loads) || 0, left: last.left || (startPaused && leftAt) || when };
+            // loads: in a row, whatever the stream: a place picked meanwhile brings another, which has to play to end the row.
+            var now = hub.clock(), last = brokenOff || {}, minute = playedMs() >= 60000, over = minute || (last.stream !== opts && playedMs() >= 1000);
+            brokenOff = { at: now, stream: opts, end: end, loads: (!over && last.loads) || 0, left: last.left || (startPaused && leftAt) || silenced || now };
             if (!end && minute) {
                 uncounted();
             }
             // taken: the break is DogEar's (its answer): it asks for it, or, the book paused, a Play will. One that
             // isn't (a SyncPlay group, a book it doesn't follow, no page) is jellyfin-web's alone, as without this
             // player's asking.
-            return (brokenOff.taken = heard && !!tellDogEar('streamLost', { left: brokenOff.left, at: when, ended: !!end }));
+            return (brokenOff.taken = heard && !!tellDogEar('streamLost', { left: brokenOff.left, at: silenced || now, ended: !!end }));
         }
 
         // A new stream whose start failed (name: its play()'s error) with no failure to answer jellyfin-web with:
@@ -503,7 +505,7 @@
         // told when DogEar takes the break: DogEar asks instead, some seconds on and a few times at most, and an ask
         // (again: DogEar's, or a Play's) starts the retries over.
         function failBreak(again) {
-            if (!again && brokenOff.taken && hub.clock() - brokenOff.at > SILENT_LOOKS_STARTING * SILENCE_LOOK_MS + 60000) {
+            if (!again && brokenOff.taken && silenced && hub.clock() - silenced > SILENT_LOOKS_STARTING * SILENCE_LOOK_MS + 60000) {
                 return; // found over a minute late (a page frozen in a silence): DogEar asks first whether the book went on elsewhere
             }
             if (loadAgain(again)) {
@@ -670,7 +672,7 @@
                     stoodAt = hub.clock(); // it stands still since
                 }
                 fed = false;
-                var silent = !over && looks >= (direct() || el.readyState ? SILENT_LOOKS : SILENT_LOOKS_STARTING);
+                var silent = !over && looks >= (direct() || playedMs() >= 1000 ? SILENT_LOOKS : SILENT_LOOKS_STARTING);
                 watching = over || silent ? 0 : setTimeout(look, SILENCE_LOOK_MS);
                 if (silent) {
                     cutSilent(stoodAt);
