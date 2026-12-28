@@ -879,11 +879,12 @@ sentPlay.Clear();
 // stop drops it (dogear-bug-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
 // (SessionManager.UpdateNowPlayingItem): Raise keeps its now-playing item, the paused state is set here by hand.
 // A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
-async Task<bool> PausedDuringWait()
+// queued: that start, already arrived, instead of one that tells no queue.
+async Task<bool> PausedDuringWait(PlaybackStartEventArgs? queued = null)
 {
     sentPlay.Clear(); sentState.Clear();
     svc.ConsumeIntent(user.Id, ch[0].Id, true); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
-    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+    Raise("PlaybackStart", queued ?? new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session }, arrived: queued is null);
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
     await Task.Delay(200); // past ReplanDelay (100 ms here)
@@ -902,6 +903,19 @@ Check("folder play paused during the wait: no jump while paused, and the jump at
     heldTillPlay && JumpedTo(1)
     && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks,
     $"{heldTillPlay} {sentPlay.Count}");
+
+// Its start's queue is as long as the client's body (dogear-limit-client-text-any-length): not kept while it is held, up to
+// 12 hours, and the jump still goes at Play.
+var queuedStart = new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
+Arrivals.ArriveInQueue(session, user, queuedStart, ch, 7000);
+var heldInQueue = await PausedDuringWait(queuedStart);
+var heldJumps = Inside<object>(monitor, "_jumps");
+var heldJump = new object?[] { session.Id, null };
+heldJumps.GetType().GetMethod("TryGet")!.Invoke(heldJumps, heldJump);
+var heldTurn = heldJump[1]?.GetType().GetProperty("Turn")!.GetValue(heldJump[1]) as Turn;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: its start's queue isn't kept while the jump is held, and the jump goes at Play",
+    heldInQueue && heldTurn is { Play: null } && JumpedTo(1), $"{heldInQueue} {heldTurn} {sentPlay.Count}");
 
 var heldTillStop = await PausedDuringWait();
 Raise("PlaybackStopped", Stop(ch[0], 0.5)); // moved within file 1, then stopped
@@ -12819,6 +12833,7 @@ Arrivals.UnitTests(Check);
 await SharedFolderTests.Run(Check);
 await LateStopTests.Run(Check);
 LongIdTests.Run(Check);
+LongIdTests.Devices(Check, svc, mist, user);
 await StartUpTests.Run(Check);
 await TwoCopies.Run(Check);
 

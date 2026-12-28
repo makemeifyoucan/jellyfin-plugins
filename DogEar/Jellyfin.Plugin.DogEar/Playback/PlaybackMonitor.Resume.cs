@@ -132,6 +132,10 @@ public sealed partial class PlaybackMonitor
                 return;
             }
 
+            // Answered once, for a jump worked out again at Play too: its queue, as long as the client's body, isn't kept
+            // while the jump is held (up to 12 hours).
+            jump.Turn = turn = turn with { Play = null };
+
             // Something else started meanwhile, file 1 stopped, or auto-resume was turned off (as SeekLaterAsync): the
             // jump is dropped; paused, it waits. No await between this and the send, so a Pause reported during the
             // check's wait still holds it.
@@ -261,7 +265,7 @@ public sealed partial class PlaybackMonitor
 
         public Guid ItemId { get; } = itemId;
 
-        public Turn? Turn { get; init; }
+        public Turn? Turn { get; set; }
 
         public long PausedAt
         {

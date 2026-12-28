@@ -1,14 +1,18 @@
 // ---------------- Play session ids and queue entry names of any length (dogear-bug-play-session-id-any-length)
-// What LateStopRepair and DeviceTurns keep of them; PlaybackMonitor's part is in Program.cs, among its Stops.
+// What LateStopRepair and DeviceTurns keep of them; PlaybackMonitor's part is in Program.cs, among its Stops. And device
+// ids of any length, and long queues (dogear-limit-client-text-any-length).
 using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Session;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -58,6 +62,37 @@ static class LongIdTests
         check("long names of a queue's entries: a move is still told by them", MovedWith("a") && !MovedWith("b"), null);
         var queued = Body("a").NowPlayingQueue![0].PlaylistItemId.Length; // a start's queue is kept with its jump (PlaybackMonitor)
         check("long names of a queue's entries: none is kept, nor in a start's queue", kept is > 0 and < 200 && queued < 100, $"{kept} {queued}");
+    }
+
+    /// <summary>A device's id of any length: DeviceTurns and BookService keep it short, and still tell it as before. And a long queue holds nobody up.</summary>
+    public static void Devices(Action<string, bool, string?> check, BookService books, Jellyfin.Plugin.DogEar.Library.Book book, User user)
+    {
+        var (id, item) = (new string('d', 10_000), Guid.NewGuid());
+        string Key(string client, string device) => DeviceTurns.KeyOf(client, device, user.Id);
+        var turns = new DeviceTurns();
+        var entry = new QueueItem { Id = item, PlaylistItemId = "p" };
+        turns.RecordOpening(Key("Web", id + "a"), 1);
+        turns.RecordStop(Key("Web", id + "a"), 2, item, entry);
+        turns.RecordStart(Key("Web", id + "a"), 3);
+        var start = new Turn(Key("WEB", id.ToUpperInvariant() + "A"), 3, new QueuedPlay(item, "p", [entry]));
+        var others = new[] { Key("Web", id + "b"), Key("Wed", id + "a"), DeviceTurns.KeyOf("Web", id + "a", Guid.NewGuid()) };
+        check("long device ids: a device's start and move are told by its whole id, in any case, its client and its user",
+            turns.IfLive(start, item) && turns.Moved(start, _ => true) && !others.Any(key => turns.IfLive(start with { Key = key }, item) || turns.Moved(start with { Key = key }, _ => true)), null);
+        var kept = LongestKept(turns);
+        check("long device ids: the numbering of requests keeps none", kept is > 0 and < 250, kept.ToString());
+
+        // The queue is gone through before the lock every start and stop request takes.
+        var waited = false;
+        var told = turns.Moved(start, _ => { waited |= !Task.Run(turns.Arrived).Wait(TimeSpan.FromSeconds(1)); return true; });
+        check("a start's queue: another device's request doesn't wait while it is gone through", told && !waited, $"{told} {waited}");
+
+        var file = book.Files[1].Id;
+        books.NotePick(user.Id, book, 1, 5, id + "a");
+        books.AwaitStartOver(book, user, id + "a");
+        kept = LongestKept(books);
+        var another = books.TakePick(user.Id, book, file, id + "b") is not null || books.StartedPlaying(book, user, id + "b");
+        check("long device ids: a pick and a Play from beginning wait for their own device, and keep no long id",
+            kept is > 0 and < 5_000 && !another && books.TakePick(user.Id, book, file, id + "a") is { Ticks: 5 } && books.StartedPlaying(book, user, id + "a"), $"{kept} {another}");
     }
 
     /// <summary>The longest text a service of DogEar's keeps in its own collections and records; what belongs to Jellyfin isn't looked into.</summary>

@@ -75,9 +75,12 @@ public sealed class DeviceTurns
         set => _ended.Lifetime = value;
     }
 
-    /// <summary>The key Jellyfin gives the device's session.</summary>
+    /// <summary>
+    /// The key Jellyfin gives the device's session, its client's own text as kept (KeptId), in one case first: Jellyfin
+    /// compares it ignoring case, and two hashes don't tell.
+    /// </summary>
     public static string KeyOf(string? client, string? deviceId, Guid userId) =>
-        client + deviceId + userId.ToString("N", CultureInfo.InvariantCulture);
+        KeptId.Of((client + deviceId).ToUpperInvariant()) + userId.ToString("N", CultureInfo.InvariantCulture);
 
     /// <summary>The next number, for a request whose sender is now looked up: Ended must follow.</summary>
     public long Arrived()
@@ -128,13 +131,18 @@ public sealed class DeviceTurns
     /// </summary>
     public bool Moved(Turn turn, Func<Guid, bool> from)
     {
+        // Before the lock, which every start and stop request takes: a client's queue can be thousands long.
+        var entries = turn.Play?.NowPlayingQueue?.Where(entry => entry is not null && from(entry.Id)).Select(entry => EntryKey(turn.Key, entry)).ToList();
+        if (entries is not { Count: > 0 })
+        {
+            return false;
+        }
+
         lock (_lock)
         {
             var openings = (_opened.TryGet(turn.Key, out var known) ? known : []).Concat(_opening);
-            return turn.Play?.NowPlayingQueue?.Any(entry => entry is not null
-                && _ended.TryGet(EntryKey(turn.Key, entry), out var ended) && ended < turn.Number
-                && !openings.Any(opened => opened > ended && opened < turn.Number)
-                && from(entry.Id)) == true;
+            return entries.Any(entry => _ended.TryGet(entry, out var ended) && ended < turn.Number
+                && !openings.Any(opened => opened > ended && opened < turn.Number));
         }
     }
 

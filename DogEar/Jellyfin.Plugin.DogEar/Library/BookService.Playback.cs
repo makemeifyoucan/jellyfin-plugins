@@ -129,6 +129,9 @@ public sealed partial class BookService
     // A plan of the whole book's files, from its first.
     private static PlayPlanDto NewPlan(Book book) => new() { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
 
+    // A device's id as _picks and _startOvers keep it.
+    private static string KeptDevice(string? deviceId) => Playback.KeptId.Of(deviceId ?? string.Empty);
+
     // A book played from the beginning starts after its opening credits when credits are skipped.
     private PlayPlanDto StartOfStory(Book book, PlayPlanDto plan)
     {
@@ -216,14 +219,14 @@ public sealed partial class BookService
     /// file was picked, which plays from where Jellyfin starts it. Only the latest one waits.
     /// </summary>
     public void NotePick(Guid userId, Book book, int fileIndex, long? ticks, string? deviceId) =>
-        _picks.Set((userId, book.Id, deviceId ?? string.Empty), new Pick(book.Files[fileIndex].Id, ticks));
+        _picks.Set((userId, book.Id, KeptDevice(deviceId)), new Pick(book.Files[fileIndex].Id, ticks));
 
     /// <summary>Drops a pick still waiting there: another play of the book came after it, or it wasn't delivered.</summary>
-    public void DropPick(Guid userId, Book book, string? deviceId) => _picks.TryTake((userId, book.Id, deviceId ?? string.Empty));
+    public void DropPick(Guid userId, Book book, string? deviceId) => _picks.TryTake((userId, book.Id, KeptDevice(deviceId)));
 
     /// <summary>A file of the book starts on this device: the listener's pick of it, or null. The pick is done with either way.</summary>
     public Pick? TakePick(Guid userId, Book book, Guid fileId, string? deviceId) =>
-        _picks.TryTake((userId, book.Id, deviceId ?? string.Empty), out var picked) && picked.File == fileId ? picked : null;
+        _picks.TryTake((userId, book.Id, KeptDevice(deviceId)), out var picked) && picked.File == fileId ? picked : null;
 
     /// <summary>A file picked, and where in it (see <see cref="NotePick"/>).</summary>
     public readonly record struct Pick(Guid File, long? Ticks);
@@ -278,7 +281,7 @@ public sealed partial class BookService
     /// A "Play from beginning" was sent to this device: it waits for the book to start there (see
     /// <see cref="StartedPlaying"/>).
     /// </summary>
-    public void AwaitStartOver(Book book, User user, string? deviceId) => _startOvers.Set((user.Id, book.Id), deviceId ?? string.Empty);
+    public void AwaitStartOver(Book book, User user, string? deviceId) => _startOvers.Set((user.Id, book.Id), KeptDevice(deviceId));
 
     /// <summary>Drops a "Play from beginning" still waiting: another play of the book (Resume, a chapter), or one not delivered.</summary>
     public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
@@ -290,7 +293,7 @@ public sealed partial class BookService
     /// <returns>Whether the place was cleared.</returns>
     public bool StartedPlaying(Book book, User user, string? deviceId)
     {
-        if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
+        if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || asked == KeptDevice(deviceId)))
         {
             return false;
         }
