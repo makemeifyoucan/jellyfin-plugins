@@ -685,28 +685,39 @@ function giveUpFirst(held, some) {
 // Whether the server is there, for one more try within the time.
 function serverThere(held) {
     giveUpFirst(held, 4); // or it couldn't be asked
-    return askServer(window.ApiClient.getUrl('System/Ping'), {}).then(function (status) {
+    return askServer(window.ApiClient.getUrl(SERVER_THERE), {}).then(function (status) {
         var there = !serverIsAway(status) && !held.over && Date.now() - held.at < NEXT_WAITS_FOR;
         if (!there) {
             giveUpFirst(held, 1);
+            held.refusals = 0;
         }
         return there;
     });
 }
 
-// A proxy's refusal can be of this request alone (one that takes the server longer than the proxy waits). So it is Jellyfin's
-// at the second one, with the server there.
-function refusedThere(held, status, pass) {
-    if (status && serverIsAway(status)) {
-        serverThere(held).then(function (is) {
-            if (is && ++held.refusals > 1) {
-                pass();
-            }
-        });
+// Whether a refusal is for Jellyfin: a proxy's can be of this request alone (one that takes the server longer than the proxy
+// waits). So it is at the second one in a row with the server there.
+function refusedThere(held, status) {
+    if (!status) {
+        held.refusals = 0;
     }
+    return !status || !serverIsAway(status) ? Promise.resolve(false) : serverThere(held).then(function (is) {
+        var refusal = is && ++held.refusals > 1;
+        held.waits = held.waits || refusal; // heard as a late answer is
+        return refusal;
+    });
 }
 
 // Jellyfin has a message for the queue's item, and none for a play.
+function answerLate(held, tries, refusal) {
+    if (!refusal) {
+        applied('server-wait', 'waited for the server to answer with ' + (held.item ? 'the next item' : 'what was picked') + ', asked ' + tries + ' times');
+    } else if (!held.item) {
+        hideSpinner();
+        noteToUser('The server took too long to find what to play. Press Play again, or pick less at once.');
+    }
+}
+
 function outOfTime(held) {
     if (!held.item) {
         noteToUser('No connection for five minutes. Press Play again once it is back.');
@@ -716,7 +727,7 @@ function outOfTime(held) {
 
 // held: heldMove, or a play ("Play pressed", below), which has no item. A request can hang for minutes on a connection
 // that died (a phone's signal gone), or a server take long over it (one just started, a big library's Shuffle). So whether
-// the server is there is asked by itself (/System/Ping): once the request has had ten seconds, and beside each try after a
+// the server is there is asked by itself (SERVER_THERE): once the request has had ten seconds, and beside each try after a
 // refusal. If not, that is a refusal. If it is, the request has its time, from the last part of it that came, and is then
 // made again, on a connection that works, for twice as long. An answer still counts if it comes, from the first or the
 // last two tries. What a proxy refuses with the server there: refusedThere.
@@ -757,8 +768,8 @@ function waitForAnswer(held, first, send, resolve) {
         held.ask = ask;
         askLater();
     };
-    var heard = function (asked, status) {
-        var away = serverIsAway(status);
+    var heard = function (asked, status, refusal) { // refusal: for Jellyfin
+        var away = serverIsAway(status) && !refusal;
         if (!last || (away && asked !== last)) {
             return; // over, or asked again since
         }
@@ -774,7 +785,7 @@ function waitForAnswer(held, first, send, resolve) {
         } else if (!held.waits) {
             end(asked);
         } else if (isPick || !attempt('the queue', queueMovedOn, [foundPm, held])) {
-            applied('server-wait', 'waited for the server to answer with ' + (isPick ? 'what was picked' : 'the next item') + ', asked ' + tries + ' times');
+            answerLate(held, tries, refusal);
             end(asked);
         }
     };
@@ -789,10 +800,9 @@ function waitForAnswer(held, first, send, resolve) {
         clearTimeout(timer);
         giveTime();
         answerStatus(asked).then(function (status) {
-            if (status || !all.givenUp(asked)) {
-                heard(asked, status);
+            if (last && (status || (asked === last && !all.givenUp(asked)))) {
+                refusedThere(held, status).then(heard.bind(null, asked, status));
             }
-            refusedThere(held, last && status, function () { return last && end(asked); });
         });
     };
     window.addEventListener('online', ask); // from the start: a request that hangs says nothing
@@ -922,10 +932,10 @@ function playHeld(pick, play) {
     }
 }
 
-// Not another script's request, or a report of the fixes' own. filtered-play's, in its play's turn, is /System/Ping.
+// Not another script's request, or a report of the fixes' own. filtered-play's, in its play's turn, is SERVER_THERE.
 function asksForItems(input, init) {
     var path = typeof input === 'string' && fetchMethod(input, init) === 'GET' && serverPath(input);
-    return !!path && (/^\/(users\/[^/]+\/)?(items|shows|playlists|artists|persons|livetv)\b/.test(path) || (!!playMade && path === '/system/ping'));
+    return !!path && (/^\/(users\/[^/]+\/)?(items|shows|playlists|artists|persons|livetv)\b/.test(path) || (!!playMade && path === '/' + SERVER_THERE.toLowerCase()));
 }
 
 // Whether a request for items is made at a press that plays them once they come: a row's (playAllFromHere, shortcuts.js v12.4

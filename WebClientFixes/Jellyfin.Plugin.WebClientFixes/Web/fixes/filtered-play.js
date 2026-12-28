@@ -25,7 +25,8 @@
 // many as the page has, from every page. The rest is left to Jellyfin there. So are photos and their albums (play has
 // rules of its own for them), and a SyncPlay group. Not checked: these calls are the same once play copes.
 var FILTERED_QUEUE = 300; // the most items queued, as play asks for at most for a folder (getItemsForPlayback, 150)
-var FILTERED_AT_ONCE = 6; // the items whose contents are asked for at a time
+// The items whose contents are asked for at a time: a browser has six connections to a server, and what plays needs its own.
+var FILTERED_AT_ONCE = 4;
 var FILTERED_MIN = 10; // Shuffle: at least so many of an item's (up to 30 items make up a queue)
 var SHOW_ASKED = 100; // the episodes Jellyfin asks for of a show played in order (2018)
 var filteredPlays = 0; // plays asked for, theme media apart: one asked for later goes first
@@ -262,7 +263,7 @@ function playFiltered(pm, play, self, args, view) {
     };
     // While the server is away the play waits for it, as play's own requests do: with this one of its turn (server-wait).
     // First, though it takes a moment: what follows makes do with what is answered (its catches).
-    var there = playMade ? window.fetch(window.ApiClient.getUrl('System/Ping')) : Promise.resolve();
+    var there = playMade ? window.fetch(window.ApiClient.getUrl(SERVER_THERE)) : Promise.resolve();
     spinner('showLoadingMsg');
     return there.then(function () {
         return view ? wholeView(pm, options, view, shuffle, here) : options.items;
