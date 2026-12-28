@@ -146,10 +146,11 @@ public sealed class FixLog : IDisposable
             return false;
         }
 
-        var at = now ?? DateTime.UtcNow;
+        DateTime at;
         var key = fix + "|" + Clean(deviceId ?? device, 100);
         lock (_lock)
         {
+            at = now ?? DateTime.UtcNow; // read in here: of two requests at once, one that read it before the other's came would count too
             // Each entry holds when its spacing ends, so fixes spaced differently (a minute, an hour) share the map
             // without one's pruning cutting another's spacing short.
             if (_spaced.TryGetValue(key, out var until) && at >= until - every && at < until)

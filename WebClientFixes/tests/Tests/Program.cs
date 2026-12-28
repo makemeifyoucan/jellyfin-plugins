@@ -3370,6 +3370,24 @@ var spacedCounted = Enumerable.Range(0, FixLog.MaxLogged + 10).Count(i => spaced
 var phoneSoon = spacedLog.RecordSpaced("app-script-cache", "ua-phone", "Pixel 8", "Jellyfin Android", "x", TimeSpan.FromHours(1), now.AddMinutes(5));
 var laterDevice = spacedLog.RecordSpaced("parental-refusal", "dev-later", "Device later", "Jellyfin Web", "x", TimeSpan.FromMinutes(1), now.AddHours(2));
 Check("0.17.2 FixLog: a minute's spacing pruned past MaxLogged keeps an hour's; new devices past MaxLogged not counted until spacings end", spacedCounted == FixLog.MaxLogged && !phoneSoon && laterDevice, $"{spacedCounted} {phoneSoon} {laterDevice}");
+// Requests that come at the same moment, as a page's do (seen first in plugin-scripts' tests).
+var atOnceLog = new FixLog(NullLogger<FixLog>.Instance);
+using (var together = new Barrier(4))
+{
+    var atOnce = new int[4];
+    var askers = Enumerable.Range(0, 4).Select(t => new Thread(() =>
+    {
+        for (var page = 0; page < 500; page++)
+        {
+            together.SignalAndWait();
+            atOnce[t] += atOnceLog.RecordSpaced("parental-refusal", "page-" + page, null, null, null, TimeSpan.FromHours(1)) ? 1 : 0;
+        }
+    })).ToList();
+    askers.ForEach(a => a.Start());
+    askers.ForEach(a => a.Join());
+    Check("FixLog: of requests at the same moment, one is counted", atOnce.Sum() == 500, atOnce.Sum().ToString());
+}
+
 var floodLogger = new ListLogger();
 var floodLog = new FixLog(floodLogger);
 foreach (var i in Enumerable.Range(0, FixLog.MaxLogged + 100))
