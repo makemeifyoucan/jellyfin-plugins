@@ -36,6 +36,7 @@ var NEXT_CLEAN_AFTER = 10000;
 var NEXT_HOLD = 30000;
 var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 var themeItems = {}; // by Id, the items of its theme plays
+var themeOwed = false; // whether a theme's play is the last thing begun: jellyfin-web stops nothing else (lines 135-141)
 var themeTurns = 0; // the turns under way in which jellyfin-web may stop its theme media (themeTurn)
 
 // ------------------------------------------------------------------ next-stop: the gap, the move and the players
@@ -181,7 +182,8 @@ function otherQueuedPlayer(player) {
 //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
 
 // Notes those turns: viewshow is heard on the window, as jellyfin-web's own listener, on the document, may stop at once;
-// an answer at loadend, where the SDK (axios) has it, its promises and react-query's settling in the same turn.
+// an answer at loadend, where the SDK (axios) has it, its promises and react-query's settling in the same turn. A turn is
+// over at the next message, not timer: a hidden page's timers wait up to a second, and a remote's Stop could come first.
 function themePages() {
     onXhrOpen(function (xhr, method, url) {
         if (method === 'GET' && /\/Items\/[^/?]+(\/ThemeMedia)?(\?|$)/i.test(url)) {
@@ -192,8 +194,21 @@ function themePages() {
 }
 
 function themeTurn() {
+    if (!themeOwed) {
+        return;
+    }
     themeTurns++;
-    setTimeout(function () { themeTurns--; }, 0);
+    var over = function () { themeTurns--; };
+    if (!window.MessageChannel) {
+        setTimeout(over, 0);
+        return;
+    }
+    var channel = new MessageChannel();
+    channel.port1.onmessage = function () {
+        channel.port1.close();
+        over();
+    };
+    channel.port2.postMessage(0);
 }
 
 // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open.
@@ -872,6 +887,7 @@ function hookPicks(pm) {
             move.notTheme = !theme; // what is coming isn't a theme's (themeStopAnswered)
         }
         if (theme) {
+            themeOwed = true;
             options.items.forEach(function (i) {
                 if (i && i.Id) {
                     themeItems[i.Id] = true;
@@ -892,6 +908,9 @@ function noneHeld(h, current) {
 
 // A playbackstart in player.
 function startHeard(player) {
+    if (!player || themeItems[streamItem(player.streamInfo)] !== true) {
+        themeOwed = false;
+    }
     if (!lateStart(player)) {
         gap = null;
         // Kept as a song starts in its own fade-out: Jellyfin still stops that player (3622, 3640).
@@ -920,11 +939,11 @@ function hookNextStops(pm) {
                 return stop.apply(self, args);
             };
             var current = currentPlayer(pm);
+            if (move && move.deferred && usersStop(player, current, move)) {
+                return move.answer; // pressed again (or jellyfin-web's of its theme) while the first Stop waits: passed on, it would cut the fade-out short
+            }
             if (themeTurns && !player && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
                 return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
-            }
-            if (move && move.deferred && usersStop(player, current, move)) {
-                return move.answer; // pressed again while the first Stop waits: passed on, it would cut the fade-out short
             }
             var first = noneHeld(h, current);
             if (!current && !pm.syncPlayEnabled && (!h || first) && usersStop(player, current, h || { from: letGoPlayer })) {

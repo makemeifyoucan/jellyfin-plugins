@@ -972,8 +972,8 @@ const asks = (t, id, what = '') => {
 const opens = (t, id) => { show(t, {}, { serverId: 'server', id }); return asks(t, id, '/ThemeMedia'); };
 test('next-stop', async check => {
     // jellyfin-web's theme media stops by itself, naming no player (themeMediaPlayer's stopIfPlaying), on a page with
-    // no theme once a theme has played: the first Stop naming none there after a theme's play is taken for that one. The next
-    // is the user's, a first item's too, for as long as the page lasts.
+    // no theme once a theme has played, in the turn of that page's viewshow (leave). Any other is the user's, a first
+    // item's too.
     const t = await firstStop('f=&c=next-stop');
     await t.pick(songItem('theme1'), THEME_PLAY); await t.fetched();
     const themed = t.startedItems() === 'theme1';
@@ -982,9 +982,9 @@ test('next-stop', async check => {
     check('next-stop: a stop naming no player while a first theme is fetched: the theme is no first item to hold, left to play, nothing judged', first.startedItems() === 'theme1' && first.leftAlone(), first.detail());
     const named = await firstStop('f=next-stop');
     await named.pick(songItem('theme1'), THEME_PLAY); await named.fetched();
-    await named.pm.stop(named.pm.getCurrentPlayer()); await named.faded(); // the user's, naming the player: jellyfin-web still owes its own
+    await named.pm.stop(named.pm.getCurrentPlayer()); await named.faded(); // the user's, naming the player: jellyfin-web still makes its own
     await named.pick(); await leave(named); await named.fetched();
-    check('next-stop: a stop naming no player while a first song loads, the first since a theme\'s play: taken for jellyfin-web\'s own, the song left to play', named.startedItems() === 'theme1,song1' && named.leftAlone(), named.detail());
+    check('next-stop: a stop naming no player while a first song loads, in the turn another page is shown in: jellyfin-web\'s own, the song left to play', named.startedItems() === 'theme1,song1' && named.leftAlone(), named.detail());
     await leave(t); await t.faded();
     await t.pick(); await t.pm.stop(); await t.fetched();
     check('next-stop: the theme stopped by jellyfin-web, a Stop while a first song loads is the user\'s: the song isn\'t started, counted once',
@@ -1633,6 +1633,26 @@ test('next-stop', async check => {
     check('next-stop: ...on the queue\'s page, opened as the film loads: nor there', stoppedFilm(queue), queue.detail());
 });
 test('next-stop', async check => {
+    // The user's Stop as a theme song fades out for a film waits for that fade; jellyfin-web's own of its theme, come
+    // meanwhile, doesn't cut it short (Jellyfin would hear no stop): the theme stops, and the film isn't started.
+    const both = await firstStop('f=next-stop');
+    await both.pick(songItem('theme1'), THEME_PLAY); await both.fetched(); await until(() => both.startedItems() === 'theme1', 30000);
+    const theme = both.element();
+    await both.pick(filmItem('film1')); both.pm.release('playbackInfo'); await until(() => theme.volume < 1, 3000);
+    const fades = !theme.paused, first = both.pm.stop();
+    await wait(50); const stillFades = !theme.paused; show(both); both.pm.stop(); await first; await followed(); await wait(1500);
+    check('next-stop: a Stop as a theme fades out for a film, then jellyfin-web\'s own of its theme in the same fade: stopped, the film not started', fades && stillFades && nothingOn(both) && !both.spinner.shown && both.stoppedItems() === 'theme1' && both.startedItems() === 'theme1', `${fades} ${stillFades} stopped ${both.stoppedItems()} ${both.detail()}`);
+    // A hidden page's timers wait up to a second: the turn is over at the next message all the same.
+    const hidden = await firstStop('f=next-stop', { slow: true });
+    hidden.w.MessageChannel = function () { const port1 = this.port1 = { close() {} }; this.port2 = { postMessage: () => setTimeout(() => port1.onmessage(), 0) }; };
+    await filmOverTheme(hidden); const later = hidden.w.setTimeout;
+    hidden.w.setTimeout = function (fn, ms) { return later.call(this, fn, Math.max(ms || 0, 1000)); };
+    show(hidden, { supportsThemeMedia: true }); await wait(5); hidden.pm.stop(); hidden.w.setTimeout = later; await followed(); await hidden.arriveAll();
+    check('next-stop: a remote\'s Stop just after a page is shown, in a hidden page: the user\'s, the film isn\'t started', stoppedFilm(hidden), hidden.detail());
+    // No theme has played: a stop in such a turn is nobody's but the user's.
+    const plain = await firstStop('f=next-stop', { slow: true });
+    await afterSong(plain); await plain.pick(filmItem('film1')); await leave(plain); await plain.fetched(); await plain.arriveAll();
+    check('next-stop: a Stop naming no player in the turn a page is shown in, no theme played: the user\'s, the film isn\'t started', plain.startedItems() === 'song0' && nothingOn(plain), plain.detail());
     // jellyfin-web's stop of its theme comes in the turn of the server's answer about another page's item, or that item's
     // theme media, as a film picked since loads (themeMediaPlayer.js v12.4 80-114). late: the theme itself, slow to be
     // named, plays with that page already open. person: an item of a kind with no theme media (63-71). own: a Stop naming

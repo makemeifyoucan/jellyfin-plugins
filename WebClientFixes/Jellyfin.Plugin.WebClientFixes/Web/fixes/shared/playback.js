@@ -301,7 +301,7 @@ function reported(info) {
     var play = state && state.PlayState;
     if (state && state.__wcfUnnamed) {
         closeLive(state.__wcfUnnamed);
-    } else if (liveStream(stream) && play && play.LiveStreamId === stream.liveStreamId) {
+    } else if (liveStream(stream) && play && play.LiveStreamId === stream.liveStreamId && liveStarted(stream)) { // else named as the fixes only watch
         opening(stream).closed = true;
     }
 }
@@ -320,10 +320,8 @@ function noteStreams(player) {
         enumerable: true,
         get: function () { return stream; },
         set: function (next) {
-            var again = isReload(next) && liveStream(next);
-            if (again && next.lastMediaInfoQuery === ON_PLACE) {
-                next.lastMediaInfoQuery = 0;
-            } else if (again && stream && opening(stream).id === next.liveStreamId) {
+            if (isReload(next) && liveStream(next) && next.lastMediaInfoQuery !== ON_PLACE &&
+                stream && opening(stream).id === next.liveStreamId) {
                 opening(stream).started = liveStarted(stream);
                 next.__wcfLive = opening(stream);
             }

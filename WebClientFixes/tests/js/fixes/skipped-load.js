@@ -979,8 +979,9 @@ test('skipped-load', async check => {
     const watched = await skips('f=&w=next-stop', { live: true });
     await watched.pick(film2); await until(() => watched.now() === 'film2', 9000); await followed();
     await watched.pickHeld('file', station); await until(() => watched.loading().length, 9000);
-    await watched.pm.stop(watched.pm.getCurrentPlayer()); await wait(1500);
-    check('skipped-load: a channel stopped as it loads, the fixes only watching: Jellyfin\'s report names it, and nothing else is sent', watched.ends() === 'report 1,report 2' && !watched.failed(), watched.detail());
+    await watched.pm.stop(watched.pm.getCurrentPlayer()); const atStop = watched.ends(); await wait(1500);
+    check('skipped-load: a channel stopped as it loads, next-stop only watching: Jellyfin\'s report names it', atStop === 'report 1,report 2' && !watched.failed(), `${atStop} ${watched.detail()}`);
+    check('skipped-load: ...its load answering then, the bug seen and the fix back on: its stream closed too, as that report may not have', watched.ends() === 'report 1,report 2,encoding 2,close 2', watched.detail());
     const others = await besideBooks('f=skipped-load,next-stop'), other = others.pm.getPlayers().find(p => p.id === 'dogearplayer');
     liveChannels(others, [other]);
     await bookLoads(others); others.pm._currentPlayer = other;
