@@ -838,6 +838,24 @@ run(async () => {
         done(t, 'direct, a second break');
     }
     {
+        // A Seek command that names no place (a remote client's: the server leaves it out, and jellyfin-web passes on
+        // undefined): nothing moves, and what the player counts by its place stays right.
+        const t = await directPlay();
+        await t.breaks();
+        let threw = null;
+        try {
+            t.player.currentTime(NaN);
+        } catch (e) {
+            threw = String(e);
+        }
+        const still = t.at() === 690 && !t.hub.seeking();
+        t.media.advance(t.el(), 70);
+        await t.breaks();
+        check('direct, a seek to no place: ignored, and a break a minute on is loaded again at once', threw === null && still && t.loads.length === 2 && t.at() === 760,
+            { threw, still, loads: t.loads.length, at: t.at() });
+        done(t, 'direct, a seek to no place');
+    }
+    {
         // Firefox answers play() before there is sound: a file refused then is still the break, loaded again at the asks.
         const t = await directPlay();
         await t.breaks();

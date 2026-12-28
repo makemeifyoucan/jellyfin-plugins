@@ -1123,7 +1123,7 @@
         // it (its getCurrentTicks). Set: a place in the file (its changeStream, only when seekable()).
         self.currentTime = function (ms) {
             if (ms != null) {
-                if (opts && el) {
+                if (opts && el && isFinite(ms)) { // a remote client's Seek can name no place
                     playedFrom += ms - fileMs(); // before the place changes
                     pendingStartS = null;
                     seeking(ms, true);
