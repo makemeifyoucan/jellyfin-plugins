@@ -3247,6 +3247,58 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a menu of Jellyfin's header open over one of DogEar's pages (MUI's, which keeps its closed menus in the
+    // page, marked hidden, and closes the top one at an Escape): Escape, the app's back and a remote's close the menu,
+    // not the page, and never leave the app (dogear-bug-pages-review-low, 6)
+    for (const how of ['Escape', 'the app\'s back', 'a remote\'s back']) {
+        let exits = 0;
+        const { w, doc } = await setup('#/home', { __deps: { inputManager: { on: (scope, fn) => scope.addEventListener('command', fn) } } });
+        w.NavigationHelper = { goBack: () => { exits++; } };
+        await wait(1200);
+        const muiMenu = () => {
+            const m = doc.createElement('div');
+            m.className = 'MuiPopover-root MuiMenu-root MuiModal-root MuiModal-hidden';
+            m.setAttribute('aria-hidden', 'true');
+            m.innerHTML = '<div tabindex="-1"><ul role="menu"><li role="menuitem" tabindex="0">Settings</li></ul></div>';
+            m.addEventListener('keydown', e => {
+                if (e.key === 'Escape' && !m.hasAttribute('aria-hidden')) { // useModal.js 6.5.0, 105-126
+                    e.stopPropagation();
+                    m.setAttribute('aria-hidden', 'true'); // at once; MuiModal-hidden once it has faded out
+                    setTimeout(() => m.classList.add('MuiModal-hidden'), 200);
+                }
+            });
+            m.open = () => { m.classList.remove('MuiModal-hidden'); m.removeAttribute('aria-hidden'); };
+            return doc.body.appendChild(m);
+        };
+        const menu = muiMenu(), closed = () => menu.getAttribute('aria-hidden') === 'true';
+        muiMenu();
+        const back = async () => {
+            if (how === 'Escape') {
+                (closed() ? doc.body : menu.querySelector('li')).dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            } else if (how === 'the app\'s back') {
+                w.NavigationHelper.goBack();
+            } else if (doc.body.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) {
+                exits++;
+            }
+            await wait(100);
+        };
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        menu.open();
+        await back();
+        const first = { closed: closed(), page: doc.querySelectorAll('.abp-book').length, exits };
+        await back(); // the menu still fading out
+        await wait(200);
+        check('a header menu open over a book\'s page, ' + how + ' twice: the menu closes, then the page', first.closed && first.page === 1 && !first.exits
+            && !doc.querySelector('.abp-book') && exits === 0, { first, then: doc.querySelectorAll('.abp-book').length, exits });
+        if (how === 'the app\'s back') {
+            menu.open();
+            await back();
+            check('... over Jellyfin\'s own page: left to Jellyfin', !closed() && exits === 1, { closed: closed(), exits });
+        }
+        w.close();
+    }
+
     // ---------------- ... the app's NavigationHelper coming just before one of DogEar's screens opens (no run of the 1 s
     // timer in between): its back still closes the screen first
     {

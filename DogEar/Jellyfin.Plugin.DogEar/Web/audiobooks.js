@@ -5950,7 +5950,26 @@
 
     // A dialog of Jellyfin's own (its confirm, say) is closed by Jellyfin, not taken for one of ours.
     function nativeDialogOpen() {
-        return !!document.querySelector('.dialogContainer:not(.abp-ui)');
+        return !!(document.querySelector('.dialogContainer:not(.abp-ui)') || nativeMenu());
+    }
+
+    // The open menu, drawer or dialog on top of those jellyfin-web makes with MUI (its header's). MUI keeps closed ones in
+    // the page: aria-hidden from the close on, MuiModal-hidden once they have faded out (@mui/material 6.5.0,
+    // ModalManager.js 192, Modal.js 26).
+    function nativeMenu() {
+        var open = document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])');
+        return open[open.length - 1];
+    }
+
+    // Back, the app's or a remote's, with such a menu open over one of DogEar's pages: it closes, as at an Escape
+    // (useModal.js 105-126). Left to Jellyfin, which doesn't know these menus (appRouter.js 12.4, 124-133: canGoBack),
+    // Back left the page with the menu open or, with home under the page, the app. Returns whether there was one.
+    function closeNativeMenu() {
+        var menu = topScreen() && nativeMenu();
+        if (menu) {
+            menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        }
+        return !!menu;
     }
 
     // Escape in a field typed in leaves the field: closing would lose the typing (a second Escape closes).
@@ -5988,7 +6007,7 @@
         if (input && typeof input.on === 'function' && !hookBack.done) {
             hookBack.done = true;
             input.on(document, function (e) {
-                if (e.detail.command === 'back' && goBack(document.activeElement)) {
+                if (e.detail.command === 'back' && (closeNativeMenu() || goBack(document.activeElement))) {
                     e.preventDefault();
                 }
             });
@@ -6007,7 +6026,7 @@
             nav.__abpBack = true;
             var originalBack = nav.goBack;
             nav.goBack = function () {
-                if (closeTop()) {
+                if (closeNativeMenu() || closeTop()) {
                     return;
                 }
                 return originalBack.apply(nav, arguments);
