@@ -1465,9 +1465,6 @@
 
     function onSeeked(seek) {
         state.creditsRest = null; // a move landed: look says where the book rests now
-        if (lost && lost.ended && !hub.brokeOff()) {
-            endLost(); // back from a file's end that waited for the server
-        }
         if (!remoteOn() && fileIndexOf(playingId()) >= 0) {
             if (planPending()) {
                 seekLandedInPlan = true;
@@ -3006,8 +3003,8 @@
     // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
     // dogear-bug-broken-stream-silent.
     var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 9 * 1000, LOST_END_EVERY_MS = 5 * 1000;
-    // To the first look, and from it to the second: 5 and 15 s after the break. LOST_WAIT_MS, what an answer gets, is under
-    // the second: a server that takes the question and says nothing would have that look skipped (r.asking).
+    // The first two waits. LOST_WAIT_MS, what an answer gets, is under the second: a server that takes the question and
+    // says nothing would have that look skipped (r.asking).
     var LOST_FIRST_MS = [5 * 1000, 10 * 1000];
     var LOST_SAME_MS = 60 * 1000; // a break this soon after a new stream's start is the same break still (streamLost)
     // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
@@ -3027,7 +3024,9 @@
     // loading: its start, or its failure, settles it. A new stream that stands paused does too (the browser paused it
     // as it loaded: a call, the headphones unplugged): the book is paused.
     function reconnecting() {
-        if (lost && (askedSince(lost) || hub.player.paused())) { // the player says it plays for as long as it is broken off
+        // The player says it plays for as long as it is broken off. A file's end is over once jellyfin-web heard of it, or
+        // the listener went back from it: no new stream is to come.
+        if (lost && (askedSince(lost) || hub.player.paused() || (lost.ended && !hub.brokeOff()))) {
             endLost();
         } else if (lost && hub.brokeOff() && hub.clock() - lost.at > LOST_MS) {
             endLost(true);

@@ -154,18 +154,13 @@ async function setup(o = {}) {
         }
         return realSetTimeout.call(w, fn, ms, ...args);
     };
-    w.clearTimeout = w.clearInterval = function (h) {
+    w.clearTimeout = function (h) {
         const i = held.indexOf(h);
         if (i >= 0) {
             held.splice(i, 1);
         } else {
             realClearTimeout.call(w, h);
         }
-    };
-    w.setInterval = function (fn, ms) { // the player's are all of a second or more
-        const h = { due: now + ms, fn: () => { h.due += ms; held.push(h); fn(); } };
-        held.push(h);
-        return h;
     };
     const clock = ms => {
         const until = now + ms;
@@ -837,10 +832,8 @@ run(async () => {
         done(t, 'direct, a second break');
     }
     {
-        // Firefox answers play() before there is sound: a file refused then is still the break, loaded again at the asks,
-        // and the sound has been gone since the break.
+        // Firefox answers play() before there is sound: a file refused then is still the break, loaded again at the asks.
         const t = await directPlay();
-        const at = t.hub.clock();
         await t.breaks();
         t.rec.lost.length = 0;
         t.media.state(t.el()).readyState = 0;
@@ -849,7 +842,7 @@ run(async () => {
         t.media.fail(t.el(), 4);
         await turns();
         check('direct, loaded again and refused once its play() was answered: still a break, not jellyfin-web\'s', t.pm.errors.length === 0 && t.rec.lost.length === 1
-            && t.hub.brokeOff() === true && t.loads.length === 1, { errors: t.pm.errors, lost: t.rec.lost, at });
+            && t.hub.brokeOff() === true && t.loads.length === 1, { errors: t.pm.errors, lost: t.rec.lost });
         done(t, 'direct, refused after its play()');
     }
     {
@@ -1752,16 +1745,21 @@ run(async () => {
         check('end (direct): the next file plays', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B);
         done(t, 'end direct');
     }
-    {
-        // A transcode cut 10 minutes short: retried from there; cut short again at the same place: the end.
+    // A transcode of the first of two books, cut 10 minutes short.
+    async function cutShort(pm, profile) {
         const A = book('a1', 30), B = book('b2', 20);
-        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        const t = await setup(Object.assign({ items: { a1: A, b2: B }, pm: Object.assign({ answer: () => 'Transcode' }, pm) }, profile && { profile }));
         await t.pm.play({ items: [A, B] });
         await turns();
         const el = t.el();
         t.media.advance(el, 0.5);
         t.media.advance(el, 1199.5);
         t.media.finish(el);
+        return { t, el, A, B };
+    }
+    {
+        // Retried from there; cut short again at the same place: the end.
+        const { t, el, B } = await cutShort();
         check('cut short: not an end', t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0, t.rec.ended);
         check('cut short: an error to jellyfin-web, which retries from 20:00', t.pm.errors.length === 1 && t.pm.errors[0].type === 'NETWORK_ERROR'
             && t.pm.errors[0].retried === true && t.pm.errors[0].ticks === 20 * MIN, t.pm.errors);
@@ -1783,14 +1781,7 @@ run(async () => {
     for (const declines of [false, true]) {
         // The same end with the server away (rec.away): jellyfin-web hears of it at DogEar's ask, as it was found to be then:
         // read once more, the stream would be cut short a third time. A Play that DogEar doesn't ask for tells it too.
-        const A = book('a1', 30), B = book('b2', 20);
-        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
-        await t.pm.play({ items: [A, B] });
-        await turns();
-        const el = t.el();
-        t.media.advance(el, 0.5);
-        t.media.advance(el, 1199.5);
-        t.media.finish(el);
+        const { t, el, A, B } = await cutShort();
         await turns();
         t.media.advance(el, 0.5);
         t.rec.away = true;
@@ -1813,14 +1804,8 @@ run(async () => {
     // A transcode cut 10 minutes short, its retry held back before the server answers for it (or at
     // hold, one of the fake's steps).
     async function cutShortWithRetryHeld(hold) {
-        const A = book('a1', 30), g = gatedProfile();
-        const t = await setup({ items: { a1: A }, profile: hold ? undefined : g.profile, pm: { answer: () => 'Transcode', hold } });
-        await t.pm.play({ items: [A] });
-        await turns();
-        const el = t.el();
-        t.media.advance(el, 0.5);
-        t.media.advance(el, 1199.5);
-        t.media.finish(el);
+        const g = gatedProfile();
+        const { t, el } = await cutShort({ hold }, hold ? undefined : g.profile);
         await turns();
         return { t, el, g };
     }

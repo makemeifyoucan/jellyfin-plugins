@@ -3755,7 +3755,8 @@ run(async () => {
         const pausedMs = (from = 0) => asked.slice(from).map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
         return Object.assign(t, { answer, asked, pausedMs, toastLog, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
     };
-    const YES = () => ({ Moved: true }), NO = () => ({ Moved: false });
+    const YES = () => ({ Moved: true }), NO = () => ({ Moved: false }), NONE = () => null;
+    const LOST = 'Connection lost. The book goes on by itself when it is back.', STILL = 'Still no connection. Press Play to try again.';
 
     // ---------------- a stream that broke off: the book goes on by itself once the server answers (dogear-bug-broken-stream-silent)
     {
@@ -3798,40 +3799,38 @@ run(async () => {
         };
         // How often jellyfin-web stopped the book with its error (the fake's record: an error it didn't retry).
         const stopsOf = t => t.pm.errors.filter(e => !e.retried).length;
-        const NONE = () => null;
-        const LOST = 'Connection lost. The book goes on by itself when it is back.', STILL = 'Still no connection. Press Play to try again.';
 
-        for (const method of ['Transcode']) {
+        {
             // The server away for half a minute, then back: nobody presses anything, and the book plays on.
-            const t = await brokenOff(NONE, { method });
+            const t = await brokenOff(NONE);
             const was = t.at();
-            check(`a stream broke off (${method}): jellyfin-web asked once; the book is shown as playing meanwhile, so that a press is a Pause`, t.pm.errors.length === 1
+            check('a stream broke off: jellyfin-web asked once; the book is shown as playing meanwhile, so that a press is a Pause', t.pm.errors.length === 1
                 && t.hub.brokeOff() === true && t.player.paused() === false && t.a.paused === true && t.asked.length === 0, { errors: t.pm.errors.length, paused: t.player.paused() });
             await wait(4000);
-            check(`a stream broke off (${method}): nothing is asked in its first 5 s`, t.asked.length === 0 && !t.toasts(), t.toasts());
+            check('a stream broke off: nothing is asked in its first 5 s', t.asked.length === 0 && !t.toasts(), t.toasts());
             await wait(1500);
             const u = t.asked.length === 1 ? new URL(t.asked[0].url) : null, ms = u && Number(u.searchParams.get('pausedMs'));
-            check(`a stream broke off (${method}): 5 s on DogEar's server is asked whether the book went on elsewhere, signed in, for 9 s at most`, !!u
+            check('a stream broke off: 5 s on DogEar\'s server is asked whether the book went on elsewhere, signed in, for 9 s at most', !!u
                 && u.pathname === '/Audiobooks/Books/book2/Elsewhere' && ms >= 5000 && ms < 7000 && u.searchParams.get('page') === t.hub.page
                 && /DeviceId="dev1".*Token="token"/.test(t.asked[0].headers.Authorization) && t.asked[0].timeout === 9000 && !t.toasts(), t.asked.map(x => x.url));
             await wait(10000);
-            check(`a stream broke off (${method}): no answer: asked again 10 s on, and a message says the book goes on by itself`, t.asked.length === 2 && t.toasts() === LOST,
+            check('a stream broke off: no answer: asked again 10 s on, and a message says the book goes on by itself', t.asked.length === 2 && t.toasts() === LOST,
                 { asked: t.asked.length, toasts: t.toasts() });
             await wait(15000);
-            check(`a stream broke off (${method}): no answer: asked again each 15 s from then on, and jellyfin-web isn't asked for a stream meanwhile`, t.asked.length === 3
+            check('a stream broke off: no answer: asked again each 15 s from then on, and jellyfin-web isn\'t asked for a stream meanwhile', t.asked.length === 3
                 && t.pm.errors.length === 1 && t.player.paused() === false, { asked: t.asked.length, errors: t.pm.errors.length });
             t.answer = NO;
             await wait(15000);
-            check(`a stream broke off (${method}): the server answers, the book didn't move: jellyfin-web is asked for the stream there`,
+            check('a stream broke off: the server answers, the book didn\'t move: jellyfin-web is asked for the stream there',
                 t.asked.length === 4 && t.pm.errors.length === 2 && t.pm.errors[1].retried === true && Math.abs(t.pm.errors[1].ticks - was * TICKS) <= TICKS,
                 { asked: t.asked.length, errors: t.pm.errors });
             t.back();
             await turns();
-            check(`a stream broke off (${method}): ...and it plays on from there`, t.hub.brokeOff() === false && t.player.paused() === false && t.a.paused === false
+            check('a stream broke off: ...and it plays on from there', t.hub.brokeOff() === false && t.player.paused() === false && t.a.paused === false
                 && t.at() >= was - 1 && t.at() <= was + 1 && t.plays() === 0, { at: t.at(), was, paused: t.player.paused() });
             const asked = t.asked.length;
             await wait(60000);
-            check(`a stream broke off (${method}): nothing more is asked once it plays`, t.asked.length === asked && t.pm.errors.length === 2 && !t.toasts(),
+            check('a stream broke off: nothing more is asked once it plays', t.asked.length === asked && t.pm.errors.length === 2 && !t.toasts(),
                 { asked: t.asked.length - asked, toasts: t.toasts() });
             t.w.close();
         }
@@ -4549,10 +4548,8 @@ run(async () => {
         // A file of the multi-file book (its second, or the one given) plays to its end, DogEar's server answering with
         // answer(xhr): null gives no answer, at once (the network gone) or after t.failsIn ms. t.told(): 1 once
         // jellyfin-web was told of the end (it stops twice, the second time as it starts the next file); t.file(): which of the book's files plays, counted from 1.
-        const LOST = 'Connection lost. The book goes on by itself when it is back.', STILL = 'Still no connection. Press Play to try again.';
-        const NONE = () => null;
-        const playing = async (answer, { file = 1, method = 'DirectPlay', over } = {}) => {
-            const t = await setup('#/home', Object.assign({ __play: (p, q) => Object.assign(p, { StartIndex: 0, StartPositionTicks: 200 * TICKS }) }, over));
+        const playing = async (answer, { file = 1, method = 'DirectPlay' } = {}) => {
+            const t = await setup('#/home', { __play: (p, q) => Object.assign(p, { StartIndex: 0, StartPositionTicks: 200 * TICKS }) });
             fakeElsewhere(t, answer);
             t.failsIn = 1;
             const a = await addAudio(t.w, MULTI_IDS[file], 100, { method });
