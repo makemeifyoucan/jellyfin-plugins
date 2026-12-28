@@ -92,6 +92,18 @@ public sealed class RestartService : IHostedService, IDisposable
         }
     }
 
+    /// <summary>Gets a value indicating whether Jellyfin restarts or stops: a plan is gone then, and none is taken.</summary>
+    public bool IsRestarting
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _restarting;
+            }
+        }
+    }
+
     /// <summary>Gets a value indicating whether the server runs in a container (Docker, Podman), where a shutdown is often followed by a fresh start.</summary>
     public static bool InContainer =>
         string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase)
@@ -191,14 +203,18 @@ public sealed class RestartService : IHostedService, IDisposable
         });
     }
 
-    /// <summary>Puts the plan in place of any other; false, with no plan, once Jellyfin restarts or stops.</summary>
-    public bool Schedule(RestartPlan plan)
+    /// <summary>
+    /// Puts the plan in place of any other; false, with no plan, once Jellyfin restarts or stops. With <paramref
+    /// name="replaces"/> (a plan's id, or empty for none), only in place of that one, or of one that was missed (it restarts
+    /// nothing any more): another there stays, and it answers false.
+    /// </summary>
+    public bool Schedule(RestartPlan plan, string? replaces = null)
     {
         lock (_lock)
         {
-            if (_restarting)
+            if (_restarting || (replaces is not null && _plan is { Missed: false } && _plan.Id != replaces))
             {
-                return false; // its first check would warn of a restart while the server restarts
+                return false; // restarting: its first check would warn of a restart while the server restarts
             }
 
             _plan = plan;
@@ -211,13 +227,14 @@ public sealed class RestartService : IHostedService, IDisposable
 
     /// <summary>
     /// Cancels the scheduled restart, or dismisses one that was missed; false when there is none. With
-    /// <paramref name="missedOnly"/>, a restart scheduled since the missed one was shown stays, and it answers false.
+    /// <paramref name="id"/>, only that plan (<see cref="RestartPlan.Id"/>): another one, scheduled since it was shown,
+    /// stays, and it answers false.
     /// </summary>
-    public bool Cancel(bool missedOnly = false)
+    public bool Cancel(string? id = null)
     {
         lock (_lock)
         {
-            if (_plan is null || (missedOnly && !_plan.Missed))
+            if (_plan is null || (id is not null && _plan.Id != id))
             {
                 return false;
             }

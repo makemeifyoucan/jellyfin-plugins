@@ -225,7 +225,7 @@ function getPage(headers, where = '/web/') {
                 const seen = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('sci-prefs') || '{}').alertsSeen || {}));
                 // Dismiss marks the three shown: a fourth (a low disk on the box that runs this, say) may still be there.
                 const shown = await page.locator('#sciCard').count() ? await page.locator('#sciCard').textContent() : '';
-                check('alerts: dismissed, not back after a reload, and still kept as dismissed', !/SCI Gone/.test(shown) && seen.some(k => /^missing:/.test(k)),
+                check('alerts: dismissed, not back after a reload, and still kept as dismissed', !/SCI Gone/.test(shown) && seen.some(k => /^[0-9a-f]{32}\|missing:/.test(k)),
                     `${shown} / ${seen.join(' | ')}`);
             }
 

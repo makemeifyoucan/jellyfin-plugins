@@ -6,8 +6,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.ServerControlInterface;
 
 /// <summary>
-/// The plugin's own state files in its data folder (<see cref="Plugin.StateFolder"/>): maintenance.json, history.json
-/// and stopping.json. JSON in camelCase, written whole through <see cref="AtomicFile"/>.
+/// The plugin's own state files in its data folder (<see cref="Plugin.StateFolder"/>): maintenance.json, history.json,
+/// stopping.json and failing-tasks.json. JSON in camelCase, written whole through <see cref="AtomicFile"/>.
 /// </summary>
 public static class JsonStateFile
 {

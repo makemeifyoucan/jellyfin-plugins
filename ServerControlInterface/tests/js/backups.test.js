@@ -14,6 +14,7 @@ const copy = (id, kind, more) => Object.assign({ Id: id, CreatedUtc: '2026-12-22
 const FOLDER = '/config/data/ServerControlInterface/settings-backups';
 const some = {
     Folder: FOLDER,
+    BootId: 'boot-1',
     Copies: [
         copy('g', 'hand', { By: 'Admin <b>', CreatedUtc: '2026-12-23T12:30:00Z' }),
         copy('f', 'install', { What: 'DogEar <i> 0.10.1.0', Changed: ['Transcoding', 'Library <u>Films', 'Intro Skipper'] }),
@@ -601,8 +602,8 @@ run(async () => {
         w.ServerControlInterface = { openRestartDialog: () => false };
         doc.querySelector('#sciRestart').click();
         await until(() => text('sciResult') === 'Restarting now.');
-        check('Restart… with the dialog turned off: asked plainly, then sent', questions === 1 && shown.calls.join() === 'POST Restart' && shown.sent === '{"Mode":"now"}', shown.calls.join());
-        for (const [status, words] of [[409, /already restarting/], [0, /may be restarting/], [502, /may be restarting/], [500, /didn't restart/]]) {
+        check('Restart… with the dialog turned off: asked plainly, then sent', questions === 1 && shown.calls.join() === 'POST Restart' && shown.sent === '{"Mode":"now","BootId":"boot-1"}', shown.calls.join());
+        for (const [status, words] of [[412, /already restarted/], [409, /already restarting/], [0, /may be restarting/], [502, /may be restarting/], [500, /didn't restart/]]) {
             shown.refuse = status;
             doc.querySelector('#sciRestart').click();
             await until(() => words.test(text('sciResult')));

@@ -13,7 +13,7 @@ const MINE = 'https://example.org/m.json';
 const version = (v, more) => Object.assign({ Version: v, Package: 'Pack & Co', ReleasedUtc: '2026-10-01T12:00:00Z', Changes: 'Changes in ' + v, Repositories: [{ Name: 'Mine', Url: MINE }] }, more);
 const plugin = (id, name, more) => Object.assign({ Id: id, Name: name, Version: '1.0.0.0', Running: '1.0.0.0', Listed: true, Notes: [] }, more);
 const newest = { Version: '12.4', ReleasedUtc: '2026-10-26T21:22:00Z', NotesUrl: 'https://github.com/jellyfin/jellyfin/releases/tag/v12.4', Newer: false, Major: false };
-const base = { CheckedUtc: '2026-12-22T08:00:00Z', ServerVersion: '12.4.0', NewestServer: newest, Plugins: [plugin('a1', 'Alpha')], Repositories: 1, Unread: [] };
+const base = { CheckedUtc: '2026-12-22T08:00:00Z', ServerVersion: '12.4.0', NewestServer: newest, Plugins: [plugin('a1', 'Alpha')], Repositories: 1, Unread: [], BootId: 'boot-1' };
 const some = Object.assign({}, base, {
     Plugins: [
         plugin('a1', 'Alpha', { AutoUpdate: true }),
@@ -151,7 +151,16 @@ run(async () => {
         page.doc.querySelector('#SciUpdatesPage').dispatchEvent(new page.w.Event('pageshow'));
         await wait(20);
         check('shown again while it installs: still said, nothing to press', /^Installing/.test(page.text('sciResult')) && page.update('b2').textContent === 'Installing…' && page.update('h8').disabled && page.doc.querySelector('#sciCheck').disabled);
+        // Restart… meanwhile, refused as Jellyfin has restarted since: what installs is still said.
+        const installed = page.shown.release;
+        page.w.confirm = () => true;
+        page.doc.querySelector('#sciRestart').click();
+        page.shown.post = 412;
         page.shown.release();
+        await wait(20);
+        check('Restart… refused while it installs: still said', /already restarted/.test(page.shown.alerts[0]) && /^Installing/.test(page.text('sciResult')), page.text('sciResult'));
+        page.shown.post = 204;
+        installed();
         await wait(20);
         check('and settled once it is done', !/^Installing/.test(page.text('sciResult')) && !page.doc.querySelector('#sciCheck').disabled);
         page.close();
@@ -260,6 +269,11 @@ run(async () => {
         shown.release();
         await wait(20);
         check('a restart whose answer is lost: it may be restarting', /may be restarting/.test(shown.alerts[1]), shown.alerts[1]);
+        shown.post = 412;
+        doc.querySelector('#sciRestart').click();
+        shown.release();
+        await wait(20);
+        check('Jellyfin restarted since the page was drawn (412): it isn\'t again, said', shown.posts.every(p => JSON.parse(p.data).BootId === 'boot-1') && /already restarted/.test(shown.alerts[2]) && text('sciResult') === '', text('sciResult') + JSON.stringify(shown.posts[0]) + shown.alerts[2]);
         close();
     }
     {

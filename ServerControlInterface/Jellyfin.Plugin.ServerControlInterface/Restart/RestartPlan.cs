@@ -63,6 +63,9 @@ public sealed class RestartPlan
         }
     }
 
+    /// <summary>Gets what tells it from any other plan, so a page cancels only the one it shows (<see cref="RestartService.Cancel"/>).</summary>
+    public string Id { get; } = Guid.NewGuid().ToString("N");
+
     public PlanMode Mode { get; }
 
     /// <summary>
