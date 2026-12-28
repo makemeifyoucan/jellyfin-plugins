@@ -9,6 +9,7 @@ using System.Security.Claims;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Jellyfin.Plugin.WebClientFixes.Api;
@@ -19,6 +20,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Api;
 [CurrentCopy]
 public sealed class FixesController : ControllerBase
 {
+    internal const string ScriptType = "application/javascript; charset=utf-8";
+
     private readonly FixLog _log;
     private readonly FixRetirement _retirement;
 
@@ -36,30 +39,33 @@ public sealed class FixesController : ControllerBase
     /// </summary>
     [HttpGet("fixes.js")]
     [AllowAnonymous]
-    public ActionResult GetScript()
+    public ActionResult GetScript() => ScriptFor(HttpContext) is { } body ? File(body, ScriptType) : NotFound();
+
+    /// <summary>The script's bytes as the device takes them, with the answer's headers for them set; null when the plugin's resources lack it.</summary>
+    internal static byte[]? ScriptFor(HttpContext context)
     {
-        var script = Script.Value;
-        if (script is null)
+        if (Script.Value is not { } script)
         {
-            return NotFound();
+            return null;
         }
 
-        Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
-        Response.Headers.Vary = "Accept-Encoding";
-        var acceptEncoding = Request.Headers.AcceptEncoding.ToString();
+        var headers = context.Response.Headers;
+        headers.CacheControl = context.Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
+        headers.Vary = "Accept-Encoding";
+        var acceptEncoding = context.Request.Headers.AcceptEncoding.ToString();
         if (AcceptsBrotli(acceptEncoding))
         {
-            Response.Headers.ContentEncoding = "br";
-            return File(script.Brotli, "application/javascript; charset=utf-8");
+            headers.ContentEncoding = "br";
+            return script.Brotli;
         }
 
         if (AcceptsGzip(acceptEncoding))
         {
-            Response.Headers.ContentEncoding = "gzip";
-            return File(script.Gzipped, "application/javascript; charset=utf-8");
+            headers.ContentEncoding = "gzip";
+            return script.Gzipped;
         }
 
-        return File(script.Plain, "application/javascript; charset=utf-8");
+        return script.Plain;
     }
 
     /// <summary>Whether an Accept-Encoding header takes gzip, by name or "*" (and doesn't refuse it with q=0). Pure, for tests.</summary>

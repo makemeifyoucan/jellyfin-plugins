@@ -65,7 +65,7 @@ public sealed class ScriptAtStart : IStartupFilter
         _lifetime = lifetime;
     }
 
-    /// <summary>Gets or sets how long a request waits for Jellyfin to be ready: then Jellyfin answers it as it would. Settable for the tests.</summary>
+    /// <summary>Gets or sets how long a request waits for Jellyfin to be ready. Settable for the tests.</summary>
     public TimeSpan ReadyWait { get; set; } = TimeSpan.FromSeconds(30);
 
     private static bool IsOn => Plugin.Config.FixPluginScripts && FixRetirement.ModeNow(FixId) is not null;
@@ -86,10 +86,10 @@ public sealed class ScriptAtStart : IStartupFilter
 
                 if (IsScript(context.Request))
                 {
-                    return WaitAsync(context, rest);
+                    return SendOwnAsync(context, rest);
                 }
 
-                return IsOn && IsOtherPlugins(context.Request, baseUrl) ? WaitAndCountAsync(context, rest) : rest(context);
+                return IsOn && IsOtherPlugins(context.Request, baseUrl) ? SendOthersAsync(context, rest) : rest(context);
             });
             next(app);
         };
@@ -117,8 +117,8 @@ public sealed class ScriptAtStart : IStartupFilter
             && (isPluginPage || !_notHeld.Any(own => path.StartsWithSegments(own)));
     }
 
-    // The wait ends too when the device has gone or Jellyfin stops again.
-    private async Task WaitAsync(HttpContext context, RequestDelegate rest)
+    // Ends too when the device has gone or Jellyfin stops again.
+    private async Task ReadyAsync(HttpContext context)
     {
         using var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping);
         enough.CancelAfter(ReadyWait);
@@ -126,15 +126,30 @@ public sealed class ScriptAtStart : IStartupFilter
         {
             await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
         }
+    }
 
-        await rest(context).ConfigureAwait(false);
+    // This plugin's script needs nothing of Jellyfin's, which would still answer 503 past the wait: then it is sent from
+    // here. That is ahead of Jellyfin's remote access rules, as its own web files always are (Startup.cs 214 and 238).
+    private async Task SendOwnAsync(HttpContext context, RequestDelegate rest)
+    {
+        await ReadyAsync(context).ConfigureAwait(false);
+        if (_host.CoreStartupHasCompleted || FixesController.ScriptFor(context) is not { } script)
+        {
+            await rest(context).ConfigureAwait(false);
+            return;
+        }
+
+        context.Response.ContentType = FixesController.ScriptType;
+        context.Response.ContentLength = script.Length;
+        await context.Response.Body.WriteAsync(script, context.RequestAborted).ConfigureAwait(false);
     }
 
     // Counted only once a plugin has sent the file: anyone can ask for a name that ends in .js. Such a request carries no
     // sign-in, so no device is named; the address only spaces the counts.
-    private async Task WaitAndCountAsync(HttpContext context, RequestDelegate rest)
+    private async Task SendOthersAsync(HttpContext context, RequestDelegate rest)
     {
-        await WaitAsync(context, rest).ConfigureAwait(false);
+        await ReadyAsync(context).ConfigureAwait(false);
+        await rest(context).ConfigureAwait(false);
         if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
         {
             context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, context.Connection.RemoteIpAddress?.ToString(), null, null, null, CountEvery);

@@ -49,7 +49,7 @@ static class ScriptAtStartTests
         var watch = Stopwatch.StartNew();
         var limited = server.Get(Script);
         await Settle(limited);
-        check("start-up: past that, it gets Jellyfin's own answer", limited.IsCompletedSuccessfully && limited.Result == 503 && watch.ElapsedMilliseconds >= 250, $"{Say([limited])} {watch.ElapsedMilliseconds} ms");
+        check("start-up: past that, it is sent all the same", limited.IsCompletedSuccessfully && limited.Result == 200 && server.Sent > 10_000 && watch.ElapsedMilliseconds >= 250, $"{Say([limited])} {watch.ElapsedMilliseconds} ms");
         server.Filter.ReadyWait = TimeSpan.FromSeconds(30);
         using var gone = new CancellationTokenSource();
         var left = server.Get(Script, gone: gone.Token);
@@ -171,6 +171,9 @@ static class ScriptAtStartTests
         // What a request gets once Jellyfin is ready.
         public int Then { get; init; } = 200;
 
+        // The last answer's size: nothing from the stand-in for Jellyfin.
+        public long Sent { get; private set; }
+
         public int Stepped => _log.Status().Single(x => x.Id == ScriptAtStart.FixId).Count;
 
         public ScriptAtStart Filter { get; }
@@ -189,7 +192,10 @@ static class ScriptAtStartTests
                 context.Request.Headers["Sec-Fetch-Dest"] = dest; // https alone
             }
 
+            var body = new MemoryStream();
+            context.Response.Body = body;
             await _run(context);
+            Sent = body.Length;
             return context.Response.StatusCode;
         }
     }

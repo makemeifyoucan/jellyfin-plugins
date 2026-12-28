@@ -571,8 +571,8 @@ most.
 While Jellyfin starts, a request for the script waits (`Web/ScriptAtStart.cs`): Jellyfin 12.4 sends its web pages 2 to 3
 seconds before it answers anything of a plugin's, with a 503 meanwhile, and a page never asks for a script again, so a
 page opened then ran without the fixes until it was reloaded. The page waits with the script, showing Jellyfin's logo,
-until Jellyfin is ready, 30 seconds at most: a start that takes longer still leaves such a page without the fixes. A
-page sent meanwhile names the script without its `?v=`, an address no device keeps, so a device that has the script asks
+until Jellyfin is ready, 30 seconds at most: in a start that takes longer the script is sent all the same, and the page
+finds the server unavailable. A page sent meanwhile names the script without its `?v=`, an address no device keeps, so a device that has the script asks
 for it and waits too, rather than end on jellyfin-web's own "Server Unavailable" page. Other plugins' scripts
 wait there too (`plugin-scripts`).
 
