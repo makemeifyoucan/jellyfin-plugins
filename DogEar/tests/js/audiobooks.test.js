@@ -14827,6 +14827,49 @@ run(async () => {
             t.w.close();
         }
         {
+            // ... slowly, for the first one: their 404 comes after the other has signed in, before the other's answer.
+            const t = await signal(), RESOLVE = /Resolve\/aaaa1111aaaa1111aaaa1111aaaa1111$/;
+            let user = 'user1';
+            t.w.ApiClient.getCurrentUserId = () => user;
+            await wait(1500);
+            interceptGet(t, RESOLVE, go => (user === 'user1' ? wait(3000).then(() => Promise.reject({ status: 404 })) : wait(4000).then(go)));
+            t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 1.25 } });
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            user = 'user2';
+            await wait(8000);
+            check('... the first one\'s answer late: still their book', a.playbackRate === 1.25, a.playbackRate);
+            t.w.close();
+        }
+        {
+            // A book of several files goes on into the next at its speed, for a user who can't open it.
+            const t = await signal({ 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
+            await addAudio(t.w, MULTI_IDS[0], 60);
+            await wait(1300);
+            interceptGet(t, /Audiobooks\/(Books|Resolve)\/.*$/, () => Promise.reject({ status: 404 }));
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(2500);
+            const b = await addAudio(t.w, MULTI_IDS[1], 0);
+            await wait(1300);
+            check('another user signed in who can\'t open the book playing: its next file plays at the same speed', b.playbackRate === 1.5 && !b.paused, b.playbackRate);
+            t.w.close();
+        }
+        {
+            // Signed in between a book's end and the next book of the first user's series.
+            const t = await signal(CRED_ROUTES), a = await addAudio(t.w, CRED, 28 * 60 - 6);
+            await wait(1300);
+            const end = intercept(t, /\/Finished/, go => wait(4000).then(go));
+            await seekTo(t.w, a, 28 * 60 + 1);
+            await wait(500);
+            const asked = posted(t.calls, 'Audiobooks/Books/book5/Finished').length;
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(8000);
+            end();
+            check('another user signed in as a book had just ended: the first one\'s next book doesn\'t start', posted(t.calls, 'Audiobooks/Books/book5/Finished').length === 1 && nextStarted(t.calls) === 0,
+                { asked, finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, next: nextStarted(t.calls) });
+            t.w.close();
+        }
+        {
             // A sleep timer in minutes runs out also while the book playing isn't known: the next in Jellyfin's queue, say.
             const t = await signal();
             const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);

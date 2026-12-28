@@ -863,19 +863,19 @@
     }
 
     // The book playing as another user signs in plays on, with its sleep timer, as anyone's: without what was the last
-    // user's in its details (forgetUser). owed: this user's own details of it are asked for, every 5 s while it plays. One
-    // they can't open stays as it is.
+    // user's in its details (forgetUser), but at the speed and boost it plays with. owed: this user's own details of it are
+    // asked for, every 5 s while it plays or the page shows. One they can't open stays as it is.
     function anyones(d) {
         return Object.assign({}, d, {
             Book: Object.assign({}, d.Book, { IsFavorite: false, Progress: null }),
-            Bookmarks: [], NextBook: null, Settings: {},
+            Bookmarks: [], NextBook: null, Settings: { Speed: savedSpeed(d), Boost: savedBoost(d) },
             owed: { at: 0, asking: false }
         });
     }
 
     function askOwed() {
         var owed = state.detail.owed;
-        if (!owed || owed.asking || notYet(owed.at + 5000)) {
+        if (!owed || owed.asking || (state.paused && document.hidden) || notYet(owed.at + 5000)) {
             return;
         }
         owed.asking = true;
@@ -949,12 +949,12 @@
     // Whether nothing was asked for since a book's end (goingOn), in DogEar or in Jellyfin, a Stop included: the next book
     // would undo it.
     function nextStands(g) {
-        return state.goingOn === g && nothingAskedSince(g);
+        return state.goingOn === g && !g.off && nothingAskedSince(g);
     }
 
     // Whether the next book still comes: not asked for yet (nextStands), or its start neither replaced nor overtaken.
     function nextComing(g) {
-        return g.plan ? state.planned === g.plan && !overtakenBy(g.plan) : nextStands(g);
+        return g.off ? false : g.plan ? state.planned === g.plan && !overtakenBy(g.plan) : nextStands(g);
     }
 
     // The next book isn't wanted after all: something was done in the book that ended here, or it was stopped again.
@@ -1007,8 +1007,9 @@
         state.playing = false;
         state.pickedBook = null;
         state.resolving = id;
+        var users = resolveCache;
         function mine() {
-            return state.resolving === id;
+            return state.resolving === id && users === resolveCache; // nor another user's since (forgetUser)
         }
         function followed() {
             return mine() && state.itemId === id;
@@ -1679,10 +1680,11 @@
             clearSleep();
         }
         heardAt = jump = null; // Play starts it at the place it was stopped at
+        render();
         if (state.detail && state.detail.owed) {
             state.detail = null; // of a last user's book (anyones), stopped
+            render();
         }
-        render();
         updateBar();
         if (state.detail) {
             delete detailCache[state.detail.Book.Id];
@@ -2395,7 +2397,7 @@
             if (!d) {
                 return true; // sent all the same: the book is shown once it plays (look)
             }
-            d.Settings = settingsNow(d); // a speed picked since they came included (setRate, with no file yet)
+            d.Settings = d.owed ? d.Settings : settingsNow(d); // a speed picked since they came included (setRate, with no file yet)
             showDetail(d);
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
@@ -9990,6 +9992,10 @@
         // unless it plays here (anyones). A file in the player that isn't known as a book's is looked up again as this
         // user's (look).
         settingsKnown = {};
+        state.resolving = null;
+        if (state.goingOn) {
+            state.goingOn.off = true; // the last user's next book
+        }
         if (fileIndexOf(state.itemId) >= 0) {
             state.detail = anyones(state.detail);
         } else {
@@ -9999,7 +10005,6 @@
             state.detail = null;
             state.creditsAllowed = null;
             state.itemId = null;
-            state.resolving = null;
         }
         render();
         tickSoon();
