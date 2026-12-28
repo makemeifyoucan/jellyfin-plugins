@@ -59,6 +59,12 @@ public sealed class BookOverride
     public PickedMatch? Match { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether a match picked in Identify started this record, and no pass of
+    /// RenameTracker has yet told that the book hadn't an earlier one, left at the path it had (<see cref="TakeOver"/>).
+    /// </summary>
+    public bool StartedByPick { get; set; }
+
+    /// <summary>
     /// Gets or sets the file name of the copy kept of an uploaded cover (or of one from an address, when it was owed to the
     /// item: <see cref="Owed"/>), in the plugin's covers folder
     /// (<see cref="BookOverrides.CoverCopy"/> finds it). Records of 0.11.0.0 and earlier have its whole path there.
@@ -137,7 +143,7 @@ public sealed class BookOverride
 
     /// <summary>
     /// Notes a match picked in Identify, saved on the item: the edit of its details goes (the layout fields stay), and
-    /// so does the cover when the match brought one (<see cref="PickedMatch.CoverSaved"/>); otherwise it is still the book's.
+    /// so does the cover when the match brought one (<see cref="PickedMatch.CoverUrl"/>); otherwise it is still the book's.
     /// </summary>
     /// <param name="match">The match.</param>
     /// <param name="owed">Whether Jellyfin may still save an older copy of the item over it.</param>
@@ -152,7 +158,7 @@ public sealed class BookOverride
         Narrators = null;
         Publisher = null;
         Asin = null;
-        if (match.CoverSaved)
+        if (match.CoverUrl is not null)
         {
             CoverFile = null;
             CoverUrl = null;
@@ -163,25 +169,26 @@ public sealed class BookOverride
             CoverId = Guid.NewGuid(); // the match's: one of an earlier match, being downloaded now, isn't put on over it
         }
 
-        var saved = RecordParts.Match | (match.CoverSaved ? RecordParts.Cover : RecordParts.None);
+        var saved = RecordParts.Match | (match.CoverUrl is not null ? RecordParts.Cover : RecordParts.None);
         Owed = (Owed & ~(saved | RecordParts.Edit)) | (owed ? saved : RecordParts.None);
         PutBackSince = Owed == RecordParts.None ? null : DateTime.UtcNow; // a new mark, as Owe makes
     }
 
     /// <summary>
     /// Takes over what a pick leaves of the book's earlier record, <paramref name="before"/>, left at the path the book
-    /// had: the match was picked at the new path before the record had followed the book there, and started one anew.
+    /// had: the match was picked at the new path before the record had followed the book there, and started this one.
     /// Returns the cover's copy (<see cref="CoverFile"/>) that no record keeps any more, or null.
     /// </summary>
     public string? TakeOver(BookOverride before)
     {
+        StartedByPick = false;
         if (!HasItemEdits) // an edit made since says what these are, by what it leaves out too (BookService.Edited)
         {
             (Title, Author, Series, SeriesIndex, Year) = (before.Title, before.Author, before.Series, before.SeriesIndex, before.Year);
         }
 
         Chapters ??= before.Chapters;
-        if (HasOwnCover || Match is { CoverSaved: true } || !before.HasOwnCover)
+        if (HasOwnCover || Match?.CoverUrl is not null || !before.HasOwnCover)
         {
             return before.CoverFile;
         }
@@ -204,6 +211,11 @@ public sealed class BookOverride
         Owed = RecordParts.None;
         PutBackSince = null;
     }
+
+    /// <summary>Gets a value indicating whether the record says nothing of the book.</summary>
+    [JsonIgnore]
+    public bool IsEmpty => Title is null && Author is null && Series is null && SeriesIndex is null && Year is null
+        && !HasItemEdits && !HasOwnCover && Match is null && Chapters is not { IsEmpty: false };
 
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
     public long? FirstFileSize { get; set; }
@@ -282,13 +294,11 @@ public sealed class PickedMatch
 
     public string[] Genres { get; init; } = Array.Empty<string>();
 
-    public string? CoverUrl { get; init; }
-
     /// <summary>
-    /// Gets a value indicating whether its cover was saved on the item with it. When its download failed, or it has none,
-    /// the book kept the cover it had.
+    /// Gets the address of the cover it brought. Null when it has none, or none was saved on the item (its download
+    /// failed): the book kept the cover it had.
     /// </summary>
-    public bool CoverSaved { get; init; }
+    public string? CoverUrl { get; init; }
 
     public string? Asin { get; init; }
 
@@ -306,11 +316,14 @@ public sealed class PickedMatch
         ReleaseDate = c.ReleaseDate,
         Publisher = c.Publisher,
         Genres = c.Genres.ToArray(),
-        CoverUrl = string.IsNullOrEmpty(c.CoverUrl) ? null : c.CoverUrl,
-        CoverSaved = coverSaved,
+        CoverUrl = coverSaved ? c.CoverUrl : null,
         Asin = c.Asin,
         Isbn = c.Isbn
     };
+
+    /// <summary>The id an item with this match has (<see cref="ProviderKeys.Match"/>).</summary>
+    [JsonIgnore]
+    public string MatchId => Source + ":" + Id;
 
     /// <summary>The match as Identify had it, to be written as Identify writes one.</summary>
     public BookCandidate ToCandidate() => new()

@@ -246,6 +246,7 @@ public sealed class RenameTracker : IHostedService
             moved += MoveByFirstFile(byId, files, keyed);
             moved += MoveOverrides(byPath, keyed, files);
             OweToItemsMadeAgain(books);
+            await ForgetReplacedPicksAsync(byPath).ConfigureAwait(false); // after what is owed is noted: a new item has another match
             _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
@@ -592,6 +593,7 @@ public sealed class RenameTracker : IHostedService
     private int MoveOverrides(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
+        var started = _overrides.Picks().Started; // first: a record started from here on may still have an earlier one
         foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
         {
             if (o.FirstFile is not { } first || keyed.FindGone(first) is not Guid fileId)
@@ -600,7 +602,7 @@ public sealed class RenameTracker : IHostedService
             }
 
             var target = files[fileId].Book;
-            if (_overrides.Get(target.Key) is { } its && (its.Match is null || its.FirstFile != target.KeyAt(0)))
+            if (_overrides.Get(target.Key) is { StartedByPick: false })
             {
                 continue; // the new location already has its own edits, not only a match picked before this pass
             }
@@ -620,7 +622,38 @@ public sealed class RenameTracker : IHostedService
             moved++;
         }
 
+        // The file told to be there alone, and no record of it left elsewhere: the book had none. Not while Jellyfin still
+        // lists the old one too, or reads the new one.
+        var alone = started.Where(s => books.TryGetValue(s.Key, out var book) && s.FirstFile is { } first
+            && keyed.FindGone(first) is Guid id && files[id].Book.Id == book.Id).Select(s => s.Key).ToList();
+        if (alone.Count > 0)
+        {
+            _overrides.NoneBefore(alone);
+        }
+
         return moved;
+    }
+
+    // A match picked in DogEar whose item has another since: chosen in Jellyfin's own Identify, which writes on the item
+    // alone. The later choice is the book's, so the pick is forgotten rather than put over it at the next rename. The index's
+    // item can be older than the pick: it is asked of the item as Jellyfin has it (BookService.ForgetReplacedPickAsync).
+    private async Task ForgetReplacedPicksAsync(Dictionary<string, Book> books)
+    {
+        foreach (var (path, match) in _overrides.Picks().OnItems)
+        {
+            if (books.TryGetValue(path, out var book) && BookService.HasAnotherMatch(book.Representative, match))
+            {
+                try
+                {
+                    await _books.ForgetReplacedPickAsync(book, match).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _unread = true; // the pass is made again in a minute
+                    _logger.LogWarning(ex, "DogEar couldn't read the match of '{Title}' from Jellyfin: it tries again", book.Title);
+                }
+            }
+        }
     }
 
     // A book's own item that Jellyfin has made since the last pass, the book where it was (a renamed book's record is
@@ -628,7 +661,7 @@ public sealed class RenameTracker : IHostedService
     // no book's own yet (a folder made before its files, a library not ticked yet) is looked for again while it is kept.
     private void OweToItemsMadeAgain(IReadOnlyList<Book> books)
     {
-        if (_made.Count > 0 && _overrides.ItemsMadeAgain(books.Where(b => _made.TryTake(b.Id)).Select(b => b.Key)))
+        if (_made.Count > 0 && _overrides.ItemsMadeAgain(books.Where(b => _made.TryTake(b.Id))))
         {
             _index.Invalidate();
         }

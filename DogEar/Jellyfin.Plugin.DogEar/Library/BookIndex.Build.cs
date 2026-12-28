@@ -166,8 +166,9 @@ public sealed partial class BookIndex
         var itemYear = rep.ProductionYear;
         if (o?.OwedMatch is { } owed)
         {
-            // As the item will have them: the edit dialog shows the book's title and year, and its Save keeps them.
-            online = o.EditOwed ? null : owed.Title;
+            // As the item will have them: the edit dialog shows the book's title and year, and its Save keeps them. A title
+            // locked on the item stays (BookMetadataService.ApplyFields).
+            online = o.EditOwed ? null : rep.LockedFields?.Contains(MetadataField.Name) == true ? rep.Name : owed.Title;
             itemYear = owed.Year;
         }
 

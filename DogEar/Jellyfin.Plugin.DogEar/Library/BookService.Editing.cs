@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
@@ -275,8 +276,8 @@ public sealed partial class BookService
     // is put back as the book's record has it in the write, not as <paramref name="o"/> had it when the caller read
     // it: an edit an Identify has forgotten since, or a cover it has replaced, isn't put back over the match.
     // The match and the edit don't wait for a cover whose address gives no answer (the edit did, and with the address gone
-    // for good it would never have come): they go on the item, the record notes that they have (BookOverride.Owed), so the
-    // tries that follow for the cover write nothing until they have it, and the address's failure is thrown.
+    // for good it would never have come), or that can't be saved: they go on the item, the record notes that they have (BookOverride.Owed), so the
+    // tries that follow for the cover write nothing until they have it, and the cover's failure is thrown.
     private async Task PutBackAsync(Book book, BookOverride o)
     {
         (string? coverFile, string? coverUrl) = o.Owed.HasFlag(RecordParts.Cover) ? (o.CoverFile, o.CoverAddress) : (null, null);
@@ -315,19 +316,24 @@ public sealed partial class BookService
             {
                 // No answer: the details alone, noted as on the item, and the failure goes to the caller.
                 await WriteBackAsync(book, o, null, null).ConfigureAwait(false);
-                Settle(book, o, now => now.Owed &= ~(RecordParts.Match | RecordParts.Edit));
+                DetailsBack();
                 throw;
             }
         }
 
-        if (detailsOwed || copy is not null || downloaded is not null)
+        if ((detailsOwed || copy is not null || downloaded is not null)
+            && await WriteBackAsync(book, o, copy, downloaded).ConfigureAwait(false) is { } coverUnsaved)
         {
-            await WriteBackAsync(book, o, copy, downloaded).ConfigureAwait(false);
+            DetailsBack();
+            ExceptionDispatchInfo.Throw(coverUnsaved);
         }
+
+        void DetailsBack() => Settle(book, o, now => now.Owed &= ~(RecordParts.Match | RecordParts.Edit));
     }
 
-    // The one write of a put-back (PutBackAsync), with one save at its end.
-    private Task WriteBackAsync(Book book, BookOverride o, string? copy, (byte[] Image, string MimeType)? downloaded) =>
+    // The one write of a put-back (PutBackAsync), with one save at its end. Returns why the cover couldn't be saved, when
+    // there are details that go on the item without it.
+    private Task<Exception?> WriteBackAsync(Book book, BookOverride o, string? copy, (byte[] Image, string MimeType)? downloaded) =>
         ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             var now = _overrides.Get(book.Key);
@@ -347,15 +353,23 @@ public sealed partial class BookService
 
             // Not over a cover set since the caller read the record, or a newer Identify's.
             var sameCover = now is not null && (now.HasOwnCover || now.CoverAddress is not null) && now.CoverId == o.CoverId;
-            if (copy is not null && sameCover)
+            Exception? coverUnsaved = null;
+            try
             {
-                await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
-                reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
+                if (copy is not null && sameCover)
+                {
+                    await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
+                    reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
+                }
+                else if (downloaded is { } image && sameCover)
+                {
+                    await _covers.SaveAsync(item, image).ConfigureAwait(false);
+                    reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
+                }
             }
-            else if (downloaded is { } image && sameCover)
+            catch (Exception ex) when (reason is not null)
             {
-                await _covers.SaveAsync(item, image).ConfigureAwait(false);
-                reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
+                coverUnsaved = ex;
             }
 
             if (reason is { } changed)
@@ -366,6 +380,8 @@ public sealed partial class BookService
                 // from the index's item, which is still the one from before this write.
                 _index.Invalidate();
             }
+
+            return coverUnsaved;
         });
 
     // Runs once the edit is saved with the plugin (EditAsync, ReapplyAsync), on the item as Jellyfin has it then
@@ -451,7 +467,7 @@ public sealed partial class BookService
         string? copy = null;
         _overrides.Update(book.Key, o =>
         {
-            o ??= new BookOverride();
+            o ??= new BookOverride { StartedByPick = true };
             copy = coverSaved ? o.CoverFile : null; // the match's cover replaced it: the copy would only take up space
             o.Pick(PickedMatch.Of(c, coverSaved), owed);
             o.TieTo(book.KeyAt(0), replace: true);
@@ -462,6 +478,25 @@ public sealed partial class BookService
             DeleteCoverCopy(copy);
         }
     }
+
+    /// <summary>Whether the item has another match than the one picked for its book.</summary>
+    public static bool HasAnotherMatch(BaseItem item, PickedMatch pick) =>
+        item.GetProviderId(Metadata.ProviderKeys.Match) is { Length: > 0 } match && !string.Equals(match, pick.MatchId, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Forgets the match picked for the book when its item has another now. Between the plugin's writes, as a pick saves
+    /// the item before the record.
+    /// </summary>
+    public Task ForgetReplacedPickAsync(Book book, PickedMatch pick) =>
+        ItemWrites.RunAsync(_library, book.Representative, item =>
+        {
+            if (HasAnotherMatch(item, pick))
+            {
+                _overrides.ForgetPick(book.Key, pick);
+            }
+
+            return Task.CompletedTask;
+        });
 
     /// <summary>
     /// Saves an admin's chapters for the book: the whole list, as the book page shows it. Each changed file's markers go

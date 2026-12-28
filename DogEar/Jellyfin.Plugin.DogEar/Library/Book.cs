@@ -69,6 +69,9 @@ public sealed class Book
     /// <summary>The path-independent key of the file at <paramref name="index"/>, if known.</summary>
     public FileKey? KeyAt(int index) => index >= 0 && index < Keys.Count ? Keys[index] : null;
 
+    /// <summary>Whether one of its files is the one of a key stored earlier: renamed since (by its size), or with other tags (by its name).</summary>
+    public bool Has(FileKey file) => Files.Where((f, i) => KeyAt(i)?.Size == file.Size || System.IO.Path.GetFileName(f.Path)?.ToLowerInvariant() == file.Name).Any();
+
     /// <summary>The path-independent keys of all its files, in order (null where unknown).</summary>
     public List<FileKey?> FileKeys() => Enumerable.Range(0, Files.Count).Select(KeyAt).ToList();
 

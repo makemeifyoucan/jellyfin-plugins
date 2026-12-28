@@ -152,10 +152,7 @@ public sealed class BookOverrides : IDisposable
     // Called under the lock.
     private void SetLocked(string key, BookOverride value)
     {
-        var empty = value.Title is null && value.Author is null && value.Series is null && value.SeriesIndex is null && value.Year is null
-            && !value.HasItemEdits && !value.HasOwnCover && value.Match is null
-            && value.Chapters is not { IsEmpty: false };
-        if (empty)
+        if (value.IsEmpty)
         {
             _items.Remove(key);
         }
@@ -216,8 +213,8 @@ public sealed class BookOverrides : IDisposable
     /// Moves an override to a new book path (after the folder was renamed or moved), where its match, edit and cover are
     /// owed to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the
     /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
-    /// keeps them, and the moved ones stay where they were; but for one whose match was picked there, which is given what a
-    /// pick leaves of them (<see cref="BookOverride.TakeOver"/>).
+    /// keeps them, and the moved ones stay where they were; but for one that a match picked there has started
+    /// (<see cref="BookOverride.StartedByPick"/>), which is given what a pick leaves of them (<see cref="BookOverride.TakeOver"/>).
     /// Returns the cover's copy that no record keeps any more, or null.
     /// </summary>
     public string? Rekey(string from, string to)
@@ -225,7 +222,7 @@ public sealed class BookOverrides : IDisposable
         lock (_lock)
         {
             var there = _items.GetValueOrDefault(to);
-            if (there is { Match: null } || !_items.Remove(from, out var o))
+            if (there is { StartedByPick: false } || !_items.Remove(from, out var o))
             {
                 return null;
             }
@@ -247,32 +244,88 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// Notes, in one save, that Jellyfin has made the items of the books at these paths again, where they were
+    /// Notes, in one save, that Jellyfin has made the items of these books again, where they were
     /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
-    /// owed to may have had the edit, and only the cover still to come. Returns whether a match is owed to
-    /// any of them: the index shows its title and year.
+    /// owed to may have had the edit, and only the cover still to come. But for a match picked for files that aren't there
+    /// any more: another recording has been put in the book's folder, and it is matched anew. Returns whether a match is
+    /// owed to any of them: the index shows its title and year.
     /// </summary>
-    public bool ItemsMadeAgain(IEnumerable<string> keys)
+    public bool ItemsMadeAgain(IEnumerable<Book> books)
     {
         lock (_lock)
         {
-            var (owed, match) = (false, false);
-            foreach (var key in keys)
+            var (changed, match) = (false, false);
+            foreach (var book in books)
             {
-                if (_items.TryGetValue(key, out var o))
+                if (!_items.TryGetValue(book.Key, out var o))
                 {
-                    o.ItemMadeAgain();
-                    owed |= o.PutBackSince is not null;
-                    match |= o.OwedMatch is not null;
+                    continue;
                 }
+
+                if (o.Match is not null && o.FirstFile is { } first && !book.Has(first))
+                {
+                    Forget(book.Key, o);
+                    changed = true;
+                }
+
+                o.ItemMadeAgain();
+                changed |= o.PutBackSince is not null;
+                match |= o.OwedMatch is not null;
             }
 
-            if (owed)
+            if (changed)
             {
                 Save();
             }
 
             return match;
+        }
+    }
+
+    /// <summary>The matches picked in Identify that the books' items should have, by book path, and the records a pick started.</summary>
+    public (List<(string Key, PickedMatch Match)> OnItems, List<(string Key, FileKey? FirstFile)> Started) Picks()
+    {
+        lock (_lock)
+        {
+            return (_items.Where(kv => kv.Value is { Match: not null, OwedMatch: null }).Select(kv => (kv.Key, kv.Value.Match!)).ToList(), // ! : picked
+                _items.Where(kv => kv.Value.StartedByPick).Select(kv => (kv.Key, kv.Value.FirstFile)).ToList());
+        }
+    }
+
+    /// <summary>Forgets a match picked in Identify, unless another has been since, or it is owed to the item.</summary>
+    public void ForgetPick(string key, PickedMatch match)
+    {
+        lock (_lock)
+        {
+            if (_items.TryGetValue(key, out var o) && o.OwedMatch is null && o.Match == match)
+            {
+                Forget(key, o);
+                Save();
+            }
+        }
+    }
+
+    // Under the lock; the caller saves.
+    private void Forget(string key, BookOverride o)
+    {
+        o.Match = null;
+        if (o.IsEmpty)
+        {
+            _items.Remove(key);
+        }
+    }
+
+    /// <summary>Notes that these books, whose record a pick started, had none before (<see cref="BookOverride.StartedByPick"/>).</summary>
+    public void NoneBefore(IReadOnlyCollection<string> keys)
+    {
+        lock (_lock)
+        {
+            foreach (var o in keys.Select(k => _items.GetValueOrDefault(k)).OfType<BookOverride>())
+            {
+                o.StartedByPick = false;
+            }
+
+            Save();
         }
     }
 
