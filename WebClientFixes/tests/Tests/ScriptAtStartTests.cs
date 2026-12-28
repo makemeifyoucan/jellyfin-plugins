@@ -70,6 +70,7 @@ static class ScriptAtStartTests
         Plugin.Config.FixPluginScripts = true;
         foreach (var root in new[] { string.Empty, "/jellyfin" })
         {
+            var at = $"base URL \"{root}\"";
             var server = new Server(root);
             var held = new[] { Other, "/JellyEmu/assets/injection/BUNDLE.CSS", "/HomeLoadProbe/probe.js", "/WebClientFixesToo/x.js", "/website/x.js" }.Select(path => server.Get(root + path)).ToList();
             held.Add(server.Get(root + "/JellyfinEnhanced/script", dest: "script"));
@@ -79,14 +80,14 @@ static class ScriptAtStartTests
             refused.Add(server.Get(root + Other, "HEAD"));
             refused.Add(server.Get(root + "/web/x", dest: "script"));
             refused.Add(server.Get(root + "/JellyfinEnhanced/data", dest: "empty"));
-            check($"plugin-scripts: what isn't another plugin's script or style gets Jellyfin's own answer at once, Jellyfin's, DogEar's and Server Control Interface's files too (base URL \"{root}\")", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
+            check($"plugin-scripts: what isn't another plugin's script or style gets Jellyfin's own answer at once, Jellyfin's, DogEar's and Server Control Interface's files too ({at})", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
             await Task.Delay(300);
-            check($"plugin-scripts: other plugins' scripts and styles wait while Jellyfin starts, by their ending or by what the browser says (base URL \"{root}\")", held.All(r => !r.IsCompleted), Say(held));
+            check($"plugin-scripts: other plugins' scripts and styles wait while Jellyfin starts, by their ending or by what the browser says ({at})", held.All(r => !r.IsCompleted), Say(held));
             server.Ready = true;
             await Settle(Task.WhenAll(held));
-            check($"plugin-scripts: they are sent once Jellyfin is ready, a page's counted once (base URL \"{root}\")", held.All(r => r.IsCompletedSuccessfully && r.Result == 200) && server.Stepped == 1, $"{Say(held)} {server.Stepped}");
+            check($"plugin-scripts: they are sent once Jellyfin is ready, a page's counted once ({at})", held.All(r => r.IsCompletedSuccessfully && r.Result == 200) && server.Stepped == 1, $"{Say(held)} {server.Stepped}");
             var after = server.Get(root + Other);
-            check($"plugin-scripts: nothing waits after that (base URL \"{root}\")", after.IsCompletedSuccessfully && after.Result == 200 && server.Stepped == 1, Say([after]));
+            check($"plugin-scripts: nothing waits after that ({at})", after.IsCompletedSuccessfully && after.Result == 200 && server.Stepped == 1, Say([after]));
         }
 
         var outside = new Server("/jellyfin").Get(Other);

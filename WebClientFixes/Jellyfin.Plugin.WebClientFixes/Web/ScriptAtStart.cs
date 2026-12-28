@@ -32,7 +32,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// <para>
 /// plugin-scripts, a fix with its own switch: so do the other plugins' scripts and styles. A stylesheet index.html links
 /// keeps the page blank meanwhile, and a script that isn't deferred the rest of it; one added by a script holds up
-/// nothing. Not checked after an upgrade: from here, outside Jellyfin's 503, only letting it happen would tell.
+/// nothing.
 /// </para>
 /// </summary>
 public sealed class ScriptAtStart : IStartupFilter
@@ -62,6 +62,8 @@ public sealed class ScriptAtStart : IStartupFilter
     /// <summary>Gets or sets how long a request waits for Jellyfin to be ready: then Jellyfin answers it as it would. Settable for the tests.</summary>
     public TimeSpan ReadyWait { get; set; } = TimeSpan.FromSeconds(30);
 
+    private static bool IsOn => Plugin.Config.FixPluginScripts && FixRetirement.ModeNow(FixId) is not null;
+
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
     {
         return app =>
@@ -69,10 +71,20 @@ public sealed class ScriptAtStart : IStartupFilter
             PathString baseUrl = _config.GetNetworkConfiguration().BaseUrl; // as Jellyfin takes it: once, as it starts (Startup.cs 178)
 
             // Asked of every request: once Jellyfin is ready, that one check is all.
-            app.Use((context, rest) => _host.CoreStartupHasCompleted || Plugin.StandsAside ? rest(context)
-                : IsScript(context.Request) ? WaitAsync(context, rest)
-                : IsOtherPlugins(context.Request, baseUrl) && Plugin.Config.FixPluginScripts && FixRetirement.ModeNow(FixId) is not null ? WaitAndCountAsync(context, rest)
-                : rest(context));
+            app.Use((context, rest) =>
+            {
+                if (_host.CoreStartupHasCompleted || Plugin.StandsAside)
+                {
+                    return rest(context);
+                }
+
+                if (IsScript(context.Request))
+                {
+                    return WaitAsync(context, rest);
+                }
+
+                return IsOn && IsOtherPlugins(context.Request, baseUrl) ? WaitAndCountAsync(context, rest) : rest(context);
+            });
             next(app);
         };
     }
@@ -96,13 +108,11 @@ public sealed class ScriptAtStart : IStartupFilter
     // The wait ends too when the device has gone or Jellyfin stops again.
     private async Task WaitAsync(HttpContext context, RequestDelegate rest)
     {
-        using (var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping))
+        using var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping);
+        enough.CancelAfter(ReadyWait);
+        while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
         {
-            enough.CancelAfter(ReadyWait);
-            while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
-            {
-                await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
-            }
+            await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
         }
 
         await rest(context).ConfigureAwait(false);
@@ -113,7 +123,7 @@ public sealed class ScriptAtStart : IStartupFilter
     private async Task WaitAndCountAsync(HttpContext context, RequestDelegate rest)
     {
         await WaitAsync(context, rest).ConfigureAwait(false);
-        if (_host.CoreStartupHasCompleted && context.Response.StatusCode < StatusCodes.Status400BadRequest)
+        if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
         {
             context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, context.Connection.RemoteIpAddress?.ToString(), null, null, null, CountEvery);
         }

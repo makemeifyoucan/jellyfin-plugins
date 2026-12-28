@@ -33,6 +33,9 @@ public sealed class FixLog : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<string, DateTime> _logged = new(); // fix|device -> last log line, under _lock
+    // Requests this close come at the same moment, whichever read the clock first.
+    private static readonly TimeSpan Together = TimeSpan.FromSeconds(10);
+
     private readonly Dictionary<string, DateTime> _spaced = new(); // fix|device id -> when RecordSpaced counts it again, under _lock
     private readonly ILogger _logger;
     private readonly string? _path;
@@ -146,14 +149,14 @@ public sealed class FixLog : IDisposable
             return false;
         }
 
-        DateTime at;
+        var at = now ?? DateTime.UtcNow;
         var key = fix + "|" + Clean(deviceId ?? device, 100);
         lock (_lock)
         {
-            at = now ?? DateTime.UtcNow; // read in here: of two requests at once, one that read it before the other's came would count too
             // Each entry holds when its spacing ends, so fixes spaced differently (a minute, an hour) share the map
-            // without one's pruning cutting another's spacing short.
-            if (_spaced.TryGetValue(key, out var until) && at >= until - every && at < until)
+            // without one's pruning cutting another's spacing short. A time before the last count is a request that read the
+            // clock just before the counted one and got here after it, or, by more than Together, a clock set back.
+            if (_spaced.TryGetValue(key, out var until) && at >= until - every - Together && at < until)
             {
                 return false;
             }
