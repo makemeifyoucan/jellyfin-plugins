@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
+using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
@@ -554,6 +555,7 @@ static class Services
         TaskResult? lastRun = null;
         var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => lastRun, _ => null });
         EventHandler<TaskCompletionEventArgs>? completed = null;
+        EventHandler<GenericEventArgs<IScheduledTaskWorker>>? executing = null;
         HealthService Follow() => Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, tasks: Fake<ITaskManager>.Of((m, args) =>
         {
             switch (m.Name)
@@ -561,14 +563,17 @@ static class Services
                 case "get_ScheduledTasks": return new[] { scan };
                 case "add_TaskCompleted": completed += (EventHandler<TaskCompletionEventArgs>)args![0]!; break;
                 case "remove_TaskCompleted": completed -= (EventHandler<TaskCompletionEventArgs>)args![0]!; break;
+                case "add_TaskExecuting": executing += (EventHandler<GenericEventArgs<IScheduledTaskWorker>>)args![0]!; break;
+                case "remove_TaskExecuting": executing -= (EventHandler<GenericEventArgs<IScheduledTaskWorker>>)args![0]!; break;
             }
 
             return null;
         }));
         var following = Follow();
-        void Run(TaskCompletionStatus status)
+        void Run(TaskCompletionStatus status, DateTime? startedUtc = null)
         {
-            lastRun = new TaskResult { Status = status, EndTimeUtc = (lastRun?.EndTimeUtc ?? now).AddMinutes(1) };
+            executing?.Invoke(null, new GenericEventArgs<IScheduledTaskWorker>(scan)); // as Jellyfin does: with the last run's result still there
+            lastRun = new TaskResult { Status = status, StartTimeUtc = startedUtc ?? DateTime.UtcNow, EndTimeUtc = (lastRun?.EndTimeUtc ?? now).AddMinutes(1) };
             completed?.Invoke(null, new TaskCompletionEventArgs(scan, lastRun));
         }
 
@@ -586,13 +591,14 @@ static class Services
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         var afterSuccess = await TaskAlertAsync();
+        var startedBefore = DateTime.UtcNow;
         await following.StopAsync(CancellationToken.None);
         following.Dispose();
         check("alerts: a task that succeeds and fails again between two checks is told again, one that goes on failing isn't",
             firstAlert is not null && goingOn == firstAlert && afterSuccess is not null && afterSuccess != firstAlert, $"{firstAlert} {goingOn} {afterSuccess}");
-        check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null, null);
+        check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null && executing is null, null);
         // Jellyfin restarts, keeping only the last run: the next failure is the one already told, until the task succeeds.
-        Run(TaskCompletionStatus.Failed); // one more, not followed, so the last run isn't the one that began it
+        Run(TaskCompletionStatus.Failed, startedBefore); // one more, under way as Jellyfin stopped, so the last run isn't the one that began it
         following = Follow();
         var afterRestart = await TaskAlertAsync();
         await following.StartAsync(CancellationToken.None);
@@ -605,6 +611,35 @@ static class Services
         following.Dispose();
         check("alerts: a task that goes on failing through a restart of Jellyfin isn't told again, one that succeeded before it is",
             afterRestart == afterSuccess && failedSince is not null && failedSince != afterSuccess, $"{afterSuccess} {afterRestart} {failedSince}");
+        // The plugin off for a while (its services gone, Jellyfin going on). No run meanwhile: the same failures. A run
+        // meanwhile, begun after the plugin stopped following: what came before it isn't known, so the failure is told, also
+        // when the task runs again before the first check.
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        var noRun = await TaskAlertAsync();
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Completed);
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        var afterOff = await TaskAlertAsync();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Completed);
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        Run(TaskCompletionStatus.Failed);
+        var ranFirst = await TaskAlertAsync();
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        check("alerts: a task that failed while the plugin was off is told, one that didn't run meanwhile isn't told again",
+            noRun == failedSince && afterOff is not null && afterOff != noRun && ranFirst is not null && ranFirst != afterOff, $"{failedSince} {noRun} {afterOff} {ranFirst}");
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
         File.Delete(failingFile);
@@ -613,8 +648,10 @@ static class Services
         var unsaved = await TaskAlertAsync();
         Directory.Delete(failingFile);
         await TaskAlertAsync();
+        startedBefore = DateTime.UtcNow;
+        await following.StopAsync(CancellationToken.None);
         following.Dispose();
-        Run(TaskCompletionStatus.Failed);
+        Run(TaskCompletionStatus.Failed, startedBefore);
         following = Follow();
         var savedLater = await TaskAlertAsync();
         following.Dispose();

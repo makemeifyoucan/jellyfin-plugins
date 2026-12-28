@@ -411,7 +411,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   without a trace. The health alerts' findings, each with a key that changes only when the finding does, go to the
   dashboard's pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local
   storage, under this server's id. When each failing task began to fail, which Jellyfin doesn't keep, is in
-  `plugins/configurations/ServerControlInterface/failing-tasks.json`.
+  `plugins/configurations/ServerControlInterface/failing-tasks.json`, with until when the plugin followed the tasks' runs:
+  a failure from while it was off is a new one.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
   for a newer version of itself. An update is installed by Jellyfin's own installer (`Packages/Installed`), for that

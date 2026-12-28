@@ -1655,9 +1655,12 @@
     // Cancels, or dismisses, the planned restart with this id, never another planned since. Fails when it may still come: the
     // plugin has no 404 for it (gone already is as good), so that is a proxy's, or the plugin is gone and its plans with it.
     // Too late (409: Jellyfin restarts or stops, the plan's own restart perhaps) it is gone as well: Jellyfin says which in a
-    // moment (watchSocket), or the connection goes, and the restart card follows that. With that card off, nothing says it.
+    // moment (watchSocket), or the connection goes, and the restart card follows that. With that card off, a toast says it.
     function cancelPlan(id) {
         return api('ServerControlInterface/Restart?plan=' + id, { method: 'DELETE' }).then(function (r) {
+            if (r.status === 409 && !OPT.card && window.Dashboard && Dashboard.alert) {
+                Dashboard.alert('Jellyfin is already restarting or shutting down.');
+            }
             return r.ok || r.status === 409 || (r.status === 404 && look().then(function (answer) {
                 return answer && answer.without;
             }));
@@ -2284,8 +2287,22 @@
         updateDialog(d);
         if (d.held && (shutdown || d.mode === 'now')) {
             // Let it go, so its caller sees it succeed.
-            closeDialog(false);
-            d.held.proceed();
+            var letGo = function () {
+                closeDialog(false);
+                d.held.proceed();
+            };
+            var boot = !shutdown && d.status && d.status.BootId;
+            if (!boot) {
+                letGo();
+                return;
+            }
+            look().then(function (answer) { // Jellyfin's own endpoint takes a restart of any start
+                if (answer && answer.bootId && answer.bootId !== boot) {
+                    sendFailed(d, 'Restart')({ status: 412 });
+                } else if (d.held) { // not cancelled meanwhile, a restart being announced
+                    letGo();
+                }
+            });
             return;
         }
         if (shutdown) {

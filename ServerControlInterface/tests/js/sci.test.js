@@ -544,6 +544,7 @@ run(async () => {
         again.send();
         await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
         t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog(), 500); // once the server says it is the same start
         check('xhr: Now lets Jellyfin\'s own request go', t.xhrSent.length === 2 && t.xhrSent[1] === again && t.server.restartRequests === 0);
 
         // Jellyfin's older ApiClient sends with fetch: held the same way.
@@ -2878,6 +2879,22 @@ run(async () => {
         await shut(t);
     }
     {
+        // ...and with the restart card off, nothing follows it: Jellyfin's own toast says it wasn't cancelled.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        const toasts = [];
+        t.w.Dashboard = { alert: words => toasts.push(words) };
+        await until(() => t.card() && t.card().querySelector('[data-sci="cancelPlan"]'));
+        server.cancelStatus = 409;
+        server.plan = null;
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card(), 500);
+        check('card: ...with the restart card off, a toast says so', !t.card() && toasts.join() === 'Jellyfin is already restarting or shutting down.', toasts.join() || 'nothing said');
+        delete t.w.Dashboard;
+        await shut(t);
+    }
+    {
         // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. So with a
         // proxy's 404, Jellyfin's route gone for a moment. One already gone counts as cancelled.
         const server = makeServer();
@@ -3391,12 +3408,17 @@ run(async () => {
         await shut(t);
     }
     // The Restart dialog open through a restart nobody told the page of (Docker's, say).
-    for (const mode of ['now', 'idle']) {
+    for (const [mode, held] of [['now', false], ['idle', false], ['now', true]]) { // held: a restart another part of the page asks for
         // With the restart card off, nothing follows the server: the dialog stays, and what it asks for isn't done to the new
         // start until it is asked again, the dialog showing that start.
         const server = makeServer();
         const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
-        t.w.ServerControlInterface.openRestartDialog();
+        let answered = null;
+        if (held) {
+            t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+        } else {
+            t.w.ServerControlInterface.openRestartDialog();
+        }
         await until(() => t.dialog() && /DogEar 0\.9\.2\.0/.test(t.dialog().textContent), 500);
         t.click(t.dialog().querySelector('[data-mode="' + mode + '"]'));
         server.boot = 'boot-2';
@@ -3405,11 +3427,11 @@ run(async () => {
         t.click(go());
         await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent), 500);
         const words = t.dialog() ? t.dialog().textContent : 'no dialog';
-        check('dialog: ' + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
-            /has already restarted since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled, words);
+        check('dialog: ' + (held ? 'another\'s request held, ' : '') + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
+            /has already restarted since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
         t.click(go());
-        await until(() => !t.dialog(), 500);
-        check('dialog: ...asked again, it is done', !t.dialog() && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
+        await until(() => !t.dialog() && (!held || answered), 500);
+        check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
         await shut(t);
     }
     {
