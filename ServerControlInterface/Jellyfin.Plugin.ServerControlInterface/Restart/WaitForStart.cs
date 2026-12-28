@@ -25,7 +25,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 /// server unavailable. The script is deferred and comes before jellyfin-web's own
 /// (<see cref="ScriptInjectionStartupFilter.Inject"/>): the whole page waits with it, showing Jellyfin's logo. Holding the
 /// page itself would show nothing meanwhile. In a start longer than the wait it is sent from here: the page then finds the
-/// server unavailable, but the restart card can still follow it.
+/// server unavailable, but the restart card can still follow it. That is ahead of Jellyfin's remote access rules
+/// (UseIPBasedAccessValidation), as its own web files always are (Startup.cs:214 and 238).
 /// </para>
 /// </summary>
 public sealed class WaitForStart : IStartupFilter
