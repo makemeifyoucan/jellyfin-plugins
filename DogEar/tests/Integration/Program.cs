@@ -8392,6 +8392,14 @@ pickEarly = await PickedBeforePass("Picked (8)", 3);
 Check("...one with no cover: the book's own cover follows it",
     pickEarly.Record is { HasItemEdits: false, CoverFile: not null } && owedFolder.HasImage(ImageType.Primary, 0) && lastImageType == "image/png" && File.Exists(pickEarly.OldCopy) && owedFolder.Overview == "Coverless text." && !PickOwed(),
     $"{pickEarly.Record?.CoverFile} {PickOf(owedFolder)} copy {File.Exists(pickEarly.OldCopy)}");
+imageHosts.Hanging = PickHost;
+pickEarly = await PickedBeforePass("Picked (9)", 1);
+imageHosts.Hanging = null;
+Jellyfin.Plugin.DogEar.Metadata.DownHosts.AskAgain();
+Check("...one whose cover couldn't be downloaded: the book's own cover follows it",
+    pickEarly.Record is { HasItemEdits: false, CoverFile: not null } && owedFolder.HasImage(ImageType.Primary, 0) && lastImageType == "image/png" && File.Exists(pickEarly.OldCopy) && PickOf(owedFolder) == Picked1 && !PickOwed(),
+    $"{pickEarly.Record?.CoverFile} {PickOf(owedFolder)} copy {File.Exists(pickEarly.OldCopy)}");
+await Pick(3);
 
 // Its files converted each on their own: the folder keeps its item, and what Jellyfin's own editor has changed there since
 // the pick. Combined into one file, the book has a new item, and the match is put on it.

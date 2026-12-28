@@ -135,12 +135,11 @@ public sealed class BookOverride
 
     /// <summary>
     /// Notes a match picked in Identify, saved on the item: the edit of its details goes (the layout fields stay), and
-    /// so does the cover when the match brought one (<paramref name="coverSaved"/>); otherwise it is still the book's.
+    /// so does the cover when the match brought one (<see cref="PickedMatch.CoverSaved"/>); otherwise it is still the book's.
     /// </summary>
     /// <param name="match">The match.</param>
-    /// <param name="coverSaved">Whether its cover was saved too.</param>
     /// <param name="owed">Whether Jellyfin may still save an older copy of the item over it.</param>
-    public void Pick(PickedMatch match, bool coverSaved, bool owed)
+    public void Pick(PickedMatch match, bool owed)
     {
         Match = match;
         HasItemEdits = false;
@@ -151,7 +150,7 @@ public sealed class BookOverride
         Narrators = null;
         Publisher = null;
         Asin = null;
-        if (coverSaved)
+        if (match.CoverSaved)
         {
             CoverFile = null;
             CoverUrl = null;
@@ -162,7 +161,7 @@ public sealed class BookOverride
             CoverId = Guid.NewGuid(); // the match's: one of an earlier match, being downloaded now, isn't put on over it
         }
 
-        var saved = RecordParts.Match | (coverSaved ? RecordParts.Cover : RecordParts.None);
+        var saved = RecordParts.Match | (match.CoverSaved ? RecordParts.Cover : RecordParts.None);
         var left = (Owed & ~(saved | RecordParts.Edit)) | (owed ? saved : RecordParts.None);
         NothingOwed();
         if (left != RecordParts.None)
@@ -184,7 +183,7 @@ public sealed class BookOverride
         }
 
         Chapters ??= before.Chapters;
-        if (HasOwnCover || Match?.CoverUrl is not null || !before.HasOwnCover)
+        if (HasOwnCover || Match is { CoverSaved: true } || !before.HasOwnCover)
         {
             return before.CoverFile;
         }
@@ -285,11 +284,17 @@ public sealed class PickedMatch
 
     public string? CoverUrl { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether its cover was saved on the item with it. When its download failed, or it has none,
+    /// the book kept the cover it had.
+    /// </summary>
+    public bool CoverSaved { get; init; }
+
     public string? Asin { get; init; }
 
     public string? Isbn { get; init; }
 
-    public static PickedMatch Of(BookCandidate c) => new()
+    public static PickedMatch Of(BookCandidate c, bool coverSaved) => new()
     {
         Source = c.Source,
         Id = c.Id,
@@ -302,6 +307,7 @@ public sealed class PickedMatch
         Publisher = c.Publisher,
         Genres = c.Genres.ToArray(),
         CoverUrl = string.IsNullOrEmpty(c.CoverUrl) ? null : c.CoverUrl,
+        CoverSaved = coverSaved,
         Asin = c.Asin,
         Isbn = c.Isbn
     };
