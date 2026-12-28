@@ -62,9 +62,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     private readonly ConditionalWeakTable<SessionInfo, Followed> _sessions = new(); // under _lock
 
     // The three handlers, made once: every report on the server passes here.
-    private readonly Action<SessionInfo, PlaybackStartEventArgs, FixMode> _started;
-    private readonly Action<SessionInfo, PlaybackProgressEventArgs, FixMode> _reported;
-    private readonly Action<SessionInfo, PlaybackStopEventArgs, FixMode> _stopped;
+    private readonly Action<SessionInfo, PlaybackStartEventArgs, string?, FixMode> _started;
+    private readonly Action<SessionInfo, PlaybackProgressEventArgs, string?, FixMode> _reported;
+    private readonly Action<SessionInfo, PlaybackStopEventArgs, string?, FixMode> _stopped;
 
     // Events passed by while the fix was off or retired: what was followed before may no longer play.
     private volatile bool _missed;
@@ -95,7 +95,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     public Task OnEvent(PlaybackStopEventArgs eventArgs) => Hear(eventArgs, _stopped);
 
     // Every start, report and stop on the server comes here. No error gets out to Jellyfin's handling of the request.
-    private Task Hear<T>(T heard, Action<SessionInfo, T, FixMode> act)
+    // act is given the event's play session id as kept (KeptId), worked out before the lock.
+    private Task Hear<T>(T heard, Action<SessionInfo, T, string?, FixMode> act)
         where T : PlaybackProgressEventArgs
     {
         if (!Plugin.Config.FixLateStop || FixRetirement.ModeNow(FixId) is not { } mode)
@@ -111,6 +112,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         try
         {
+            var playId = KeptId.Of(heard.PlaySessionId);
             lock (_lock)
             {
                 if (_missed)
@@ -119,7 +121,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                     _missed = false;
                 }
 
-                act(session, heard, mode);
+                act(session, heard, playId, mode);
             }
         }
         catch (Exception ex)
@@ -130,7 +132,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         return Task.CompletedTask;
     }
 
-    private void Started(SessionInfo session, PlaybackStartEventArgs start, FixMode mode)
+    private void Started(SessionInfo session, PlaybackStartEventArgs start, string? playId, FixMode mode)
     {
         var followed = _sessions.GetOrCreateValue(session);
         Unfollow(followed, session, start.Item);
@@ -139,8 +141,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
             return;
         }
 
-        var play = followed.Play = new Play(item, start.PlaySessionId);
-        if (followed.TakeStop(item.Id, start.PlaySessionId, KeepStopFor))
+        var play = followed.Play = new Play(item, playId);
+        if (followed.TakeStop(item.Id, playId, KeepStopFor))
         {
             play.GiveUp(session); // its Stop was handled first: it doesn't play
         }
@@ -164,7 +166,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         }
     }
 
-    private void Reported(SessionInfo session, PlaybackProgressEventArgs report, FixMode mode)
+    private void Reported(SessionInfo session, PlaybackProgressEventArgs report, string? playId, FixMode mode)
     {
         if (!_sessions.TryGetValue(session, out var followed) || followed.Play is not { } play)
         {
@@ -189,10 +191,10 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         }
     }
 
-    private void Stopped(SessionInfo session, PlaybackStopEventArgs stopped, FixMode mode)
+    private void Stopped(SessionInfo session, PlaybackStopEventArgs stopped, string? playId, FixMode mode)
     {
         var followed = _sessions.GetOrCreateValue(session);
-        var stop = followed.LastStop = new Stop(stopped.Item?.Id, stopped.PlaySessionId, DateTime.UtcNow);
+        var stop = followed.LastStop = new Stop(stopped.Item?.Id, playId, DateTime.UtcNow);
         if (followed.Play is not { } play)
         {
             if (stop.Named)
@@ -235,10 +237,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         }
 
         _log.Record(FixId, session.DeviceName, session.Client, "put back the item that an earlier item's late Stop had cleared from the session");
-        _ = TakeAwayUnlessReportedAsync(session, play);
+        _ = TakeAwayUnlessReportedAsync(session);
     }
 
-    // What the session shows of the play now, and, while checked, the transcode listed for it.
+    // What the session shows of the play now, and, while checked, the transcode listed for it (none for an id kept as its
+    // hash: Jellyfin's own are short).
     private void Remember(Play play, SessionInfo session, FixMode mode)
     {
         play.Remember(session);
@@ -262,22 +265,34 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         }
     }
 
-    // Jellyfin notes when each Start and each report of the app came, not its own ticks between them (SessionManager.cs
-    // 433-436): the time its idle check goes by.
-    private async Task TakeAwayUnlessReportedAsync(SessionInfo session, Play play)
+    // Takes away what was just put back, if the session still shows it then and its app reported nothing. Jellyfin notes
+    // when each Start and each report of the app came, not its own ticks between them (SessionManager.cs 433-436): the time
+    // its idle check goes by. The wait keeps nothing alive but the session: the play and the item shown hold text of the
+    // client's own, at any length, and the session holds the item for as long as it shows it.
+    private async Task TakeAwayUnlessReportedAsync(SessionInfo session)
     {
         var lastReport = session.LastPlaybackCheckIn;
+        var putBack = new WeakReference(session.NowPlayingItem);
         await Task.Delay(ReportLimit).ConfigureAwait(false);
         lock (_lock)
         {
-            if (session.LastPlaybackCheckIn == lastReport)
+            if (session.LastPlaybackCheckIn == lastReport && session.NowPlayingItem is { } shown && ReferenceEquals(shown, putBack.Target))
             {
-                play.TakeAway(session);
+                Clear(session);
             }
         }
     }
 
-    // A Stop, as its event told it, and when it did.
+    // Clears what Jellyfin clears of the session (SessionManager.cs 466-472). The transcode details stay: they are the
+    // device's, not the item's.
+    private static void Clear(SessionInfo session)
+    {
+        session.NowPlayingItem = null;
+        session.FullNowPlayingItem = null;
+        session.PlayState = new PlayerStateInfo();
+    }
+
+    // A Stop, as its event told it, and when it did. PlayId: as kept (KeptId).
     private sealed record Stop(Guid? Item, string? PlayId, DateTime AtUtc)
     {
         // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and neither does
@@ -319,12 +334,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         }
     }
 
-    // An item that started, and what its session showed of it last.
+    // An item that started, and what its session showed of it last. id: as kept (KeptId).
     private sealed class Play(BaseItem item, string? id)
     {
-        private BaseItemDto? _shown;
-        private PlayerStateInfo? _state;
-        private string? _playlistItemId;
+        // What the session showed of it last, to put back.
+        private (BaseItemDto Item, PlayerStateInfo State, string? PlaylistItemId)? _shown;
         private bool _putBack;
         private bool _givenUp;
 
@@ -342,11 +356,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         // Jellyfin updates the state it holds in place, and makes a new one only as it clears the session.
         public void Remember(SessionInfo session)
         {
-            if (session.NowPlayingItem is { } shown && shown.Id == Item.Id)
+            if (!_givenUp && session.NowPlayingItem is { } shown && shown.Id == Item.Id)
             {
-                _shown = shown;
-                _state = session.PlayState;
-                _playlistItemId = session.PlaylistItemId;
+                _shown = (shown, session.PlayState, session.PlaylistItemId);
             }
         }
 
@@ -356,9 +368,7 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         {
             if (start.MediaInfo is { } shown && shown.Id == Item.Id)
             {
-                _shown = shown;
-                _state = new PlayerStateInfo { PositionTicks = start.PlaybackPositionTicks, MediaSourceId = start.MediaSourceId, CanSeek = shown.RunTimeTicks > 0 };
-                _playlistItemId = null;
+                _shown = (shown, new PlayerStateInfo { PositionTicks = start.PlaybackPositionTicks, MediaSourceId = start.MediaSourceId, CanSeek = shown.RunTimeTicks > 0 }, null);
             }
         }
 
@@ -376,35 +386,32 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         // followed, so that a Stop of another item is still kept for its own Start.
         public void GiveUp(SessionInfo session)
         {
-            TakeAway(session);
+            Forget(session);
             _givenUp = true;
         }
 
-        // Shows it again. False when it was given up, or no Start or report found the session showing it.
+        // Shows it again. False when it was given up, or no Start or report since found the session showing it.
         public bool PutBack(SessionInfo session)
         {
-            if (_givenUp || _shown is null)
+            if (_shown is not { } last)
             {
                 return false;
             }
 
-            session.PlayState = _state;
-            session.PlaylistItemId = _playlistItemId;
+            session.PlayState = last.State;
+            session.PlaylistItemId = last.PlaylistItemId;
             session.FullNowPlayingItem = Item;
-            session.NowPlayingItem = _shown;
+            session.NowPlayingItem = last.Item;
             _putBack = true;
             return true;
         }
 
-        // Clears what Jellyfin clears of the session (SessionManager.cs 466-472), if it shows what was put back. The
-        // transcode details stay: they are the device's, not the item's.
+        // Clears the session, if it shows what was put back.
         public void TakeAway(SessionInfo session)
         {
-            if (_putBack && ReferenceEquals(session.NowPlayingItem, _shown))
+            if (_putBack && _shown is { } last && ReferenceEquals(session.NowPlayingItem, last.Item))
             {
-                session.NowPlayingItem = null;
-                session.FullNowPlayingItem = null;
-                session.PlayState = new PlayerStateInfo();
+                Clear(session);
             }
         }
     }

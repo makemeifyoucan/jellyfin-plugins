@@ -3107,6 +3107,7 @@ await ScriptAtStartTests.Run((name, ok, detail) => Check(name, ok, detail));
 
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
+LongIdTests.Run((name, ok, detail) => Check(name, ok, detail), Retirement("late-stop"));
 
 // ---------------- app-script-cache on the server: the Android app's main script request with a new URL at every start
 // jellyfin-android's injectionScript.js asks for <index.html's src>?deferred=true&ts=<Date.now()>; index.html's src

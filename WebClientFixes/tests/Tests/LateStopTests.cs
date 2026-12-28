@@ -470,7 +470,7 @@ static class LateStopTests
 
     // A server with late-stop among its listeners (one instance for the three, as the plugin registers it), the transcodes
     // Jellyfin lists there, and, with otherFirst given, another plugin's listener before or after it.
-    private sealed class World : IDisposable
+    internal sealed class World : IDisposable
     {
         private readonly ServiceProvider _server;
         private readonly Dictionary<string, TranscodingJob> _jobs = new();
@@ -557,7 +557,7 @@ static class LateStopTests
     // UpdateNowPlayingItem 382-460, RemoveNowPlayingItem 466-478, OnPlaybackStopped 1062-1174), then awaits the
     // server's listeners in their order, as EventManager does. stopFirst: a Jellyfin that handles the Stop before it
     // ends the play's transcode; otherwise the transcode is ended first, as 12.4 does.
-    private sealed class Session(IServiceProvider server, World world, string device)
+    internal sealed class Session(IServiceProvider server, World world, string device)
     {
         public SessionInfo Info { get; } = new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance) { Id = "late", DeviceId = "id-" + device, DeviceName = device, Client = "Jellyfin Web" };
 
@@ -628,7 +628,7 @@ static class LateStopTests
 
     // Another plugin that puts back what a late Stop cleared, in the plainest way: what each session showed at its last
     // Start, when a Stop of another item leaves the session showing nothing. It takes nothing away.
-    private sealed class OtherPlugin : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>, IEventConsumer<PlaybackStopEventArgs>
+    internal sealed class OtherPlugin : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>, IEventConsumer<PlaybackStopEventArgs>
     {
         private readonly Dictionary<SessionInfo, (BaseItem Item, BaseItemDto Shown, PlayerStateInfo State)> _started = new();
 
