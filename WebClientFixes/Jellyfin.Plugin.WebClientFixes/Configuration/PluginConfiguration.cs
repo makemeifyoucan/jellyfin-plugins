@@ -180,6 +180,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, in the phone layout, an item's description can be selected, as on a computer (jellyfin-web #8285).</summary>
     public bool FixDescriptionSelect { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the side menu is let go of when the phone takes a touch at its edge over (a Back swipe), instead of opening at the next tap.</summary>
+    public bool FixEdgeSwipe { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a home screen request that jellyfin-web's query cache cancelled because the side menu changed under it (a phone turning, the window crossing 900 px) is made again, instead of leaving the home screen empty.</summary>
     public bool FixHomeEmpty { get; set; } = true;
 

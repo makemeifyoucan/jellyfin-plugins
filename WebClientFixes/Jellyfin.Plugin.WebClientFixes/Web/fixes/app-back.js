@@ -23,28 +23,23 @@ function tookEscape(menu) {
     return taken;
 }
 
-// The side menu (MUI's SwipeableDrawer.js) follows touches, and Android takes a Back swipe over from the page with a
-// touchcancel, which it doesn't hear. Closed, it may then be held open for a swipe that never came, its paper deaf to
-// taps; jellyfin-web would answer the Escape by opening it (AppLayout.tsx, onToggleDrawer), so it is passed by. Open, it
-// would go on following that touch once closed, and come out again at the next drag on the page: it gets the touch's end
-// first, which closes it by itself after a fast swipe.
-function sideMenuTook(menu, paper) {
-    var deaf = function () { return paper.style.pointerEvents === 'none'; };
-    if (deaf()) {
+// The side menu. Shut, it may still show, held for a swipe the phone took over (edge-swipe): jellyfin-web would answer
+// the Escape by opening it (AppLayout.tsx, onToggleDrawer), so it is passed by. Open, it may be following such a touch,
+// and would come out again at the next drag on the page once closed: that touch is ended first. After a fast
+// swipe MUI asks for the close then too, which changes nothing: jellyfin-web's toggle still sees the menu open at both.
+function sideMenuTook(menu) {
+    if (sideMenuShut(menu)) {
         return false;
     }
-    var end = new Event('touchend', { bubbles: true });
-    end.changedTouches = [{ pageX: 0, pageY: 0 }]; // at the edge: not far enough to close it, which the Escape does
-    menu.dispatchEvent(end);
-    return deaf() || tookEscape(menu);
+    touchNowhere('touchend');
+    return tookEscape(menu);
 }
 
 // Whether the menu took this Back. Not the dashboard's backup or restore in progress (BackupProgressDialog.tsx,
 // RestoreProgressDialog.tsx), which stops the Escape but stays, for good if the server doesn't come back.
 function tookBack(menu) {
-    var paper = menu.querySelector('.MuiDrawer-paper');
-    if (paper) {
-        return sideMenuTook(menu, paper);
+    if (menu.querySelector('.MuiDrawer-paper')) {
+        return sideMenuTook(menu);
     }
     return !menu.querySelector('.MuiLinearProgress-root') && tookEscape(menu);
 }
