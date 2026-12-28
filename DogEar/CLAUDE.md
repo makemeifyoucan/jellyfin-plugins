@@ -126,7 +126,10 @@ Tried the other way, or decided by the user. Don't undo one without new facts: t
   2026-12-27). The book shows as playing meanwhile, with a message at the first try
   and one at giving up (the user's decision, 2026-12-27). The player keeps from jellyfin-web what it would answer by
   stopping the book. A file's end is such a break too (`ended`, `broke`): jellyfin-web asks once for what comes next and
-  drops the book when refused, so it hears of the end only once DogEar's server has answered. Two probes pin both sides
+  drops the book when refused, so it hears of the end only once DogEar's server has answered. A direct play's break it
+  doesn't hear of either: the player loads the same address again (`loadAgain`), at once only at the first break or after
+  a minute played (a connection that drops again and again would have it load without end), and leaves the third ask in
+  a row to jellyfin-web's conversion. Two probes pin both sides
   ("random runs" in `player.test.js` and `audiobooks.test.js`).
 - **A device heard again after its reports stopped coming** (`PlaybackMonitor.Outdated`): where it stands is the book's
   place when no other play changed the book since it was last heard (it is ahead of the server). After another device
