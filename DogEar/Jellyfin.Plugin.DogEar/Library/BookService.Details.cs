@@ -187,9 +187,9 @@ public sealed partial class BookService
     {
         var rep = book.Representative;
         var edit = _overrides.ItemEdit(book.Key);
-        if (edit.Owed is { Authors: not null } match)
+        if (edit.Owed is { } owed && (rep.SupportsPeople || owed.Authors is not null))
         {
-            return match.Narrators; // a picked match's, not on the item yet
+            return owed.Narrators; // not on the item yet: a picked match's (an edit has no Authors), or an edit's, none when it emptied them
         }
 
         if (edit.Narrators is { Length: > 0 } edited)
@@ -199,7 +199,7 @@ public sealed partial class BookService
 
         if (rep.SupportsPeople)
         {
-            return edit.Owed is null ? NarratorsIn(ReadPeople(rep)) : Array.Empty<string>();
+            return NarratorsIn(ReadPeople(rep));
         }
 
         if (edit.NarratorsEmptied)

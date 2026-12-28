@@ -46,7 +46,7 @@ sealed class Descriptions : Shop
     // The new files' narrators, an edit's or those give brings.
     private async Task Narrators(string whose, AudioFormat format, bool oneFile, Action<Book> give, params string[] expected)
     {
-        var (book, files) = await MixedBook("Described", [(".flac", ["-c:a", "flac"]), (".flac", ["-c:a", "flac"])], 1);
+        var (book, files) = await TwoFiles();
         give(book);
         await combiner.StartAsync(book, oneFile, format, default);
         var status = await Done(book);
@@ -57,12 +57,14 @@ sealed class Descriptions : Shop
 
     private async Task NarratorsUnread()
     {
-        var (book, files) = await MixedBook("Described", [(".flac", ["-c:a", "flac"]), (".flac", ["-c:a", "flac"])], 1);
+        var (book, files) = await TwoFiles();
         narrators[book.Files[0].Id] = null;
         await combiner.StartAsync(book, true, AudioFormat.Aac, default);
         var status = await Done(book);
         Check("narrators Jellyfin can't give now: nothing is made without them", status.State == "failed" && Untouched(book, files), $"{status.State} {status.Message}");
     }
+
+    private Task<(Book Book, string[] Files)> TwoFiles() => MixedBook("Described", [(".flac", ["-c:a", "flac"]), (".flac", ["-c:a", "flac"])], 1);
 
     private static string[] Made(Book book, string[] files, AudioFormat format, bool oneFile) =>
         oneFile ? [Path.Combine(book.FolderPath!, "Described" + format.Extension)] : files.Select(f => Path.ChangeExtension(f, format.Extension)).ToArray(); // ! : MixedBook gives it a folder
@@ -70,7 +72,7 @@ sealed class Descriptions : Shop
     // What the new files say, "description | genres" each, of a book whose two files have a description and genres.
     private async Task Written(string what, AudioFormat format, bool oneFile, Action<Book> change, params string[] expected)
     {
-        var (book, files) = await MixedBook("Described", [(".flac", ["-c:a", "flac"]), (".flac", ["-c:a", "flac"])], 1);
+        var (book, files) = await TwoFiles();
         (book.Files[0].Overview, book.Files[0].Genres) = (First, ["Fantasy", "Epic"]);
         (book.Files[1].Overview, book.Files[1].Genres) = ("The second.", ["Horror"]);
         change(book);

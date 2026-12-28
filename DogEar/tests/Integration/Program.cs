@@ -5800,9 +5800,10 @@ string TagShown()
     return $"page [{d.Overview}] [{string.Join(",", d.Genres)}] card [{string.Join(",", svc.ToSummary(TagBook(), user, []).Genres)}] dialog [{e.Overview}] [{string.Join(",", e.Genres)}]";
 }
 // What the dialog shows, sent back as its Save does, with a change or two.
-EditRequest TagSave(Action<EditRequest> change)
+EditRequest TagSave(Action<EditRequest> change) => DialogSave(TagBook(), change);
+EditRequest DialogSave(Book book, Action<EditRequest> change)
 {
-    var e = svc.GetEditInfo(TagBook());
+    var e = svc.GetEditInfo(book);
     var req = new EditRequest { Title = e.Title, Author = e.Author, Series = e.Series, SeriesIndex = e.SeriesIndex, Year = e.Year, Overview = e.Overview, Genres = e.Genres, Narrators = e.Narrators, Publisher = e.Publisher, Asin = e.Asin };
     change(req);
     return req;
@@ -8417,13 +8418,7 @@ void VoiceIs(string what, string names)
     Check("narrators of a book of several files: " + what, shown == VoiceAll(names), shown);
 }
 
-Task VoiceSave(Action<EditRequest>? change = null)
-{
-    var e = svc.GetEditInfo(VoiceBook());
-    var req = new EditRequest { Title = e.Title, Author = e.Author, Year = e.Year, Overview = e.Overview, Genres = e.Genres, Narrators = e.Narrators, Publisher = e.Publisher, Asin = e.Asin };
-    change?.Invoke(req);
-    return svc.EditAsync(VoiceBook(), req, default);
-}
+Task VoiceSave(Action<EditRequest> change) => svc.EditAsync(VoiceBook(), DialogSave(VoiceBook(), change), default);
 
 VoiceTags(0);
 VoiceTags(1, "Second File");
@@ -8433,14 +8428,14 @@ VoiceIs("no match: its first file's", "Tag Reader,Tag Other");
 failPeopleOf = voiceParts[0].Id;
 voiceParts[0].DateLastSaved = voiceParts[0].DateLastSaved.AddMinutes(1);
 index.Invalidate();
-var voiceFailed = await Asked1(() => svc.GetEditInfo(VoiceBook()));
+var voiceFailed = Fails(() => svc.GetEditInfo(VoiceBook()));
 Check("...which Jellyfin can't give now: none on the page, a failure in the dialog, whose Save would keep none", voiceFailed && svc.NarratorsOf(VoiceBook()).Length == 0);
 await svc.EditAsync(VoiceBook(), new EditRequest { Title = "Voiced", Author = "Voice Author", Narrators = Array.Empty<string>() }, default);
 failPeopleOf = null;
 VoiceIs("emptied in the dialog while Jellyfin can't give them: they stay empty", "");
-Task<bool> Asked1(Action ask)
+bool Fails(Action ask)
 {
-    try { ask(); return Task.FromResult(false); } catch (InvalidOperationException) { return Task.FromResult(true); }
+    try { ask(); return false; } catch (InvalidOperationException) { return true; }
 }
 
 overrides.Set(voiceDir, new BookOverride());

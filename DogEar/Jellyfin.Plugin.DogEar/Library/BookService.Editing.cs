@@ -66,7 +66,7 @@ public sealed partial class BookService
             Genres = GenresOf(book),
             Publisher = owed is null ? rep.Studios?.FirstOrDefault() : owed.Publisher,
             Narrators = !rep.SupportsPeople ? ReadNarrators(book)
-                : owed?.Narrators ?? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray(),
+                : owed?.Narrators ?? NarratorsIn(_library.GetPeople(rep)), // the item's, also when changed in Jellyfin since the edit
             Asin = owed is null ? rep.GetProviderId(Metadata.ProviderKeys.Audible) : owed.Asin,
             HasOverrides = o is not null
         };

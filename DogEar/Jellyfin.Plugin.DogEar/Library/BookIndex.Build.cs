@@ -258,14 +258,18 @@ public sealed partial class BookIndex
         }
 
         // The core resolver turns a folder holding exactly one book file into that AudioBook item.
-        if (files.Count == 1 && !first.IsInMixedFolder
-            && string.Equals(first.ContainingFolderPath, loc.BookFolderPath, StringComparison.Ordinal))
+        if (files.Count == 1 && IsAloneIn(loc.BookFolderPath, first))
         {
             return first;
         }
 
         return folders().TryGetValue(loc.BookFolderPath, out var folder) ? folder : _libraryManager.FindByPath(loc.BookFolderPath, true) ?? first;
     }
+
+    // Jellyfin marks a book file alone in its folder as not mixed (AudioResolver.cs v12.4 line 153). A folder under the book's
+    // ("Disc 1") isn't the book's.
+    private static bool IsAloneIn(string bookFolder, BaseItem file) =>
+        !file.IsInMixedFolder && string.Equals(file.ContainingFolderPath, bookFolder, StringComparison.Ordinal);
 
     /// <summary>
     /// Whether the file is part of a book whose item is its folder, as <see cref="PickRepresentative"/> has it, asked of
@@ -278,9 +282,7 @@ public sealed partial class BookIndex
             return false;
         }
 
-        // In a folder of its own under the book's ("Disc 1"), or beside another book file: Jellyfin marks one alone in its
-        // folder as not mixed (AudioResolver.cs v12.4 line 153).
-        return !string.Equals(Path.GetDirectoryName(path), folder, StringComparison.Ordinal) || _libraryManager.FindByPath(path, false) is { IsInMixedFolder: true };
+        return _libraryManager.FindByPath(path, false) is { } file && !IsAloneIn(folder, file);
     }
 
     // The query for a library's items of one kind. Jellyfin finds them by the ids of the library's folders, which it

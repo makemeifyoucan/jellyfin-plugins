@@ -103,7 +103,7 @@ public sealed class BookOverrides : IDisposable
     {
         lock (_lock)
         {
-            return _items.TryGetValue(key, out var o) ? (o.OwedDetails, o.OverviewEmptied, o.GenresEmptied, o.Narrators?.ToArray(), o.NarratorsEmptied) : default;
+            return _items.TryGetValue(key, out var o) ? (o.OwedDetails, o.OverviewEmptied, o.GenresEmptied, o.Narrators, o.NarratorsEmptied) : default;
         }
     }
 
