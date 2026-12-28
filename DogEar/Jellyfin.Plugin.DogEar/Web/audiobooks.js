@@ -388,9 +388,9 @@
 
     // Whether the listener's Pause stands on the file playing: the player's own word, as state.paused is only the last
     // look's: a Next in the same moment as a Pause or a Play comes before the next. Not a stream that ran out or failed,
-    // which stands paused of itself (hub.brokeOff).
+    // which stands paused of itself (hub.brokeOff). On a device controlled from here: as it said last (syncRemotePause).
     function pausedNow() {
-        return !!hub.player.paused() && !hub.brokeOff();
+        return remoteOn() ? state.paused : !!hub.player && !!hub.player.paused() && !hub.brokeOff();
     }
 
     // ------------------------------------------------------------------ book data

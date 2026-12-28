@@ -14507,6 +14507,33 @@ run(async () => {
             && !hub.element().paused && !posted(calls, 'Audiobooks/Books/book2/Play').length, { index: pm.index, item: hub.item() && hub.item().Id, starts: posted(calls, 'Audiobooks/Books/book2/Play').length });
         w.close();
     }
+    for (const [who, extra] of [['', {}], [', with no player of DogEar\'s here', { __noPlayerScript: true }]]) {
+        // On a device controlled from here, a book of several files: the Pause is that device's, as it said last.
+        for (const paused of [true, false]) {
+            const subs = [];
+            const t = await setup('#/home', Object.assign({ __api: castApi(subs, 'devA', 'sessA', {}) }, extra)), { w, calls } = t;
+            const pm = t.pm || makePlaybackManager(w, null, {});
+            w.NavigationHelper = { goBack() {}, playbackManager: pm }; // as the Android app hands it over
+            const away = sessionPlayer(() => ({ Id: 'sessB', NowPlayingItem: { Id: B2 }, LastPlaybackCheckIn: 'one', PlayState: { PositionTicks: 60 * TICKS, IsPaused: paused } }));
+            pm.setActivePlayer(away, sessionTarget('sessB'));
+            await wait(1300);
+            castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 6 * MIN, paused, rate: 1, boost: false, boostOk: true, sleep: null });
+            await wait(1300);
+            const chapters = () => castSent(calls, 'sessB').filter(m => m.op === 'chapter').map(m => m.n).join();
+            let threw = null;
+            try {
+                pm.nextTrack(away);
+                await wait(300);
+                pm.previousTrack(away);
+                await wait(300);
+            } catch (e) {
+                threw = String(e);
+            }
+            check(`a book ${paused ? 'paused' : 'playing'} on a device controlled from here${who}, Jellyfin's Next, then Previous: ${paused ? 'DogEar\'s own moves there' : 'jellyfin-web\'s own'}`,
+                threw === null && chapters() === (paused ? '2,1' : ''), { threw, chapters: chapters() });
+            w.close();
+        }
+    }
     for (const [how, prepare, expect] of [
         ['a song queued after the book', t => t.pm.queue({ items: [t.itemFor(SONG)] }), songPlays],
         ['repeat all', t => t.pm.setRepeatMode('RepeatAll'), t => !!t.hub.item() && t.hub.item().Id === multiFiles[0].ItemId]
