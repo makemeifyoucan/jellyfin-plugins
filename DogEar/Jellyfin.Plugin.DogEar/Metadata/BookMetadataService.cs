@@ -427,19 +427,14 @@ public sealed class BookMetadataService
         }
     }
 
+    /// <summary>A match's authors or narrators, as they go on an item: each once, five at most.</summary>
+    internal static IEnumerable<string> Credited(IEnumerable<string> names) => names.Distinct(StringComparer.OrdinalIgnoreCase).Take(5).Select(n => n.Trim());
+
     public static List<PersonInfo> BuildPeople(BookCandidate c)
     {
         var people = new List<PersonInfo>();
-        foreach (var a in c.Authors.Distinct(StringComparer.OrdinalIgnoreCase).Take(5))
-        {
-            people.Add(new PersonInfo { Name = a.Trim(), Type = PersonKind.Author });
-        }
-
-        foreach (var n in c.Narrators.Distinct(StringComparer.OrdinalIgnoreCase).Take(5))
-        {
-            people.Add(new PersonInfo { Name = n.Trim(), Type = PersonKind.Narrator });
-        }
-
+        people.AddRange(Credited(c.Authors).Select(a => new PersonInfo { Name = a, Type = PersonKind.Author }));
+        people.AddRange(Credited(c.Narrators).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
         return people;
     }
 }

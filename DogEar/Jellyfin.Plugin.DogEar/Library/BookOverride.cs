@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
-using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.DogEar.Metadata;
 using MediaBrowser.Model.Entities;
 
@@ -103,11 +102,15 @@ public sealed class BookOverride
     /// is written over it.
     /// </summary>
     [JsonIgnore]
-    public bool EditOwed => HasItemEdits && (Owed.HasFlag(RecordParts.Edit) || MatchOwed);
+    public bool EditOwed => HasItemEdits && (Owed.HasFlag(RecordParts.Edit) || OwedMatch is not null);
 
-    /// <summary>Gets a value indicating whether the picked match is still owed to the item.</summary>
+    /// <summary>Gets the picked match while it is still owed to the item, else null.</summary>
     [JsonIgnore]
-    public bool MatchOwed => Match is not null && Owed.HasFlag(RecordParts.Match);
+    public PickedMatch? OwedMatch => Owed.HasFlag(RecordParts.Match) ? Match : null;
+
+    /// <summary>Gets a value indicating whether <see cref="OwedDetails"/> has any.</summary>
+    [JsonIgnore]
+    public bool DetailsOwed => EditOwed || OwedMatch is not null;
 
     /// <summary>
     /// Gets the details the item will have once what is owed is on it: until then the book's page and dialog show them
@@ -116,8 +119,7 @@ public sealed class BookOverride
     [JsonIgnore]
     public ItemDetails? OwedDetails =>
         EditOwed ? new(Overview, Genres ?? Array.Empty<string>(), Publisher, null, Narrators ?? Array.Empty<string>(), Asin)
-        : MatchOwed ? Match!.Details() // ! : MatchOwed
-        : null;
+        : OwedMatch?.Details();
 
     /// <summary>
     /// Notes that Jellyfin has made the book's item again: what the old one carried of this record (the edit of its
@@ -162,12 +164,8 @@ public sealed class BookOverride
         }
 
         var saved = RecordParts.Match | (match.CoverSaved ? RecordParts.Cover : RecordParts.None);
-        var left = (Owed & ~(saved | RecordParts.Edit)) | (owed ? saved : RecordParts.None);
-        NothingOwed();
-        if (left != RecordParts.None)
-        {
-            Owe(left);
-        }
+        Owed = (Owed & ~(saved | RecordParts.Edit)) | (owed ? saved : RecordParts.None);
+        PutBackSince = Owed == RecordParts.None ? null : DateTime.UtcNow; // a new mark, as Owe makes
     }
 
     /// <summary>
@@ -262,6 +260,8 @@ public enum RecordParts
 /// <summary>A match picked in Identify: all of it that goes on the book's item. Replaced, never changed.</summary>
 public sealed class PickedMatch
 {
+    private ItemDetails? _details; // once for every reader: the book list asks for each owed book's
+
     public string Source { get; init; } = string.Empty;
 
     public string Id { get; init; } = string.Empty;
@@ -331,12 +331,13 @@ public sealed class PickedMatch
     };
 
     /// <summary>What the book's item shows of the match once it is written.</summary>
-    public ItemDetails Details()
-    {
-        var people = BookMetadataService.BuildPeople(ToCandidate());
-        string[] Named(PersonKind kind) => people.Where(p => p.Type == kind).Select(p => p.Name).ToArray();
-        return new(Description, Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Publisher, Named(PersonKind.Author), Named(PersonKind.Narrator), Asin);
-    }
+    public ItemDetails Details() => _details ??= new(
+        Description,
+        Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+        Publisher,
+        BookMetadataService.Credited(Authors).ToArray(),
+        BookMetadataService.Credited(Narrators).ToArray(),
+        Asin);
 }
 
 /// <summary>The details owed to a book's item (<see cref="BookOverride.OwedDetails"/>). Authors null: those the item has.</summary>

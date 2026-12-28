@@ -630,7 +630,7 @@ public sealed class RenameTracker : IHostedService
     {
         if (_made.Count > 0 && _overrides.ItemsMadeAgain(books.Where(b => _made.TryTake(b.Id)).Select(b => b.Key)))
         {
-            _index.Invalidate(); // a match's year and title are shown from the record while they are owed (BookIndex)
+            _index.Invalidate();
         }
     }
 

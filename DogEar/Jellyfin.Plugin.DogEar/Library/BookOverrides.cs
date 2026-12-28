@@ -129,7 +129,7 @@ public sealed class BookOverrides : IDisposable
 
     /// <summary>
     /// Reads the book's edits, changes them and saves them in one hold of the store's lock, so no other change to the
-    /// book's record lands between the read and the save and is lost (a match's ForgetItemEdits during a chapter edit
+    /// book's record lands between the read and the save and is lost (a match's Pick during a chapter edit
     /// would otherwise come back). <paramref name="change"/> gets a copy, or null when the book has no edits, and returns
     /// what to save, or null to leave the record as it is; it runs under the lock, so it does no I/O and doesn't wait.
     /// Returns what was saved (the caller's own object; one left with no edits removes the book's record, as
@@ -230,11 +230,15 @@ public sealed class BookOverrides : IDisposable
                 return null;
             }
 
-            var unused = there?.TakeOver(o);
+            string? unused = null;
             if (there is null)
             {
                 o.ItemMadeAgain();
                 _items[to] = o;
+            }
+            else
+            {
+                unused = there.TakeOver(o);
             }
 
             Save();
@@ -245,19 +249,21 @@ public sealed class BookOverrides : IDisposable
     /// <summary>
     /// Notes, in one save, that Jellyfin has made the items of the books at these paths again, where they were
     /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
-    /// owed to may have had the edit, and only the cover still to come. Returns whether anything is owed to them.
+    /// owed to may have had the edit, and only the cover still to come. Returns whether a match is owed to
+    /// any of them: the index shows its title and year.
     /// </summary>
     public bool ItemsMadeAgain(IEnumerable<string> keys)
     {
         lock (_lock)
         {
-            var owed = false;
+            var (owed, match) = (false, false);
             foreach (var key in keys)
             {
                 if (_items.TryGetValue(key, out var o))
                 {
                     o.ItemMadeAgain();
                     owed |= o.PutBackSince is not null;
+                    match |= o.OwedMatch is not null;
                 }
             }
 
@@ -266,7 +272,7 @@ public sealed class BookOverrides : IDisposable
                 Save();
             }
 
-            return owed;
+            return match;
         }
     }
 

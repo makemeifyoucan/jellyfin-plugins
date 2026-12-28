@@ -161,16 +161,20 @@ public sealed partial class BookIndex
             series = ab.SeriesName.Trim(); // as an edit sends it
         }
 
-        // A picked match still owed to the item (BookOverride.MatchOwed) gives the title and the year the item will have: the
-        // edit dialog shows the book's, and its Save keeps them.
         var o = _overrides.Get(loc.Key);
-        var owed = o is { MatchOwed: true } ? o.Match : null;
-        var online = owed is null ? (rep.HasProviderId(Metadata.ProviderKeys.Match) ? rep.Name : null)
-            : o!.EditOwed ? null : owed.Title; // ! : owed is its match
+        var online = rep.HasProviderId(Metadata.ProviderKeys.Match) ? rep.Name : null;
+        var itemYear = rep.ProductionYear;
+        if (o?.OwedMatch is { } owed)
+        {
+            // As the item will have them: the edit dialog shows the book's title and year, and its Save keeps them.
+            online = o.EditOwed ? null : owed.Title;
+            itemYear = owed.Year;
+        }
+
         var title = Plugin.Config.UseOnlineTitles && !string.IsNullOrWhiteSpace(online) ? online : loc.Title;
 
         decimal? seriesIndex = series is null ? null : loc.SeriesIndex;
-        int? year = loc.Year ?? (owed is null ? rep.ProductionYear : owed.Year);
+        int? year = loc.Year ?? itemYear;
         var (folderAuthor, folderSeries, folderSeriesIndex) = (author, series, seriesIndex);
 
         // Edits made in the plugin win over the folder layout.

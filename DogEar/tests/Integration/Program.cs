@@ -6134,6 +6134,17 @@ failItemSaveOf = null;
 Check("an edit and a cover that waited long for Jellyfin to read their item, then failed: tried again by themselves",
     madeWaited == OwedLeft + " saves 0" && madeFailed && await Comes(() => OwedState() == OwedBack), $"{madeWaited} | {madeFailed} | {OwedState()}");
 RenameTracker.ReadWithin = madeReadWithin;
+// A combiner with the book's files just converted, their places still to move: from a book of that id.
+M4bCombiner OwedConvert(Guid oldBookId)
+{
+    var convert = new M4bCombiner.PendingMigration
+    {
+        NewPath = owedParts[0].Path, NewPaths = owedParts.Select(f => f.Path).ToList(), OldBookId = oldBookId,
+        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
+    };
+    return LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { convert }))));
+}
+
 // A conversion's new files, their item not read yet, or its save failing: nothing in the library changes afterwards, so
 // the conversion has the pass made that comes back for them.
 foreach (var fails in new[] { false, true })
@@ -6144,12 +6155,7 @@ foreach (var fails in new[] { false, true })
     var madeUnmarked = overrides.Get(owedDir)?.PutBackSince is null;
     (failItemSaveOf, failedItemSaves) = (fails ? owedFolder.Id : null, 0);
     owedFolder.DateLastRefreshed = fails ? DateTime.UtcNow : default;
-    var madeConvert = new M4bCombiner.PendingMigration
-    {
-        NewPath = owedParts[0].Path, NewPaths = owedParts.Select(f => f.Path).ToList(), OldBookId = Guid.NewGuid(),
-        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
-    };
-    using var madeCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { madeConvert }))));
+    using var madeCombiner = OwedConvert(Guid.NewGuid());
     await madeCombiner.StartAsync(default);
     var madeApplied = await madeCombiner.ApplyPendingAsync(index.GetBooks());
     await Task.Delay(50);
@@ -8406,12 +8412,7 @@ await Pick(3);
 owedFolder.Overview = "Jellyfin's own.";
 foreach (var combined in new[] { false, true })
 {
-    var pickConvert = new M4bCombiner.PendingMigration
-    {
-        NewPath = owedParts[0].Path, NewPaths = owedParts.Select(f => f.Path).ToList(), OldBookId = combined ? Guid.NewGuid() : owedFolder.Id,
-        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
-    };
-    using var pickCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { pickConvert }))));
+    using var pickCombiner = OwedConvert(combined ? Guid.NewGuid() : owedFolder.Id);
     var pickApplied = await pickCombiner.ApplyPendingAsync(index.GetBooks());
     await renames.MigrateAsync();
     Check(combined ? "a converted book with a new item: the picked match is put on it" : "a book of several files, each converted: its folder keeps its item, and the picked match isn't put over what was changed there since",

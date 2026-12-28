@@ -282,7 +282,7 @@ public sealed partial class BookService
         (string? coverFile, string? coverUrl) = o.Owed.HasFlag(RecordParts.Cover) ? (o.CoverFile, o.CoverAddress) : (null, null);
         var copy = _overrides.CoverCopy(coverFile);
         (byte[] Image, string MimeType)? downloaded = null;
-        var detailsOwed = o.OwedDetails is not null;
+        var detailsOwed = o.DetailsOwed;
         if (copy is not null && !System.IO.File.Exists(copy))
         {
             copy = null;
@@ -332,14 +332,14 @@ public sealed partial class BookService
         {
             var now = _overrides.Get(book.Key);
             ItemUpdateType? reason = null;
-            if (o.MatchOwed && now?.Match is { } match)
+            if (o.OwedMatch is not null && now?.Match is { } match)
             {
                 await Metadata.BookMetadataService.PutPickAsync(_library, item, match.ToCandidate(), people: !now.HasItemEdits).ConfigureAwait(false);
                 reason = ItemUpdateType.MetadataEdit;
             }
 
             // Over the match, one saved since the caller read the record too.
-            if ((o.EditOwed || o.MatchOwed) && now is { HasItemEdits: true })
+            if (o.DetailsOwed && now is { HasItemEdits: true })
             {
                 await ApplyItemEditsAsync(item, book, now).ConfigureAwait(false);
                 reason = ItemUpdateType.MetadataEdit;
@@ -591,7 +591,7 @@ public sealed partial class BookService
     // the files it changes (<paramref name="save"/>). Returns why it wasn't saved, or null.
     private string? SaveChapterEdit(Book book, (string Chapters, FileKey? FirstFile) read, ChapterEdit edit, List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)> save)
     {
-        // Onto the record as it is now: its other fields changed since the edit's read (an Identify's ForgetItemEdits, a
+        // Onto the record as it is now: its other fields changed since the edit's read (an Identify's RecordPick, a
         // cover) stay. The chapters are this list's, built on that read, so they are saved only if the record's chapters
         // are still the ones read: another admin's chapter save, or a convert's migration moving them to the new
         // files, landing in between was replaced, keyed to the old files (dogear-bug-chapter-save-races). The record
