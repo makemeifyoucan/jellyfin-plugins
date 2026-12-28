@@ -21,6 +21,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton(sp => new FixRetirement(sp.GetRequiredService<IApplicationPaths>(), sp.GetRequiredService<ILogger<FixRetirement>>()));
         serviceCollection.AddHostedService<RetirementService>();
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
+        serviceCollection.AddTransient<IStartupFilter, ScriptAtStart>();
         serviceCollection.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
         // app-script-cache's sign-ins: one instance, fed by session events, read by the startup filter's requests.
@@ -47,6 +48,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         UnflaggedSources.Register(serviceCollection);
         // remote-sessions: before Jellyfin's own listener of the Sessions messages.
         RemoteSessions.Register(serviceCollection);
+        // empty-images: before Jellyfin's image encoder and image processor.
+        EmptyImages.Register(serviceCollection);
         // late-stop: one instance (it follows what each session plays), among Jellyfin's start, report and stop
         // listeners.
         serviceCollection.AddSingleton<LateStopRepair>();
