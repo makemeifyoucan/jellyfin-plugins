@@ -259,8 +259,8 @@ function liveStarted(stream) {
     return !!stream.started || opening(stream).started;
 }
 
-// playbackManager's reads of a player's state (getPlayerState), for its reports: each fn(state, player, named) may
-// change what was read. named: the read names its item (the start report's).
+// playbackManager's reads of a player's state (getPlayerState), for its reports: each fn(state, player, named, current)
+// may change what was read. named: the read names its item (the start report's). current: the current player.
 var playerStateFns = null;
 
 function onPlayerState(fn) {
@@ -268,9 +268,9 @@ function onPlayerState(fn) {
         playerStateFns = [];
         withPlaybackManager(function (pm) {
             afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-                var player = args[0] || currentPlayer(pm);
+                var current = currentPlayer(pm), player = args[0] || current;
                 for (var i = 0; i < playerStateFns.length; i++) {
-                    playerStateFns[i](state, player, !!args[1]);
+                    playerStateFns[i](state, player, !!args[1], current);
                 }
             }, 'playbackManager.getPlayerState');
         });
@@ -332,6 +332,11 @@ function noteStreams(player) {
 }
 
 // ------------------------------------------------------------------ playback: what a player holds, and what was asked for
+
+// Whether an item is a Live TV channel (playbackmanager.js v12.4 2680), whose stream the server may have opened.
+function channel(item) {
+    return !!item && (item.Type === 'TvChannel' || item.Type === 'LiveTvChannel');
+}
 
 // Whether playbackManager has marked the stream player holds as ended (playbackmanager.js v12.4 line 3569): from an
 // item's end, or a Stop, until that player is given another stream or let go.

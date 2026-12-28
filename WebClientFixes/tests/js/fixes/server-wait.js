@@ -143,6 +143,16 @@ test('server-wait', async check => {
     check('element: a film paused meanwhile stays paused, at its place', t.reloads() === 1 && t.el.paused && !t.el.autoplay && t.el.currentTime === 60, [t.reloads(), t.el.paused, t.el.autoplay, t.el.currentTime].join());
 });
 test('server-wait', async check => {
+    // With early-pause: the file, loaded again, is refused, which pauses the element. Jellyfin's retry plays on.
+    const t = await playing([503, 200], { film: true, fixes: ['server-wait', 'early-pause'] });
+    t.pm.getPlayerState(t.video); // as it plays
+    t.media.fails = { [t.el.src]: 4 };
+    t.media.fail(t.el, 2);
+    await until(() => t.pm.changes.length > 0, 30000);
+    await wait(1000);
+    check('element, with early-pause: a film that played, its file refused once the server is back: Jellyfin\'s retry plays', t.pm.changes.length === 1 && !t.video.paused() && !appliedCount(t.w, 'early-pause'), `${t.pm.changes.length} ${t.video.paused()} ${appliedCount(t.w, 'early-pause')}`);
+});
+test('server-wait', async check => {
     // The server on another address behind a proxy that wants its cookie (jellyfin-web's includeCorsCredentials).
     const t = await playing([503, 200]);
     t.el.crossOrigin = 'use-credentials';
@@ -613,6 +623,32 @@ test('server-wait', async check => {
     const t = await refused();
     check('refused: Jellyfin is told, once, and tries again from the place', t.pm.errors.length === 1 && t.pm.errors[0].type === 'SERVER_ERROR' && t.pm.errors[0].retried && t.pm.errors[0].ticks === 600000000, JSON.stringify(t.pm.errors));
     check('refused: the film goes on in its new stream', t.pm.changes.length === 1 && t.player.streamInfo !== t.stream && appliedCount(t.w, 'server-wait') === 1, t.pm.changes.length + ' ' + appliedCount(t.w, 'server-wait'));
+});
+test('server-wait', async check => {
+    // Paused at 1:00 as its stream is refused, and taken to 1:30 before it is played again: from 1:30, not 2:30.
+    const t = await refused({ paused: true });
+    t.pm.seek(900000000, t.player);
+    t.pm.unpause(t.player);
+    await wait(1000);
+    check('refused while paused, then a seek to 1:30: Jellyfin tries again from there', t.pm.errors.length === 1 && t.pm.errors[0].ticks === 900000000, JSON.stringify(t.pm.errors));
+});
+test('server-wait', async check => {
+    // Paused at 1:00 as its stream is refused, and another film picked, which plays in the same element: from its start.
+    // (A browser's element keeps a time it is given through the next load; the fake's doesn't.)
+    const t = await refused({ paused: true }), held = t.el.currentTime, before = t.pm.streamInfos.length;
+    let time = held;
+    Object.defineProperty(t.el, 'currentTime', { configurable: true, get: () => time, set: v => { time = v; } });
+    t.pm.play({ items: [transcoded('film2')] });
+    await until(() => t.pm.streamInfos.length > before, 30000);
+    await wait(10);
+    check('refused while paused, then another film picked: that one doesn\'t start at the first one\'s place', held === 60 && time === 0, `${held} ${time}`);
+});
+test('server-wait', async check => {
+    // With early-pause, which keeps a pause through Jellyfin's retry: the emptied element reads paused, and Jellyfin
+    // reads its state as it is told (its timeupdate, a progress report), by then with the film's place, this fix's.
+    let read = null;
+    const t = await refused({ fixes: ['server-wait', 'early-pause'], between: t => t.w.Events.on(t.video, 'error', () => { read = t.pm.getPlayerState(t.video).PlayState; }) });
+    check('refused, with early-pause: a film that played goes on playing', read.IsPaused && read.PositionTicks === 600000000 && t.pm.changes.length === 1 && !t.video.paused() && !appliedCount(t.w, 'early-pause'), `${JSON.stringify(read)} ${t.pm.changes.length} ${t.video.paused()} ${appliedCount(t.w, 'early-pause')}`);
 });
 test('server-wait', async check => {
     for (const [name, between, errors] of [

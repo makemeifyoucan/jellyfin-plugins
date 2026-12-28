@@ -73,8 +73,7 @@ function manualTracksShowing(video) {
 }
 
 // Whether this video is the one Jellyfin's own choice is being seen on (starting that if none was yet). The look
-// polls the page four times a second, for 10 s at most: the one timer of its kind in this script, and only while
-// checking.
+// polls the page four times a second, for 10 s at most, and only while checking.
 function probeFor(video) {
     if (probe) {
         return probe.video === video;

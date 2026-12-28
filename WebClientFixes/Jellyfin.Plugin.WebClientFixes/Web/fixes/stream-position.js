@@ -1,142 +1,134 @@
 // ================================================================== fix: stream-position: jellyfin-web #8725
 //
-// Changing quality, audio or (burned-in) subtitles reloads a transcoded video at the position playbackManager
-// reads as player.currentTime() plus the stream's transcoding offset. Once the reload has set the new stream (its
-// offset 0 for HLS), the video element is back at 0 until the new stream starts, so a second change made while the
-// screen is still black reads the position as 0 (or another stream's offset) and the video starts over. The position
-// before the first change is kept; while that change's reload runs (from playbackManager handing the player the
-// item's new stream, within 15 s of the change, to the video element's playing), a further change finds the player's
-// time answered from it, so playbackManager reloads at the kept position. Each change made while one is kept expects a reload of its own: a reload that starts
-// playing while a later change's is still to come (it hasn't started loading) leaves the position kept for that one,
-// so a third quick change, during the second reload, still finds it. A kept position belongs to its item and player,
-// and a seek replaces it; a change that reloads nothing within 15 s lets it go, so no later, unrelated reload
-// (another video's, a seek's) takes it. Only jellyfin-web's video player and its element (video.htmlvideoplayer),
-// whose reload the kept position waits for: Jellyfin's other players reload no video element on the page (the audio
-// player reloads its <audio>, which this fix has never followed; the desktop app's and the Android app's players
-// play outside the page). Another plugin's player and its element are left alone.
-// Checking: a change during a reload where Jellyfin's own position is over 10 s off the kept one is the bug; one
-// where it agrees is a clean pass. Watching (off): Jellyfin's position is used, and the bug reported.
-var STREAM_CHANGES = ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex'];
-var RELOAD_STARTS = 15000; // a change that reloads sets the new stream within this (playbackManager asks the server first)
-var reloadPending = null; // { player, item, ticks, reloading, since, expected (reloads still to start), answerMs }
+// playbackManager reads where an item is as player.currentTime() plus the stream's transcoding offset (getCurrentTicks,
+// playbackmanager.js v12.4 2272), and starts from there: a change of quality, audio or (burned-in) subtitles, a skip
+// forward or back, the next or previous chapter, its retry after an error. That is wrong while the player isn't at the
+// item's place: the element is at 0 until the stream's first part is there, or, just handed another stream, still at
+// the old one's time with the new one's offset, or its player gives the old time while the part sought to is awaited.
+// So a change or a skip made while the screen is still black starts the video over (or elsewhere), and a quality
+// lowered because a seek hangs takes it back to before the seek.
+// Here the player's time is answered from the item's place then (placeOf, shared/last-read.js), below 0 if it is before
+// the stream's start (only getCurrentTicks adds the offset to it). Once the player is at its place its own time is
+// right. And a stream that starts elsewhere than the item's place by then is sent there: a change asked for before a
+// seek starts from before it (startAtPlace), and hls.js goes to the start it was given, whatever seek was made as it
+// loaded (playsElsewhere).
+// A Live TV channel has no place to keep: its new stream starts now, and is a few seconds long. Its time is left as is.
+// Only jellyfin-web's two players: the desktop app's and the Android app's play outside the page, where nothing tells
+// whether they are at their place. Another plugin's player is left alone.
+// Checking: judged at a change (the three setters), and told once its stream is handed over, started from where the
+// player was read: over 10 s off is the bug; nearer a clean pass, with a change's stream loading and the element itself
+// at 0. Nothing for an item in its first 10 s, where a 0 says nothing. Watching: the bug is reported, and
+// the fix is on from then on, that change's stream included.
 
-function endReload() {
-    var p = reloadPending;
-    reloadPending = null;
-    var player = p && p.player, kept = player && player.__wcfCurrentTime;
-    if (kept && player.currentTime === kept.wrapper) {
-        // As it was; unless something wrapped it since, whose wrapper stays (this one under it passing straight through).
-        if (kept.own) {
-            player.currentTime = kept.orig;
-        } else {
-            delete player.currentTime; // the player's class's again
-        }
-        delete player.__wcfCurrentTime;
+// The time player answers, own being its own. Notes on it, for the telling, what Jellyfin read (was) and the place.
+function placedTime(player, own) {
+    var stream = player.streamInfo;
+    if (readingOwn || !foundPm || !stream || stream.ended || channel(stream.item) || streamLoaded(player)) {
+        return own;
     }
+    // Asked of Jellyfin, so that one whose getCurrentTicks is right is seen as such.
+    var place = placeOf(player), was = readOwn(foundPm.getCurrentTicks, player) || 0;
+    var wrong = Math.abs(was - place) > POSITION_NEAR;
+    player.__wcfTimeRead = wrong || (isReload(stream) && !own && place > POSITION_NEAR) ? { wrong: wrong, place: place, was: was, sought: placeNotes(player).sought } : null;
+    return repairing('stream-position') ? (place - (stream.transcodingOffsetTicks || 0)) / 10000 : own;
 }
 
-// The kept position, if it still belongs to what plays: the same player and item, and its reload started in time
-// (once started, for a minute at most).
-function pendingFor(player, item) {
-    var p = reloadPending;
-    if (p && (p.player !== player || p.item !== item || Date.now() - p.since > (p.reloading ? 60000 : RELOAD_STARTS))) {
-        endReload();
-        return null;
-    }
-    return p;
+// Whether an item is sent to its place: of one of jellyfin-web's players, not a Live TV channel, nor a group's.
+function keepsPlace(player) {
+    return webPlayer(player) && !channel(player.streamInfo.item) && repairing('stream-position') && !foundPm.syncPlayEnabled;
 }
 
-function answerPosition(player, p, own) {
-    var kept = player.__wcfCurrentTime, orig = kept ? kept.orig : player.currentTime;
-    if (typeof orig !== 'function') {
+function tellSent(player, from) {
+    applied('stream-position', 'went on from ' + clock(placeOf(player)) + ' (Jellyfin started the new stream at ' + clock(from) + ')');
+}
+
+// A stream first at its place, elsewhere (read) than where the item is by now: whether it is sent there. In a turn of
+// its own: this is a state being read, perhaps for a stop.
+function playsElsewhere(player, read) {
+    var stream = player.streamInfo, notes = placeNotes(player), before = notes.stream;
+    if (!keepsPlace(player)) {
         return false;
     }
-    // own = floor(10000 * currentTime) + offset: the offset playbackManager adds is own less the player's own part.
-    var offset = own - Math.floor(10000 * (Number(orig.call(player)) || 0));
-    p.answerMs = Math.max(0, (p.ticks - offset) / 10000);
-    if (!kept) {
-        var wrapper = function () {
-            var r = reloadPending;
-            if (arguments.length === 0 && r && r.player === player && r.reloading && r.answerMs !== undefined) {
-                return r.answerMs;
-            }
-            return orig.apply(player, arguments);
-        };
-        player.__wcfCurrentTime = { orig: orig, wrapper: wrapper, own: Object.prototype.hasOwnProperty.call(player, 'currentTime') };
-        player.currentTime = keepMarks(wrapper, orig);
-    }
+    setTimeout(function () {
+        notes.sent = null;
+        if (player.streamInfo !== stream) {
+            notes.stream = before; // put back on the player later, it is first at its place then
+        } else if (!stream.ended) {
+            var place = placeOf(player);
+            tellSent(player, read);
+            foundPm.seek(place, player);
+        }
+    }, 0);
     return true;
 }
 
-// jellyfin-web's video player's play: the item's new stream (isReload) starts the reload a kept position waits for.
-// playbackManager's setSrcIntoPlayer sets that stream, and with it the offset it reads the position with, just before.
-function positionPlay(streamInfo, play, player) {
-    var p = reloadPending;
-    if (p && p.player === player && isReload(streamInfo)) {
-        if (p.reloading || Date.now() - p.since <= RELOAD_STARTS) {
-            p.reloading = true;
-            p.expected = Math.max(0, p.expected - 1);
-            p.answerMs = undefined; // a new stream (its own offset): Jellyfin's position is looked at afresh
-        } else {
-            endReload(); // not the change's reload: that change reloaded nothing
-        }
+// A change's stream handed to player, asked for before a seek: it starts where the item is by now, if it holds the
+// whole of it (a conversion that isn't HLS starts at its offset).
+function startAtPlace(stream, player) {
+    var start = startOf(stream);
+    if (isReload(stream) && (/\.m3u8/i.test(stream.url) || stream.playMethod !== 'Transcode') && farFromPlace(player, start) && keepsPlace(player)) {
+        stream.playerStartPositionTicks = placeOf(player);
+        tellSent(player, start);
     }
-    return play();
 }
 
-function beforeStreamChange(pm, player, name) {
-    if (!jellyfinPlayer(player) || player.id !== 'htmlvideoplayer') {
-        return;
+// A stream handed to player: a change's tells what was read for it.
+function tellPosition(stream, player) {
+    var change = player.__wcfChange, read = change && (change.read || player.__wcfTimeRead), kept = repairing('stream-position');
+    player.__wcfChange = player.__wcfTimeRead = null;
+    if (!read || !isReload(stream) || (!change.read && change.sought !== placeNotes(player).sought) || Math.abs(startOf(stream) - (kept ? read.place : read.was)) > 10000000) {
+        return; // none, or not started from there; or sought since, and which came first, that or the read, isn't known
     }
-    onPlay(player, '__wcfPosition', positionPlay);
-    // The position as the change takes it: the player's own.
-    var item = streamItem(player.streamInfo), ticks = pm.getCurrentTicks(player) || 0;
-    var p = pendingFor(player, item);
-    if (!p) {
-        // The current stream plays: Jellyfin's position is right. Kept for a change during the reload.
-        reloadPending = { player: player, item: item, ticks: ticks, reloading: false, since: Date.now(), expected: 1 };
-        return;
-    }
-    p.since = Date.now();
-    p.expected++;
-    if (!p.reloading) {
-        p.ticks = ticks; // a stream plays (none of the reloads has started yet, or an earlier one plays): right too
-        return;
-    }
-    if (p.answerMs !== undefined) {
-        return; // answered from the kept position already in this reload: Jellyfin reads that again
-    }
-    if (Math.abs(ticks - p.ticks) <= 10 * 10000000) {
-        evidence('stream-position', 'clean', 'Jellyfin kept the position through a change during a reload');
-        return;
-    }
-    if (bug('stream-position', name + ' during a reload: Jellyfin read ' + clock(ticks) + ' instead of ' + clock(p.ticks)) && answerPosition(player, p, ticks)) {
-        applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(ticks) + ')');
+    if (!read.wrong) {
+        evidence('stream-position', 'clean', 'Jellyfin kept the position through a change while a stream loaded');
+    } else if (bug('stream-position', change.name + ' while a stream loaded: Jellyfin read ' + clock(read.was) + ' instead of ' + clock(read.place))) {
+        if (kept) {
+            applied('stream-position', change.name + ': kept ' + clock(read.place) + ' (Jellyfin read ' + clock(read.was) + ')');
+        } else {
+            // The fix is on from here, and this stream's start wrong (startAtPlace): the place is the one kept, or sought
+            // to since.
+            var notes = placeNotes(player);
+            notes.ticks = notes.ticks === undefined ? read.place : notes.ticks;
+            notes.sought = notes.sought === read.sought ? read.place : notes.sought;
+        }
     }
 }
 
 function hookStreamChanges(pm) {
-    // Media events don't bubble; on the document in the capture phase they are seen for every video element.
-    document.addEventListener('playing', function (e) {
-        var p = reloadPending;
-        if (p && p.reloading && jellyfinMedia(e.target) && e.target.tagName === 'VIDEO') {
-            if (p.expected > 0) {
-                p.reloading = false; // a later change's reload is still to start: kept for it
-            } else {
-                endReload();
-            }
-        }
-    }, true);
-    STREAM_CHANGES.forEach(function (name) {
-        beforeMethod(pm, name, function (self, args) { // (value, player)
-            beforeStreamChange(pm, args[1] || pm.getCurrentPlayer(), name);
+    ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex'].forEach(function (name) {
+        chainMethod(pm, name, function (method) {
+            return function (value, named) {
+                var player = named || currentPlayer(pm);
+                if (!webPlayer(player) || !player.streamInfo) {
+                    return method.apply(this, arguments);
+                }
+                // Where it is now, if it plays: the last state read can be a quarter of a second old.
+                attempt('playbackManager.' + name, noteRead, [{ PositionTicks: readOwn(timeTicks, player), IsPaused: player.paused() }, player]);
+                player.__wcfTimeRead = null;
+                var later = name === 'setAudioStreamIndex' && player.streamInfo.playMethod !== 'Transcode' && !!player.canSetAudioStreamIndex && player.canSetAudioStreamIndex();
+                var result = method.apply(this, arguments);
+                // A quality change reads the time later (it asks the server first, 1410), and so does a sound track's where
+                // the player can change it itself, but not this one (1352). Else at once, or nothing is reloaded.
+                // One it can change reloads nothing, and the next reload is judged in its stead (an error's retry).
+                if (name === 'setMaxStreamingBitrate' || player.__wcfTimeRead || later) {
+                    player.__wcfChange = { name: later ? 'a reload after ' + name : name, read: player.__wcfTimeRead, sought: placeNotes(player).sought };
+                }
+                return result;
+            };
         });
     });
-    // Every seek (seekPercent, seekRelative, the OSD's slider) goes through seek: the position it goes to replaces
-    // the kept one.
-    beforeMethod(pm, 'seek', endReload);
 }
 
 FIXES['stream-position'] = function () {
+    followPlaces();
+    onStartedElsewhere = playsElsewhere;
+    handedFns.push(tellPosition, startAtPlace);
     withPlaybackManager(hookStreamChanges);
+    onEachPlayer(function (player) {
+        if (webPlayer(player) && !player.__wcfTime) {
+            player.__wcfTime = afterMethod(player, 'currentTime', null, function (self, args, own) {
+                return args.length ? undefined : placedTime(player, own);
+            }, 'a player\'s currentTime');
+        }
+    });
 };
