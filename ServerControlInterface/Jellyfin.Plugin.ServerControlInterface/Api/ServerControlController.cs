@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
@@ -31,11 +32,11 @@ public sealed class ServerControlController : ControllerBase
     }
 
     /// <summary>
-    /// The page script (<see cref="PageScript.Answer"/>). A page opened while Jellyfin starts gets it from WaitForStart.
+    /// The page script (<see cref="PageScript.SendAsync"/>).
     /// </summary>
     [HttpGet("sci.js")]
     [AllowAnonymous]
-    public ActionResult GetScript() => PageScript.Answer(HttpContext) is { } body ? File(body, PageScript.ContentType) : NotFound();
+    public Task GetScriptAsync() => PageScript.SendAsync(HttpContext);
 
     /// <summary>
     /// This start's id, asked for every second while a page follows a restart. Anonymous, so it answers whatever became

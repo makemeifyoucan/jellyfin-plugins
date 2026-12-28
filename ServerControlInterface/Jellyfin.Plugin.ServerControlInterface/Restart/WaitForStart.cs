@@ -24,8 +24,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 /// so a page can be opened just then. It got no script, which a browser asks for only once, and a fast device found the
 /// server unavailable. The script is deferred and comes before jellyfin-web's own
 /// (<see cref="ScriptInjectionStartupFilter.Inject"/>): the whole page waits with it, showing Jellyfin's logo. Holding the
-/// page itself would show nothing meanwhile. The script needs nothing of Jellyfin's, so it is sent from here: also in a
-/// start longer than the wait, when the page finds the server unavailable but the restart card can still follow it.
+/// page itself would show nothing meanwhile. In a start longer than the wait it is sent from here: the page then finds the
+/// server unavailable, but the restart card can still follow it.
 /// </para>
 /// </summary>
 public sealed class WaitForStart : IStartupFilter
@@ -53,42 +53,28 @@ public sealed class WaitForStart : IStartupFilter
             var baseUrl = _config.GetNetworkConfiguration().BaseUrl; // as Jellyfin takes it, once, as it starts (MaintenanceStartupFilter)
 
             // Asked of every request: once Jellyfin is ready, that one check is all. See the remarks on Plugin.
-            app.Use((context, rest) => _host.CoreStartupHasCompleted || Plugin.StandsAside ? rest(context)
-                : ScriptInjectionStartupFilter.IsScript(context.Request) ? SendScriptAsync(context, rest)
-                : PlaybackRequests.Has(context.Request, baseUrl) ? PassAsync(context, rest)
+            app.Use((context, rest) => !_host.CoreStartupHasCompleted && !Plugin.StandsAside
+                && (PlaybackRequests.Has(context.Request, baseUrl) || ScriptInjectionStartupFilter.IsScript(context.Request))
+                ? WaitAsync(context, rest)
                 : rest(context));
             next(app);
         };
     }
 
-    private async Task PassAsync(HttpContext context, RequestDelegate rest)
-    {
-        await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
-        await rest(context).ConfigureAwait(false);
-    }
-
-    private async Task SendScriptAsync(HttpContext context, RequestDelegate rest)
-    {
-        await ReadyAsync(context.RequestAborted).ConfigureAwait(false);
-        if (PageScript.Answer(context) is not { } body)
-        {
-            await rest(context).ConfigureAwait(false);
-            return;
-        }
-
-        context.Response.ContentType = PageScript.ContentType;
-        context.Response.ContentLength = body.Length;
-        await context.Response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
-    }
-
     // Ends too when the device has gone or Jellyfin stops again.
-    private async Task ReadyAsync(CancellationToken gone)
+    private async Task WaitAsync(HttpContext context, RequestDelegate rest)
     {
-        using var enough = CancellationTokenSource.CreateLinkedTokenSource(gone, _lifetime.ApplicationStopping);
-        enough.CancelAfter(ReadyWait);
-        while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
+        using (var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping))
         {
-            await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
+            enough.CancelAfter(ReadyWait);
+            while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
+            {
+                await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
+            }
         }
+
+        // Jellyfin would still answer 503: right for a player, but the script needs nothing of Jellyfin's.
+        var send = !_host.CoreStartupHasCompleted && ScriptInjectionStartupFilter.IsScript(context.Request);
+        await (send ? PageScript.SendAsync(context) : rest(context)).ConfigureAwait(false);
     }
 }
