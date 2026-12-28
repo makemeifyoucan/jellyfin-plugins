@@ -29,7 +29,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     // The books there as the last pass saw them, by their ids.
     private readonly Dictionary<Guid, Last> _last = new();
 
-    // The books that are gone and aren't told yet, and since when. Another book can be at the id of one that waits.
+    // The books that are gone and aren't told yet, or wait for files of their own to be read, and since when. Another book can be at
+    // the id of one that waits.
     private readonly Dictionary<Guid, (Last Was, DateTime Since)> _missed = new();
 
     // The items files had, and have now, told in a pass that is made again: places may not have moved in it. Until one is whole.
@@ -80,7 +81,9 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         _waitingFiles.Clear();
         foreach (var was in _last.Values.Where(w => !StillThere(w)).ToList())
         {
-            _missed.TryAdd(was.Id, (was, now)); // where one waits still, what is stored is that one's
+            // Where one waits still, what is stored by the id and the path is that one's: only its files' places go with this one.
+            var went = _missed.ContainsKey(was.Id) ? was with { Id = Guid.NewGuid(), Path = string.Empty } : was;
+            _missed[went.Id] = (went, now);
             _last.Remove(was.Id);
         }
 
@@ -282,6 +285,14 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         var first = _last.Count + _missed.Count == 0;
         foreach (var book in _books.Values.Where(b => !beingRead(b)))
         {
+            // One that waits for its own files to be read stays as it was.
+            if (_waiting.Contains(book.Id) && WaitingBook(book.Id) is var waits && StillThere(waits))
+            {
+                _missed.TryAdd(book.Id, (waits, _now));
+                _last.Remove(book.Id);
+                continue;
+            }
+
             // One the first pass finds may have been there all along, and one there was before is no new one, unless it only
             // got more files.
             var from = _from.GetValueOrDefault(book.Id);

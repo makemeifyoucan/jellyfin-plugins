@@ -248,11 +248,13 @@ static class RenamedBookTests
             s.Put("Old", now.Select(f => f with { Minutes = null }));
             s.Put("Book", Named("other ", 9000));
             await s.Pass();
-            s.Put("New", s.Take("Book"));
+            s.Listen("Book", 2);
+            s.Put("New", s.Take("Book").Select(f => f.Tagged()));
             await s.Pass();
             s.Read("Old", now);
             await s.Pass();
-            check("renamed book: another put in its folder and renamed too while the first waits: the record follows the first", s.Say("Old") == had && s.Say("New").StartsWith("New, not favourite, no speed, no place, no bookmarks", StringComparison.Ordinal), $"{s.Say("Old")} | {s.Say("New")}");
+            check("renamed book: another put in its folder and renamed too while the first waits: the record follows the first, and the other's place the other",
+                s.Say("Old") == had && s.Say("New").StartsWith("New, not favourite, no speed, place 3 at 5, no bookmarks", StringComparison.Ordinal), $"{s.Say("Old")} | {s.Say("New")}");
         }
 
         // One-file books: the file is the book, and the record is kept by its folder.
@@ -391,6 +393,7 @@ static class RenamedBookTests
     // Jellyfin lists a new book before it reads its files: it has no lengths then.
     private static async Task UnreadAsync(Action<string, bool, string?> check)
     {
+        var within = RenameTracker.ReadWithin;
         foreach (var (what, files) in new[] { ("several files", Three), ("one file", One) })
         {
             using var s = new Shelf();
@@ -421,8 +424,29 @@ static class RenamedBookTests
                 waits == copy && s.Say("Copy") == copy && s.Say("Now") == had, $"{waits} | {s.Say("Copy")} | {s.Say("Now")}");
         }
 
+        // In its folder still, with the first file as it was: it waits as itself, and not for ever.
+        foreach (var never in new[] { false, true })
+        {
+            using var s = new Shelf();
+            var had = await s.Start(Three);
+            var now = s.Take("Book").Select((f, i) => i == 0 ? f : f.Tagged() with { Name = "new " + f.Name }).ToArray();
+            s.Put("Book", now.Select((f, i) => i == 0 ? f : f with { Minutes = null }));
+            await s.Pass();
+            await s.Pass();
+            if (never)
+            {
+                RenameTracker.ReadWithin = TimeSpan.Zero;
+                await s.Pass();
+                RenameTracker.ReadWithin = within;
+            }
+
+            s.Read("Book", now);
+            await s.Pass();
+            check($"renamed files: in the same folder, {(never ? "read by Jellyfin long after: waited for a while only" : "not read by Jellyfin yet: the record waits, and stays whole")}", s.Say("Book") == had != never, s.Say("Book"));
+        }
+
         // Nothing else changes in the library, and nobody opens DogEar.
-        var (retry, within) = (RenameTracker.RetryAfter, RenameTracker.ReadWithin);
+        var retry = RenameTracker.RetryAfter;
         RenameTracker.RetryAfter = TimeSpan.FromMilliseconds(100);
         using (var s = new Shelf())
         {
@@ -722,6 +746,12 @@ static class RenamedBookTests
         }
 
         public Guid FileId(string name, int file) => _files[name][file].Id;
+
+        public void Listen(string name, int file)
+        {
+            var book = Of(name)!; // ! : put there
+            Books.SetPosition(book, _user, book.StartOf(file) + (5 * Minute));
+        }
 
         public void Mark(string name, int file)
         {
