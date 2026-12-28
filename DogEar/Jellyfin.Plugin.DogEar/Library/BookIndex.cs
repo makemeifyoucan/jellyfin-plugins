@@ -79,6 +79,22 @@ public sealed partial class BookIndex : IDisposable
     }
 
     /// <summary>
+    /// Forgets the match picked in DogEar for the book of a file when Jellyfin looks up another for it (the id
+    /// <paramref name="asked"/>) while the item, as it was saved, has the picked one still: that is a match chosen in
+    /// Jellyfin's own Identify, the later choice, which writes on the item alone. It sets the new ids on the item in
+    /// memory, and saves them with what the lookup gave (ItemLookupController.cs v12.4 line 267, MetadataService.cs lines
+    /// 160-163 and 233). Any other refresh asks for the match the item has.
+    /// </summary>
+    public void ForgetReplacedPick(string key, string path, string asked)
+    {
+        if (_overrides.Get(key) is { Match: { } pick, OwedMatch: null } && !pick.IsId(asked)
+            && _libraryManager.FindByPath(path, false)?.GetProviderId(Metadata.ProviderKeys.Match) is { } has && pick.IsId(has))
+        {
+            _overrides.ForgetPick(key, pick);
+        }
+    }
+
+    /// <summary>
     /// The Books libraries this plugin manages. Cached for a minute (reading them touches every library's options file)
     /// and refreshed by <see cref="Invalidate"/>, which runs when the plugin settings change.
     /// </summary>

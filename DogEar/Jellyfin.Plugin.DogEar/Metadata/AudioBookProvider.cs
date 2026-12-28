@@ -119,6 +119,11 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return result;
         }
 
+        if (key is not null && info.ProviderIds.TryGetValue(ProviderKeys.Match, out var asked))
+        {
+            _index.ForgetReplacedPick(key, info.Path, asked);
+        }
+
         var item = new AudioBook
         {
             Overview = c.Description,

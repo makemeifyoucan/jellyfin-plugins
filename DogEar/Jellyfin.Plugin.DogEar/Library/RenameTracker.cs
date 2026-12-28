@@ -246,7 +246,6 @@ public sealed class RenameTracker : IHostedService
             moved += MoveByFirstFile(byId, files, keyed);
             moved += MoveOverrides(byPath, keyed, files);
             OweToItemsMadeAgain(books);
-            await ForgetReplacedPicksAsync(byPath).ConfigureAwait(false); // after what is owed is noted: a new item has another match
             _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
@@ -593,7 +592,6 @@ public sealed class RenameTracker : IHostedService
     private int MoveOverrides(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
-        var started = _overrides.StartedByPick(); // first: what is started from here on, the next pass looks at
         foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
         {
             if (o.FirstFile is not { } first || keyed.FindGone(first) is not Guid fileId)
@@ -602,9 +600,9 @@ public sealed class RenameTracker : IHostedService
             }
 
             var target = files[fileId].Book;
-            if (_overrides.Get(target.Key) is { StartedByPick: false })
+            if (_overrides.Get(target.Key) is { Match: null })
             {
-                continue; // the new location already has its own edits, not only a match picked before this pass
+                continue; // the new location already has its own edits; one with a match picked there takes what it lacks
             }
 
             // On Windows a name that changed only its case is still there under the old one.
@@ -622,33 +620,7 @@ public sealed class RenameTracker : IHostedService
             moved++;
         }
 
-        // Those left had no earlier record. Not told while Jellyfin still lists the file at its old path too, or reads it.
-        _overrides.NoneBefore(started.Where(s => s.FirstFile is { } first && keyed.FindGone(first) is Guid id && files[id].Book.Key == s.Key).Select(s => s.Key));
-
         return moved;
-    }
-
-    // A match picked in DogEar whose item has another since: chosen in Jellyfin's own Identify, which writes on the item
-    // alone, or found by itself for another recording in the book's folder, or by an automatic run once the match's source
-    // no longer has it. The item's is the book's, so the pick is forgotten rather than put over it at the next rename. The
-    // index's item can be older than the pick: Jellyfin's is asked (BookService.ForgetReplacedPickAsync).
-    private async Task ForgetReplacedPicksAsync(Dictionary<string, Book> books)
-    {
-        foreach (var (path, match) in _overrides.PicksOnItems())
-        {
-            if (books.TryGetValue(path, out var book) && BookService.HasAnotherMatch(book.Representative, match))
-            {
-                try
-                {
-                    await _books.ForgetReplacedPickAsync(book, match).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    _unread = true; // the pass is made again in a minute
-                    _logger.LogWarning(ex, "DogEar couldn't read the match of '{Title}' from Jellyfin: it tries again", book.Title);
-                }
-            }
-        }
     }
 
     // A book's own item that Jellyfin has made since the last pass, the book where it was (a renamed book's record is
@@ -656,7 +628,14 @@ public sealed class RenameTracker : IHostedService
     // no book's own yet (a folder made before its files, a library not ticked yet) is looked for again while it is kept.
     private void OweToItemsMadeAgain(IReadOnlyList<Book> books)
     {
-        if (_made.Count > 0 && _overrides.ItemsMadeAgain(books.Where(b => _made.TryTake(b.Id))))
+        if (_made.Count == 0)
+        {
+            return;
+        }
+
+        // Asked before the store's lock is taken: the answer takes the combiner's.
+        var made = books.Where(b => _made.TryTake(b.Id)).Select(b => (b, _books.RecordMoves(b))).ToList();
+        if (_overrides.ItemsMadeAgain(made))
         {
             _index.Invalidate();
         }

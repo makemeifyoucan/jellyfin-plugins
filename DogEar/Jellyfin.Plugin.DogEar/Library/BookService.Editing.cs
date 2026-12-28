@@ -28,6 +28,12 @@ public sealed partial class BookService
     /// <summary>Asked before a play is planned or a match picked: whether the book's files are being changed (M4bCombiner).</summary>
     public event Func<Book, bool>? FilesHeld;
 
+    /// <summary>Asked when Jellyfin has made a book's item again (<see cref="RecordMoves"/>).</summary>
+    public event Func<Book, bool>? RecordAwaited;
+
+    /// <summary>Whether the book's record has still to follow it to files DogEar has made (M4bCombiner.MoveEdits).</summary>
+    public bool RecordMoves(Book book) => RecordAwaited?.Invoke(book) == true;
+
     /// <summary>Whether the book's files are being changed, the new ones not all listed and measured yet.</summary>
     public bool FilesChanging(Book book) => FilesHeld?.Invoke(book) == true;
 
@@ -462,7 +468,7 @@ public sealed partial class BookService
         string? copy = null;
         _overrides.Update(book.Key, o =>
         {
-            o ??= new BookOverride { StartedByPick = true };
+            o ??= new BookOverride();
             copy = coverSaved ? o.CoverFile : null; // the match's cover replaced it: the copy would only take up space
             o.Pick(PickedMatch.Of(c, coverSaved), owed);
             o.TieTo(book.KeyAt(0), replace: true);
@@ -473,25 +479,6 @@ public sealed partial class BookService
             DeleteCoverCopy(copy);
         }
     }
-
-    /// <summary>Whether the item has another match than the one picked for its book.</summary>
-    public static bool HasAnotherMatch(BaseItem item, PickedMatch pick) =>
-        item.GetProviderId(Metadata.ProviderKeys.Match) is { Length: > 0 } match && !string.Equals(match, pick.MatchId, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Forgets the match picked for the book when its item has another now. Between the plugin's writes, as a pick saves
-    /// the item before the record.
-    /// </summary>
-    public Task ForgetReplacedPickAsync(Book book, PickedMatch pick) =>
-        ItemWrites.RunAsync(_library, book.Representative, item =>
-        {
-            if (HasAnotherMatch(item, pick))
-            {
-                _overrides.ForgetPick(book.Key, pick);
-            }
-
-            return Task.CompletedTask;
-        });
 
     /// <summary>
     /// Saves an admin's chapters for the book: the whole list, as the book page shows it. Each changed file's markers go

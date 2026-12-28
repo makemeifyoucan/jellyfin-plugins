@@ -484,20 +484,27 @@ public sealed partial class M4bCombiner
     // waited for in the new files only: Jellyfin may never measure one the job left as it was.
     private bool FilesHeld(Book book)
     {
-        if (_pending.Count == 0)
-        {
-            return false; // nearly always
-        }
-
-        List<PendingMigration> changes;
-        lock (_pendingLock)
-        {
-            changes = _pending.Where(m => book.Files.Any(f => m.Paths.Contains(f.Path) || m.OldFileIds.Contains(f.Id))).ToList();
-        }
+        var changes = ChangesOf(book);
 
         // Outside the lock, as the disk can be slow: a record's files never change once it is made.
         bool Unmeasured(BaseItem file) => file.RunTimeTicks is null or 0 && changes.Any(m => m.Paths.Contains(file.Path) && !m.OldFileIds.Contains(file.Id));
         return changes.Count > 0 && book.Files.Any(f => Unmeasured(f) || !File.Exists(f.Path));
+    }
+
+    // Whether what is kept of the book has still to move to files that a change of it made.
+    private bool RecordAwaited(Book book) => ChangesOf(book).Count > 0;
+
+    private List<PendingMigration> ChangesOf(Book book)
+    {
+        if (_pending.Count == 0)
+        {
+            return new(); // nearly always
+        }
+
+        lock (_pendingLock)
+        {
+            return _pending.Where(m => book.Files.Any(f => m.Paths.Contains(f.Path) || m.OldFileIds.Contains(f.Id))).ToList();
+        }
     }
 
     // An admin's edits and picked match of the book, moved to its new files. They are owed to the new files' item then

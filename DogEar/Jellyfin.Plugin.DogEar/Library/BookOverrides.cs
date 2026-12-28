@@ -213,8 +213,8 @@ public sealed class BookOverrides : IDisposable
     /// Moves an override to a new book path (after the folder was renamed or moved), where its match, edit and cover are
     /// owed to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the
     /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
-    /// keeps them, and the moved ones stay where they were; but for one that a match picked there has started
-    /// (<see cref="BookOverride.StartedByPick"/>), which is given what a pick leaves of them (<see cref="BookOverride.TakeOver"/>).
+    /// keeps them, and the moved ones stay where they were; but for one with a match picked
+    /// there, which is given what it lacks of them (<see cref="BookOverride.TakeOver"/>).
     /// Returns the cover's copy that no record keeps any more, or null.
     /// </summary>
     public string? Rekey(string from, string to)
@@ -222,7 +222,7 @@ public sealed class BookOverrides : IDisposable
         lock (_lock)
         {
             var there = _items.GetValueOrDefault(to);
-            if (there is { StartedByPick: false } || !_items.Remove(from, out var o))
+            if (there is { Match: null } || !_items.Remove(from, out var o))
             {
                 return null;
             }
@@ -247,16 +247,17 @@ public sealed class BookOverrides : IDisposable
     /// Notes, in one save, that Jellyfin has made the items of these books again, where they were
     /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
     /// owed to may have had the edit, and only the cover still to come. But for a match picked for a file that isn't there
-    /// any more: another recording has been put in the book's folder, which is matched anew (and the match forgotten then:
-    /// RenameTracker.ForgetReplacedPicksAsync), or the book has been converted, and M4bCombiner.MoveEdits is still to come.
-    /// Returns whether a match is owed to any of them: the index shows its title and year.
+    /// any more: another recording has been put in the book's folder, which is matched anew, and the match is forgotten.
+    /// Not while the files are DogEar's own work (<c>Moving</c>: BookService.RecordMoves): the record follows
+    /// them then, and its match is owed to them. Returns whether a match is owed to any of them: the index shows its title
+    /// and year.
     /// </summary>
-    public bool ItemsMadeAgain(IEnumerable<Book> books)
+    public bool ItemsMadeAgain(IReadOnlyCollection<(Book Book, bool Moving)> books)
     {
         lock (_lock)
         {
             var (changed, match) = (false, false);
-            foreach (var book in books)
+            foreach (var (book, moving) in books)
             {
                 if (!_items.TryGetValue(book.Key, out var o))
                 {
@@ -264,7 +265,18 @@ public sealed class BookOverrides : IDisposable
                 }
 
                 changed |= o.PutBackSince is not null;
-                o.ItemMadeAgain(match: o.FirstFile is not { } first || book.Has(first));
+                var its = o.FirstFile is not { } first || book.Has(first);
+                if (!its && o.Match is not null && !moving)
+                {
+                    changed = true;
+                    o.Match = null;
+                    if (o.IsEmpty)
+                    {
+                        _items.Remove(book.Key);
+                    }
+                }
+
+                o.ItemMadeAgain(match: its);
                 changed |= o.PutBackSince is not null;
                 match |= o.OwedMatch is not null;
             }
@@ -275,15 +287,6 @@ public sealed class BookOverrides : IDisposable
             }
 
             return match;
-        }
-    }
-
-    /// <summary>The matches picked in Identify that the books' items should have (they aren't owed to them), by book path.</summary>
-    public List<(string Key, PickedMatch Match)> PicksOnItems()
-    {
-        lock (_lock)
-        {
-            return _items.Where(kv => kv.Value is { Match: not null, OwedMatch: null }).Select(kv => (kv.Key, kv.Value.Match!)).ToList(); // ! : picked
         }
     }
 
@@ -298,29 +301,6 @@ public sealed class BookOverrides : IDisposable
         o.Match = null;
         return o;
     });
-
-    /// <summary>The records a pick started (<see cref="BookOverride.StartedByPick"/>), by book path, and the file each is tied to.</summary>
-    public List<(string Key, FileKey? FirstFile)> StartedByPick()
-    {
-        lock (_lock)
-        {
-            return _items.Where(kv => kv.Value.StartedByPick).Select(kv => (kv.Key, kv.Value.FirstFile)).ToList();
-        }
-    }
-
-    /// <summary>Notes that the books of these records a pick started had none before.</summary>
-    public void NoneBefore(IEnumerable<string> keys)
-    {
-        lock (_lock)
-        {
-            var started = keys.Select(k => _items.GetValueOrDefault(k)).Where(o => o is { StartedByPick: true }).ToList();
-            started.ForEach(o => o!.StartedByPick = false); // ! : matched above
-            if (started.Count > 0)
-            {
-                Save();
-            }
-        }
-    }
 
     /// <summary>Copies of the records with something owed to their books' items (<see cref="BookOverride.PutBackSince"/>), by book path.</summary>
     public List<KeyValuePair<string, BookOverride>> Owed()
