@@ -56,8 +56,9 @@ public static partial class TextMatch
     [GeneratedRegex(@"(?<!\s)\s*(<br(\s[^<>]*)?/?>\s*(" + LineTag + ")*|(" + LineTag + ")+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
     private static partial Regex LineStartRegex();
 
-    // Any tag, a comment or declaration too, but not a "<" that starts none ("ages <3 and up").
-    [GeneratedRegex(@"</?[a-z!?][^<>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    // Any tag, declaration or whole comment, but not a "<" that starts none ("ages <3 and up"). A quoted attribute can hold
+    // either sign.
+    [GeneratedRegex(@"<!--.*?-->|</?[a-z!?](?>=""[^""]*""|='[^']*'|[^<>])*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex TagRegex();
 
     [GeneratedRegex(@"\s{2,}", RegexOptions.CultureInvariant)]
@@ -353,9 +354,10 @@ public static partial class TextMatch
         overview is not null && HtmlRegex().IsMatch(overview) ? HtmlToText(overview) : WebUtility.HtmlDecode(overview);
 
     /// <summary>
-    /// The description to keep for a text typed where <paramref name="was"/> was shown (<see cref="PlainText"/>), so that
-    /// it shows as typed: left as it was shown, but for the line ends (a text box has its own), it is
-    /// <paramref name="was"/>, its HTML with it; one that would be read as HTML keeps its signs as entities.
+    /// The description to keep for a text typed where <paramref name="was"/> was shown (<see cref="PlainText"/>). Left as
+    /// it was shown, but for the line ends (a text box has its own), it is <paramref name="was"/>, its HTML with it. Else it
+    /// is the text typed, which can be HTML as in Jellyfin's own editor; but where tags or entities were shown as text,
+    /// they are kept as text.
     /// </summary>
     public static string? FromPlainText(string? typed, string? was)
     {
@@ -365,8 +367,9 @@ public static partial class TextMatch
             return null;
         }
 
-        return typed.ReplaceLineEndings() == PlainText(was)?.Trim().ReplaceLineEndings() ? was
-            : typed == PlainText(typed) ? typed
+        var shown = PlainText(was)?.Trim();
+        return typed.ReplaceLineEndings() == shown?.ReplaceLineEndings() ? was
+            : shown is null || shown == PlainText(shown) ? typed
             : typed.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
     }
 

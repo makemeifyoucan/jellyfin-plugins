@@ -416,9 +416,13 @@ Eq("html: line breaks beside blocks: a blank line where a browser shows one", ("
     TextMatch.HtmlToText("<div>A</div><div><br></div><div>B</div>"), TextMatch.HtmlToText("A<br />\nB<br/>\n<br/>C")));
 foreach (var typed in new[] { "Plain.", "Two\nlines\n\nand a gap", "The <p> tag", "Q&amp;A as typed", "I <3 a < b & c", "<b>Bold</b>", "&lt;", "<untitled> & \u2028 more" })
 {
-    Eq($"a description typed shows as typed: {typed}", typed, TextMatch.PlainText(TextMatch.FromPlainText(" " + typed + "\n", "<p>Other</p>")));
+    Eq($"a description typed where tags were shown as text: shown as typed: {typed}", typed, TextMatch.PlainText(TextMatch.FromPlainText(" " + typed + "\n", "The &lt;b&gt; tag")));
 }
 
+Eq("a description in HTML put in the dialog, over a plain one, one in HTML and none: kept as HTML", ("<p>One</p><p>Two &amp; three</p>", "<p>One</p>", "<p>One</p>"), (
+    TextMatch.FromPlainText("<p>One</p><p>Two &amp; three</p>", "Q&amp;A <3"), TextMatch.FromPlainText("<p>One</p>", "<p>Other &amp; more</p>"), TextMatch.FromPlainText("<p>One</p>", null)));
+Eq("html: a comment, and a tag with a sign like a tag's in an attribute, go whole", ("Hi", "Cute story"), (
+    TextMatch.HtmlToText("<p>Hi</p><!-- <b>x</b>\n<p>y -->"), TextMatch.HtmlToText("<p>Cute <img src='a>b' alt=\"<3\">story</p>")));
 Eq("a description typed: a plain one kept plain, one left as shown as it was, an empty one none", ("A < b & c", "<p>One\r\ntwo</p>", null, null), (
     TextMatch.FromPlainText("A < b & c", null), TextMatch.FromPlainText("One\ntwo", "<p>One\r\ntwo</p>"), TextMatch.FromPlainText(" ", ""), TextMatch.FromPlainText(null, "<p></p>")));
 Eq("a description with a sign like a tag's before its HTML: all its words", "For ages <3 and up, a < b. Great fun", TextMatch.PlainText("For ages <3 and up, a < b. <b>Great</b> fun"));
