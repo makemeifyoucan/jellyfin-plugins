@@ -772,7 +772,8 @@ What it leaves:
   handles them today. Where that leaves a session showing nothing although an item plays (a quick skip through three
   items, 1 of 6 tries live), the next report shows it.
 - Of two Starts handled at the same moment (a quick skip) when a late Stop clears both, the last one the fix hears of is
-  put back. That can be the item skipped, until its own Stop is handled or the next report.
+  put back. That can be the item skipped, even when the one that played was stopped at that same moment too: it shows
+  until its own Stop is handled, the next report, or for 30 seconds.
 - A report of the item before that the app sent just before its Stop, handled after the next item's Start, leaves
   that item cleared as before: the fix can't tell it from an app that went back.
 - A transcoded item can show as playing again after its Stop, when a report sent just before the Stop is handled after

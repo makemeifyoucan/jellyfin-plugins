@@ -153,10 +153,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         else
         {
             // Cleared since Jellyfin showed it for this Start: by a late Stop, whose own event puts it back, or this one
-            // does when that came first; or by the item's own Stop, and then it stays so. Of two Starts handled at once,
-            // the last one heard is taken for the one that plays: nothing Jellyfin keeps tells which it showed last.
+            // does when that came first; or by the item's own Stop, and then it stays so (one that names nothing can be its
+            // own). Of two Starts handled at once, the last one heard is taken for the one that plays: nothing Jellyfin
+            // keeps tells which it showed last.
             var since = followed.StopsSince(session.LastPlaybackCheckIn);
-            if (!since.Exists(play.IsOf))
+            if (!since.Exists(stop => play.IsOf(stop) || stop is { Item: null, Named: false }))
             {
                 play.RememberStart(start);
                 PutBack(play, session, since.Find(stop => stop.Named), mode);
