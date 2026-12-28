@@ -295,6 +295,7 @@ public sealed partial class BookService
             return false;
         }
 
+        _listening.Settle(user.Id, book.Id); // a new listen: a finish marked just before it stays
         ResetProgress(book, user);
         return true;
     }

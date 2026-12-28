@@ -90,7 +90,7 @@ static class LibraryRenameTests
         Guid[] Hidden() => home.LatestItemsExcludes.OrderBy(id => id).ToArray();
         Guid[] Recorded() => plugin.Configuration.ExcludedForUsers.Where(r => r.UserId == user.Id).SelectMany(r => r.LibraryIds).OrderBy(id => id).ToArray();
         Guid[] InDogEar() => index.GetLibraries().Select(l => l.Id).ToArray();
-        Guid[] BooksUnder() => index.GetBooks().Select(b => b.LibraryId).ToArray();
+        Guid[] BooksUnder() => index.GetBooks().Select(b => b.LibraryIds[0]).ToArray();
         string Names(IEnumerable<Guid> ids) => string.Join(",", ids.Select(id => listed.FirstOrDefault(l => l.Id == id)?.Name ?? "gone:" + id.ToString("N")[..6]));
         bool Only(Guid[] ids, params Lib[] libs) => ids.OrderBy(id => id).SequenceEqual(libs.Select(l => l.Id).OrderBy(id => id));
         bool Soon(Func<bool> cond) => SpinWait.SpinUntil(cond, 5000);

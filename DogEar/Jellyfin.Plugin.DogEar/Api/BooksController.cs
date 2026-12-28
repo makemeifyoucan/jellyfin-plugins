@@ -56,9 +56,20 @@ public sealed class BooksController : DogEarControllerBase
         }
 
         // A series view asks for one series: filter by it before the per-book visibility check.
+        var libraries = Books.GetUserLibraryIds(user);
+        if (libraryId is { } asked)
+        {
+            if (!libraries.Contains(asked))
+            {
+                return Ok(Array.Empty<BookSummaryDto>()); // a book in it can be in one of theirs too
+            }
+
+            libraries = [asked];
+        }
+
         IEnumerable<Book> books = string.IsNullOrWhiteSpace(series)
-            ? Books.GetVisibleBooks(user, libraryId)
-            : Books.GetSeriesBooks(user, series, string.IsNullOrWhiteSpace(author) ? null : author).Where(b => libraryId is null || b.LibraryId == libraryId);
+            ? Books.GetVisibleBooks(user, libraryId, libraries)
+            : Books.GetSeriesBooks(user, series, string.IsNullOrWhiteSpace(author) ? null : author, libraries);
         if (!string.IsNullOrWhiteSpace(author) && string.IsNullOrWhiteSpace(series))
         {
             books = books.Where(b => string.Equals(b.Author, author, StringComparison.OrdinalIgnoreCase));
@@ -95,7 +106,7 @@ public sealed class BooksController : DogEarControllerBase
                 continue;
             }
 
-            var dto = Books.ToSummary(b, user, resume);
+            var dto = Books.ToSummary(b, user, resume, libraries);
             if (people)
             {
                 dto.Narrators = Books.NarratorsOf(b);
@@ -118,7 +129,7 @@ public sealed class BooksController : DogEarControllerBase
     [HttpGet("Resolve/{itemId}")]
     public ActionResult<BookSummaryDto> ResolveItem([FromRoute] Guid itemId)
     {
-        return TryResolve(itemId, out var user, out var book, out var error) ? Ok(Books.ToSummary(book, user)) : error;
+        return TryResolve(itemId, out var user, out var book, out var error, out var libraries) ? Ok(Books.ToSummary(book, user, libraries)) : error;
     }
 
     /// <summary>
@@ -141,8 +152,15 @@ public sealed class BooksController : DogEarControllerBase
         // Only the rows that are on; the user's books and progress once, for all of them.
         var config = Plugin.Config;
         var rows = new HomeRows(config.ShowHomeShelf, config.ShowNextInSeries, config.ShowRecentlyAddedShelf, config.ShowListenAgainShelf);
-        var mine = rows.ContinueListening || rows.RecentlyAdded || rows.ListenAgain ? Books.BooksWithProgress(user) : null;
-        var home = mine is null ? new HomeDto() : Books.GetHome(user, mine, perRow, rows);
+        var home = new HomeDto();
+        List<(Book Book, Playback.ResumePoint Resume)>? mine = null;
+        if (rows.ContinueListening || rows.RecentlyAdded || rows.ListenAgain)
+        {
+            var libraries = Books.GetUserLibraryIds(user);
+            mine = Books.BooksWithProgress(user, libraries);
+            home = Books.GetHome(user, mine, perRow, rows, libraries);
+        }
+
         home.NewInSeries = _newInSeries.For(user, perRow, mine);
         try
         {
@@ -187,7 +205,7 @@ public sealed class BooksController : DogEarControllerBase
 
             if (Books.Index.GetBook(bookId) is { } book && Books.CanList(book, user, libraries))
             {
-                dto.TopBooks.Add(new BookTimeDto { Book = Books.ToSummary(book, user), Seconds = seconds });
+                dto.TopBooks.Add(new BookTimeDto { Book = Books.ToSummary(book, user, libraries), Seconds = seconds });
             }
         }
 
@@ -219,7 +237,7 @@ public sealed class BooksController : DogEarControllerBase
         var book = Books.Index.FindListed(itemId);
         if (book is not null && Books.CanAccess(book, user, libraryIds))
         {
-            return Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series });
+            return Ok(new LocateDto { LibraryId = BookService.LibraryFor(book, libraryIds), BookId = book.Id, Author = book.Author, Series = book.Series });
         }
 
         var item = _library.GetItemById(itemId);

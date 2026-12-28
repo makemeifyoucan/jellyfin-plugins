@@ -86,7 +86,7 @@ public sealed partial class BookService
     /// <param name="user">The user.</param>
     /// <param name="libraries">The user's library ids (<see cref="GetUserLibraryIds"/>), when the caller checks many books.</param>
     public bool CanAccess(Book book, User user, HashSet<Guid>? libraries = null) =>
-        (libraries ?? GetUserLibraryIds(user)).Contains(book.LibraryId) && IsVisible(book.Representative, user);
+        (libraries ?? GetUserLibraryIds(user)).Overlaps(book.LibraryIds) && IsVisible(book.Representative, user);
 
     /// <summary>
     /// As <see cref="CanAccess"/>, for a book of a list: a book whose visibility check fails is left out (logged at
@@ -136,11 +136,12 @@ public sealed partial class BookService
     /// <summary>
     /// The user's books. Throws <see cref="LibrariesUnreadableException"/> when the user's libraries can't be read, or when
     /// no index build has worked yet and the library list can't be read; a book whose visibility check fails is left out.
+    /// <paramref name="libraries"/>: the user's library ids (<see cref="GetUserLibraryIds"/>), when the caller has them already.
     /// </summary>
-    public IEnumerable<Book> GetVisibleBooks(User user, Guid? libraryId = null)
+    public IEnumerable<Book> GetVisibleBooks(User user, Guid? libraryId = null, HashSet<Guid>? libraries = null)
     {
-        var visibleLibraries = GetUserLibraryIds(user);
-        return _index.GetListedBooks(libraryId).Where(b => CanList(b, user, visibleLibraries));
+        libraries ??= GetUserLibraryIds(user);
+        return _index.GetListedBooks(libraryId).Where(b => CanList(b, user, libraries));
     }
 
     /// <summary>
