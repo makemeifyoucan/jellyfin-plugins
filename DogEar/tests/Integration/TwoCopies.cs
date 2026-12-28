@@ -250,6 +250,11 @@ static class TwoCopies
         check("copies: standing aside, config.json goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/config.json") == WebConfig, null);
         var asidePlayer = await http.GetAsync(asideBase + Player);
         check("copies: standing aside, its controllers are left out", asidePlayer.StatusCode == HttpStatusCode.NotFound, asidePlayer.StatusCode.ToString());
+        aside.Ready = false;
+        var asideAtStart = http.GetAsync(asideBase + Player);
+        await Task.WhenAny(asideAtStart, Task.Delay(TimeSpan.FromSeconds(5)));
+        check("copies: standing aside, it holds no request while Jellyfin starts", asideAtStart.IsCompletedSuccessfully, asideAtStart.Status.ToString());
+        aside.Ready = true;
         check("copies: standing aside, it offers no settings page, and a copy Jellyfin doesn't list names its assembly's version",
             !((IHasWebPages)pluginC).GetPages().Any() && linesC.Count(l => l.StartsWith("Warning: DogEar " + pluginC.Version + " stands aside", StringComparison.Ordinal)) == 1, string.Join(" | ", linesC));
         check("copies: standing aside, its services listen to no playback and no new files", aside.Listeners(copyC) == "ItemAdded:BookIndex,ItemRemoved:BookIndex,ItemUpdated:BookIndex,UserDataSaved:WatchState", aside.Listeners(copyC));
@@ -697,6 +702,7 @@ static class TwoCopies
         services.AddResponseCompression();
         services.AddSingleton(PathsIn(root));
         services.AddSingleton(manager);
+        services.AddSingleton(host);
         services.AddSingleton(Fake<ILibraryManager>.Create(server.Answer));
         services.AddSingleton(Fake<MediaBrowser.Model.IO.IFileSystem>.Create(server.Answer));
         services.AddSingleton(Fake<IUserManager>.Create(server.Answer));
@@ -775,6 +781,9 @@ static class TwoCopies
 
         public int UserUpdates => _userUpdates;
 
+        // Whether Jellyfin's start-up is done (IServerApplicationHost).
+        public bool Ready { get; set; } = true;
+
         public object? Answer(MethodInfo m, object?[]? a)
         {
             if (m.Name.StartsWith("add_", StringComparison.Ordinal) || m.Name.StartsWith("remove_", StringComparison.Ordinal))
@@ -797,6 +806,8 @@ static class TwoCopies
 
             switch (m.Name)
             {
+                case "get_CoreStartupHasCompleted":
+                    return Ready;
                 case "GetVirtualFolders":
                     return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = LibraryId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { "/media/Audiobooks" } } };
                 case "GetUsers":

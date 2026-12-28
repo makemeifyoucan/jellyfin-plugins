@@ -35,14 +35,15 @@ var staleSince = 0, staleRepairs = 0, staleCheck = null;
 var staleLetGo = null; // switched on: the player let go at onPlaybackChanging's stop, until that change is over
 var playsUnderWay = [], changeUnderWay = 0; // the start of each play() not settled yet; of a change of item announced
 
-// Whether a play is under way (see above), forgetting those past PLAY_SETTLES.
+// Whether a play is under way (see above), forgetting those past PLAY_SETTLES. One whose item server-wait holds is, for
+// as long as it does.
 function playUnderWay() {
     var now = Date.now();
     playsUnderWay = playsUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
     if (changeUnderWay && now - changeUnderWay >= PLAY_SETTLES) {
         changeUnderWay = 0;
     }
-    return playsUnderWay.length > 0 || changeUnderWay > 0;
+    return !!heldMove || playsUnderWay.length > 0 || changeUnderWay > 0;
 }
 
 // A play under way has landed (or given up): what it left is looked at now.

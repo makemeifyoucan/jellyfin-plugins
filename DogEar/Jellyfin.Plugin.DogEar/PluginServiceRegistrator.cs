@@ -58,6 +58,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<NewBookWatcher>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<NewBookWatcher>());
         serviceCollection.AddTransient<IStartupFilter, WebClientInjectionStartupFilter>();
+        serviceCollection.AddTransient<IStartupFilter, ClientFilesAtStart>();
         serviceCollection.AddHostedService<WebFilePreparation>();
     }
 }

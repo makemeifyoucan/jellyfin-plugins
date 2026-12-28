@@ -568,6 +568,39 @@ async function pick(doc, id) { [...doc.querySelectorAll('.abp-menu')].pop().quer
 async function setSleep(doc, id) { doc.querySelector('.abp-player [data-act="sleep"]').click(); await wait(20); await pick(doc, id); }
 async function setSpeed(doc, id) { doc.querySelector('.abp-player [data-act="speed"]').click(); await wait(20); await pick(doc, id); }
 
+// jellyfin-web's inputManager (inputManager.js 12.4, 24-28 and 54-118): a TV remote's Back, whichever its key, and a
+// remote control's come to handleCommand('back'), which tells the listeners and, unless one takes it, goes back or,
+// on home, leaves the app (exits, here).
+const inputManager = () => {
+    const im = { listeners: 0, exits: 0,
+        on(scope, fn) { im.listeners++; scope.addEventListener('command', fn); },
+        back(w) {
+            const at = w.document.activeElement;
+            if (!im.listeners || at.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) im.exits++;
+        } };
+    return im;
+};
+
+// Requests whose address matches re go through answer(go), go sending them on.
+const intercept = (t, re, answer) => {
+    const ajax = t.w.ApiClient.ajax;
+    t.w.ApiClient.ajax = req => (re.test(req.url) ? answer(() => ajax(req)) : ajax(req));
+};
+// The same for what is read, by its path; gives what ends it.
+const interceptGet = (t, re, answer) => {
+    const getJSON = t.w.ApiClient.getJSON;
+    t.w.ApiClient.getJSON = url => (re.test(new URL(url).pathname) ? answer(() => getJSON(url)) : getJSON(url));
+    return () => { t.w.ApiClient.getJSON = getJSON; };
+};
+
+// jsdom doesn't scroll: scrollTo sets the page's place here. Gives a function that reads it or, given a number, sets it.
+const fakeScroll = w => {
+    let y = 0;
+    Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
+    w.scrollTo = (x, to) => { y = to; };
+    return to => { y = to == null ? y : to; return y; };
+};
+
 // Jellyfin's now-playing bar as nowPlayingBar.js and emby-slider drive it: the slider sends valueset for each value set
 // by script (emby-input makes every input's value setter send it), its change seeks by percent
 // (playbackManager.seekPercent), getBubbleText gives the time shown while dragging, setBufferedRanges paints what is
@@ -3247,6 +3280,69 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a menu of Jellyfin's header open over one of DogEar's pages (MUI's, which keeps its closed menus in the
+    // page, marked hidden, and closes the top one at an Escape): Escape, the app's back and a remote's close the menu,
+    // not the page, and never leave the app (dogear-bug-pages-review-low, 6)
+    for (const how of ['Escape', 'the app\'s back', 'a remote\'s back']) {
+        const im = inputManager(), { w, doc } = await setup('#/home', { __deps: { inputManager: im } });
+        w.NavigationHelper = { goBack: () => { im.exits++; } };
+        await wait(1200);
+        const muiMenu = () => {
+            const m = doc.createElement('div');
+            m.className = 'MuiPopover-root MuiMenu-root MuiModal-root MuiModal-hidden';
+            m.setAttribute('aria-hidden', 'true');
+            m.innerHTML = '<div tabindex="-1"><ul role="menu"><li role="menuitem" tabindex="0">Settings</li></ul></div>';
+            m.addEventListener('keydown', e => {
+                if (e.key === 'Escape' && !m.hasAttribute('aria-hidden')) { // useModal.js 6.5.0, 105-126
+                    e.stopPropagation();
+                    m.setAttribute('aria-hidden', 'true'); // at once; MuiModal-hidden once it has faded out
+                    setTimeout(() => m.classList.add('MuiModal-hidden'), 200);
+                }
+            });
+            m.open = () => { m.classList.remove('MuiModal-hidden'); m.removeAttribute('aria-hidden'); };
+            return doc.body.appendChild(m);
+        };
+        const menu = muiMenu(), closed = () => menu.getAttribute('aria-hidden') === 'true';
+        muiMenu();
+        const back = async () => {
+            if (how === 'Escape') {
+                (closed() ? doc.body : menu.querySelector('li')).dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            } else if (how === 'the app\'s back') {
+                w.NavigationHelper.goBack();
+            } else {
+                im.back(w);
+            }
+            await wait(100);
+        };
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        menu.open();
+        await back();
+        const first = { closed: closed(), page: doc.querySelectorAll('.abp-book').length, exits: im.exits };
+        await back(); // the menu still fading out
+        await wait(200);
+        check('a header menu open over a book\'s page, ' + how + ' twice: the menu closes, then the page', first.closed && first.page === 1 && !first.exits
+            && !doc.querySelector('.abp-book') && im.exits === 0, { first, then: doc.querySelectorAll('.abp-book').length, exits: im.exits });
+        if (how === 'the app\'s back') {
+            // Jellyfin's cast menu stays open under its "end session?" dialog (RemotePlayActiveMenu.tsx 12.4, 53-75)
+            doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+            await wait(150);
+            menu.open();
+            const dialog = doc.body.appendChild(doc.createElement('div'));
+            dialog.className = 'dialogContainer';
+            await back();
+            check('... with a dialog of Jellyfin\'s over the menu: left to Jellyfin, which closes the dialog', !closed() && im.exits === 1 && doc.querySelectorAll('.abp-book').length === 1, { closed: closed(), exits: im.exits });
+            dialog.remove();
+            im.exits = 0;
+            await back();
+            await back();
+            menu.open();
+            await back();
+            check('... over Jellyfin\'s own page: left to Jellyfin', !closed() && im.exits === 1, { closed: closed(), exits: im.exits });
+        }
+        w.close();
+    }
+
     // ---------------- ... the app's NavigationHelper coming just before one of DogEar's screens opens (no run of the 1 s
     // timer in between): its back still closes the screen first
     {
@@ -3260,6 +3356,67 @@ run(async () => {
         await wait(300);
         check('Android back on a screen opened right after the app\'s NavigationHelper came: the screen closes, the app stays', opened === 1 && doc.querySelectorAll('.abp-page').length === 0 && exits === 0,
             { opened, open: doc.querySelectorAll('.abp-page').length, exits });
+        w.close();
+    }
+
+    // ---------------- pages open over one another, the top one's book changed, all left at once: they close from the bottom, so
+    // none underneath shows on the way and asks for its book again (dogear-bug-pages-review-low, 9)
+    for (const how of ['another page of Jellyfin\'s', 'Back past them all']) {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(1200);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        doc.querySelector('.abp-browser [data-card-act="info"]').click();
+        await wait(150);
+        doc.querySelector('.abp-book:not(.hide) [data-act="favorite"]').click();
+        await wait(1500);
+        const open = doc.querySelectorAll('.abp-page').length;
+        calls.length = 0;
+        if (how === 'Back past them all') {
+            w.history.go(-2);
+        } else {
+            w.location.hash = '#/mypreferencesmenu';
+        }
+        await wait(800);
+        const asked = calls.filter(c => /^Audiobooks\/Books/.test(c.path)).map(c => c.path);
+        check('pages left at once (' + how + '): all closed, nothing asked for those underneath', open === 2 && !doc.querySelector('.abp-page') && !asked.length
+            && !doc.documentElement.classList.contains('abp-cover'), { open, asked });
+        w.close();
+    }
+
+    // ---------------- Edit metadata on a slow connection: open at once, its fields once they come. Opened by the answer, it
+    // came up over whatever showed by then, and once for each press (dogear-bug-pages-review-low, 8)
+    {
+        const t = await setup('#/home'), { w, doc } = t, answers = [];
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        interceptGet(t, /\/Edit$/, go => new Promise((resolve, reject) => { answers.push({ give: () => resolve(go()), refuse: () => reject({ status: 403 }) }); }));
+        const forms = () => doc.querySelectorAll('.abp-edit.formDialog').length, page = () => doc.querySelector('.abp-book:not(.hide)');
+        const ask = async () => { page().querySelector('[data-act="more"]').click(); await wait(50); await pick(doc, 'edit'); await wait(50); };
+        const said = () => (doc.querySelector('.abp-edit .dialog-content-centered') || {}).textContent;
+        await ask();
+        const early = { forms: forms(), text: said() };
+        answers.pop().give();
+        await wait(100);
+        check('a slow Edit metadata: open at once, then its fields in the same dialog', early.forms === 1 && early.text === 'Loading…' && forms() === 1
+            && doc.querySelector('.abp-edit [name="Title"]').value === 'Project Hail Mary', early);
+        w.history.back();
+        await wait(400);
+        await ask();
+        w.history.back();
+        await wait(400);
+        const closed = forms();
+        answers.pop().give();
+        await wait(100);
+        check('a slow Edit metadata closed before its fields came: it stays closed', closed === 0 && forms() === 0 && !!page(), { closed, forms: forms() });
+        await ask();
+        answers.pop().refuse();
+        await wait(100);
+        check('Edit metadata refused: the dialog says so', forms() === 1 && /^Could not load this book for editing/.test(said()) && !doc.querySelector('.abp-edit form'), said());
+        w.location.hash = '#/mypreferencesmenu';
+        await wait(500);
+        check('... and goes with its page', forms() === 0 && !doc.querySelector('.abp-page'));
         w.close();
     }
 
@@ -11280,7 +11437,8 @@ run(async () => {
     // the button that opened it as it closes, as Jellyfin's do (dogear-bug-tv-dialog-focus). In the other layouts the
     // focus is left alone.
     for (const tv of [true, false]) {
-        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '' });
+        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '',
+            'Audiobooks/Books/book1/Combine': { State: 'none', FileCount: 1, CannotCombine: 'The book is already one file.', CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 } });
         await wait(900);
         const name = 'dialog focus (' + (tv ? 'TV' : 'mouse') + '): ';
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
@@ -11309,21 +11467,16 @@ run(async () => {
         form.querySelector('.btnCancel').click();
         await wait(250);
         check(name + 'the form closed: the menu\'s button has the focus again', !doc.querySelector('.abp-dialog.formDialog') && doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        // Combine's controls come with the server's answer: the same.
+        more.click();
+        await wait(50);
+        await pick(doc, 'combine');
+        await wait(400);
+        const combine = doc.querySelector('.abp-combine-dialog');
+        check(name + (tv ? 'Combine has the focus on its first choice, once it has them' : 'Combine leaves the focus where it was'),
+            !!combine && !!combine.querySelector('.abp-choice') && doc.activeElement === (tv ? combine.querySelector('.abp-choice:not(:disabled)') : more), doc.activeElement.outerHTML.slice(0, 100));
         w.close();
     }
-
-    // jellyfin-web's inputManager (inputManager.js 12.4, 24-28 and 54-118): a TV remote's Back, whichever its key, and a
-    // remote control's come to handleCommand('back'), which tells the listeners and, unless one takes it, goes back or,
-    // on home, leaves the app (exits, here).
-    const inputManager = () => {
-        const im = { listeners: 0, exits: 0,
-            on(scope, fn) { im.listeners++; scope.addEventListener('command', fn); },
-            back(w) {
-                const at = w.document.activeElement;
-                if (!im.listeners || at.dispatchEvent(new w.CustomEvent('command', { detail: { command: 'back' }, bubbles: true, cancelable: true }))) im.exits++;
-            } };
-        return im;
-    };
 
     // ---------------- a TV remote's Back (dogear-bug-tv-remote-gaps) closes DogEar's top page or dialog, as Escape
     // does: jellyfin-web, told nothing, left the app, home being under the page
@@ -11779,9 +11932,9 @@ run(async () => {
         await openQueue(w);
         await press(doc.querySelector('.abp-player [data-act="info"]'));
         const player1 = doc.querySelector('.abp-player');
-        await w.__t.pm.play({ items: [w.__t.itemFor('lost1')], startIndex: 0 }); // the player closes, then opens anew under the page
+        await w.__t.pm.play({ items: [w.__t.itemFor('lost1')], startIndex: 0 }); // the player closes, then another book's opens under the page
         await wait(1500);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await addAudio(w, MULTI_IDS[0], 30);
         await wait(1500);
         const again = !!top() && top().matches('.abp-book') && !!doc.querySelector('.abp-player.hide') && !player1.isConnected;
         y = 500;
@@ -12099,6 +12252,15 @@ run(async () => {
         doc.querySelector('.homeSectionsContainer').appendChild(sec);
         await wait(300);
         check('review 0.10 (UI 2): with no :has(), Jellyfin\'s own Continue Listening section is hidden by the script', sec.style.display === 'none', sec.outerHTML.slice(0, 120));
+        w.close();
+    }
+    // ... with DogEar's own row off, Jellyfin's stays, however it would be hidden: home listed nothing being heard
+    // (dogear-bug-pages-review-low, 1)
+    {
+        const { w, doc } = await setup('#/home', { __cfg: { ShowHomeShelf: false } });
+        await wait(900);
+        const row = doc.querySelector('.homeSectionsContainer [data-monitor="audioplayback,markplayed"]').closest('.verticalSection');
+        check('DogEar\'s Continue Listening off: Jellyfin\'s own row isn\'t hidden', !doc.getElementById('abp-native-rows-css') && row.style.display !== 'none' && !!doc.querySelector('.abp-shelf-ra'), row.outerHTML.slice(0, 120));
         w.close();
     }
     {
@@ -12732,6 +12894,179 @@ run(async () => {
         await wait(800);
         await back();
         check('...: Jellyfin\'s page scrolled on, then Forward and Back: where it was last', shown() === '' && y === 900, { shown: shown(), y });
+        w.close();
+    }
+    // What was opened or picked on a page, and its place, come back with it, also on a page that stands in for one of
+    // Jellyfin's at its own address (dogear-bug-pages-review-low, 2, 4 and 7; dogear-limit-back-place, 1). The page's
+    // entry as jellyfin-web's router makes it, its key in the state, or as a plain link does, with no state.
+    const placed = async more => {
+        const t = await setup('#/home', more), { w, doc } = t;
+        let n = 0;
+        const y = fakeScroll(w);
+        await wait(900);
+        return Object.assign(t, {
+            y,
+            go: async (to, plain) => {
+                if (plain) {
+                    w.location.hash = to;
+                } else {
+                    w.history.pushState({ usr: null, key: 'k' + (++n), idx: n }, '', to);
+                }
+                await wait(800);
+            },
+            back: async () => { w.history.back(); await wait(800); },
+            page: () => [...doc.querySelectorAll('.abp-page:not(.hide)')].pop()
+        });
+    };
+    const LIBRARY = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1', BOOK1 = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+    for (const plain of [false, true]) {
+        const t = await placed(), { w, doc } = t, name = 'the library at its own address (' + (plain ? 'a plain link' : 'jellyfin-web\'s router') + '): ';
+        const look = () => {
+            const p = t.page(), q = s => p && p.querySelector(s);
+            return p ? [p.classList.contains('abp-browser'), q('.abp-filter').value, q('.abp-searchbox').classList.contains('hide') ? 'no box' : 'box', q('.abp-badge').classList.contains('hide') ? 'all' : 'filtered',
+                q('.abp-view-title').textContent, p.querySelectorAll('.abp-grid .abp-card').length, t.y()].join() : 'no page';
+        };
+        await t.go(LIBRARY, plain);
+        const fresh = look();
+        doc.querySelector('.abp-browser [data-act="group"]').click();
+        await wait(50);
+        await pick(doc, 'series');
+        doc.querySelector('.abp-browser [data-act="filter"]').click();
+        await wait(50);
+        await pick(doc, 'unplayed');
+        doc.querySelector('.abp-browser [data-act="search"]').click();
+        const box = doc.querySelector('.abp-browser .abp-filter');
+        box.value = 'empire';
+        box.dispatchEvent(new w.Event('input', { bubbles: true }));
+        await wait(600);
+        t.y(260);
+        const was = look();
+        await t.go('#/movies', plain);
+        const left = look();
+        await t.back();
+        check(name + 'Back to it, what was picked, searched and its place are there', was === 'true,empire,box,filtered,Series,1,260' && left === 'no page' && look() === was, { fresh, was, now: look() });
+        // A book's page opened over it, both left at once.
+        t.page().querySelector('.abp-grid .abp-card .cardImageContainer').click();
+        await wait(300);
+        t.y(80);
+        await t.go('#/movies', plain);
+        await t.back();
+        const over = { book: !!t.page() && t.page().classList.contains('abp-book'), y: t.y() };
+        await t.back();
+        check(name + 'left with a book\'s page over it: Back to that page, then Back to it, each where it was', over.book && over.y === 80 && look() === was, { over, now: look() });
+        if (!plain) {
+            // The header's link to the library it shows, pressed over a book's page: react-router replaces the entry, under a
+            // new key (react-router-dom 6.30.4, useLinkClickHandler).
+            t.y(140);
+            t.page().querySelector('.abp-grid .abp-card .cardImageContainer').click();
+            await wait(300);
+            w.history.replaceState({ usr: null, key: 'again', idx: 9 }, '', LIBRARY);
+            await wait(300);
+            const same = look();
+            await t.go('#/movies', plain);
+            await t.back();
+            check(name + 'a link to it pressed over a book\'s page: it shows as it was, then left and Back, still', same === was.replace(/,260$/, ',140') && look() === same, { was, same, now: look() });
+        }
+        await t.go('#/movies', plain);
+        await t.go(LIBRARY, plain);
+        check(name + 'opened by a new link, it starts anew', look() === fresh.replace('Authors', 'Series') && /^true,,no box,all,Authors,\d+,0$/.test(fresh), { fresh, now: look() });
+        w.close();
+    }
+    {
+        const t = await placed(), { w, doc } = t;
+        Object.defineProperty(w.HTMLElement.prototype, 'scrollHeight', { get() { return this.matches('.detail-clamp-text') ? 100 : 0; } }); // a long one: it overflows while it is shut
+        const look = () => { const p = t.page(), o = p && p.querySelector('.overview'), b = p && p.querySelector('.overview-expand');
+            return o ? [o.classList.contains('detail-clamp-text') ? 'shut' : 'open', b.textContent, b.classList.contains('hide') ? 'no link' : 'link', t.y()].join() : 'none'; };
+        await t.go(BOOK1);
+        const shut = look();
+        doc.querySelector('.abp-book .overview-expand').click();
+        t.y(250);
+        const seen = [look()];
+        doc.querySelector('.abp-book [data-act="favorite"]').click(); // the page is drawn again
+        await wait(1500);
+        seen.push(look());
+        doc.querySelector('.abp-book [data-act="author"]').click();
+        await wait(300);
+        await t.back();
+        seen.push(look());
+        await t.go('#/movies');
+        await t.back();
+        seen.push(look());
+        check('a description opened stays open: after the heart, a page over it and Back, a page of Jellyfin\'s and Back', shut === 'shut,Show more,link,0' && seen.every(x => x === 'open,Show less,link,250'), { shut, seen });
+        doc.querySelector('.abp-book .overview-expand').click();
+        doc.querySelector('.abp-book [data-act="favorite"]').click();
+        await wait(1500);
+        check('... and shut again stays shut', look() === 'shut,Show more,link,250', look());
+        w.close();
+    }
+    {
+        const t = await placed({ __htmlClass: 'layout-mobile', __items: { lost1: { Type: 'AudioBook', Name: 'Lost' } } }), { w, doc } = t;
+        const look = () => { const p = t.page(), l = p && p.querySelector('.abp-chapter-list'); return l ? [l.classList.contains('hide') ? 'shut' : 'open', t.y()].join() : 'none'; };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await t.go('#/queue');
+        const shut = look();
+        doc.querySelector('.abp-player [data-act="playlist"]').click();
+        t.y(90);
+        const seen = [look()];
+        doc.querySelector('.abp-player [data-act="info"]').click();
+        await wait(300);
+        await t.back();
+        seen.push(look());
+        await t.go('#/movies');
+        await t.back();
+        seen.push(look());
+        check('a phone\'s player, its chapter list open: open after the book\'s page over it and Back, and a page of Jellyfin\'s and Back', shut === 'shut,0' && seen.every(x => x === 'open,90'), { shut, seen });
+        await t.pm.play({ items: [t.itemFor('lost1')], startIndex: 0 });
+        await wait(1500);
+        const gone = look();
+        await addAudio(w, MULTI_IDS[0], 30);
+        await wait(1500);
+        check('... its book gone (a file of none that DogEar knows plays), then another book there: its player at its top', gone === 'none' && look() === 'open,0', { gone, now: look() });
+        t.y(70);
+        await t.go('#/movies');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await t.back();
+        check('... left, another book started elsewhere, and Back to the player: that book\'s, at its top', look() === 'open,0' && /Project Hail Mary/.test(t.page().textContent), look());
+        w.close();
+    }
+    // Jellyfin's page underneath built anew (its three last views are kept, viewContainer.js 12.4) comes after DogEar's is
+    // back at its place, and jellyfin-web scrolls to the top for it (libraryMenu.js 815-818).
+    {
+        const t = await placed(), { w, doc } = t;
+        doc.addEventListener('pageshow', e => { if (!e.detail.isRestored) { w.scrollTo(0, 0); } });
+        const shown = () => (doc.querySelector('.mainAnimatedPages') || doc.body).dispatchEvent(new w.CustomEvent('pageshow', { detail: { isRestored: false }, bubbles: true }));
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await t.go('#/queue');
+        shown();
+        const first = t.y();
+        t.y(90);
+        await t.go('#/movies');
+        shown();
+        const movies = t.y();
+        t.y(30);
+        await t.back();
+        const back = t.y();
+        shown();
+        check('Back to the player, Jellyfin\'s page under it shown after it: it stays where it was', first === 0 && movies === 0 && back === 90 && t.y() === 90, { first, movies, back, y: t.y() });
+        w.close();
+    }
+    // Every page closed leaves its place, for as long as Jellyfin's page stays open: only the newest 50 are kept.
+    for (const more of [49, 50]) {
+        const t = await placed(), { w } = t;
+        await t.go(LIBRARY);
+        t.y(260);
+        for (let i = 0; i < more; i++) {
+            w.history.pushState({ usr: null, key: 'b' + i, idx: 10 + i }, '', BOOK1 + '&n=' + i);
+            await wait(5);
+        }
+        await t.go('#/movies');
+        w.history.go(-more - 1);
+        await wait(800);
+        check('the library, then ' + more + ' pages closed after it, and Back to it: ' + (more < 50 ? 'where it was' : 'at its top'),
+            !!t.page() && t.page().classList.contains('abp-browser') && t.y() === (more < 50 ? 260 : 0), { page: !!t.page(), y: t.y() });
         w.close();
     }
     const openBook2 = async doc => { // its page, from the library page
@@ -16118,17 +16453,6 @@ run(async () => {
     }
 
     // ================================================================ Wave 3: the player's and the pages' known bugs
-    // Requests whose address matches re go through answer(go), go sending them on.
-    const intercept = (t, re, answer) => {
-        const ajax = t.w.ApiClient.ajax;
-        t.w.ApiClient.ajax = req => (re.test(req.url) ? answer(() => ajax(req)) : ajax(req));
-    };
-    // The same for what is read, by its path; gives what ends it.
-    const interceptGet = (t, re, answer) => {
-        const getJSON = t.w.ApiClient.getJSON;
-        t.w.ApiClient.getJSON = url => (re.test(new URL(url).pathname) ? answer(() => getJSON(url)) : getJSON(url));
-        return () => { t.w.ApiClient.getJSON = getJSON; };
-    };
     const sleepLabelOf = t => (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
     const slowly = go => wait(1500).then(go);
     const toastsOf = t => (t.doc.querySelector('.abp-toasts') || {}).textContent || '';

@@ -40,7 +40,7 @@
 // press's play for the fixes from then on, and the press's own stream has no number.
 // A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
-// a Stop goes no further: playsNumbered at that Stop).
+// a Stop goes no further: playsNumbered at that Stop). server-wait goes by step 2 alone (onPlayChosen).
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
 var playsNumbered = 0; // the plays numbered so far
 var newestPlay = 0; // the highest number playbackManager has chosen a player for, unless its play then failed
@@ -235,16 +235,16 @@ function onPlayAsked(asked) {
     playAskedFns.unshift(asked);
 }
 
-// Then chosen(n, item), for each play that goes on, a marked one too.
+// Then chosen(n, item), for each play that goes on: n is a marked one's too, and 0 for one with no number.
 function onPlayChosen(chosen) {
     playChosenFns.push(chosen);
 }
 
-// Step 2, for one of Jellyfin's players of songs or videos: a play is asked about once, whichever of the
+// Step 2, for a player, if it is one of Jellyfin's that plays songs or videos: a play is asked about once, whichever of the
 // players is asked first. Jellyfin's web players have no canPlayItem (a player without one can play the item,
 // 3059-3062): they are given one that says so.
 function numberAskedPlays(player) {
-    if (player.__wcfPlayAsked) {
+    if (player.__wcfPlayAsked || !songOrVideoPlayer(player)) {
         return;
     }
     player.__wcfPlayAsked = true;
@@ -258,12 +258,10 @@ function numberAskedPlays(player) {
                 })) {
                     throw new Error('Web Client Fixes: a play that isn\'t to go on');
                 }
-                n = n || markedPlays[options.aspectRatio];
-                if (n) {
-                    playChosenFns.forEach(function (chosen) {
-                        attempt('a player asked for an item', chosen, [n, item]);
-                    });
-                }
+                n = n || markedPlays[options.aspectRatio] || 0;
+                playChosenFns.forEach(function (chosen) {
+                    attempt('a player asked for an item', chosen, [n, item]);
+                });
             }
             return before ? before.apply(this, arguments) : true;
         };
@@ -300,8 +298,8 @@ function songOrVideoPlayer(player) {
     return jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'));
 }
 
-// The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers: this
-// step into play is the first, so under every fix's.
+// The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers, which take
+// them out (step 3): this step into play is the first, so under every fix's.
 if (on['skipped-load'] || on['next-stop']) {
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
@@ -309,6 +307,12 @@ if (on['skipped-load'] || on['next-stop']) {
                 return numberPlay(pm, play, this, arguments);
             };
         });
+    });
+}
+
+// Step 2, for those and server-wait.
+if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
+    withPlaybackManager(function (pm) {
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             // Only an item's end names what comes next in its state too (3463, 3574); a pick's or Next's own stop names
             // the item about to play, asked about already (3643).
@@ -317,9 +321,5 @@ if (on['skipped-load'] || on['next-stop']) {
             Promise.resolve().then(function () { askedAhead = null; });
         });
     });
-    onEachPlayer(function (player) {
-        if (songOrVideoPlayer(player)) {
-            numberAskedPlays(player);
-        }
-    });
+    onEachPlayer(numberAskedPlays);
 }
