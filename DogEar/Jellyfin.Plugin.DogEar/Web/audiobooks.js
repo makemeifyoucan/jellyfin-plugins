@@ -822,7 +822,7 @@
         var id = playingId();
         // Its book is being looked up (resolveNewFile), or to be asked for again (retryResolve).
         if (state.resolving === id || !fileFound(id) || !state.detail) {
-            if (!state.detail && sleep && sleep.mode === 'time') {
+            if ((!state.detail || state.resolving === id) && sleep && sleep.mode === 'time') {
                 setPaused(a.paused && !reconnecting());
                 checkSleep(); // minutes end without knowing the book
                 if (!sleep) {
@@ -1006,10 +1006,10 @@
     // shown only while the file is still the one followed too (followed; not after a Stop).
     function resolveNewFile(id, known, came) {
         state.playing = false;
-        render(); // the last book's page, open, shows it playing no more
+        renderRows(); // the last book's page, open, shows it playing no more
         state.pickedBook = null;
         state.resolving = id;
-        var pending = detailPending; // the user's (forgetUser), as loadDetail's
+        var pending = detailPending, cache = resolveCache; // the user's (forgetUser), as loadDetail's; a scan's (forgetUnknown)
         function mine() {
             return state.resolving === id && pending === detailPending;
         }
@@ -1024,14 +1024,15 @@
                 return; // nor its book's details asked for
             }
             if (!bookId) {
+                var unknown = bookId === null || cache !== resolveCache; // no answer, or one from before a scan's end
                 if (state.planned === plan) {
                     state.detail = null;
                     plainSound();
-                    if (bookId !== null) {
+                    if (!unknown) {
                         clearSleep(); // a book's timer, not this one's; kept while it isn't known (retryResolve)
                     }
                 }
-                if (bookId === null) {
+                if (unknown) {
                     retryResolve(id);
                 }
                 return;
@@ -8627,6 +8628,11 @@
             renderPlayer(s);
         }
         safely('way back', showWayBack);
+        renderRows();
+    }
+
+    // The open page of the book the player follows: which chapter plays, and which are listened to.
+    function renderRows() {
         var page = topScreen();
         if (page && page.kind === 'book' && page.detail && state.detail && page.detail.Book.Id === state.detail.Book.Id) {
             markNowPlaying(page.el.querySelector('.abp-chapters .itemsContainer'), page.detail); // the rows, not the heading
@@ -9976,6 +9982,16 @@
         resolveCache = known(resolveCache);
         resolvePending = {};
         locateCache = known(locateCache);
+        var id = state.itemId;
+        if (id && !state.detail && !state.resolving && !state.resolveFailed) {
+            // The file playing, of no book until now: followed (look) once it is one's, and left alone otherwise.
+            resolveItem(id).then(function (bookId) {
+                if (bookId !== false && state.itemId === id && !state.detail && !state.resolving) {
+                    state.resolveFailed = { id: id, at: 0 };
+                    tickSoon();
+                }
+            });
+        }
     }
 
     function known(cache) {
@@ -10027,7 +10043,11 @@
         // user's (look).
         settingsKnown = {};
         state.resolving = null;
-        dropPlan(); // a start of the last user's on its way, their next book's too
+        // A start of the last user's on its way, their next book's too. Not a move in the book playing once it is sent to
+        // jellyfin-web, which has let go of the file before: that book plays on.
+        if (!state.planned.file || fileIndexOf(state.itemId) < 0 || fileIndexOf(state.planned.file) < 0) {
+            dropPlan();
+        }
         if (state.goingOn) {
             state.goingOn.off = true; // not asked for yet
         }

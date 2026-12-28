@@ -33,6 +33,7 @@ const waitFor = async (cond, ms = 3000) => {
 };
 // The id of the item in DogEar's player.
 const playingItem = t => t.hub.item() && t.hub.item().Id;
+const sleepLabelOf = t => (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
 // A few turns of the event loop: the element's queued events, jellyfin-web's promise chains.
 const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
 // A page the browser hides (a locked phone, a tab in the background) or shows again: document.hidden and visibilityState
@@ -14923,6 +14924,55 @@ run(async () => {
             check('a library scan that ends while the playing file\'s book is looked up: it is found', subs.length > 0 && a.playbackRate === 1.25, { subs: subs.length, rate: a.playbackRate });
             t.w.close();
         }
+        for (const [when, ms] of [['after', 0], ['before', 3000]]) {
+            // ... and one whose scan adds it as it plays, DogEar's server asked about it before that.
+            const subs = [], t = await signal({ __api: () => ({ subscribe: (types, fn) => subs.push({ types, fn }) }), 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { Speed: 1.25 } }) });
+            const end = interceptGet(t, /Resolve\//, () => wait(ms).then(() => Promise.reject({ status: 404 })));
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1000);
+            const rate = a.playbackRate;
+            end();
+            subs.forEach(s => s.types.includes('LibraryChanged') && s.fn({}, { MessageType: 'LibraryChanged' }));
+            await wait(9000);
+            check(`a file played before the library scan that adds its book has ended, which comes ${when} the server's answer that it is none: its book is followed then`, rate === 1 && a.playbackRate === 1.25, { rate, after: a.playbackRate });
+            t.w.close();
+        }
+        {
+            // Another user signs in as a file picked in the book playing is on its way, the server's Play answered.
+            const t = await signal({ 'Audiobooks/Books/book2': multi, __play: p => Object.assign(p, { StartIndex: 1, StartPositionTicks: 0 }) });
+            await addAudio(t.w, MULTI_IDS[0], 60);
+            await wait(1300);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            const release = gateNext(t.deps, MULTI_IDS[1]);
+            t.doc.querySelector('.abp-player [data-act="next"]').click();
+            await wait(1500);
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(2500);
+            release();
+            await wait(5000);
+            check('another user signed in as a move in the book playing was on its way: it plays on there, with its sleep timer', playingItem(t) === MULTI_IDS[1] && !t.player.paused() && /^14:/.test(sleepLabelOf(t)),
+                { item: playingItem(t), timer: sleepLabelOf(t) });
+            t.w.close();
+        }
+        {
+            // DogEar's player open as Jellyfin's queue goes on to another book, whose look-up takes its time.
+            const t = await signal({ 'Audiobooks/Books/book2': multi });
+            await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await openQueue(t.w);
+            const icon = () => t.doc.querySelector('.abp-player [data-act="play"] .material-icons').className, before = icon();
+            interceptGet(t, /Resolve\//, go => wait(120000).then(go));
+            await setSleep(t.doc, '15');
+            await wait(14 * 60000);
+            const b = await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(5000);
+            const during = icon();
+            check('... another book from Jellyfin\'s queue, being looked up: the button stays Pause', before === during && !b.paused, { before, during });
+            await wait(70000);
+            check('... a sleep timer in minutes ends then: it pauses it', b.paused, { paused: b.paused });
+            t.w.close();
+        }
         {
             // The page of a book open as another book's file takes its place in the player.
             const t = await signal({ 'Audiobooks/Books/book2': multi });
@@ -18220,7 +18270,6 @@ run(async () => {
     }
 
     // ================================================================ Wave 3: the player's and the pages' known bugs
-    const sleepLabelOf = t => (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
     const slowly = go => wait(1500).then(go);
     const toastsOf = t => (t.doc.querySelector('.abp-toasts') || {}).textContent || '';
 
