@@ -6065,9 +6065,9 @@ void OwedMadeAgain(bool told = true)
     }
 }
 
-void OwedFilesMade(bool told = true)
+void OwedFilesMade(bool told = true, AudioBook[]? parts = null)
 {
-    owedParts = OwedParts(owedDir);
+    owedParts = parts ?? OwedParts(owedDir);
     folders.Add(owedFolder);
     allItems.AddRange(owedParts);
     foreach (var part in told ? owedParts : Array.Empty<AudioBook>())
@@ -8501,28 +8501,48 @@ await renames.MigrateAsync();
 Check("another match given to the item in Jellyfin after the pick: the pick isn't put back over it at a rename",
     owedFolder.Overview == "Jellyfin's choice." && owedFolder.GetProviderId(ProviderKeys.Match) == "Audible:B0AUTO0001" && overrides.Get(owedDir) is null, $"{PickOf(owedFolder)} {overrides.Get(owedDir)?.Match?.Id}");
 
-// Another recording put in the book's folder: a new item where the book was, matched anew. Files of it still there, one
-// more beside them, are the book still.
-foreach (var another in new[] { false, true })
+// The book's item made again where it was, with these files, and a pass that sees it made.
+async Task PickMadeAgain(Func<AudioBook[]> files, Action given)
 {
-    await Pick();
     pickTracker = Tracker();
     await pickTracker.StartAsync(default);
     await pickTracker.MigrateAsync();
     await pickTracker.MigrateAsync(); // after the pass of its own that the first one's reading of the index makes
     OwedMadeAgain();
-    PickMatchedByItself(owedFolder);
+    given();
     owedFolder.DateLastRefreshed = readByJellyfin;
-    owedParts = another ? new[] { UpPart(owedDir, "take 1.mp3", 49_000_001), UpPart(owedDir, "take 2.mp3", 49_000_002) } : OwedParts(owedDir).Prepend(UpPart(owedDir, "00.mp3", 49_000_003)).ToArray();
-    folders.Add(owedFolder);
-    allItems.AddRange(owedParts);
-    index.Invalidate();
+    OwedFilesMade(told: false, files());
     await pickTracker.MigrateAsync();
     await pickTracker.StopAsync(default);
     await pickTracker.MigrateAsync(); // after a pass of its own still under way
-    Check(another ? "a book's files replaced by another recording's: its new item keeps the match it was given, and the picked one is forgotten" : "a book's item made again with one more file: the picked match is put on it",
-        PickOf(owedFolder) == (another ? PickAuto : Picked1) && overrides.Get(owedDir) is null == another && !PickOwed(), $"{PickOf(owedFolder)} {overrides.Get(owedDir)?.Match?.Id}");
 }
+
+// Another recording put in the book's folder: a new item where the book was, matched anew. Files of it still there, one
+// more beside them, are the book still.
+foreach (var (what, files, stays) in new (string, Func<AudioBook[]>, bool)[]
+{
+    ("a book's item made again with one more file: the picked match is put on it", () => OwedParts(owedDir).Prepend(UpPart(owedDir, "00.mp3", 49_000_003)).ToArray(), true),
+    ("a book's files replaced by another recording's: its new item keeps the match it was given, and the picked one is forgotten", () => new[] { UpPart(owedDir, "take 1.mp3", 49_000_001), UpPart(owedDir, "take 2.mp3", 49_000_002) }, false)
+})
+{
+    await Pick();
+    await PickMadeAgain(files, () => PickMatchedByItself(owedFolder));
+    Check(what, PickOf(owedFolder) == (stays ? Picked1 : PickAuto) && overrides.Get(owedDir) is not null == stays && !PickOwed(), $"{PickOf(owedFolder)} {overrides.Get(owedDir)?.Match?.Id}");
+}
+
+// Combined into one file, and a pass comes before the conversion has moved the record to it: the new item has the match's
+// ids (M4bCombiner.KeepMatch), the record is still tied to a file that is gone.
+await Pick();
+await PickMadeAgain(() => new[] { UpPart(owedDir, "Combined.m4b", 49_000_004) }, () => owedFolder.SetProviderId(ProviderKeys.Match, "Audible:B0PICK0001"));
+var pickUncombined = $"{owedFolder.Overview} {overrides.Get(owedDir)?.Match?.Id} {PickOwed()} {owedFolder.HasImage(ImageType.Primary, 0)}";
+using (var pickCombiner = OwedConvert(Guid.NewGuid()))
+{
+    await pickCombiner.ApplyPendingAsync(index.GetBooks());
+}
+
+await renames.MigrateAsync();
+Check("a combined book, looked at before its record has followed it to the new file: the picked match is put on it once it has",
+    pickUncombined == " B0PICK0001 False False" && PickOf(owedFolder) == Picked1 && owedFolder.HasImage(ImageType.Primary, 0) && !PickOwed(), $"{pickUncombined} | {PickOf(owedFolder)}");
 
 allItems.RemoveAll(i => owedParts.Contains(i));
 folders.Remove(owedFolder);

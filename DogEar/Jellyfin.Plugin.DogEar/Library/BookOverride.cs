@@ -132,12 +132,14 @@ public sealed class BookOverride
     /// details, a cover of its own, a match picked in Identify) is owed to the new one from now on. Nothing, when it
     /// carried none.
     /// </summary>
-    public void ItemMadeAgain()
+    /// <param name="match">Whether the match is owed too.</param>
+    public void ItemMadeAgain(bool match = true)
     {
         NothingOwed();
-        if (HasItemEdits || HasOwnCover || Match is not null)
+        match &= Match is not null;
+        if (HasItemEdits || HasOwnCover || match)
         {
-            Owe(RecordParts.Edit | RecordParts.Cover | (Match is null ? RecordParts.None : RecordParts.Match));
+            Owe(RecordParts.Edit | (HasOwnCover || match ? RecordParts.Cover : RecordParts.None) | (match ? RecordParts.Match : RecordParts.None));
         }
     }
 

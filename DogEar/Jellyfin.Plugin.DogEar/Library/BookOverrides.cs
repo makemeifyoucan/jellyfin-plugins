@@ -246,9 +246,10 @@ public sealed class BookOverrides : IDisposable
     /// <summary>
     /// Notes, in one save, that Jellyfin has made the items of these books again, where they were
     /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
-    /// owed to may have had the edit, and only the cover still to come. But for a match picked for files that aren't there
-    /// any more: another recording has been put in the book's folder, and it is matched anew. Returns whether a match is
-    /// owed to any of them: the index shows its title and year.
+    /// owed to may have had the edit, and only the cover still to come. But for a match picked for a file that isn't there
+    /// any more: another recording has been put in the book's folder, which is matched anew (and the match forgotten then:
+    /// RenameTracker.ForgetReplacedPicksAsync), or the book has been converted, and M4bCombiner.MoveEdits is still to come.
+    /// Returns whether a match is owed to any of them: the index shows its title and year.
     /// </summary>
     public bool ItemsMadeAgain(IEnumerable<Book> books)
     {
@@ -262,13 +263,8 @@ public sealed class BookOverrides : IDisposable
                     continue;
                 }
 
-                if (o.Match is not null && o.FirstFile is { } first && !book.Has(first))
-                {
-                    Forget(book.Key, o);
-                    changed = true;
-                }
-
-                o.ItemMadeAgain();
+                changed |= o.PutBackSince is not null;
+                o.ItemMadeAgain(match: o.FirstFile is not { } first || book.Has(first));
                 changed |= o.PutBackSince is not null;
                 match |= o.OwedMatch is not null;
             }
