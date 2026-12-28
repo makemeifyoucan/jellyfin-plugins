@@ -10,6 +10,7 @@ using System.Net;
 using System.Text;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Plugins;
 using Microsoft.AspNetCore.Builder;
@@ -58,6 +59,49 @@ static class IndexPage
         try
         {
             await PageChecks(check, app, baseUrl);
+        }
+        finally
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+
+        await StartChecks(check, web, root);
+    }
+
+    // A page opened while Jellyfin starts: it sends its web files then, and refuses the rest.
+    private static async Task StartChecks(Action<string, bool, string?> check, string web, string root)
+    {
+        var ready = false;
+        var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly], ready: () => Volatile.Read(ref ready));
+        try
+        {
+            var maintenance = app.Services.GetRequiredService<MaintenanceService>();
+            var usual = Edited(maintenance);
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl + "/web/"), Timeout = TimeSpan.FromSeconds(20) };
+            var (opened, raw) = await Load(http, string.Empty, ScriptInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(usual)));
+            var page = Encoding.UTF8.GetString(raw);
+            check("page: opened while Jellyfin starts, it asks for the script by an address no device has kept, also on a device that has the usual page",
+                page == Edited(maintenance, starting: true) && !page.Contains("v=", StringComparison.Ordinal), $"{(int)opened.StatusCode} {page}");
+            var address = System.Text.RegularExpressions.Regex.Match(page, "src=\"([^\"]*sci\\.js[^\"]*)\"").Groups[1].Value;
+            var wait = app.Services.GetServices<IStartupFilter>().OfType<WaitForStart>().Single();
+            wait.ReadyWait = TimeSpan.FromMilliseconds(300);
+            using var late = await http.GetAsync(address);
+            check("page: in a start longer than the wait, its script is sent all the same", late.StatusCode == HttpStatusCode.OK
+                && (await late.Content.ReadAsByteArrayAsync()).AsSpan().SequenceEqual(PageScript.Get()!.Plain) && late.Content.Headers.ContentType?.MediaType == "application/javascript",
+                $"{(int)late.StatusCode} {late.Content.Headers.ContentType}");
+            wait.ReadyWait = TimeSpan.FromSeconds(30);
+            var script = http.GetAsync(address);
+            var other = await http.GetAsync("../ServerControlInterface/Ping");
+            await Task.Delay(500);
+            var waited = !script.IsCompleted;
+            Volatile.Write(ref ready, true);
+            using var sent = await script;
+            check("page: its script then waits until Jellyfin is ready (any other request gets Jellyfin's 503 at once), and isn't kept",
+                waited && other.StatusCode == HttpStatusCode.ServiceUnavailable && sent.StatusCode == HttpStatusCode.OK && sent.Headers.CacheControl?.ToString() == "no-cache",
+                $"waited={waited} other={(int)other.StatusCode} script={(int)sent.StatusCode} {sent.Headers.CacheControl}");
+            var (_, after) = await Load(http, string.Empty, opened.Headers.ETag?.ToString());
+            check("page: opened after that, it is the usual one", Encoding.UTF8.GetString(after) == usual, null);
         }
         finally
         {
@@ -186,8 +230,8 @@ static class IndexPage
     }
 
     // The page as the plugin edits it, with maintenance mode as it is now.
-    private static string Edited(MaintenanceService maintenance) =>
-        ScriptInjectionStartupFilter.Inject(Page, typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config, maintenance.IsOn, TwoCopies.ServerId);
+    private static string Edited(MaintenanceService maintenance, bool starting = false) =>
+        ScriptInjectionStartupFilter.Inject(Page, starting ? null : typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config, maintenance.IsOn, TwoCopies.ServerId);
 
     private static string Coding(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
 
