@@ -40,7 +40,8 @@
     var perf = window.performance, startedAt = perf && perf.now ? perf.now() : null;
     var tag = document.currentScript || document.querySelector('script[src*="WebClientFixes/fixes.js"]');
     var src = (tag && tag.src) || '';
-    // data-f/-c/-w on the tag; a page from before 0.14 put them in the URL (?f=&c=&w=).
+    // data-f/-c/-w on the tag, and data-v where a page sent while Jellyfin started has no ?v=; a page from before 0.14 put
+    // them all in the URL (?f=&c=&w=).
     var setting = function (name) {
         var data = tag && tag.getAttribute && tag.getAttribute('data-' + name);
         if (data !== null && data !== undefined) {

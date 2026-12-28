@@ -68,8 +68,22 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     /// <inheritdoc />
     public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates) =>
         _host.CoreStartupHasCompleted || !HttpMethods.IsGet(httpContext.Request.Method) || !IsOn ? Task.CompletedTask
-        : CanWait(httpContext.Request) ? WaitAsync(httpContext)
+        : GoesToPlugin(candidates) && CanWait(httpContext.Request) ? WaitAsync(httpContext)
         : Task.CompletedTask;
+
+    // The best one left answers (they are in order). A plugin's route that takes any address is there beside Jellyfin's own.
+    private static bool GoesToPlugin(CandidateSet candidates)
+    {
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            if (candidates.IsValidCandidate(i))
+            {
+                return IsPlugins(candidates[i].Endpoint);
+            }
+        }
+
+        return false;
+    }
 
     // One of Jellyfin's own sends plugins' files too: whatever a plugin lists with its pages, by the name asked for
     // (DashboardController.cs 73-95).

@@ -75,6 +75,7 @@ static class PluginScriptsTests
                 Get(Script, ("Sec-Fetch-Dest", "script")), Get("/JellyfinEnhanced/looks", ("Sec-Fetch-Dest", "style")),
                 Get("/JellyfinEnhanced/looks", ("Accept", "text/css,*/*;q=0.1")), Get(Script, OverHttp), Get(Script, OverHttp[0], ("User-Agent", "JellyfinMediaPlayer 1.12.0 (linux-x86_64 6.1)")),
                 Get(Script, OverHttp[0], ("User-Agent", "a-jellyfin-shell/1.0")),
+                Get("/overlap/other.js"),
                 Get(Script, [.. OverHttp, ("X-Requested-With", "org.jellyfin.mobile")]), // an Android web view puts the app's name there
             };
             var refused = new[]
@@ -83,6 +84,7 @@ static class PluginScriptsTests
                 Get(Script, [.. OverHttp, ("Authorization", "MediaBrowser Token=x")]), Get(Script, [.. OverHttp, ("X-Emby-Token", "x")]), Get(Script, [.. OverHttp, FromJQuery[1]]),
                 Get(Script, FromJQuery), Get(Other, FromJQuery), Get("/web/ConfigurationPage?name=other.js", FromJQuery), Get(Other + "?_=1.2.0", FromJQuery), Get(Script + "?_=1798479837439", FromJQuery),
                 Get("/JellyfinEnhanced/data?cb=jQuery371_1&_=2", FromJQuery), Get("/JellyfinEnhanced/data?_=2", ("Accept", "application/json, text/javascript, */*; q=0.01"), FromJQuery[1]), Get(Script, ("Accept", "application/json"), OverHttp[1]),
+                Get("/overlap/ping", OverHttp), Get("/overlap/looks.css"), // Jellyfin's, where a plugin's route takes any address
                 Get("/ServerControlInterface/Ping", OverHttp), Get("/web/ConfigurationPage?name=Other", ("Accept", "text/html")), Get("/nobody/has/this.js"), server.Ask(root + Other, [], HttpMethod.Post),
             };
             await Settle(Task.WhenAll(refused));
@@ -263,7 +265,12 @@ static class PluginScriptsTests
 
                     Interlocked.Increment(ref server._refused);
                 });
-                jellyfin.UseEndpoints(endpoints => endpoints.MapControllers());
+                jellyfin.UseEndpoints(endpoints =>
+                {
+                    endpoints.MapControllers();
+                    endpoints.MapGet("/overlap/ping", () => "Jellyfin's");
+                    endpoints.MapGet("/overlap/looks.css", () => "Jellyfin's");
+                });
             });
             await server._app.StartAsync();
             return server;
@@ -318,6 +325,7 @@ public sealed class OtherPluginController : ControllerBase
     [HttpGet("JellyfinEnhanced/script")]
     [HttpGet("JellyfinEnhanced/looks")]
     [HttpGet("web/ConfigurationPage")]
+    [HttpGet("overlap/{**path}")]
     public ActionResult Any() => Content("sent", "application/x-javascript");
 
     [HttpGet("JellyfinEnhanced/data")]
