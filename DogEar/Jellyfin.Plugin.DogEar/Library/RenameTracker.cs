@@ -509,6 +509,11 @@ public sealed class RenameTracker : IHostedService
 
             // Each bookmark goes to the book its file is in now (a book split across folders keeps all of them).
             var targets = new Dictionary<Guid, BookmarkTarget>();
+            if (went is not null)
+            {
+                targets[went.Id] = new BookmarkTarget(went);
+            }
+
             var unmatched = new List<Bookmark>();
             (FileKey Key, Book Book)? tied = null;
             foreach (var bm in list)
@@ -540,11 +545,6 @@ public sealed class RenameTracker : IHostedService
             // Bookmarks that can't be placed by their file go along with the book, or with most of the others, rather than
             // being lost: into the file their old file number now is (a one-file book's file 0 needn't be the folder's first
             // file), else that number.
-            if (went is not null && !targets.ContainsKey(went.Id))
-            {
-                targets[went.Id] = new BookmarkTarget(went);
-            }
-
             var main = went is not null ? targets[went.Id] : targets.Values.MaxBy(t => t.Bookmarks.Count)!; // ! : there is one (above)
             foreach (var bm in unmatched)
             {
@@ -602,7 +602,7 @@ public sealed class RenameTracker : IHostedService
     {
         foreach (var (from, first) in _went.Gone.ToList())
         {
-            if (_went.To(from) is null && NowOf(from, first, files, keyed) is { } to)
+            if (NowOf(from, first, files, keyed) is { } to)
             {
                 _favorites[from] = (to.Id, new());
                 _went.Forget(from);
@@ -622,7 +622,6 @@ public sealed class RenameTracker : IHostedService
             }
         }
 
-        var failed = false;
         try
         {
             var users = _users.GetUsers().ToList();
@@ -642,7 +641,7 @@ public sealed class RenameTracker : IHostedService
                     }
                     else
                     {
-                        failed = left = true;
+                        _owedLeft = left = true;
                     }
                 }
 
@@ -657,11 +656,9 @@ public sealed class RenameTracker : IHostedService
         }
         catch (Exception ex)
         {
-            failed = true;
+            _owedLeft = true;
             _logger.LogWarning(ex, "DogEar couldn't carry favourites over to renamed or moved books: it tries again in a minute");
         }
-
-        _owedLeft |= failed;
     }
 
     // Told of every save of a book's user data, playback's included: almost always nothing is left to give.
@@ -692,7 +689,10 @@ public sealed class RenameTracker : IHostedService
             if (_overrides.Rekey(from, to.Key, o =>
             {
                 o.TieTo(to.KeyAt(0), replace: true);
-                o.Chapters = o.Chapters is { } edit && edit.For(to.FileKeys()) is null ? _went.Chapters(to, edit) ?? edit : o.Chapters;
+                if (o.Chapters is { } edit && o.ChaptersFor(to) is null)
+                {
+                    o.Chapters = _went.Chapters(to, edit) ?? edit;
+                }
             }))
             {
                 BookService.ChaptersChanged();

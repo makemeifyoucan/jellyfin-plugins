@@ -2,8 +2,6 @@
 // Its files renamed, moved, given new tags or deleted between two of RenameTracker's passes: its place, bookmarks, speed,
 // favourite, edits and edited chapters are the book's still. Over a stand-in for a library, whose items have the ids of their
 // paths, as Jellyfin's do (LibraryManager.cs v12.4 GetNewItemId). New tags change a file's size, not its length.
-using System.Security.Cryptography;
-using System.Text;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Api;
@@ -11,6 +9,7 @@ using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Chapters;
 using MediaBrowser.Controller.Drawing;
@@ -135,10 +134,7 @@ static class RenamedBookTests
         // A pass in the middle of the scan, or of a move from one drive to another.
         using (var s = new Shelf())
         {
-            s.Put("Book", Three);
-            await s.Pass();
-            var had = await s.Give("Book");
-            await s.Pass();
+            var had = await s.Start(Three);
             s.Put("Now", Three.Select(f => f.Tagged()));
             await s.Pass();
             s.Take("Book");
@@ -148,10 +144,7 @@ static class RenamedBookTests
 
         using (var s = new Shelf())
         {
-            s.Put("Book", Three);
-            await s.Pass();
-            var had = await s.Give("Book");
-            await s.Pass();
+            var had = await s.Start(Three);
             var files = s.Take("Book");
             s.Put("Other", [new("other.m4b", 9_000_009, 90)]);
             await s.Pass();
@@ -167,10 +160,7 @@ static class RenamedBookTests
         foreach (var (what, files) in new[] { ("several files", Three), ("one file", One) })
         {
             using var s = new Shelf();
-            s.Put("Book", files);
-            await s.Pass();
-            var had = await s.Give("Book");
-            await s.Pass();
+            var had = await s.Start(files);
             var now = s.Take("Book").Select((f, i) => i == 1 ? f : f.Tagged()).ToArray(); // its record isn't to go in parts
             s.Put("Now", now.Select(f => f with { Minutes = null }));
             await s.Pass();
@@ -186,21 +176,14 @@ static class RenamedBookTests
         RenameTracker.RetryAfter = TimeSpan.FromMilliseconds(100);
         using (var s = new Shelf())
         {
-            s.Put("Book", One);
-            await s.Pass();
-            var had = await s.Give("Book");
-            await s.Pass();
+            var had = await s.Start(One);
             await s.Tracker.StartAsync(default);
             s.Put("Now", s.Take("Book").Select(f => f.Tagged() with { Minutes = null }));
             s.Index.Invalidate();
             s.Index.GetBooks();
             await Task.Delay(300);
             s.Read("Now", One);
-            for (var i = 0; i < 200 && s.Say("Now") != had; i++)
-            {
-                await Task.Delay(20);
-            }
-
+            SpinWait.SpinUntil(() => s.Say("Now") == had, 4000);
             await s.Tracker.StopAsync(default);
             check("renamed book: read by Jellyfin later, with nothing asked of DogEar: its record follows it by itself", s.Say("Now") == had, s.Say("Now"));
         }
@@ -208,10 +191,7 @@ static class RenamedBookTests
         RenameTracker.RetryAfter = retry;
         using (var s = new Shelf())
         {
-            s.Put("Book", Three);
-            await s.Pass();
-            await s.Give("Book");
-            await s.Pass();
+            await s.Start(Three);
             s.Put("Now", s.Take("Book").Select((f, i) => i == 0 ? f : f.Tagged() with { Minutes = null }));
             await s.Pass();
             var waits = s.Say("Now");
@@ -229,10 +209,7 @@ static class RenamedBookTests
         async Task Stays(string what, Track[] files, Track[] others, Action<Shelf>? change = null)
         {
             using var s = new Shelf();
-            s.Put("Book", files);
-            await s.Pass();
-            await s.Give("Book");
-            await s.Pass();
+            await s.Start(files);
             (change ?? (shelf => shelf.Take("Book")))(s);
             s.Put("Now", others);
             await s.Pass();
@@ -250,10 +227,7 @@ static class RenamedBookTests
         // DogEar's own convert, whose new files have the lengths of the old ones: it moves the record itself.
         using (var s = new Shelf())
         {
-            s.Put("Book", Three);
-            await s.Pass();
-            await s.Give("Book");
-            await s.Pass();
+            await s.Start(Three);
             s.Books.RecordAwaited += book => book.FolderTitle == "Now";
             s.Put("Now", s.Take("Book").Select(f => f.Tagged()));
             await s.Pass();
@@ -263,10 +237,7 @@ static class RenamedBookTests
         // A day later, and seen all that time by no pass.
         using (var s = new Shelf())
         {
-            s.Put("Book", Three);
-            await s.Pass();
-            var had = await s.Give("Book");
-            await s.Pass();
+            var had = await s.Start(Three);
             s.Take("Book");
             s.Put("Other", One);
             await s.Pass();
@@ -285,10 +256,7 @@ static class RenamedBookTests
         foreach (var (what, fail) in new (string, Action<Shelf, bool>)[] { ("save the mark", (s, on) => s.FailSaves = on), ("list its users", (s, on) => s.FailUsers = on) })
         {
             using var s = new Shelf();
-            s.Put("Book", Three);
-            await s.Pass();
-            var had = await s.Give("Book");
-            await s.Pass();
+            var had = await s.Start(Three);
             s.Put("Now", s.Take("Book"));
             fail(s, true);
             await s.Pass();
@@ -305,10 +273,7 @@ static class RenamedBookTests
 
         using (var s = new Shelf())
         {
-            s.Put("Book", Three);
-            await s.Pass();
-            await s.Give("Book");
-            await s.Pass();
+            await s.Start(Three);
             s.Put("Now", s.Take("Book"));
             s.FailSaves = true;
             await s.Pass();
@@ -335,11 +300,7 @@ static class RenamedBookTests
         await Task.Delay(300);
         var early = s.Reads - reads;
         s.Ready = true;
-        for (var i = 0; i < 250 && s.Reads == reads; i++)
-        {
-            await Task.Delay(20);
-        }
-
+        SpinWait.SpinUntil(() => s.Reads != reads, 5000);
         await Task.Delay(100);
         await s.Tracker.StopAsync(default);
         s.Put("Now", s.Take("Book").Select(f => f.Tagged()));
@@ -420,6 +381,16 @@ static class RenamedBookTests
 
         public bool FailSaves { get; set; }
 
+        // "Book" there with all that can be kept for it, as the last pass saw it: what it has.
+        public async Task<string> Start(Track[] files)
+        {
+            Put("Book", files);
+            await Pass();
+            var had = await Give("Book");
+            await Pass();
+            return had;
+        }
+
         // A book of these files, read by Jellyfin.
         public void Put(string name, IEnumerable<Track> files)
         {
@@ -427,13 +398,13 @@ static class RenamedBookTests
             var alone = files.Count() == 1; // its folder is no item then: the file is the book (AudioResolver.cs v12.4 line 153)
             _files[name] = files.Select(f => new AudioBook
             {
-                Id = IdOf(folder + "/" + f.Name), Path = folder + "/" + f.Name, Name = Path.GetFileNameWithoutExtension(f.Name), Size = f.Size, RunTimeTicks = TicksOf(f),
+                Id = (folder + "/" + f.Name).GetMD5(), Path = folder + "/" + f.Name, Name = Path.GetFileNameWithoutExtension(f.Name), Size = f.Size, RunTimeTicks = TicksOf(f),
                 IsInMixedFolder = !alone, DateLastRefreshed = DateTime.UtcNow
             }).ToList();
             _folders.Remove(name);
             if (!alone)
             {
-                _folders[name] = new Folder { Id = IdOf(folder), Path = folder, Name = name, DateLastRefreshed = DateTime.UtcNow };
+                _folders[name] = new Folder { Id = folder.GetMD5(), Path = folder, Name = name, DateLastRefreshed = DateTime.UtcNow };
             }
         }
 
@@ -525,8 +496,6 @@ static class RenamedBookTests
             _listening.Dispose();
             Directory.Delete(_data, true);
         }
-
-        private static Guid IdOf(string path) => new(MD5.HashData(Encoding.UTF8.GetBytes(path)));
 
         private static long? TicksOf(Track file) => file.Minutes is { } minutes ? (long)(minutes * Minute) : null;
 
