@@ -102,6 +102,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, in the Android app, a link to another site opens in the phone's browser instead of inside the app with no way back (jellyfin-web #8394).</summary>
     public bool FixAppLinks { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the Android app, Back closes the web client's menu that is open, instead of leaving the page, or the app, with the menu still open (not reported).</summary>
+    public bool FixAppBack { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether changing quality, audio or subtitles while the video is still loading from a change keeps the position instead of starting at 0:00 (jellyfin-web #8725).</summary>
     public bool FixStreamPosition { get; set; } = true;
 

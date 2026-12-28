@@ -31,6 +31,7 @@ using MediaBrowser.Model.System;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -474,7 +475,7 @@ static class TwoCopies
     // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked, serving the web
     // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
     // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
-    // `ready`: whether its start is complete (always, by default). IndexPage, MaintenanceGate and Playback use it too.
+    // `ready`: whether its start is complete (always, by default); until it is, most requests get Jellyfin's 503. IndexPage, MaintenanceGate and Playback use it too.
     internal static async Task<(WebApplication App, string Url)> Host(string web, IServerApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
         Action<IServiceCollection>? inside = null, Func<bool>? ready = null)
     {
@@ -508,6 +509,21 @@ static class TwoCopies
         foreach (var copy in copies)
         {
             ((IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, server);
+        }
+
+        if (ready is not null)
+        {
+            // Until then Jellyfin sends its web files, and refuses the rest with 503 (12.4's ServerStartupMessageMiddleware.cs:46).
+            services.AddSingleton<IStartupFilter>(new Around((context, rest) =>
+            {
+                if (ready() || context.Request.Path.StartsWithSegments("/web"))
+                {
+                    return rest(context);
+                }
+
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return Task.CompletedTask;
+            }));
         }
 
         inside?.Invoke(services);
