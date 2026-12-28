@@ -235,10 +235,8 @@ public sealed partial class PlaybackMonitor
             return null;
         }
 
-        // No start tells whose Jellyfin's played mark is, so it counts as an earlier listen's from now on (MarkedBefore): one
-        // of this play's own can stay so, but none of the listener's is lost.
         var since = _store.LastPlayedOn(user.Id, known.Files.Select(f => f.Id), session.DeviceId, page);
-        return new LastPlace(e.PlaybackPositionTicks, since, DateTime.UtcNow, null, Page: page);
+        return new LastPlace(e.PlaybackPositionTicks, since, MarkedEarlier(e, user) ? DateTime.UtcNow : null, null, Page: page);
     }
 
     // Keeps the place a play gave as its page's last (_lastPlaces), the latest heard. Under _lateStop.
@@ -372,9 +370,22 @@ public sealed partial class PlaybackMonitor
     // MaxAudiobookResume minutes (5 unless changed in its settings), but none in its first MinAudiobookResume, and one whose
     // length it doesn't know at every report (UserDataManager.cs v12.4 lines 491-515).
     private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime, LastPlace? last) =>
-        (runtime <= 0 || (TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
-            && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume)))
-        && !MarkedBefore(e, user, last);
+        MarksPlayed(pos, runtime) && !MarkedBefore(e, user, last);
+
+    private bool MarksPlayed(long pos, long runtime) =>
+        runtime <= 0 || (TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
+            && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume));
+
+    // Whether Jellyfin's played mark on the file is from before a play whose start wasn't seen, by its first report since
+    // the server started. One that marks no file by itself finds the mark as it was. After any other the file is marked
+    // either way, and nothing tells by whom: the mark is taken for an earlier listen's while DogEar has a place for the
+    // file that a play gave it last. A place set by hand last took the mark off, and in a file with no place the mark
+    // would have it count as heard. Known limit (dogear-limit-first-report-after-restart): a mark such a play set itself
+    // stays, which only Jellyfin's own pages show, and an earlier listen's is lost on a file DogEar has no place for.
+    private bool MarkedEarlier(PlaybackProgressEventArgs e, User user) =>
+        MarksPlayed(e.PlaybackPositionTicks ?? 0, e.Item.RunTimeTicks ?? 0)
+            ? _store.Get(user.Id, e.Item.Id) is { } place && !(place.C?.H > place.C?.A)
+            : _books.PlayedInJellyfin(user, e.Item);
 
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
     // as every way to take the mark off is. Not one whose length Jellyfin doesn't know, which it marks and dates anew at
