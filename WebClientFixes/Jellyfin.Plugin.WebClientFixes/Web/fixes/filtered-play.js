@@ -95,14 +95,16 @@ function allOf(pm, item, filters) {
 
 // The queue for the items shown (a promise): each itself or what is in it, a few items at a time until the queue is
 // full or wanted() says no more. An item the server doesn't answer for gives none, and one queued already (a film
-// shown, and in a collection shown) isn't queued again.
-function filteredQueue(pm, options, shown, shuffle, wanted) {
+// shown, and in a collection shown) isn't queued again. ask: inPlay's.
+function filteredQueue(pm, options, shown, shuffle, wanted, ask) {
     var queue = [], queued = {}, next = 0, filters = insideFilters(options), limit = Math.max(FILTERED_MIN, Math.ceil(FILTERED_QUEUE / shown.length));
     var step = function () {
         var group = shown.slice(next, next += FILTERED_AT_ONCE);
-        return Promise.all(group.map(function (item) {
-            return !opens(item) ? [item] : (shuffle ? askInside(pm, item, filters, 'Random', limit) : allOf(pm, item, filters)).catch(function () { return []; });
-        })).then(function (lists) {
+        return ask(function () {
+            return Promise.all(group.map(function (item) {
+                return !opens(item) ? [item] : (shuffle ? askInside(pm, item, filters, 'Random', limit) : allOf(pm, item, filters)).catch(function () { return []; });
+            }));
+        }).then(function (lists) {
             var full = lists.some(function (list) {
                 queue = queue.concat(list.filter(function (i) { return !queued[i.Id]; }));
                 list.forEach(function (i) { queued[i.Id] = true; });
@@ -220,12 +222,14 @@ function pageDetailed(pm, shown) {
 // the user's setting, none included). Only what can be queued, of the page as of the answer. The page itself when the
 // server doesn't answer, or when Play All's answer doesn't begin where the page does (something added or watched since
 // the page was shown moves what comes after it).
-// here: whether it plays on this device.
-function wholeView(pm, options, view, shuffle, here) {
+// here: whether it plays on this device. ask: inPlay's.
+function wholeView(pm, options, view, shuffle, here, ask) {
     var shown = options.items, playable = shown.filter(queueable), mixed = randomSort(options.queryOptions) && !shuffle && !!playable.length;
     var limit = here ? FILTERED_QUEUE : Math.min(FILTERED_QUEUE, shown.length);
     return Promise.resolve().then(function () {
-        return Promise.all([askView(options, view, limit, here), mixed ? pageDetailed(pm, playable) : null]);
+        return ask(function () {
+            return Promise.all([askView(options, view, limit, here), mixed ? pageDetailed(pm, playable) : null]);
+        });
     }).then(function (answers) {
         var found = answers[0];
         if (!found.length) {
@@ -252,6 +256,7 @@ function wholeView(pm, options, view, shuffle, here) {
 // A play held while its queue is asked for; view: the library view it is of, if it is one's.
 function playFiltered(pm, play, self, args, view) {
     var options = args[0], turn = filteredPlays, wanted = function () { return turn === filteredPlays; };
+    var ask = inPlay(); // its requests wait for the server as play's own do (server-wait)
     var n = keepPlayNumber(); // this press's: a Stop while the queue is asked for is after it (next-stop)
     var shuffle = shufflePressed(options), here = playsHere(pm), opened = false;
     // Jellyfin's spinner, as play shows it (2128-2130): hidden as the item plays.
@@ -261,12 +266,12 @@ function playFiltered(pm, play, self, args, view) {
         }
     };
     spinner('showLoadingMsg');
-    return (view ? wholeView(pm, options, view, shuffle, here) : Promise.resolve(options.items)).then(function (found) {
+    return (view ? wholeView(pm, options, view, shuffle, here, ask) : Promise.resolve(options.items)).then(function (found) {
         opened = found.some(opens);
         if (opened && !here) {
             return options.items; // shows on another device: Jellyfin's
         }
-        return opened && wanted() ? filteredQueue(pm, options, shuffle ? shuffled(found) : found, shuffle, wanted) : found;
+        return opened && wanted() ? filteredQueue(pm, options, shuffle ? shuffled(found) : found, shuffle, wanted, ask) : found;
     }).then(function (queue) {
         // Whatever follows, a spinner shown here isn't left on once another device's player is the current one: its
         // plays show none, and hide none (2118-2125). A play here hides it as its item plays.
@@ -281,7 +286,7 @@ function playFiltered(pm, play, self, args, view) {
         return withPlayNumber(n, function () {
             // Nothing found but what was handed over, or another device picked meanwhile: as Jellyfin has it.
             if (!queue.length || queue === options.items || playsHere(pm) !== here) {
-                return play.apply(self, args);
+                return ask(function () { return play.apply(self, args); });
             }
             // No startIndex added (none, or 0, as it came): to DogEar a play naming one is a pick in a list. One
             // episode alone goes on with its show's next ones, as any episode played by itself (2056).
