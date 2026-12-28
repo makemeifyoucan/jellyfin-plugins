@@ -144,12 +144,16 @@ public sealed class BookMetadataService
     private bool IsConfident(BookCandidate c, string? author) => c.Score >= Plugin.Config.MatchThreshold
         && ((_sources.TryGetValue(c.Source, out var source) && source.KeepsToAuthor) || TextMatch.CanBeBy(author, c.Authors));
 
+    // The record a stored match names; null when its source has none. Throws when it couldn't be asked.
+    private async Task<BookCandidate?> RecordOfAsync(string matchId, CancellationToken ct) =>
+        Split(matchId) is var (source, id) ? await source.GetAsync(id, ct).ConfigureAwait(false) : null;
+
     /// <summary>The record of a match picked in Identify; null when there is none or it couldn't be asked.</summary>
     public async Task<BookCandidate?> GetByMatchIdAsync(string matchId, CancellationToken ct)
     {
         try
         {
-            return Split(matchId) is var (source, id) ? await source.GetAsync(id, ct).ConfigureAwait(false) : null;
+            return await RecordOfAsync(matchId, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -280,16 +284,55 @@ public sealed class BookMetadataService
     }
 
     /// <summary>
+    /// Whether it isn't known who narrates the match of this folder: it was matched in 0.12.0.0 or earlier, which didn't
+    /// keep them (<see cref="ProviderKeys.Narrators"/>), or its record named none. Only Audible's records have any.
+    /// </summary>
+    public bool LacksNarrators(BaseItem item) => !item.SupportsPeople && !item.HasProviderId(ProviderKeys.Narrators)
+        && item.GetProviderId(ProviderKeys.Match) is { } match && Split(match)?.Source == Audible;
+
+    /// <summary>
+    /// Asks the record of the folder's match who narrates it, and keeps that on the folder, with nothing else of the record.
+    /// Never a search: the book is matched, by an admin maybe.
+    /// </summary>
+    /// <returns>Whether they are known now; false when the record names none, or the source has no such record any more.</returns>
+    /// <exception cref="SourceUnavailableException">The record couldn't be asked.</exception>
+    public async Task<bool> AddNarratorsAsync(BaseItem folder, CancellationToken ct)
+    {
+        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || await RecordOfAsync(match, ct).ConfigureAwait(false) is not { } record
+            || NarratorLines(record) is not { Length: > 0 } narrators)
+        {
+            return false;
+        }
+
+        await ItemWrites.RunAsync(_library, folder, async current =>
+        {
+            // Not over a match picked meanwhile, nor on a book locked since.
+            if (LacksNarrators(current) && current.GetProviderId(ProviderKeys.Match) == match && !current.IsLocked)
+            {
+                current.SetProviderId(ProviderKeys.Narrators, narrators);
+                await current.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
+            }
+        }, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private static string NarratorLines(BookCandidate c) => string.Join('\n', Credited(c.Narrators));
+
+    /// <summary>The narrators of the folder's match, as kept on it; empty when it names none or they aren't known.</summary>
+    public static string[] NarratorsOn(BaseItem folder) =>
+        folder.GetProviderId(ProviderKeys.Narrators) is { Length: > 0 } names ? names.Split('\n') : Array.Empty<string>();
+
+    /// <summary>
     /// Puts a match picked in Identify on the item again, as <see cref="ApplyAsync"/> wrote it then
     /// (<see cref="ApplyMode.Replace"/>), but for its cover; the caller saves the item. <paramref name="people"/>: whether
     /// its people go on too, which an edit over the match replaces.
     /// </summary>
-    internal static async Task PutPickAsync(ILibraryManager library, BaseItem item, BookCandidate c, bool people)
+    internal static async Task PutPickAsync(ILibraryManager library, BaseItem item, PickedMatch match, bool people)
     {
-        ApplyFields(item, c, ApplyMode.Replace, keepAsin: false, keepYear: false);
+        ApplyFields(item, match.ToCandidate(), ApplyMode.Replace, keepAsin: false, keepYear: false);
         if (people)
         {
-            await library.UpdatePeopleAsync(item, BuildPeople(c), CancellationToken.None).ConfigureAwait(false);
+            await library.UpdatePeopleAsync(item, PeopleOf(match.Authors, match.Narrators), CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -346,6 +389,13 @@ public sealed class BookMetadataService
         // An edited ASIN (or one an edit cleared) wins over automatic runs, not over Identify. A locked title keeps the
         // ASIN too, as it always has.
         var asin = item.GetProviderId(ProviderKeys.Audible);
+        // Another match's narrators don't stay; the same match's do, should its answer lack them this time.
+        var another = replace || !string.Equals(item.GetProviderId(ProviderKeys.Match), c.MatchId, StringComparison.OrdinalIgnoreCase);
+        if (!item.SupportsPeople)
+        {
+            SetOrRemove(item, ProviderKeys.Narrators, NarratorLines(c), remove: another);
+        }
+
         SetIds(item, c, replace);
         if (!replace && (keepAsin || (locked.Contains(MetadataField.Name) && !string.IsNullOrEmpty(asin))))
         {
@@ -430,11 +480,9 @@ public sealed class BookMetadataService
     /// <summary>A match's authors or narrators, as they go on an item: each once, five at most.</summary>
     internal static IEnumerable<string> Credited(IEnumerable<string> names) => names.Distinct(StringComparer.OrdinalIgnoreCase).Take(5).Select(n => n.Trim());
 
-    public static List<PersonInfo> BuildPeople(BookCandidate c)
-    {
-        var people = new List<PersonInfo>();
-        people.AddRange(Credited(c.Authors).Select(a => new PersonInfo { Name = a, Type = PersonKind.Author }));
-        people.AddRange(Credited(c.Narrators).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
-        return people;
-    }
+    public static List<PersonInfo> BuildPeople(BookCandidate c) => PeopleOf(Credited(c.Authors), Credited(c.Narrators));
+
+    private static List<PersonInfo> PeopleOf(IEnumerable<string> authors, IEnumerable<string> narrators) =>
+        authors.Select(a => new PersonInfo { Name = a, Type = PersonKind.Author })
+            .Concat(narrators.Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator })).ToList();
 }

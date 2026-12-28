@@ -129,7 +129,8 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             SeriesName = c.Series
         };
 
-        if (Plugin.Config.UseOnlineTitles && !string.IsNullOrWhiteSpace(c.Title))
+        // Not a file of a book of several: its name is its chapter's, and the book's title goes on the folder (BookProcessor).
+        if (Plugin.Config.UseOnlineTitles && !string.IsNullOrWhiteSpace(c.Title) && !_index.IsPartOfBook(info.Path))
         {
             item.Name = c.Title;
         }
