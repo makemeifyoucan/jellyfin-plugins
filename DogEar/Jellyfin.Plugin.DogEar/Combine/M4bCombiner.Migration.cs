@@ -50,7 +50,8 @@ public sealed partial class M4bCombiner
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys(),
             OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList(),
-            Match = BookMetadataService.IdsOf(book.Representative)
+            Match = BookMetadataService.IdsOf(book.Representative),
+            Narrators = newPaths.Count == 1 ? _books.NarratorsOf(book) : Array.Empty<string>()
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -519,6 +520,11 @@ public sealed partial class M4bCombiner
             if (o is not null)
             {
                 FollowFiles(o, m, book);
+                if (o is { HasItemEdits: true, NarratorsEmptied: false, Narrators: not { Length: > 0 } } && m.Narrators.Length > 0)
+                {
+                    o.Narrators = m.Narrators; // the ones shown over an edit that has none: put on the new item, it would empty them
+                }
+
                 if (book.Id != m.OldBookId)
                 {
                     o.ItemMadeAgain(); // a folder whose files were each converted kept its item, and what is on it
@@ -728,6 +734,9 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the ids of the book's match online (empty when it had none, and in entries written before they were kept).</summary>
         public Dictionary<string, string> Match { get; set; } = new();
+
+        /// <summary>Gets or sets the narrators the book showed, when it becomes one file (empty in entries written before they were kept).</summary>
+        public string[] Narrators { get; set; } = Array.Empty<string>();
     }
 
     public sealed class PendingPosition

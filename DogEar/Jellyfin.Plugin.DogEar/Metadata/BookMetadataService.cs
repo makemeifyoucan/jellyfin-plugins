@@ -280,6 +280,41 @@ public sealed class BookMetadataService
     }
 
     /// <summary>
+    /// Whether it isn't known yet who narrates the match of this folder: it was matched in 0.12.0.0 or earlier, which didn't
+    /// keep them (<see cref="ProviderKeys.Narrators"/>). Only Audible's records have any.
+    /// </summary>
+    public bool LacksNarrators(BaseItem item) => !item.SupportsPeople && !item.HasProviderId(ProviderKeys.Narrators)
+        && item.GetProviderId(ProviderKeys.Match) is { } match && Split(match)?.Source == Audible;
+
+    /// <summary>
+    /// Asks the record of the folder's match who narrates it, and keeps that on the folder, with nothing else of the record.
+    /// Never a search: the book is matched, by an admin maybe.
+    /// </summary>
+    /// <returns>Whether they are known now; false when the source has no such record any more.</returns>
+    /// <exception cref="SourceUnavailableException">The record couldn't be asked.</exception>
+    public async Task<bool> AddNarratorsAsync(BaseItem folder, CancellationToken ct)
+    {
+        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || Split(match) is not var (source, id) || await source.GetAsync(id, ct).ConfigureAwait(false) is not { } record)
+        {
+            return false;
+        }
+
+        await ItemWrites.RunAsync(_library, folder, async current =>
+        {
+            // Not over a match picked meanwhile, nor on a book locked since.
+            if (LacksNarrators(current) && current.GetProviderId(ProviderKeys.Match) == match && !current.IsLocked)
+            {
+                SetNarrators(current, record);
+                await current.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
+            }
+        }, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private static void SetNarrators(BaseItem folder, BookCandidate c) =>
+        folder.SetProviderId(ProviderKeys.Narrators, string.Join('\n', Credited(c.Narrators)) is { Length: > 0 } names ? names : ProviderKeys.NoNarrators);
+
+    /// <summary>
     /// Puts a match picked in Identify on the item again, as <see cref="ApplyAsync"/> wrote it then
     /// (<see cref="ApplyMode.Replace"/>), but for its cover; the caller saves the item. <paramref name="people"/>: whether
     /// its people go on too, which an edit over the match replaces.
@@ -346,11 +381,11 @@ public sealed class BookMetadataService
         // An edited ASIN (or one an edit cleared) wins over automatic runs, not over Identify. A locked title keeps the
         // ASIN too, as it always has.
         var asin = item.GetProviderId(ProviderKeys.Audible);
-        if (!item.SupportsPeople)
+        // Another match's narrators don't stay; the same match's do, should its answer lack them this time.
+        if (!item.SupportsPeople && (c.Narrators.Count > 0 || replace || !item.HasProviderId(ProviderKeys.Narrators)
+            || !string.Equals(item.GetProviderId(ProviderKeys.Match), c.MatchId, StringComparison.OrdinalIgnoreCase)))
         {
-            // Another match's narrators don't stay; the same match's do, should its answer lack them this time.
-            var another = replace || !string.Equals(item.GetProviderId(ProviderKeys.Match), c.MatchId, StringComparison.OrdinalIgnoreCase);
-            SetOrRemove(item, ProviderKeys.Narrators, string.Join('\n', Credited(c.Narrators)), remove: another);
+            SetNarrators(item, c);
         }
 
         SetIds(item, c, replace);

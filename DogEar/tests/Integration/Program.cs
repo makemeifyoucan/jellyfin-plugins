@@ -3320,6 +3320,10 @@ SetFavorite(user, mcItems[0], false);
 // Jellyfin's flag alone, given back to a file or folder that returned: no UserDataSaved, so DogEar's set doesn't have it.
 userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString(), IsFavorite = true };
 folders.Add(mcRep);
+// An edit without narrators, as the dialog of 0.12.0.0 saved one, over the ones the first file has.
+overrides.Set(mcDir, new BookOverride { HasItemEdits = true, Overview = "Edited.", Narrators = Array.Empty<string>() });
+keepPeople.Add(mcItems[0].Id);
+peopleOf[mcItems[0].Id] = new() { new PersonInfo { Name = "Part Reader", Type = PersonKind.Narrator } };
 Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
 var mcStatus = await Done(mcBook);
 folders.Remove(mcRep);
@@ -3332,6 +3336,9 @@ Keep(mcOut);
 var mcNewItem = FileItem(mcOut, 14, "Many Parts");
 Check("combine to Opus: position moved to the book position", await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") }) == 1
     && store.Get(user.Id, mcNewItem.Id)?.P == TimeSpan.FromSeconds(7).Ticks && store.Get(user.Id, mcItems[1].Id) is null);
+Check("combine to Opus: the narrators the book showed over an edit without any stay with it, or the edit put on the new file would empty them",
+    overrides.Get(mcDir) is { Narrators: ["Part Reader"] } && Tag(mcProbe, "composer") == "Part Reader", $"{string.Join(",", overrides.Get(mcDir)?.Narrators ?? [])} | {Tag(mcProbe, "composer")}");
+overrides.Set(mcDir, new BookOverride());
 Check("combine to Opus: a book Jellyfin has as a favourite (its folder) stays one as a file", userData.GetValueOrDefault((user.Id, mcNewItem.Id)) is { IsFavorite: true } && watch.IsFavorite(user, mcNewItem.Id));
 
 // ---------- each file converted on its own (to MP3), keeping the book's files; one already MP3 stays as it is
@@ -8440,9 +8447,10 @@ bool Fails(Action ask)
 
 overrides.Set(voiceDir, new BookOverride());
 voiceFolder.LockedFields = Array.Empty<MetadataField>();
-var voiceSearches = 0;
+var (voiceSearches, voiceCalls) = (0, 0);
 var voiceHttp = new AnswerHandler(u =>
 {
+    voiceCalls++;
     voiceSearches += u.AbsolutePath == "/books/B0VOICE001" ? 1 : 0;
     return u.AbsolutePath switch
     {
@@ -8465,6 +8473,29 @@ voiceFolder.RemoveProviderId(ProviderKeys.Narrators); // as 0.12.0.0 matched it
 await VoiceScan();
 VoiceIs("a book matched before DogEar kept them gets them at the next scan", "Match Voice,Other, Jr.");
 Check("...with one more look at its match", voiceSearches == voiceAsked + 1, $"{voiceAsked} {voiceSearches}");
+// Such a book, complete, gets nothing else: not what was changed in Jellyfin, and never another match.
+async Task<string> VoiceLateScans(string match)
+{
+    voiceFolder.RemoveProviderId(ProviderKeys.Narrators);
+    voiceFolder.SetProviderId(ProviderKeys.Match, "Audible:" + match);
+    voiceFolder.SetProviderId(ProviderKeys.Audible, match);
+    (voiceFolder.Overview, voiceFolder.Genres, voiceFolder.ProductionYear) = ("By hand.", Array.Empty<string>(), null);
+    var (asked, saves) = (voiceCalls, SavesOf(voiceFolder.Id));
+    await VoiceScan();
+    var once = voiceCalls - asked;
+    await VoiceScan();
+    return $"{voiceFolder.GetProviderId(ProviderKeys.Match)} {voiceFolder.GetProviderId(ProviderKeys.Audible)} [{voiceFolder.Overview}] {voiceFolder.ProductionYear} asked {once > 0} again {voiceCalls - asked - once} saves {SavesOf(voiceFolder.Id) - saves}";
+}
+
+var voiceGone = await VoiceLateScans("B0GONE0001");
+Check("a book matched before DogEar kept the narrators, its match gone from Audible: it keeps the match, and isn't searched for", voiceGone == "Audible:B0GONE0001 B0GONE0001 [By hand.]  asked True again 0 saves 0", voiceGone);
+var voiceNone = await VoiceLateScans("B0VOICE002");
+var voiceNoneSaves = SavesOf(voiceFolder.Id);
+using var voiceLater = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance); // as once the retry period is over
+await new BookProcessor(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, voiceLater, NullLogger<BookProcessor>.Instance).FillMetadataAsync(VoiceBook(), false, default);
+Check("...one whose match names none: asked once, for good, and nothing else changed on it", voiceNone == "Audible:B0VOICE002 B0VOICE002 [By hand.]  asked True again 0 saves 1" && SavesOf(voiceFolder.Id) == voiceNoneSaves, voiceNone);
+VoiceIs("a match that names none: its files'", "Tag Reader,Tag Other");
+await VoiceLateScans("B0VOICE001");
 
 // The edit dialog: what it shows is kept, and emptied they stay empty.
 await VoiceSave(r => r.Publisher = "Tor");

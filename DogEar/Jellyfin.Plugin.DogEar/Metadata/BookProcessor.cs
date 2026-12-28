@@ -97,11 +97,11 @@ public sealed class BookProcessor
         // Decided on the index's item, which most books pass without a read of Jellyfin's; the match is written on the
         // item as Jellyfin has it then (ApplyAsync), where this is asked again, and that item tells whether it is
         // complete now.
-        static bool Complete(BaseItem i) => i.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(i.Overview) && i.HasImage(ImageType.Primary, 0) && !LacksNarrators(i);
+        static bool Complete(BaseItem i) => i.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(i.Overview) && i.HasImage(ImageType.Primary, 0);
         if (!overwrite && Complete(item))
         {
             _state.ClearSearch(book.Key);
-            return false;
+            return await AddNarratorsAsync(book, ct).ConfigureAwait(false);
         }
 
         // A book that found nothing last time is left alone for a while (unless its title or author, or the settings it is
@@ -171,10 +171,29 @@ public sealed class BookProcessor
         return c is not null;
     }
 
-    // A folder matched in 0.12.0.0 or earlier, which didn't keep the match's narrators (ProviderKeys.Narrators), or one whose
-    // match names none. Only Audible's matches have any.
-    private static bool LacksNarrators(BaseItem item) => !item.SupportsPeople && !item.HasProviderId(ProviderKeys.Narrators)
-        && item.GetProviderId(ProviderKeys.Match)?.StartsWith("Audible:", StringComparison.OrdinalIgnoreCase) == true;
+    // The narrators of a book that has all else, matched before they were kept. A match whose record is gone is asked for
+    // again after a while, as a book no source has: the region can be changed back.
+    private async Task<bool> AddNarratorsAsync(Book book, CancellationToken ct)
+    {
+        var attempt = book.Key + "|narrators|" + book.Representative.GetProviderId(ProviderKeys.Match);
+        if (!_metadata.LacksNarrators(book.Representative) || _state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _))
+        {
+            return false;
+        }
+
+        try
+        {
+            var known = await _metadata.AddNarratorsAsync(book.Representative, ct).ConfigureAwait(false);
+            _state.MarkTried(attempt, known);
+            return known;
+        }
+        catch (SourceUnavailableException ex)
+        {
+            _logger.LogDebug(ex, "The narrators of '{Title}' couldn't be asked for", book.Title);
+            _unasked.Set(attempt, true);
+            return false;
+        }
+    }
 
     // The book's best match (null: none), and whether every source answered; null when the match it has couldn't be asked.
     private async Task<(BookCandidate? Best, bool Answered)?> FindMatchAsync(Book book, string attempt, CancellationToken ct)
