@@ -189,26 +189,31 @@ or Custom CSS that restyles Jellyfin restyles them too.
 
 ## Renames, moves and new files
 
-Jellyfin builds item ids from file paths, so a renamed or moved book becomes a new item. DogEar recognises each file by
-its size (and name) and moves its data across:
+Jellyfin builds item ids from file paths, so a renamed or moved book becomes a new item. DogEar finds the
+book again and moves its data across:
 - the listening position and finished state, also written back into Jellyfin's own watched state for the new items
 - bookmarks
-- who has the book as a favourite. DogEar knows this only for a book it saw since Jellyfin started: one renamed while
-  Jellyfin was off, or in the first minute after it started, may have to be marked again
-- edits and uploaded covers
+- who has the book as a favourite
+- its speed, voice boost and listening history
+- edits, edited chapters and uploaded covers
 - the match picked in Identify: its details and its cover, under your edits and your own cover. One picked in 0.12.0.0 or
   earlier isn't in DogEar's record yet: pick it once more to have it follow. A book matched by itself is matched anew, so
   putting a wrong folder name right gives it the right match. So is one whose files you replaced by another recording's,
   under other names
 
-This works when you rename a single m4b too, as long as no other audiobook file has exactly the same size. When the
-match is unclear, DogEar leaves the data alone rather than guess.
+It knows a book by all its files together: most of them have the size they had, or all of them the length they had. So
+a book can get a new name and new tags at once, lose a file, or be one of two copies. It also works for changes made
+while Jellyfin is off. A book is looked for among those that came within a day of its going.
+
+When it is unclear which book is the old one, DogEar leaves the data alone rather than guess. That is so for a book whose
+files are all equally long, when its folder's name and the tags of most files change before one scan: do one, scan the
+library, then do the other. A renamed book whose files Jellyfin hasn't read yet gets its data once they are, a minute or
+two after the scan as a rule.
 
 It also works inside a book. Put an intro first and renumber the files, and each place, finished mark and bookmark stays
 with its own file. Files of the same size can't be told apart: their places stay with the file name. Move some of a book's
 files to a folder of their own, and the bookmarks in them go along; the book's speed, history and edits stay where they
-were. Do that while Jellyfin runs: files moved while it was off can't be told from those of another copy of the book, and
-the bookmarks stay.
+were.
 
 Covers set from a URL are downloaded again. Uploaded covers are restored from a copy kept in DogEar's data folder.
 
