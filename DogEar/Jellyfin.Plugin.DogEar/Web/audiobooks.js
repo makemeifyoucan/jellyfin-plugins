@@ -2389,21 +2389,13 @@
     var NO_LIMIT = 150000000;
     var untested = ''; // 'test': the play on its way needs no test; 'limit': it had none, and reads its limit next
 
-    // Whether an item is a file for DogEar's player here that no answer of the test could have converted: false, or a
-    // promise of it. An item from one of Jellyfin's lists (a playlist's) comes without its sources: asked for then.
-    // The promise comes once jellyfin-web knows the server's network, which it asks for just before the test and keeps
-    // (getEndpointInfo): from here to its two settings read it waits for nothing more, so another play at the same time
-    // can't come between and read this one's note.
-    function lightFile(item) {
-        if (!playingHere() || !hub.player || !hub.player.canPlayItem(item)) {
-            return false;
-        }
-        var server = jellyfin('ServerConnections').getApiClient(item.ServerId);
-        return Promise.all([item.MediaSources ? item : server.getItem(server.getCurrentUserId(), item.Id), server.getEndpointInfo()]).then(function (got) {
-            var sources = got[0].MediaSources || [];
-            return sources.length > 0 && sources.every(function (s) {
-                return s.Bitrate > 0 && s.Bitrate <= LIGHT_BITRATE; // the server's own number, which it compares with the limit
-            });
+    // Whether an item is a file for DogEar's player here that no answer of the test could have converted. One from
+    // Jellyfin's lists (a playlist's) comes without its sources: not known, so it has the test. (Asking the server for
+    // them first was tried: one more request before each such file, in which another play or a Stop could come between.)
+    function isLight(item) {
+        var sources = item.MediaSources || [];
+        return playingHere() && !!hub.player && hub.player.canPlayItem(item) && sources.length > 0 && sources.every(function (s) {
+            return s.Bitrate > 0 && s.Bitrate <= LIGHT_BITRATE; // the server's own number, which it compares with the limit
         });
     }
 
@@ -2414,10 +2406,15 @@
         this.type = 'preplayintercept';
         this.id = 'dogearstartwatch';
         this.priority = 100;
+        // The note is made once jellyfin-web knows the server's network, which it asks for just before the test and keeps
+        // (getEndpointInfo): from there to its two settings read it waits for nothing, so another play at the same time
+        // can't read this one's note.
         this.intercept = function (options) {
             untested = ''; // a play before it that was refused never read its note
-            return Promise.resolve(safely('connection test', function () { return lightFile(options.item); })).then(function (light) {
-                untested = light ? 'test' : '';
+            return Promise.resolve(safely('connection test', function () {
+                return isLight(options.item) && jellyfin('ServerConnections').getApiClient(options.item.ServerId).getEndpointInfo();
+            })).then(function (network) {
+                untested = network ? 'test' : '';
             }, function () { /* no answer from the server: the play goes on, with the test */ });
         };
     }

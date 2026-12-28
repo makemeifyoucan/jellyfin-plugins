@@ -12829,73 +12829,62 @@ run(async () => {
     // ---------------- jellyfin-web's connection test before a play: none for a light file of a book
     // (dogear-bug-first-play-bitrate-test)
     {
-        // A page away from the server's network, with jellyfin-web's appSettings (appSettings.js 12.4 lines 56-89) on
-        // DogEar's hands, saved as given. t.asks logs what a play asks of them: 'test' or 'no test', then the limit read.
-        // The fake playbackManager reads the settings by their keys (an open item: all-task-fake-app-settings), so its
-        // keys go through the two functions here. bitrates: those of book2's files (null: one not known). The server's
-        // network (jellyfin-apiclient's getEndpointInfo) is known, or asked for by each who asks until o.network answers.
+        // A page away from the server's network, with settings saved for it (AUTO, MAX). t.asks logs what a play asks of
+        // appSettings, and is told: 'test' or 'no test', then the limit read. bitrates: those of book2's files (null: one
+        // not known). The server's network (jellyfin-apiclient's getEndpointInfo) is known, or asked for by each who asks
+        // until o.network answers.
+        const AUTO = 'enableautobitratebitrate-Audio-false', MAX = 'maxbitrate-Audio-false';
         const page = async (bitrates, saved, o = {}) => {
             const asks = [];
             let settings = null, plugins = null, api = null, known = o.network ? null : { IsInNetwork: false };
-            const keys = {
-                get(key) {
-                    const type = key.split('-')[1];
-                    if (key.startsWith('maxbitrate')) {
-                        const limit = settings.maxStreamingBitrate(false, type);
-                        asks.push('limit ' + limit);
-                        return limit;
-                    }
-                    const auto = settings.enableAutomaticBitrateDetection(false, type);
-                    asks.push(auto ? 'test' : 'no test');
-                    return String(auto);
-                },
-                set(key, value) { settings.maxStreamingBitrate(false, key.split('-')[1], value); }
-            };
             const t = await setup('#/details?id=' + BOOK2_PAGE, Object.assign({
                 __own: true,
                 __items: Object.fromEntries(MULTI_IDS.map((id, i) => [id, { RunTimeTicks: 5 * MIN, MediaSources: [{ Id: id, Bitrate: bitrates[i] }] }])),
                 __before: d => { plugins = makePluginManager(d.defaultView); },
-                __pm: { appSettings: keys, inNetwork: false, bandwidth: 4000000, get pluginManager() { return plugins; } },
+                __pm: { inNetwork: false, bandwidth: 4000000, get pluginManager() { return plugins; } },
                 __made: (pm, deps) => {
-                    api = Object.assign(deps.ServerConnections.getApiClient('srv1'), {
-                        getEndpointInfo: async () => known || (known = await o.network()),
-                        getCurrentUserId: () => 'user1',
-                        getItem: async (user, id) => { asks.push('item'); return t.itemFor(id); }
-                    });
-                    settings = Object.assign(deps.appSettings, {
-                        enableAutomaticBitrateDetection(inNetwork, type, value) {
-                            if (value !== undefined) { saved.auto = value; }
-                            return saved.auto !== false;
-                        },
-                        maxStreamingBitrate(inNetwork, type, value) {
-                            if (value !== undefined) { saved.max = value; }
-                            return saved.max || 1500000;
-                        }
-                    });
+                    settings = deps.appSettings;
+                    Object.entries(saved).forEach(([key, value]) => settings.set(key, value));
+                    api = Object.assign(deps.ServerConnections.getApiClient('srv1'), { getEndpointInfo: async () => known || (known = await o.network()) });
                 }
             }, BOOK2_LOCATE));
-            // as player.js hands it over once jellyfin-web registers its first plugin (player.test.js)
+            for (const [name, say] of [['enableAutomaticBitrateDetection', auto => (auto ? 'test' : 'no test')], ['maxStreamingBitrate', limit => 'limit ' + limit]]) {
+                const asked = settings[name];
+                settings[name] = function (inNetwork, type, value) {
+                    const told = asked.apply(this, arguments);
+                    if (value === undefined) {
+                        asks.push(say(told));
+                    }
+                    return told;
+                };
+            }
+            // as player.js hands it over once jellyfin-web registers the player (player.test.js)
             t.hub.plugins({ loadPlugin: module => module.then(m => plugins.register(new m.default())) });
             await turns();
-            return Object.assign(t, { asks, plugins, api, settings });
+            const savedNow = () => JSON.stringify(Object.fromEntries([AUTO, MAX].filter(k => settings.get(k) !== null).map(k => [k, settings.get(k)])));
+            return Object.assign(t, { asks, plugins, api, settings, savedNow });
         };
-        // NONE's limit isn't 0: jellyfin-web would read the settings' for the file's next streams (seen live; the fake
-        // puts its own 1500000 for a 0)
         const LIGHT = [64000, 64000, 64000], NONE = ['no test', 'limit 150000000'], TEST = ['test'];
         const start = t => t.doc.querySelector('.abp-book [data-act="resume"]').click();
         const song = t => t.pm.play({ items: [t.itemFor(SONG)] }), queueSong = t => t.pm.queue({ items: [t.itemFor(SONG)] });
         const next = t => t.pm.nextTrack(), previous = t => t.pm.previousTrack(), ends = t => playToEnd(t.w, t.hub.element(), 300);
         const card = t => t.pm.play({ ids: [MULTI_IDS[1]] });
+        // what a new stream of the file playing takes for its limit (changeStream, playbackmanager.js 12.4 line 1741)
+        const newStream = t => t.pm.getMaxStreamingBitrate();
+        // From one of Jellyfin's lists (a playlist: shortcuts.js 12.4 playAllFromHere) the items come without their sources.
+        const listed = t => t.pm.play({ items: MULTI_IDS.map(id => Object.assign(t.itemFor(id), { MediaSources: undefined })) });
         // each step with what its play asks
         for (const [what, bitrates, steps, saved = {}] of [
             ['a light book, Next, Previous, a file\'s end and a pick in the queue: none', LIGHT, [[start, NONE], [next, NONE], [previous, NONE], [ends, NONE], [t => pickInQueue(t, 2), NONE]]],
             ['a light book\'s file played from Jellyfin\'s own page: none', LIGHT, [[card, NONE]]],
+            ['a new stream of a light file (a seek in a converted one): the start\'s limit, not an old one saved', LIGHT, [[start, NONE], [newStream, []]], { [MAX]: '64000' }],
+            ['a light book\'s files played from a list without their sources: the test', LIGHT, [[listed, TEST], [next, TEST]]],
             ['by each file, 500 kbps still light: the test for the heavier alone', [500000, 500001, 64000], [[start, NONE], [next, TEST], [next, NONE]]],
             ['a file with no bitrate known: the test', [null, 64000, 64000], [[start, TEST], [next, NONE]]],
-            ['a quality set by hand: that one', LIGHT, [[start, ['no test', 'limit 64000']]], { auto: false, max: 64000 }],
+            ['a quality set by hand: that one', LIGHT, [[start, ['no test', 'limit 64000']]], { [AUTO]: 'false', [MAX]: '64000' }],
             ['a song after a light book, played or queued: the test', LIGHT, [[start, NONE], [queueSong, []], [next, NONE], [next, NONE], [next, TEST], [start, NONE], [song, TEST]]]
         ]) {
-            const was = JSON.stringify(saved), t = await page(bitrates, saved), got = [];
+            const t = await page(bitrates, saved), got = [];
             await waitFor(() => t.doc.querySelector('.abp-book [data-act="resume"]'));
             for (const [step] of steps) {
                 t.asks.length = 0;
@@ -12905,23 +12894,7 @@ run(async () => {
             }
             check('the connection test: ' + what, got.join(' | ') === steps.map(s => s[1].join()).join(' | '), got.join(' | '));
             const tested = got.includes('test');
-            check('... the settings saved are the listener\'s, or a test\'s answer', tested ? saved.max === 4000000 && saved.auto === undefined : JSON.stringify(saved) === was, JSON.stringify(saved));
-            t.w.close();
-        }
-        // From one of Jellyfin's lists (a playlist: shortcuts.js 12.4 playAllFromHere) the items come without their
-        // sources: asked for. A song's aren't.
-        {
-            const t = await page(LIGHT, {}), bare = id => Object.assign(t.itemFor(id), { MediaSources: undefined });
-            await t.pm.play({ items: [...MULTI_IDS.slice(0, 2), SONG].map(bare) });
-            await wait(1500);
-            const got = [t.asks.splice(0).join()];
-            for (let i = 0; i < 2; i++) {
-                await t.pm.nextTrack();
-                await wait(1500);
-                got.push(t.asks.splice(0).join());
-            }
-            check('the connection test: files played from a list without their sources: none, and the test for a song after them',
-                got.join(' | ') === 'item,no test,limit 150000000 | item,no test,limit 150000000 | test', got.join(' | '));
+            check('... the settings saved are the listener\'s, or a test\'s answer', t.savedNow() === JSON.stringify(tested ? { [MAX]: '4000000' } : saved), t.savedNow());
             t.w.close();
         }
         // Two plays at once on a page that doesn't know the server's network yet: each asks for it, and reads its own
@@ -19574,8 +19547,7 @@ run(async () => {
             __made: (made, deps) => {
                 watch(made, 'playbackManager');
                 watch(deps.appRouter, 'appRouter');
-                Object.assign(deps.appSettings, { enableAutomaticBitrateDetection: () => true, maxStreamingBitrate: () => 1500000 });
-                watch(deps.appSettings, 'appSettings');
+                watch(deps.appSettings, 'appSettings', ['get', 'set', 'enableAutomaticBitrateDetection', 'maxStreamingBitrate']);
                 watch(Object.getPrototypeOf(deps.ServerConnections.getApiClient('srv1')), 'ApiClient.prototype', ['stopActiveEncodings']);
             }
         });
