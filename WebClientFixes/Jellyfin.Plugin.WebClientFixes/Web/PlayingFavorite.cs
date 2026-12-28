@@ -364,9 +364,9 @@ public sealed class PlayingFavoriteService : IHostedService
         public Copy(BaseItem item, string? deviceId, string? device, string? client)
         {
             Item = item;
-            DeviceId = deviceId;
-            Device = device;
-            Client = client;
+            DeviceId = KeptId.Of(deviceId); // the client's own text, all three, kept here longer than Jellyfin keeps the session
+            Device = FixLog.Clean(device, 100);
+            Client = FixLog.Clean(client, 100);
         }
 
         public BaseItem Item { get; }
