@@ -128,8 +128,9 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         }
 
         TellBy(ByItems(came), left, beingRead, converted);
-        TellBy(BySizes(came), left, beingRead, converted);
-        TellBy(ByLengths(came), left, beingRead, converted);
+        var (bySizes, byLengths) = (BySizes(came), ByLengths(came));
+        TellBy(bySizes, left, beingRead, converted);
+        TellBy(byLengths, left, beingRead, converted);
 
         // One not read yet may be a book by its lengths. So may one that came file by file, the first of them a book until now:
         // that one is told first, and the next pass tells this one.
@@ -147,8 +148,9 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             }
         }
 
-        // Its file can't be told from another one of its name, and nothing more is to come: it is taken for the same.
-        TellBy(was => GrownFrom(was) is { } grown && came.Contains(grown) ? [grown] : [], left, beingRead, converted);
+        // Its file can't be told from another one of its name, and nothing more is to come: it is taken for the same, unless
+        // it may be elsewhere.
+        TellBy(was => GrownFrom(was) is { } grown && !bySizes(was).Concat(byLengths(was)).Any(b => b != grown) ? [grown] : [], left, beingRead, converted);
     }
 
     // The book that has all the files of one that is gone, where they were (Grew); null for none.

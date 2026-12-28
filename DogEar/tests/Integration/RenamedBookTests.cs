@@ -556,6 +556,20 @@ static class RenamedBookTests
                 s.Say("Book") == had + ", chapters book,extra", $"{s.Say("Book")}, not {had}");
         }
 
+        // The same, but it is another book's file, and the one that was there is in a folder of its own now.
+        using (var s = new Shelf())
+        {
+            await s.Start(One);
+            s.Put("Now", s.Take("Book"));
+            s.Put("Book", [new("book.m4b", 9_000_001, null), new("extra.m4b", 9_000_002, 5)]);
+            await s.Pass();
+            RenameTracker.ReadWithin = TimeSpan.Zero;
+            await s.Pass();
+            RenameTracker.ReadWithin = within;
+            check("renamed book: one file, another book put in its folder with a file of its name that is never measured: that one has nothing of its record",
+                s.Say("Book").Contains(", no speed, no place, no bookmarks", StringComparison.Ordinal), $"{s.Say("Now")} | {s.Say("Book")}");
+        }
+
         // In its folder still, with the first file as it was: it waits as itself, and not for ever.
         foreach (var never in new[] { false, true })
         {
