@@ -15457,6 +15457,14 @@ run(async () => {
                 t.pm.release('items');
             }, 0],
             ['played again from Jellyfin\'s page', async t => { await addAudio(t.w, SPLIT_IDS[0], 5); }, 0],
+            ['played again from Jellyfin\'s page, and Next into them again', async (t, plan) => {
+                await addAudio(t.w, SPLIT_IDS[1], 5);
+                await wait(1500);
+                await openQueue(t.w);
+                t.doc.querySelector('.abp-player [data-act="next"]').click();
+                await wait(500);
+                plan.late = !posted(t.calls, 'Audiobooks/Books/book5/Finished').length; // not at once
+            }, 1],
             ['its folder played from Jellyfin\'s page', async t => { await t.pm.play({ ids: ['f01d0000000000000000000000000001'], items: SPLIT_IDS.map(t.itemFor), startPositionTicks: 5 * TICKS }); }, 0],
             ['another book from Jellyfin\'s page, and a chapter picked there', async t => { await addAudio(t.w, MULTI_IDS[0], 10); await wait(1500); await openQueue(t.w); chapter(t, 1); }, 0], // a limit too
             ['an earlier start\'s play come in a SyncPlay group', async t => {
@@ -15510,7 +15518,7 @@ run(async () => {
             await then(t, plan);
             await wait(16000);
             check(`Next into skipped end credits as a start is on its way, then ${what}: ${ends ? 'the book is marked finished' : 'it isn\'t'}`, posted(t.calls, 'Audiobooks/Books/book5/Finished').length === ends && !posted(t.calls, 'Audiobooks/Books/book2/Finished').length
-                && (/Stop/.test(what) ? !t.hub.item() : !t.hub.element().paused),
+                && !plan.late && (/Stop/.test(what) ? !t.hub.item() : !t.hub.element().paused),
                 { other: posted(t.calls, 'Audiobooks/Books/book2/Finished').length, finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), said: t.toasts });
             t.w.close();
         }
@@ -15596,6 +15604,31 @@ run(async () => {
             await wait(16000);
             check('Next into skipped end credits as a start is on its way, the file playing ends, then another book from Jellyfin\'s page: the book is marked finished once', posted(t.calls, 'Audiobooks/Books/book5/Finished').length === 1 && playingItem(t) === MULTI_IDS[0],
                 { finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), said: t.toasts });
+            t.w.close();
+        }
+        for (const [what, before] of [['', false], [', a Pause taken back before it', true]]) {
+            // ... then a Pause as the wait goes on: the next book of the series comes paused.
+            const t = await signal(Object.assign({ __cfg: CFG16, __play: (p, q) => (q.chapterIndex != null ? wait(12000).then(() => p) : p), 'Audiobooks/Books/book6': book6 }, SPLIT_ROUTES));
+            await addAudio(t.w, SPLIT_IDS[0], 60);
+            await wait(1300);
+            await openQueue(t.w);
+            chapter(t, 1);
+            await wait(300);
+            const press = act => t.doc.querySelector(`.abp-player [data-act="${act}"]`).click();
+            if (before) {
+                press('play');
+                await wait(300);
+                press('play');
+                await wait(300);
+            }
+            press('next');
+            await wait(500);
+            if (!before) {
+                press('play');
+            }
+            await wait(20000);
+            check(`Next into skipped end credits as a start is on its way, then ${before ? 'nothing' : 'a Pause'}${what}: the next book comes, ${before ? 'playing' : 'paused'}`, posted(t.calls, 'Audiobooks/Books/book5/Finished').length === 1 && playingItem(t) === A1 && t.player.paused() === !before,
+                { finished: posted(t.calls, 'Audiobooks/Books/book5/Finished').length, item: playingItem(t), paused: t.player.paused(), said: t.toasts });
             t.w.close();
         }
         for (const error of [false, true]) {
@@ -19326,6 +19359,35 @@ run(async () => {
         await wait(8000);
         check('a song picked while the book\'s end waits for a start\'s answer: the song plays on, no next book',
             songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls), atEnd(t));
+        t.w.close();
+    }
+    {
+        // ... in a stopped book's player as a song plays in Jellyfin's own, then the book from Jellyfin's page, refused
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { __own: true,
+            __play: (plan, q) => wait(6000).then(() => atChapter(SPLIT)(plan, q)) }));
+        await addAudio(t.w, SPLIT_IDS[0], 60);
+        await wait(300);
+        await openQueue(t.w);
+        t.pm.stop();
+        await wait(300);
+        t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(1000);
+        const press = act => t.doc.querySelector(`.abp-player ${act}`);
+        const open = !!press('[data-act="next"]');
+        if (open) {
+            press('.abp-chapter-list [data-chapter="1"]').click();
+            await wait(200);
+            press('[data-act="next"]').click();
+            await wait(200);
+            t.pm.hold('items');
+            Promise.resolve(t.pm.play({ ids: [SPLIT_IDS[0]], serverId: 'srv1' })).catch(() => {});
+            await wait(300);
+            t.pm.release('items', new Error('no signal'));
+            t.pm.unhold('items');
+            await wait(9000);
+        }
+        check('the book played again while its end waits for a start\'s answer, refused, as a song plays on: it isn\'t marked finished',
+            open && songPlays(t) && finished(t.calls) === 0, Object.assign({ open }, atEnd(t)));
         t.w.close();
     }
     {

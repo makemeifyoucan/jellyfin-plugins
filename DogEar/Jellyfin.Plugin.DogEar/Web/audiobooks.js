@@ -1016,6 +1016,7 @@
             if (state.goingOn) {
                 state.goingOn.paused = true; // in the wait for the next book: that one's too (bookEnded)
             }
+            state.planned.creditsPaused = !!state.planned.creditsWait; // ... and in the wait before it (creditsEnd)
         } else if (was && !paused) {
             resumeSleep();
             bedtimeSleep();
@@ -1948,7 +1949,7 @@
         // Nor the next book while another book's start is on its way: it would replace that start.
         var next = markOnly || otherStart() ? null : autoNext(d);
         hideUpNext();
-        var going = state.goingOn = next && { book: d, picks: hub.picks(), planned: state.planned, plan: null, silent: false, stopped: false, paused: false, seeking: hub.seeking() };
+        var going = state.goingOn = next && { book: d, picks: hub.picks(), planned: state.planned, plan: null, silent: false, stopped: false, paused: !!state.planned.creditsPaused, seeking: hub.seeking() };
         if (!markOnly && state.playing && audioEl() && !planPending()) {
             if (next) {
                 // The credits play on unheard until it starts (the server answers twice first). Not paused: that would pass
@@ -2085,10 +2086,11 @@
             return;
         }
         var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, stopBefore = hub.lastStop();
-        if (planned.creditsWait === d.Book.Id) {
-            return; // already waiting (a second Next into them, or the old file played on into them)
+        if (planned.creditsWait === d.Book.Id && (!overtakenBy(planned) || changing())) {
+            return; // already waiting (a second Next into them, or the old file played on into them); not once something
+            // picked since has come: then it's that one's end
         }
-        var file = playingId();
+        var file = playingId(), player = otherPlayerHere();
         // A wait is over: whether the book still ends as asked. Otherwise it is marked here, if it is to be.
         function stillEnds() {
             if (planned.creditsWait !== d.Book.Id || state.planned !== planned) {
@@ -2096,7 +2098,7 @@
             }
             planned.creditsWait = null;
             var over = picksOver(planned), picked = over.since - over.own > over.stops, loading = changing();
-            var now = playingId(), other = now ? now !== file && !holdsFile(d, now) : otherPlayerHere();
+            var now = playingId(), other = now ? now !== file && !holdsFile(d, now) : !!otherPlayerHere() && otherPlayerHere() !== player;
             if (picked && (!other || loading)) {
                 return false; // it's on its way
             }
@@ -2145,10 +2147,10 @@
         });
     }
 
-    // Whether another player of this device plays: a video, or a song DogEar's own doesn't take.
+    // The other player of this device that plays, if one does: a video, or a song DogEar's own doesn't take.
     function otherPlayerHere() {
         var pm = localPlayer(), player = pm && currentPlayer(pm);
-        return !!player && player !== hub.player && isHere(player);
+        return player && player !== hub.player && isHere(player) ? player : null;
     }
 
     function holdsFile(d, id) {
