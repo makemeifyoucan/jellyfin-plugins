@@ -11001,6 +11001,22 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- two markers at the same start, the later one the end credits: picked, they play
+    {
+        const twice = Object.assign({}, single, { Chapters: [CH(0, 'Chapter 1', 0, 28), CH(1, 'The End', 28, 28), CH(2, 'End Credits', 28, 30, { IsCredits: true })] });
+        const { w, doc, calls } = await setup('#/home', { 'Audiobooks/Books/book1': twice, __cfg: CFG16 });
+        const a = await addAudio(w, A1, 60);
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await wait(300);
+        playTo(w, a, 28 * 60 + 5);
+        await wait(1500);
+        check('end credits that start where another marker does, picked: they play', !a.paused && a.currentTime >= 28 * 60 && !calls.some(c => c.path === 'Audiobooks/Books/book1/Finished'),
+            { paused: a.paused, at: a.currentTime, calls: calls.slice(-3).map(c => c.path) });
+        w.close();
+    }
+
     // ---------------- the playing file replaced by a shorter one, the page older: a chapter past its end asks the server, which
     // refuses it; a seek there would end the book
     {

@@ -430,6 +430,10 @@ Letters("Japanese beside Latin letters", 932, "Tシャツの日", "DVDを見る"
 Letters("...or start with three", 1252, "Óþægindi", "Hús", "Köttur", "Sólarljós");
 Letters("Spanish signs in a row", 1252, "¡¡¡Gol!!!", "Ángel", "Corazón");
 Letters("...questions too", 1252, "¿¿¿Qué???", "Corazón");
+Letters("Danish with a letter drawn out", 1252, "Åååh nej");
+Letters("...Portuguese", 1252, "Café Café", "Ãããh nei");
+Letters("...Spanish", 1252, "Adiós", "Canción Adiós", "Nr 1 Òòòh!");
+Letters("a sign typed three times", 1252, "Pão João", "Nr 1 ²²²", "Pão João");
 Letters("Icelandic with a unit", 1252, "Dauði", "9 m³");
 Letters("a short Czech list", 1250, "Příští den", "Bouře", "Dům u lesa", "Setkání");
 Letters("Polish in capitals", 1250, "PÓŹNY WIECZÓR", "ŻÓŁTY LIŚĆ");
@@ -783,7 +787,7 @@ if (webMissing.Length > 0)
     return 1;
 }
 
-// At start-up (WebFilePreparation), before any request. audiobooks.js, the first of them, is made to wait here, then to
+// At start-up (WebFilePreparation), before any request. audiobooks.js, the first script of them, is made to wait here, then to
 // fail: the server's start doesn't wait for it, and the other files are still made.
 var clientFiles = (System.Collections.IDictionary)typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
 var lazyFile = clientFiles.GetType().GetGenericArguments()[1];

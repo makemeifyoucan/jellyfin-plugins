@@ -97,7 +97,8 @@ public static partial class SidecarText
             undefined |= bytes[i] is 0x81 or 0x8D or 0x8F or 0x90 or 0x9D;
             all++;
             paired += (i > 0 && bytes[i - 1] >= 0x80) || (i + 1 < bytes.Length && bytes[i + 1] >= 0x80) ? 1 : 0;
-            row += IsPunctuation(bytes[i]) ? 0 : 1;
+            // One repeated counts once: "Åååh", "½½½".
+            row += IsPunctuation(bytes[i]) || (i > 0 && bytes[i - 1] == bytes[i]) ? 0 : 1;
             inRow |= row >= 3;
         }
 
