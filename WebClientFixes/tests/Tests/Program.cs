@@ -875,6 +875,7 @@ async Task<(WebApplication App, string Url)> TestHost(Action<IServiceCollection>
     var hostBuilder = WebApplication.CreateBuilder();
     hostBuilder.Logging.ClearProviders();
     hostBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+    hostBuilder.Services.AddSingleton(Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? true : null)); // a test's own goes before it
     services(hostBuilder.Services);
     hostBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
     var host = hostBuilder.Build();
@@ -3878,6 +3879,15 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         && bothPage.Headers.ETag?.Tag.StartsWith("\"wcf-", StringComparison.Ordinal) == true, bothBody);
     var bothScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js?v=1");
     Check("copies: fixes.js answers (both copies' routes, the one standing aside left out: not ambiguous)", bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__webClientFixes", StringComparison.Ordinal), bothScript.StatusCode.ToString());
+    // Pages sent while Jellyfin starts, and once it is ready.
+    copyServerReady = false;
+    var starting = await copiesHttp.GetAsync(bothBase + "/web/index.html");
+    var startingBody = await starting.Content.ReadAsStringAsync();
+    copyServerReady = true;
+    var ownScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js");
+    var readyPage = await copiesHttp.GetStringAsync(bothBase + "/web/index.html");
+    Check("start-up: a page sent while Jellyfin starts names the script by an address no device keeps, so that every device asks for it and waits; one sent later by its version's",
+        startingBody.Contains("src=\"../WebClientFixes/fixes.js\" data-f=", StringComparison.Ordinal) && starting.Headers.ETag?.Tag != bothPage.Headers.ETag?.Tag && ownScript.StatusCode == HttpStatusCode.OK && ownScript.Headers.CacheControl?.ToString() == "no-cache" && readyPage == bothBody, startingBody);
     CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "NamedConfigurationUpdating:1,SessionActivity:1,SessionStarted:1,TaskExecuting:2,UserDataSaved:1");
     // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
     var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items

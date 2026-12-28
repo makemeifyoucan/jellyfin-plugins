@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
+using MediaBrowser.Controller;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -28,10 +29,12 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
     // The script URL's ?v=: the plugin version, which only an update changes.
     private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
 
+    private readonly IServerApplicationHost _host;
     private readonly ILogger<FixesInjectionStartupFilter> _logger;
 
-    public FixesInjectionStartupFilter(ILogger<FixesInjectionStartupFilter> logger)
+    public FixesInjectionStartupFilter(IServerApplicationHost host, ILogger<FixesInjectionStartupFilter> logger)
     {
+        _host = host;
         _logger = logger;
     }
 
@@ -62,9 +65,10 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
     /// Puts the script first among the page's scripts in &lt;head&gt;: deferred scripts run in page order, so its hooks
     /// are in place before jellyfin-web starts. The fixes ride in data attributes: data-f to repair, data-c to repair
     /// while checking whether Jellyfin still needs them, data-w to watch for their bugs with the fix off. The URL carries
-    /// only the version, so devices keep one cached copy per plugin version whatever the switches. Pure, for tests.
+    /// only the version, so devices keep one cached copy per plugin version whatever the switches; with no version, a copy
+    /// no device keeps. Pure, for tests.
     /// </summary>
-    public static string Inject(string html, string version, ScriptModes modes)
+    public static string Inject(string html, string? version, ScriptModes modes)
     {
         if (html.Contains(ScriptPath, StringComparison.Ordinal))
         {
@@ -72,7 +76,7 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path. Fix ids are [a-z-] only.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}\" data-f=\"{string.Join(',', modes.Fix)}\""
+        var tag = $"<script defer src=\"../{ScriptPath}{(version is null ? string.Empty : "?v=" + version)}\" data-f=\"{string.Join(',', modes.Fix)}\""
             + (modes.Check.Count > 0 ? $" data-c=\"{string.Join(',', modes.Check)}\"" : string.Empty)
             + (modes.Watch.Count > 0 ? $" data-w=\"{string.Join(',', modes.Watch)}\"" : string.Empty)
             + "></script>";
@@ -188,7 +192,9 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
                     && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                    edited = Encoding.UTF8.GetBytes(Inject(text, Version, modes));
+                    // While Jellyfin starts, without the version: a device that has kept the script would ask for none, not
+                    // wait for Jellyfin with it (ScriptAtStart), and find the server unavailable.
+                    edited = Encoding.UTF8.GetBytes(Inject(text, _host.CoreStartupHasCompleted ? Version : null, modes));
                 }
             }
             catch (Exception ex)

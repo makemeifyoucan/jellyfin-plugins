@@ -75,6 +75,7 @@ static class ScriptAtStartTests
             var held = new[] { Other, "/JellyEmu/assets/injection/BUNDLE.CSS", "/HomeLoadProbe/probe.js", "/WebClientFixesToo/x.js", "/website/x.js" }.Select(path => server.Get(root + path)).ToList();
             held.Add(server.Get(root + "/JellyfinEnhanced/script", dest: "script"));
             held.Add(server.Get(root + "/JellyfinEnhanced/looks", dest: "style"));
+            held.Add(server.Get(root + "/JellyfinEnhanced/looks", accept: "text/css,*/*;q=0.1")); // over http
             // As Jellyfin sends a file any plugin has among its pages (DashboardController.cs 73-95).
             held.Add(server.Get(root + "/web/configurationpage", query: "?name=other.js"));
             held.Add(server.Get(root + "/web/ConfigurationPage", query: "?v=1&Name=Other.CSS"));
@@ -177,10 +178,11 @@ static class ScriptAtStartTests
         public ApplicationLifetime Lifetime { get; } = new(NullLogger<ApplicationLifetime>.Instance);
 
         // The answer's status.
-        public async Task<int> Get(string path, string method = "GET", string? dest = null, string query = "", CancellationToken gone = default)
+        public async Task<int> Get(string path, string method = "GET", string? dest = null, string query = "", string accept = "*/*", CancellationToken gone = default)
         {
             var context = new DefaultHttpContext { RequestAborted = gone, RequestServices = _services };
             (context.Request.Method, context.Request.Path) = (method, path);
+            context.Request.Headers.Accept = accept;
             context.Request.QueryString = new QueryString(query);
             if (dest is not null)
             {

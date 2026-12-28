@@ -27,7 +27,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// So a request for this plugin's script waits here, outside Jellyfin's 503, until Jellyfin is ready. The script is
 /// deferred and comes before jellyfin-web's own (<see cref="FixesInjectionStartupFilter.Inject"/>), so the page waits with
 /// it, showing Jellyfin's logo, and a fast device no longer ends on jellyfin-web's "Server Unavailable" page, which it
-/// stays on until a reload. A device that has the script already doesn't ask for it.
+/// stays on until a reload. A device that has kept the script asks for it too: a page sent meanwhile names it by an
+/// address of its own (<see cref="FixesInjectionStartupFilter"/>).
 /// </para>
 /// <para>
 /// plugin-scripts, a fix with its own switch: so do the other plugins' scripts and styles. A stylesheet index.html links
@@ -98,8 +99,9 @@ public sealed class ScriptAtStart : IStartupFilter
     private static bool IsScript(HttpRequest request) => HttpMethods.IsGet(request.Method)
         && request.Path.Value?.EndsWith("/" + FixesInjectionStartupFilter.ScriptPath, StringComparison.OrdinalIgnoreCase) == true;
 
-    // A script or a style by its name's ending, or, where the name has none, by what the browser says it asks for: it says
-    // so over https alone (W3C Fetch Metadata), so on a home network's http address the ending is all there is.
+    // A script or a style by its name's ending, or, where the name has none, by what the browser says it asks for:
+    // Sec-Fetch-Dest over https alone (W3C Fetch Metadata), and for a style its Accept over http too (WHATWG Fetch).
+    // A script's Accept is any request's, so one without an ending can't be told on a home network's http address.
     private static bool IsOtherPlugins(HttpRequest request, PathString baseUrl)
     {
         if (!HttpMethods.IsGet(request.Method) || !request.Path.StartsWithSegments(baseUrl, out var path))
@@ -110,7 +112,8 @@ public sealed class ScriptAtStart : IStartupFilter
         var isPluginPage = path == _pluginPage;
         var name = isPluginPage ? request.Query["name"].ToString() : path.Value ?? string.Empty;
         return (name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
-                || request.Headers["Sec-Fetch-Dest"].ToString() is "script" or "style")
+                || request.Headers["Sec-Fetch-Dest"].ToString() is "script" or "style"
+                || request.Headers.Accept.ToString().StartsWith("text/css", StringComparison.OrdinalIgnoreCase))
             && (isPluginPage || !_notHeld.Any(own => path.StartsWithSegments(own)));
     }
 
