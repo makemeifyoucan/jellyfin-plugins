@@ -115,7 +115,7 @@ sealed class GuessedLengths : Shop
         foreach (var f in eachFiles) { eachLengths.Add(Seconds(await ProbeAll(Path.ChangeExtension(f, ".m4b")))); }
         Check("convert: a file that states no length", eachRefused is null && eachStatus.State == "done" && eachLengths.All(s => Math.Abs(s - 30) < 0.2), $"{eachRefused} {eachStatus.State} {eachStatus.Message} {string.Join(" ", eachLengths)}");
         var eachMade = eachFiles.Select(f => FileItem(Path.ChangeExtension(f, ".m4b"), 30)).ToList();
-        var eachNew = new Book { Key = eachBook.Key, Id = eachBook.Id, LibraryId = Library, Representative = eachBook.Representative, Files = eachMade, Title = eachBook.Title, FolderTitle = eachBook.Title, FolderPath = eachBook.FolderPath, DateAdded = DateTime.UtcNow, Keys = eachMade.Select(_ => (FileKey?)null).ToList() };
+        var eachNew = new Book { Key = eachBook.Key, Id = eachBook.Id, LibraryIds = [Library], Representative = eachBook.Representative, Files = eachMade, Title = eachBook.Title, FolderTitle = eachBook.Title, FolderPath = eachBook.FolderPath, DateAdded = DateTime.UtcNow, Keys = eachMade.Select(_ => (FileKey?)null).ToList() };
         var eachMoved = eachStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { eachNew }) : 0;
         var (eachPlace, eachMark) = (store.Get(user.Id, eachMade[1].Id)?.P / 1e7, store.GetBookmarks(user.Id, eachNew.Id).FirstOrDefault());
         Check("convert: a file that states no length: the place and the bookmark in the file after it stay there", eachMoved == 1 && eachPlace is > 9.9 and < 10.1 && eachMark is { FileIndex: 1, PositionTicks: > 49_000_000 and < 51_000_000 }, $"{eachMoved} {eachPlace} {eachMark?.FileIndex} {eachMark?.PositionTicks}");

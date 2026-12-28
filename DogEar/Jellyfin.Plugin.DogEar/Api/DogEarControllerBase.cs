@@ -37,8 +37,12 @@ public abstract class DogEarControllerBase : ControllerBase
     /// <summary>Gets the calling device's id, from its token.</summary>
     protected string? DeviceId => User.FindFirst(DeviceIdClaim)?.Value;
 
+    /// <summary>
+    /// The calling user; null for an API key, whose requests have an empty id (CustomAuthenticationHandler.cs v12.4 line
+    /// 64): Jellyfin throws when asked for its user (UserManager.cs lines 123-128), a 400 and an error in its log.
+    /// </summary>
     protected User? CurrentUser() =>
-        Guid.TryParse(User.FindFirst(UserIdClaim)?.Value, out var id) ? Users.GetUserById(id) : null;
+        Guid.TryParse(User.FindFirst(UserIdClaim)?.Value, out var id) && id != Guid.Empty ? Users.GetUserById(id) : null;
 
     /// <summary>
     /// The calling user and the book with this id, when it is one they may open; false with the answer that refuses it otherwise.

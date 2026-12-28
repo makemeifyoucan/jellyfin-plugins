@@ -114,7 +114,10 @@ public sealed partial class BookIndex
             throw new LibrariesUnreadableException();
         }
 
+        // Libraries can have a folder in common, and Jellyfin lists its files, the same items, in each: one book, in all of
+        // them. As a book each, no file's key told which one it is, so a rename lost its place (FilesByKey).
         var books = new List<Book>();
+        var librariesOf = new Dictionary<string, List<Guid>>(StringComparer.Ordinal); // by the book's key
         foreach (var (libId, _, locations) in libraries)
         {
             var items = _libraryManager.GetItemList(InLibrary(libId, locations, BaseItemKind.AudioBook));
@@ -122,17 +125,25 @@ public sealed partial class BookIndex
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
             var kept = _kept;
             var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations).Where(g => g.Key != kept?.Key);
-            if (kept?.LibraryId == libId)
+            if (kept?.LibraryIds.Contains(libId) == true)
             {
                 groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, locations));
             }
 
             foreach (var group in groups)
             {
+                if (librariesOf.TryGetValue(group.Key, out var found))
+                {
+                    found.Add(libId);
+                    continue;
+                }
+
                 // The kept book keeps its item, and so its id, too: as it is saved (an edit), or as it was once Jellyfin has
                 // taken it out with the files.
                 var item = group.Key == kept?.Key ? _libraryManager.RetrieveItem(kept.Representative.Id) ?? kept.Representative : null;
-                books.Add(BookOf(libId, group, item, () => folders ??= LoadFolders(libId, locations)));
+                var libraryIds = new List<Guid> { libId };
+                librariesOf[group.Key] = libraryIds;
+                books.Add(BookOf(libraryIds, group, item, () => folders ??= LoadFolders(libId, locations)));
             }
         }
 
@@ -142,7 +153,8 @@ public sealed partial class BookIndex
     }
 
     // One book, from its files as Jellyfin has them: what its folders say, then what Jellyfin or an edit says instead.
-    private Book BookOf(Guid libId, IEnumerable<(BaseItem Item, BookLocation Loc)> group, BaseItem? representative, Func<Dictionary<string, BaseItem>> folders)
+    // libraryIds: the library it was found in, and those it is found in later in the same build.
+    private Book BookOf(List<Guid> libraryIds, IEnumerable<(BaseItem Item, BookLocation Loc)> group, BaseItem? representative, Func<Dictionary<string, BaseItem>> folders)
     {
         var loc = group.First().Loc;
         var files = OrderFiles(group.Select(g => g.Item), i => i.Path, i => i.ParentIndexNumber, i => i.IndexNumber);
@@ -193,7 +205,7 @@ public sealed partial class BookIndex
         {
             Key = loc.Key,
             Id = rep.Id,
-            LibraryId = libId,
+            LibraryIds = libraryIds,
             Representative = rep,
             Files = files,
             Title = title,
