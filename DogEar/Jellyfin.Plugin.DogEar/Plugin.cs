@@ -31,9 +31,9 @@ namespace Jellyfin.Plugin.DogEar;
 /// use it) is the one that acts; the other stands aside (<see cref="StandsAside"/>): its page edit passes every request
 /// on untouched, its controllers are left out of routing, its hosted services start nothing, it doesn't follow
 /// Jellyfin's user data saves, it puts back no item a late Stop cleared, its scheduled tasks are hidden and do
-/// nothing, its metadata provider, Audible id and Audible link offer nothing, and it offers no page. Each of those
-/// looks at <see cref="StandsAside"/> itself: <see cref="Config"/> gives every copy the settings in the file, since
-/// settings switched off would undo things (the Recently Added exclusions) rather than leave them alone. The plugin
+/// nothing, its metadata provider, Audible id and Audible link offer nothing, it leaves Jellyfin's Recently Added
+/// alone, and it offers no page. Each of those looks at <see cref="StandsAside"/> itself: <see cref="Config"/> gives
+/// every copy the settings in the file. The plugin
 /// manager gives the first copy in its list with an instance (`PluginManager.cs:310`), a list sorted oldest version
 /// first (`PluginManager.cs:810`), so the newer copy, the one that ran before the older version was installed, is the
 /// one that stands aside: from this version on, installing an older one over it is safe. Its warning says how to keep
@@ -125,7 +125,7 @@ public partial class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDi
 
     /// <summary>
     /// Raised just before Jellyfin removes the plugin, so its services can undo what they changed outside the plugin's
-    /// own files (the audiobook libraries in every user's "exclude from latest" list).
+    /// own files (the audiobook libraries earlier versions put in users' "exclude from latest" lists).
     /// </summary>
     public static event EventHandler? Uninstalling;
 
