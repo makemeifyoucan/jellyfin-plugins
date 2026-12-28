@@ -38,8 +38,8 @@ public sealed partial class M4bCombiner
     // an undo, by the job or at the next start, puts them back (ForgetMigration). <paramref name="id"/> is on the job's
     // record before this: an undo forgets that migration only, never an earlier one with the same new files.
     // <paramref name="startOf"/> says where each old file starts in the new ones: by the book's lengths or the measured
-    // ones (MeasuredFiles).
-    private void RecordMigration(Book book, IReadOnlyList<string> newPaths, Guid id, Func<int, long> startOf)
+    // ones (MeasuredFiles). <paramref name="firstFile"/>: BookService.FirstFileNarrators.
+    private void RecordMigration(Book book, IReadOnlyList<string> newPaths, Guid id, Func<int, long> startOf, (string? Match, string[] Narrators) firstFile)
     {
         var m = new PendingMigration
         {
@@ -50,9 +50,10 @@ public sealed partial class M4bCombiner
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys(),
             OldStarts = Enumerable.Range(0, book.Files.Count).Select(startOf).ToList(),
-            Match = BookMetadataService.IdsOf(book.Representative),
-            Narrators = newPaths.Count == 1 ? _books.NarratorsOf(book) : Array.Empty<string>()
+            FileMatch = firstFile.Match,
+            FileNarrators = newPaths.Count == 1 ? firstFile.Narrators : Array.Empty<string>()
         };
+        NoteMatch(m, book.Representative);
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
         {
@@ -119,13 +120,7 @@ public sealed partial class M4bCombiner
             {
                 if (item is not null && _pending.Find(m => m.Id == id) is { } recorded)
                 {
-                    var before = recorded.Match.GetValueOrDefault(ProviderKeys.Match);
-                    recorded.Match = BookMetadataService.IdsOf(item);
-                    if (recorded.NewPaths.Count == 1 && before != recorded.Match.GetValueOrDefault(ProviderKeys.Match))
-                    {
-                        recorded.Narrators = BookMetadataService.NarratorsOn(item); // not the ones the match before showed
-                    }
-
+                    NoteMatch(recorded, item);
                     SavePending();
                 }
             }
@@ -134,6 +129,12 @@ public sealed partial class M4bCombiner
         {
             _logger.LogWarning(ex, "DogEar couldn't read the match of '{Title}' again: its new files get the one it had just before", book.Title);
         }
+    }
+
+    private static void NoteMatch(PendingMigration m, BaseItem item)
+    {
+        m.Match = BookMetadataService.IdsOf(item);
+        m.MatchNarrators = m.Paths.Count == 1 ? BookMetadataService.NarratorsOn(item) : Array.Empty<string>();
     }
 
     // A new file is a new item to Jellyfin, without the ids of the match its book had: looked up by its title, it could get
@@ -526,7 +527,7 @@ public sealed partial class M4bCombiner
             if (o is not null)
             {
                 FollowFiles(o, m, book);
-                o.KeepNarrators(m.Narrators);
+                o.KeepNarrators(BookService.NarratorsUnder(o.Match, m.Match.GetValueOrDefault(ProviderKeys.Match), m.MatchNarrators, m.FileMatch, () => m.FileNarrators));
                 if (book.Id != m.OldBookId)
                 {
                     o.ItemMadeAgain(); // a folder whose files were each converted kept its item, and what is on it
@@ -737,8 +738,18 @@ public sealed partial class M4bCombiner
         /// <summary>Gets or sets the ids of the book's match online (empty when it had none, and in entries written before they were kept).</summary>
         public Dictionary<string, string> Match { get; set; } = new();
 
-        /// <summary>Gets or sets the narrators the book showed, or a match picked meanwhile names, when it becomes one file (empty in entries written before they were kept).</summary>
-        public string[] Narrators { get; set; } = Array.Empty<string>();
+        /// <summary>
+        /// Gets or sets the narrators <see cref="Match"/> names, when the book becomes one file. With the first file's, they
+        /// are what the book shows under its record, as that is once the edits move (BookService.NarratorsUnder). Empty in
+        /// entries written before they were kept, and so are the first file's.
+        /// </summary>
+        public string[] MatchNarrators { get; set; } = Array.Empty<string>();
+
+        /// <summary>Gets or sets the id of the match the book's first file had.</summary>
+        public string? FileMatch { get; set; }
+
+        /// <summary>Gets or sets the narrators the book's first file had, when the book becomes one file.</summary>
+        public string[] FileNarrators { get; set; } = Array.Empty<string>();
     }
 
     public sealed class PendingPosition

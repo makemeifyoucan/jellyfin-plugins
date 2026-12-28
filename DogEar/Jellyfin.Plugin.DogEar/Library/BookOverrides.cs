@@ -95,15 +95,15 @@ public sealed class BookOverrides : IDisposable
 
     /// <summary>
     /// What the book's record says of its item's details: all of them, while they are owed to the item
-    /// (<see cref="BookOverride.OwedDetails"/>: nearly never), its edited narrators, and whether the edit emptied what the
+    /// (<see cref="BookOverride.OwedDetails"/>: nearly never), the picked match owed, its edited narrators, and whether the edit emptied what the
     /// book would show without it (<see cref="BookOverride.OverviewEmptied"/>). Only these are read, not the whole record as
     /// <see cref="Get"/> copies it: the book list asks for every book's.
     /// </summary>
-    public (ItemDetails? Owed, bool OverviewEmptied, bool GenresEmptied, string[]? Narrators, bool NarratorsEmptied) ItemEdit(string key)
+    public (ItemDetails? Owed, PickedMatch? OwedMatch, bool OverviewEmptied, bool GenresEmptied, string[]? Narrators, bool NarratorsEmptied) ItemEdit(string key)
     {
         lock (_lock)
         {
-            return _items.TryGetValue(key, out var o) ? (o.OwedDetails, o.OverviewEmptied, o.GenresEmptied, o.Narrators, o.NarratorsEmptied) : default;
+            return _items.TryGetValue(key, out var o) ? (o.OwedDetails, o.OwedMatch, o.OverviewEmptied, o.GenresEmptied, o.Narrators, o.NarratorsEmptied) : default;
         }
     }
 

@@ -280,6 +280,10 @@ public sealed record PickedMatch
 
     public string Id { get; init; } = string.Empty;
 
+    /// <summary>Gets the id the item has it by (<see cref="BookCandidate.MatchId"/>).</summary>
+    [JsonIgnore]
+    public string MatchId => Source + ":" + Id;
+
     public string Title { get; init; } = string.Empty;
 
     /// <summary>Gets the authors that go on the item (<see cref="BookMetadataService.Credited"/>).</summary>

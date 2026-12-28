@@ -174,22 +174,36 @@ public sealed partial class BookService
             : null;
     }
 
-    /// <summary>The book's narrators; none when Jellyfin couldn't be asked.</summary>
-    public string[] NarratorsOf(Book book) => TryNarrators(book) ?? Array.Empty<string>();
+    /// <summary>The book's narrators, for its page and the list; none when Jellyfin couldn't be asked.</summary>
+    public string[] NarratorsOf(Book book)
+    {
+        try
+        {
+            return Narrators(book, book.Files, ReadPeople);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "No narrators for {Id}", book.Id);
+            return Array.Empty<string>();
+        }
+    }
 
     /// <summary>
-    /// The book's narrators, or what Jellyfin throws when it can't be asked: for what keeps them. The edit's, else the item's.
-    /// Jellyfin keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line 3738), so a book of several
-    /// files has its match's (<see cref="Metadata.ProviderKeys.Narrators"/>), else its first file's, for which it does: its
-    /// tags', and those of the match it got by itself. <paramref name="files"/> as in <see cref="OverviewOf"/>.
+    /// The book's narrators as Jellyfin has them now, or what it throws when it can't be asked: for what keeps them. Not
+    /// from the cache: Jellyfin saves a file's people after the file (MetadataService.cs v12.4 lines 314 and 324), so a page
+    /// opened in between keeps the ones before. <paramref name="files"/> as in <see cref="OverviewOf"/>.
     /// </summary>
-    public string[] ReadNarrators(Book book, IReadOnlyList<BaseItem>? files = null)
+    public string[] ReadNarrators(Book book, IReadOnlyList<BaseItem>? files = null) => Narrators(book, files ?? book.Files, _library.GetPeople);
+
+    // The edit's, else the item's. Jellyfin keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line
+    // 3738): a book of several files has the ones NarratorsUnder finds.
+    private string[] Narrators(Book book, IReadOnlyList<BaseItem> files, Func<BaseItem, IReadOnlyList<PersonInfo>> peopleOf)
     {
         var rep = book.Representative;
         var edit = _overrides.ItemEdit(book.Key);
-        if (edit.Owed is { } owed && (rep.SupportsPeople || owed.Authors is not null))
+        if (rep.SupportsPeople && edit.Owed is { } owed)
         {
-            return owed.Narrators; // not on the item yet: a picked match's (an edit has no Authors), or an edit's, none when it emptied them
+            return owed.Narrators; // not on the item yet
         }
 
         if (edit.Narrators is { Length: > 0 } edited)
@@ -199,41 +213,48 @@ public sealed partial class BookService
 
         if (rep.SupportsPeople)
         {
-            return NarratorsIn(ReadPeople(rep));
+            return NarratorsIn(peopleOf(rep));
         }
 
-        if (edit.NarratorsEmptied)
-        {
-            return Array.Empty<string>();
-        }
-
-        return Metadata.BookMetadataService.NarratorsOn(rep) is { Length: > 0 } matched ? matched : FileNarrators(rep, (files ?? book.Files)[0]);
+        return edit.NarratorsEmptied ? Array.Empty<string>()
+            : NarratorsUnder(edit.OwedMatch, MatchOf(rep), Metadata.BookMetadataService.NarratorsOn(rep), MatchOf(files[0]), () => NarratorsIn(peopleOf(files[0])));
     }
 
-    // Not those of a file with another match than the book's: Identify changes the folder's alone. Which of them are its
-    // tags' can't be told then.
-    private string[] FileNarrators(BaseItem folder, BaseItem file) =>
-        folder.GetProviderId(Metadata.ProviderKeys.Match) is { Length: > 0 } match && file.GetProviderId(Metadata.ProviderKeys.Match) is { Length: > 0 } other
-            && !string.Equals(match, other, StringComparison.OrdinalIgnoreCase)
-            ? Array.Empty<string>()
-            : NarratorsIn(ReadPeople(file));
+    /// <summary>
+    /// The narrators a book of several files has under its edit: its match's (<see cref="Metadata.ProviderKeys.Narrators"/>),
+    /// else its first file's, which are its tags' and those of the match the file got by itself. Not a file's with another
+    /// match than the book's: Identify changes the folder's alone, and which of them are its tags' can't be told then.
+    /// </summary>
+    /// <param name="pick">The picked match that goes on the book's item; null when the item has its match.</param>
+    /// <param name="match">The id of the item's match.</param>
+    /// <param name="matched">The narrators the item's match names.</param>
+    /// <param name="fileMatch">The id of the first file's match.</param>
+    /// <param name="ofFile">The first file's narrators, asked for only when they count.</param>
+    public static string[] NarratorsUnder(PickedMatch? pick, string? match, string[] matched, string? fileMatch, Func<string[]> ofFile)
+    {
+        static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        var books = pick?.MatchId ?? match;
+        return pick is { Narrators.Length: > 0 } ? pick.Narrators
+            : matched.Length > 0 && Same(books, match) ? matched // the picked match's too, when they were found later
+            : string.IsNullOrEmpty(fileMatch) || string.IsNullOrEmpty(books) || Same(books, fileMatch) ? ofFile()
+            : Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// The first file's match and narrators, for a change of the book's files to keep (<see cref="NarratorsUnder"/>). None of
+    /// a book of one file whose item has its record's, which goes on the new file by itself. Throws when Jellyfin can't be asked.
+    /// </summary>
+    public (string? Match, string[] Narrators) FirstFileNarrators(Book book)
+    {
+        var edit = _overrides.ItemEdit(book.Key);
+        return book.Representative.SupportsPeople && (edit.Owed is not null || edit.Narrators is { Length: > 0 }) ? (null, Array.Empty<string>())
+            : (MatchOf(book.Files[0]), NarratorsIn(_library.GetPeople(book.Files[0])));
+    }
+
+    private static string? MatchOf(BaseItem item) => item.GetProviderId(Metadata.ProviderKeys.Match);
 
     private static string[] NarratorsIn(IReadOnlyList<PersonInfo> people) =>
         people.Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-
-    // As ReadNarrators, or null when Jellyfin couldn't be asked.
-    private string[]? TryNarrators(Book book)
-    {
-        try
-        {
-            return ReadNarrators(book);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "No narrators for {Id}", book.Id);
-            return null;
-        }
-    }
 
     private IReadOnlyList<PersonInfo> PeopleOf(BaseItem item)
     {
