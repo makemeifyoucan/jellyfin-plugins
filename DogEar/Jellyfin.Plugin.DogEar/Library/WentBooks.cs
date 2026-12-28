@@ -29,9 +29,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     // The books there as the last pass saw them, by their ids.
     private readonly Dictionary<Guid, Last> _last = new();
 
-    // The books that are gone and aren't told yet, or wait for files of their own to be read, and since when. Another book can be at
-    // the id of one that waits.
-    private readonly Dictionary<Guid, (Last Was, DateTime Since)> _missed = new();
+    // The books that are gone and aren't told yet. Another book can be at the id of one that waits.
+    private readonly Dictionary<Guid, Last> _missed = new();
 
     // The items files had, and have now, told in a pass that is made again: places may not have moved in it. Until one is whole.
     private Dictionary<Guid, Guid> _told = new();
@@ -59,7 +58,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     public IReadOnlyList<(Guid Id, string Path, Book To)> Moves => _moves;
 
     /// <summary>The books seen earlier that aren't in the library, with their first file then, until it is told what became of them.</summary>
-    public IEnumerable<(Guid Id, FileKey? First)> Gone => _missed.Where(b => !_books.ContainsKey(b.Key) && !_to.ContainsKey(b.Key)).Select(b => (b.Key, b.Value.Was.Files[0].Key));
+    public IEnumerable<(Guid Id, FileKey? First)> Gone => _missed.Where(b => !_books.ContainsKey(b.Key) && !_to.ContainsKey(b.Key)).Select(b => (b.Key, b.Value.Files[0].Key));
 
     /// <summary>
     /// Finds what became of each book of the passes before.
@@ -83,11 +82,11 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         {
             // Where one waits still, what is stored by the id and the path is that one's: only its files' places go with this one.
             var went = _missed.ContainsKey(was.Id) ? was with { Id = Guid.NewGuid(), Path = string.Empty } : was;
-            _missed[went.Id] = (went, now);
+            _missed[went.Id] = went with { Missed = now };
             _last.Remove(was.Id);
         }
 
-        var missed = _missed.Values.Select(m => m.Was).ToLookup(StillThere); // one can be back
+        var missed = _missed.Values.ToLookup(StillThere); // one can be back
         foreach (var was in _last.Values.Concat(missed[true].Where(w => !_last.ContainsKey(w.Id))))
         {
             if (was.Files.Exists(f => !index.ContainsKey(f.Id)) && !converted(books[was.Id]) && !beingRead(books[was.Id]))
@@ -197,14 +196,14 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     private void PutInOrder()
     {
         var left = new Dictionary<Guid, Book>(_to);
-        var at = left.Keys.ToLookup(id => _missed[id].Was.Path);
+        var at = left.Keys.ToLookup(id => _missed[id].Path);
         while (left.Count > 0)
         {
             var next = left.Where(m => !left.ContainsKey(m.Value.Id) && at[m.Value.Key].All(id => id == m.Key || !left.ContainsKey(id))).ToList();
             foreach (var (id, to) in next.Count > 0 ? next : left.ToList())
             {
                 left.Remove(id);
-                var was = _missed[id].Was;
+                var was = _missed[id];
                 if (next.Count > 0 && !_waiting.Contains(to.Id) && !WaitingAt(to.Key))
                 {
                     _moves.Add((id, was.Path, to));
@@ -235,7 +234,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     public Guid? File(Guid old) => _files.TryGetValue(old, out var file) ? file : null;
 
     /// <summary>The same for the file of a key stored with a book's old id.</summary>
-    public Guid? File(Guid book, FileKey key) => _to.ContainsKey(book) ? FileOf(_missed[book].Was, key) : null;
+    public Guid? File(Guid book, FileKey key) => _to.ContainsKey(book) ? FileOf(_missed[book], key) : null;
 
     /// <summary>The file of a book as it is now that had this key in the book it was.</summary>
     public Guid? InBook(Guid book, FileKey key) => _from.TryGetValue(book, out var was) ? FileOf(was, key) : null;
@@ -288,8 +287,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             // One that waits for its own files to be read stays as it was.
             if (_waiting.Contains(book.Id) && WaitingBook(book.Id) is var waits && StillThere(waits))
             {
-                _missed.TryAdd(book.Id, (waits, _now));
-                _last.Remove(book.Id);
+                _last[book.Id] = waits with { Missed = GoneAt(waits) };
+                _missed.Remove(book.Id);
                 continue;
             }
 
@@ -297,7 +296,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             // got more files.
             var from = _from.GetValueOrDefault(book.Id);
             var since = first ? null : from is null ? Came(book) : from.Id == book.Id || Grew(from, book) ? from.Since : null;
-            _last[book.Id] = new(book.Id, book.Key, book.Files.Select((f, i) => new LastFile(f.Id, f.Path, book.KeyAt(i), Length(f))).ToList(), since);
+            _last[book.Id] = new(book.Id, book.Key, book.Files.Select((f, i) => new LastFile(f.Id, f.Path, book.KeyAt(i), Length(f))).ToList(), since, null);
         }
 
         // One whose id has a book now stays only while it waits; one that is gone, until it is told.
@@ -307,7 +306,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         }
     }
 
-    private Last WaitingBook(Guid id) => _missed.TryGetValue(id, out var missed) ? missed.Was : _last[id];
+    private Last WaitingBook(Guid id) => _missed.GetValueOrDefault(id) ?? _last[id];
 
     // ---------- which book fits
 
@@ -329,13 +328,13 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     // Whether this pass told what a book is now, or that it is the book there still.
     private bool IsTold(Last was) => _to.ContainsKey(was.Id) || _from.GetValueOrDefault(was.Id) == was;
 
-    // When a pass first missed a book: now, unless an earlier one did.
-    private DateTime GoneAt(Last was) => _missed.TryGetValue(was.Id, out var missed) && missed.Was == was ? missed.Since : _now;
+    // When a pass first missed a book, or files of it: now, unless an earlier one did.
+    private DateTime GoneAt(Last was) => was.Missed ?? _now;
 
     // Since when a book is where it is; null when it is one there was before, or was there at the first pass.
     private DateTime? Came(Book book) =>
         _last.TryGetValue(book.Id, out var last) ? last.Since
-            : _missed.TryGetValue(book.Id, out var missed) && StillThere(missed.Was) ? missed.Was.Since : _now;
+            : _missed.TryGetValue(book.Id, out var missed) && StillThere(missed) ? missed.Since : _now;
 
     // Of the books that fit one, those that came as it went or after that; when none did, those that came just before, as a
     // pass can come between: a scan can add the new folder before it takes out the old one.
@@ -485,8 +484,9 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     // The first of a key: files of the same size and name in two disc folders can't be told apart.
     private Guid? FileOf(Last was, FileKey key) => was.Files.Find(f => f.Key == key) is { } file ? File(file.Id) : null;
 
-    // A book as a pass saw it: where, its files, and since when it is there (as Came says).
-    private sealed record Last(Guid Id, string Path, List<LastFile> Files, DateTime? Since);
+    // A book as a pass saw it: where, its files, since when it is there (as Came says), and when it, or files of it that wait to
+    // be read, were first missed.
+    private sealed record Last(Guid Id, string Path, List<LastFile> Files, DateTime? Since, DateTime? Missed);
 
     private sealed record LastFile(Guid Id, string Path, FileKey? Key, long? Length);
 }
