@@ -92,7 +92,7 @@ function playSettled(n) {
     } else {
         earlierPlays = earlierPlays.filter(function (p) { return p[0] !== n || p[1]; });
     }
-    if (newestFailed && !playPending() && !presses.some(function (p) { return p.own && !isOutdone(p.n); })) {
+    if (newestFailed && !playPending() && !presses.some(ownComing)) {
         stopLetGo(); // nothing is to come in place of what the player let go of had (skipped-load, rule 8)
     }
 }
@@ -209,25 +209,16 @@ function numberAsked(options) {
     return n;
 }
 
-// Whether options are a play's, asked about for its step 2: 1, or 2 for ones an older play was asked about with (the first
-// item picked, played again from the queue); else 0. playbackManager gives a play's options isFirstItem as the play
-// begins (2395), and asks about those of an item that may come next too (askedAhead). Each player is asked within the
-// turn (3054-3071): the first one asked counts.
+// Whether options are a play's, asked about for its step 2. playbackManager gives a play's options isFirstItem as the
+// play begins (2395), and asks about those of an item that may come next too (askedAhead). Each player is asked within
+// the turn (3054-3071): the first one asked counts.
 function playAsks(options) {
     if (!options || !Object.prototype.hasOwnProperty.call(options, 'isFirstItem') || options === askedAhead || options === askedNow) {
-        return 0;
+        return false;
     }
     askedNow = options;
     Promise.resolve().then(function () { askedNow = null; });
-    if (options.__wcfAsked) {
-        return 2;
-    }
-    try {
-        Object.defineProperty(options, '__wcfAsked', { value: true }); // not enumerable: copied nowhere
-    } catch (e) {
-        return 0;
-    }
-    return 1;
+    return true;
 }
 
 // Step 2: asked(n, item) for each play playbackManager is about to choose a player for. n is 0 for one with no
@@ -255,10 +246,10 @@ function numberAskedPlays(player) {
     noteStreams(player); // for the fixes that put a stream back, or close it (closeLive)
     var make = function (before) {
         return function (item, options) {
-            var asks = playAsks(options);
-            if (asks) {
+            if (playAsks(options)) {
                 var marked = markedPlays[options.aspectRatio] || 0;
-                var n = asks > 1 ? 0 : numberAsked(options) || (pressOf(marked) ? marked : 0); // again: a number there is an older press's
+                // In a SyncPlay group a number there is that of a play from before it, of the same item.
+                var n = playsHere(foundPm) ? numberAsked(options) || (pressOf(marked) ? marked : 0) : 0;
                 if (playAskedFns.some(function (asked) {
                     return attempt('a player asked for an item', asked, [n, item]) === true;
                 })) {
@@ -305,7 +296,8 @@ function playNumber(stream) {
 // While the call runs, the item has a copy of them instead, with the press's number, which that play alone goes on with
 // (steps 2 and 3, as any); then its own again, with what playbackManager changed. Jellyfin's own next item, as one ends,
 // is such a press, but no pick of the user's (own).
-var presses = []; // { n, own, since: the newest play at the item's end, for an own one, done: come, refused or failed }
+// { n, own, since: the newest play at the last item's end, done: come, refused or failed, made: its play has begun }
+var presses = [];
 var PRESSES_AT_MOST = 20;
 var PRESS_CHANGES = ['fullscreen', 'isFirstItem', 'mediaSourceId', 'startPositionTicks'];
 var ownNext = {}; // Jellyfin's own Next, at the last end: { state: that end's, newest: the newest play then, due: still to make }
@@ -359,22 +351,37 @@ function numberPress(pm, name, args, run) {
         return run();
     }
     var own = name === 'nextTrack' && !args[0] && !!ownNext.due;
-    var press = { n: keepPlayNumber(), own: own, since: own ? ownNext.newest : 0, done: false, made: false };
+    var press = { n: keepPlayNumber(), own: own, since: ownNext.newest, done: false, made: false };
     var mine = item.playOptions = pressOptions(press, options);
-    ownNext.due = ownNext.due && !own;
+    if (own) {
+        ownNext.due = false;
+    }
     try {
         return run();
     } finally {
         item.playOptions = options;
         if (press.made) {
             presses = presses.concat(press).slice(-PRESSES_AT_MOST);
-            PRESS_CHANGES.forEach(function (name) {
-                if (options && name in mine) {
+            (options ? PRESS_CHANGES : []).forEach(function (name) {
+                if (name in mine) {
                     options[name] = mine[name];
                 }
             });
         }
     }
+}
+
+// numberPress around those three. before(name): a fix's own step ahead of it.
+function hookPresses(pm, before) {
+    ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
+        chainMethod(pm, name, function (method) {
+            return function () {
+                var self = this, args = arguments;
+                before(name);
+                return numberPress(pm, name, args, function () { return method.apply(self, args); });
+            };
+        });
+    });
 }
 
 // The press play n is of, or undefined.
@@ -384,16 +391,21 @@ function pressOf(n) {
 
 // Whether play n is Jellyfin's own next item.
 function isOwnNext(n) {
-    return !!n && !!(pressOf(n) || {}).own;
+    return !!(pressOf(n) || {}).own;
+}
+
+// Whether press p is Jellyfin's own next item, still to come.
+function ownComing(p) {
+    return !!p && p.own && !p.done && p.since >= newestPlay;
 }
 
 // Whether play n goes no further: something newer has been picked, for Jellyfin's own since the item's end.
 function isOutdone(n) {
     var press = pressOf(n);
-    return press && press.own ? press.done || press.since < newestPlay : isOlder(n);
+    return press && press.own ? !ownComing(press) : isOlder(n);
 }
 
-// Play n comes to nothing, or, Jellyfin's own, has come.
+// Play n comes to nothing.
 function playOver(n) {
     var press = pressOf(n);
     if (press) {
@@ -416,13 +428,12 @@ if (on['skipped-load'] || on['next-stop']) {
                 return numberPlay(pm, play, this, arguments);
             };
         });
-        (on['next-stop'] ? [] : ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem']).forEach(function (name) {
-            chainMethod(pm, name, function (method) { // else in next-stop's own step there
-                return function () {
-                    var self = this, args = arguments;
-                    return numberPress(pm, name, args, function () { return method.apply(self, args); });
-                };
-            });
+        if (!on['next-stop']) { // else with its own step there
+            hookPresses(pm, noop);
+        }
+        onPlaybackEvent(pm, 'playbackcancelled', function () {
+            cancelling = true;
+            setTimeout(function () { cancelling = false; }, 0);
         });
     });
 }
@@ -440,10 +451,6 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             }
             Promise.resolve().then(function () { askedAhead = null; });
             reported(info);
-        });
-        onPlaybackEvent(pm, 'playbackcancelled', function () {
-            cancelling = true;
-            setTimeout(function () { cancelling = false; }, 0);
         });
     });
     onEachPlayer(numberAskedPlays);

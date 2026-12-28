@@ -422,7 +422,7 @@ async function queue(items, opts = {}) {
         said: () => t.pm.messages.join(),
         next: () => t.pm.nextTrack(t.pm.getCurrentPlayer()),
         previous: () => t.pm.previousTrack(t.pm.getCurrentPlayer()),
-        first: () => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[0].PlaylistItemId, t.pm.getCurrentPlayer()),
+        tap: i => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[i].PlaylistItemId, t.pm.getCurrentPlayer()),
         stop: () => t.pm.stop(t.pm.getCurrentPlayer()),
         closePage: () => {
             const page = t.w.document.body.appendChild(t.w.document.createElement('div'));
@@ -497,7 +497,7 @@ test('server-wait', async check => {
     for (const [name, items, move] of [
         ['Previous', songs(), t => t.previous()],
         ['Previous, an episode', shows(), t => t.previous()],
-        ['another entry of the queue', songs(), t => t.first()]
+        ['another entry of the queue', songs(), t => t.tap(0)]
     ]) {
         const t = await queue(items);
         t.next();
@@ -699,7 +699,7 @@ test('server-wait', async check => {
     // Next, when what waits isn't the queue's next.
     for (const [name, move, expected] of [
         ['Previous', t => t.previous(), 'song3'],
-        ['an entry picked', t => t.first(), 'song3'],
+        ['an entry picked', t => t.tap(0), 'song3'],
         ['Repeat One\'s repeat', t => { t.pm.setRepeatMode('RepeatOne'); t.media.finish(t.lastElement()); }, 'song3']
     ]) {
         const t = await queue(songs(), { fixes: SCRIPT_FIXES });
@@ -826,7 +826,7 @@ test('server-wait', async check => {
     // An entry tapped, the one a Next pressed twice already waits for.
     const t = await waiting(songs());
     t.next();
-    t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[1].PlaylistItemId, t.pm.getCurrentPlayer());
+    t.tap(1);
     await wait(5000);
     t.pm.queueNext({ items: [songItem('sooner')] });
     await t.back(5000);
@@ -835,9 +835,9 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     // An entry clicked, and again as it waits.
     for (const [name, fixes] of EVERY) {
-        const t = await queue(songs(), { fixes }), click = () => t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[2].PlaylistItemId, t.pm.getCurrentPlayer());
+        const t = await queue(songs(), { fixes });
         t.server.status = 0;
-        click(); await wait(5000); click(); await wait(5000);
+        t.tap(2); await wait(5000); t.tap(2); await wait(5000);
         await t.back(5000);
         check(`queue: an entry clicked again as it waits for the server: it plays (${name})`, t.starts.join() === 'song1,song3' && !t.said(), t.detail());
     }

@@ -976,16 +976,10 @@ function hookNextStops(pm) {
     hookPicks(pm);
     // Jellyfin's own nextTrack at an item's end (and setCurrentPlaylistItem, wrapping round the queue) comes in the
     // gap that end opened: part of it.
-    ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
-        chainMethod(pm, name, function (method) {
-            return function () {
-                var self = this, args = arguments;
-                if (!gap) {
-                    attempt(name, beginMove, [pm]);
-                }
-                return numberPress(pm, name, args, function () { return method.apply(self, args); });
-            };
-        });
+    hookPresses(pm, function (name) {
+        if (!gap) {
+            attempt(name, beginMove, [pm]);
+        }
     });
     onPlaybackEvent(pm, 'playbackstop', function (e, info) {
         onNextStop(pm, info, stop);

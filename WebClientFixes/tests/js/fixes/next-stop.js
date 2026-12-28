@@ -958,7 +958,7 @@ test('next-stop', async check => {
     check('next-stop: a first play that failed, then a Stop, then a song picked: it plays, nothing counted', failed.startedItems() === 'song2' && !appliedCount(failed.w, 'next-stop'), failed.detail());
 });
 // The theme's page left: jellyfin-web's own stop of the theme, naming no player, comes once another page is shown.
-const show = (t, options = {}) => viewEvent(t.w.document.body, 'viewshow', { params: {}, options });
+const show = (t, options = {}, params = {}) => viewEvent(t.w.document.body, 'viewshow', { params, options });
 const leave = t => { show(t); return t.stop ? t.stop() : t.pm.stop(); };
 test('next-stop', async check => {
     // jellyfin-web's theme media stops by itself, naming no player (themeMediaPlayer's stopIfPlaying), on a page with
@@ -1040,9 +1040,9 @@ test('next-stop', async check => {
 test('next-stop', async check => {
     // Back on the theme's own page from the queue's, where the theme plays on: jellyfin-web makes no stop of it
     // (themeMediaPlayer.js v12.4 112), so one naming no player as an item loads is the user's (a remote's).
-    const back = await firstStop('f=next-stop', { slow: true }), page = id => viewEvent(back.w.document.body, 'viewshow', { params: { id }, options: {} });
-    page('album1'); await back.pick(songItem('theme1'), THEME_PLAY); await back.fetched(); await back.arrive(); await until(() => back.startedItems() === 'theme1', 30000);
-    show(back, { supportsThemeMedia: true }); page('album1');
+    const back = await firstStop('f=next-stop', { slow: true }), page = () => show(back, {}, { id: 'album1' });
+    page(); await back.pick(songItem('theme1'), THEME_PLAY); await back.fetched(); await back.arrive(); await until(() => back.startedItems() === 'theme1', 30000);
+    show(back, { supportsThemeMedia: true }); page();
     await back.pick(); await back.pm.stop(); await back.fetched(); await wait(20);
     check('next-stop: the queue opened from a theme\'s page, and back, an item picked, a Stop naming no player: the user\'s, the item not started', back.startedItems() === 'theme1' && !back.plays() && appliedCount(back.w, 'next-stop') >= 1, back.detail());
     // A book of another plugin's player that tells nothing of its stop ends, and Stop comes before Jellyfin's own Next.

@@ -607,7 +607,8 @@ test('skipped-load', async check => {
     check('skipped-load: a film with an intro alone: the intro plays, handed no number', introAlone.sounding() === 'filmintro' && introAlone.ratios() === 'undefined' && !introAlone.counted() && !introAlone.failed(), introAlone.detail() + ' ' + introAlone.ratios());
 });
 // A queue whose first song plays.
-const queued = async (songs, fixes = 'f=skipped-load') => { const t = await skips(fixes); await t.pick(songs[0], { items: songs.map(s => Object.assign({}, s)) }); await until(() => t.now() === songs[0].Id, 9000); await followed(); return t; };
+const playQueue = async (t, items) => { await t.pick(items[0], { items: items.map(i => Object.assign({}, i)) }); await until(() => t.now() === items[0].Id, 9000); await followed(); };
+const queued = async (songs, fixes = 'f=skipped-load') => { const t = await skips(fixes); await playQueue(t, songs); return t; };
 test('skipped-load', async check => {
     // Round 2: Next, or the queue's own next song as one ends, held up; a film picked after it plays, and isn't stopped for
     // it. late: the film picked before Jellyfin has asked for that song (it asks for the user first, 3594).
@@ -1177,10 +1178,10 @@ test('skipped-load', async check => {
     const keyed = async how => {
         const t = await skips('f=skipped-load', Object.assign({ pm: { nextEpisodeAutoPlay: how !== 'off' } }, BOOKS)), items = how === 'off' ? [film1, film2] : [song1, book];
         t.w.ApiClient.getCurrentUser = () => Promise.resolve({ Configuration: { EnableNextEpisodeAutoPlay: how !== 'off' } });
-        await t.pick(items[0], { items: items.map(i => Object.assign({}, i)) }); await until(() => t.now() === items[0].Id, 9000); await followed();
+        await playQueue(t, items);
         t.media.finish(t.elements().filter(el => el.getAttribute('src') && !el.paused)[0]);
         if (how === 'off') { await wait(1500); } else { await until(() => t.now() === 'songbook1', 9000); await followed(); }
-        await t.pick(song2, { items: [song2, song3].map(i => Object.assign({}, i)) }); await until(() => t.now() === 'song2', 9000); await followed();
+        await playQueue(t, [song2, song3]);
         t.pm.nextTrack(); await wait(3000);
         return t;
     };
@@ -1188,9 +1189,9 @@ test('skipped-load', async check => {
     check('skipped-load: Next from the keyboard in an album picked after an end with no next item played, or told twice: the next song plays', keys.every(t => t.sounding() === 'song3' && t.now() === 'song3' && !t.failed()), keys.map(t => t.detail()).join(' | '));
     // Next to a book of that player's; later a film picked over an album, then Next, refused: nothing plays, all let go of.
     const later = await besideBooks('f=skipped-load'), { pm } = later;
-    await later.pick(song1, { items: [song1, book].map(i => Object.assign({}, i)) }); await until(() => later.now() === 'song1', 9000); await followed();
+    await playQueue(later, [song1, book]);
     pm.nextTrack(later.audio); await until(() => later.now() === 'songbook1', 9000); await followed();
-    await later.pick(song2, { items: [song2, song3].map(i => Object.assign({}, i)) }); await until(() => later.now() === 'song2', 9000); await followed();
+    await playQueue(later, [song2, song3]);
     await later.pickHeld('info', film1); await wait(3000); pm.nextTrack(later.audio); await until(() => pm.held('playbackInfo') === 2, 9000); await followed();
     await later.info(); pm.unhold('playbackInfo'); pm.release('playbackInfo', new Error('refused')); await wait(1500);
     check('skipped-load: Next to another plugin\'s book, and later a film, then Next, refused by the server: nothing plays, the queue let go of', !later.sounding() && !later.now() && !pm.getCurrentPlayer() && !pm.playlist.length && !later.failed(), `queue ${pm.playlist.length} ${later.detail()}`);

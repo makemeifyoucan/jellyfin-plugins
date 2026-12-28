@@ -267,7 +267,7 @@ function playAsked(n) {
 // Rule 8: whether what the current player was stopped for goes no further once a newer play is chosen a player for: the
 // newest play, or Jellyfin's own next item, still being fetched (7), or a load of one of jellyfin-web's players (2).
 function canEndLast() {
-    return playPending() || (isOwnNext(lastChosen) && !isOutdone(lastChosen)) || openLoads.some(function (load) {
+    return playPending() || ownComing(pressOf(lastChosen)) || openLoads.some(function (load) {
         var n = playNumber(load.stream);
         return n === newestPlay || isOwnNext(n);
     });
@@ -278,11 +278,18 @@ function playChosen(n, item) {
     if (!n || !playsHere(foundPm) || isOutdone(n)) {
         return;
     }
-    var current = currentPlayer(foundPm), own = isOwnNext(n), held = 0;
+    var current = currentPlayer(foundPm), held = 0;
     if (otherLocalPlayer(current) && current.streamInfo) {
         stoppedFor = n;
     }
-    if (!own && webPlayer(current) && !current.streamInfo) {
+    if (isOwnNext(n)) {
+        lastChosen = n;
+        if (current && !current.streamInfo) {
+            playOver(n); // lost (3617)
+        }
+        return;
+    }
+    if (webPlayer(current) && !current.streamInfo) {
         if (heldMove && heldMove.player === current) {
             held = lastChosen; // server-wait's: never answered, and the player let go of for this turn (letPlayPass)
             current = null;
@@ -292,15 +299,13 @@ function playChosen(n, item) {
         }
     }
     lastChosen = n;
-    if (!own) {
-        olderPlay(n); // the newest, from here on
-    }
+    olderPlay(n); // the newest, from here on
     if (held) {
         playOver(held);
     }
     if (current && !current.streamInfo) {
-        playOver(n); // lost (3617)
-    } else if (!own) {
+        playOver(n); // lost
+    } else {
         endOlder(current);
     }
 }
@@ -350,12 +355,12 @@ function startedElsewhere() {
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = playNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled, own = isOwnNext(n);
-    if (n && ours && (own ? isOutdone(n) : olderPlay(n))) {
+    if (ours && (own ? isOutdone(n) : olderPlay(n))) {
         playOver(n); // its call never does: not to be gone back to if the newest fails
         return withhold(player, stream, had, tellOlder);
     }
     if (own) {
-        pressOf(n).done = true; // it has come
+        pressOf(n).done = true; // it has come (not playOver: nothing is to be let go of for it)
     }
     if (n && ours && givesWay(n) && startedElsewhere()) {
         hideSpinner();
