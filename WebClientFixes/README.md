@@ -740,6 +740,10 @@ raises no event. With its switch on, under a lock, for each session:
   from the app it is never put back: which one plays is unknown. One of Jellyfin's own ticks for the item before
   (they run on until its Stop is handled) writes that item's position over the session's, so what was remembered is
   forgotten until the next report or tick of the item that plays.
+- The late Stop can also be handled inside a Start, after Jellyfin showed the item and before it tells the listeners: the
+  session then shows nothing at the Start. Unless the item's own Stop came last, the fix remembers what the Start's
+  event holds (the item's details, position and media source), and whichever of the two events comes second puts the
+  item back. The pause state and the rest come with its next report.
 - At a Stop of another item that names a play session (Jellyfin's idle check names none), after which the session
   shows nothing, it puts back what it remembered. *Stepped in* counts each item put back, for its device.
 - What it put back it takes away again at the item's own Stop (the same item, or the same play session when the Start
