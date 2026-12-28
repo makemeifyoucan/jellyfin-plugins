@@ -3728,6 +3728,7 @@ run(async () => {
             xhr.headers = {};
             xhr.open = (m, url) => { xhr.method = m; xhr.url = url; };
             xhr.setRequestHeader = (k, v) => { xhr.headers[k] = v; };
+            xhr.getResponseHeader = k => (xhr.gives || {})[k] || null; // gives: { raw: { gives } }
             xhr.send = () => {
                 asked.push(xhr);
                 const a = t.answer(xhr);
@@ -4407,6 +4408,43 @@ run(async () => {
             t.w.close();
         }
         {
+            // A connection that takes everything and sends nothing, DogEar's server answering: cut each time (player.js,
+            // "a stream gone silent"), one break as far as the tries go. Nothing on the way is a pause.
+            const t = await playing(NO, { method: 'DirectPlay' });
+            const toasts = t.toastLog();
+            let pauses = 0;
+            t.hub.deps.events.on(t.player, 'pause', () => { pauses++; });
+            t.media.fails = url => (url.startsWith('data:') ? 4 : 0);
+            t.slow = true;
+            t.media.state(t.a).networkState = 2;
+            t.a.dispatchEvent(new t.w.Event('waiting'));
+            for (let i = 0; i < 60 && !t.player.paused(); i++) {
+                await wait(5000);
+            }
+            const asked = t.asked.length;
+            await wait(60000);
+            check('a stream gone silent, and each new one: given up on after three asks, with one message of each kind', t.player.paused() === true && asked === 3
+                && t.asked.length === 3 && playingItem(t) === MULTI_IDS[1] && toasts.join('|') === LOST + '|' + STILL && pauses === 1,
+            { asked, more: t.asked.length - asked, toasts, pauses, paused: t.player.paused() });
+            t.w.close();
+        }
+        for (const [frozen, moved] of [[2 * 60000, true], [3 * 3600000, false]]) {
+            // A page the phone froze in such a silence: minutes on, the server is asked first whether the book went on
+            // elsewhere; hours on, the book stands paused, and a Play asks.
+            const t = await playing(moved ? YES : NO, { method: 'DirectPlay' });
+            let loads = 0;
+            t.media.fails = url => { loads += url.startsWith('data:') ? 0 : 1; return url.startsWith('data:') ? 4 : 0; };
+            t.media.state(t.a).networkState = 2;
+            t.a.dispatchEvent(new t.w.Event('waiting'));
+            await wait(6000);
+            t.later(frozen);
+            await wait(20000);
+            check(`a stream gone silent, the page frozen for ${moved ? 'minutes: DogEar\'s server is asked first, and the book went on elsewhere' : 'hours: nothing is asked'}, so it stands paused`,
+                loads === 0 && t.asked.length === (moved ? 1 : 0) && (!moved || t.pausedMs()[0] >= frozen) && t.player.paused() === true && t.pm.errors.length === 0,
+                { loads, asked: t.pausedMs(), paused: t.player.paused(), errors: t.pm.errors.length });
+            t.w.close();
+        }
+        {
             // The device's clock set back while the book is away (a phone correcting its time as the network returns):
             // the five minutes don't end at once, and the question still carries the whole time away, so that a move
             // elsewhere in it is seen.
@@ -4589,11 +4627,13 @@ run(async () => {
         }
         for (const [name, answer, away] of [
             ['the book gone from the server (404)', { status: 404, responseText: '{"title":"Not Found","status":404}' }],
+            ['DogEar gone from the server (Jellyfin\'s own 404, empty)', { status: 404, responseText: '', gives: { 'X-Response-Time-ms': '0.4' } }],
             ['the sign-in over (401)', { status: 401, responseText: '' }],
             ['an error of the server\'s (500)', { status: 500, responseText: 'Error processing request.' }],
             ['the server starting (503)', { status: 503, responseText: '{}' }, true],
             ['a proxy with no server behind it (502)', { status: 502, responseText: '<html>' }, true],
             ['a proxy that knows no server there (its own 404)', { status: 404, responseText: '404 page not found' }, true],
+            ['a proxy\'s own 404, empty', { status: 404, responseText: '' }, true],
             ['a proxy\'s page (200)', { status: 200, responseText: '<html>' }, true]
         ]) {
             const t = await ended(() => ({ raw: answer }));
@@ -4684,6 +4724,23 @@ run(async () => {
             await wait(1000);
             check('a converted file ended with the server away, a seek back: it plays on from there once the server is back', t.told() === 0 && t.file() === 2
                 && t.at() >= 249 && t.at() <= 260 && t.a.paused === false && t.player.paused() === false, { told: t.told(), file: t.file(), at: t.at(), paused: t.player.paused() });
+            t.w.close();
+        }
+        {
+            // ...and that stream fails as it starts: a break then, asked about as one, not each 5 s as an end is.
+            const t = await ended(NONE, { method: 'Transcode' });
+            await wait(7000);
+            t.media.fails = () => 4;
+            t.answer = NO;
+            t.pm.seek(250 * TICKS);
+            const from = t.asked.length;
+            await wait(19000);
+            check('a converted file ended with the server away, a seek back whose stream fails: asked about as any break, and not given up on in seconds', t.asked.length - from <= 2
+                && t.player.paused() === false && t.told() === 0, { asked: t.asked.length - from, paused: t.player.paused(), told: t.told() });
+            t.media.fails = {};
+            await wait(16000);
+            check('a converted file ended with the server away, a seek back whose stream fails: it plays on from there in the end', t.at() >= 249 && t.at() <= 270 && t.file() === 2
+                && t.a.paused === false && t.player.paused() === false, { at: t.at(), file: t.file(), paused: t.player.paused() });
             t.w.close();
         }
         {

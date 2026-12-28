@@ -102,7 +102,7 @@ function serverPlays(player, profile, container, codec) {
 // (seconds, null: unknown until media.metadata), profile, settings, features, userAgent, android (the app's
 // NativeInterface on the page), own (Jellyfin's own players beside DogEar's: own-players.js), pm (playbackManager
 // options), beforeLoad(w), declines (DogEar doesn't take a break of the stream, so it is jellyfin-web's, as in a SyncPlay
-// group). t.clock(ms) moves Date.now on and runs the timers of a second or more that fall due (shorter
+// group). t.freeze(ms) moves it on alone, as for a page the phone froze: its timers run late. t.clock(ms) moves Date.now on and runs the timers of a second or more that fall due (shorter
 // ones run as usual).
 async function setup(o = {}) {
     const { w, errors } = newPage();
@@ -194,6 +194,7 @@ async function setup(o = {}) {
         w, media, hub, rec, player, own, pm, deps, errors, Player,
         el: () => hub.element(),
         clock,
+        freeze: ms => { now += ms; },
         audio: media.audio,
         close: () => w.close()
     };
@@ -893,6 +894,26 @@ run(async () => {
         done(t, 'direct, a break, a place picked');
     }
     {
+        // Places picked between the asks, each a new direct stream: still the asks in a row, so the third converts.
+        const t = await directPlay();
+        t.away = true;
+        await t.breaks();
+        for (let i = 1; i < 3; i++) {
+            t.pm.seek((20 + i) * MIN);
+            await turns();
+            t.clock(20000);
+            t.hub.askAgain();
+            await turns();
+        }
+        const direct = t.pm.streamInfos.every(s => s.playMethod !== 'Transcode');
+        t.away = false;
+        t.hub.askAgain();
+        await turns();
+        check('direct, a break, places picked with the server away: the third ask converts all the same', direct && last(t.pm.streamInfos).playMethod === 'Transcode'
+            && near(t.at(), 22 * 60, 1) && t.player.paused() === false, { direct, methods: t.pm.streamInfos.map(s => s.playMethod), at: t.at(), loads: t.loads.length });
+        done(t, 'direct, a break, places picked');
+    }
+    {
         // A file that can't be decoded where it is loaded again: jellyfin-web's, which converts it.
         const t = await directPlay();
         t.media.playRejects = url => (isStatic(url) ? 'MediaDecodeError' : null);
@@ -983,6 +1004,52 @@ run(async () => {
         check('converted, a new stream with no data at all: given a minute, then a break, and at DogEar\'s ask it plays from there', waited && cut
             && t.at() === 1200 && t.player.paused() === false, { waited, cut, at: t.at(), lost: t.rec.lost.length, errors: t.pm.errors });
         done(t, 'converted, silent as it starts');
+    }
+    {
+        // The same started while the book is paused: its play() is nobody's then, and Play is what waits for it.
+        const t = await convertedPlay();
+        t.pm.pause();
+        t.o.hangs = true;
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.pm.unpause();
+        await turns();
+        t.silent('waiting');
+        await t.wait(58);
+        const waited = t.cuts() === 0 && t.at() === 1200;
+        await t.wait(4);
+        check('converted, a new stream with no data at all, asked for while paused: given its minute too', waited && t.cuts() === 1 && t.at() === 1200,
+            { waited, cuts: t.cuts(), at: t.at() });
+        done(t, 'converted, silent as it starts, paused');
+    }
+    for (const [method, start] of [['direct', directPlay], ['converted', convertedPlay]]) {
+        // A page the phone froze in the silence: hours on, the book may have gone on elsewhere. Nothing is loaded until
+        // DogEar has asked, and the break is as old as the silence.
+        const t = canGoSilent(await start());
+        t.silent('waiting');
+        const at = t.hub.clock();
+        await t.wait(11);
+        t.freeze(3 * 3600000);
+        await t.wait(5);
+        const lost = t.rec.lost.map(l => [].concat(l)[0]);
+        check(`${method}, gone silent, the page frozen for hours: nothing is loaded, and the break is told as of the silence`, t.cuts() === 1 && t.pm.streamInfos.length === 1
+            && (t.loads || []).length === 0 && t.pm.errors.length === 0 && t.hub.brokeOff() === true && lost.length === 1 && near(lost[0], at, 100), { lost, at, streams: t.pm.streamInfos.length });
+        t.hub.askAgain();
+        await turns();
+        check(`${method}, gone silent, the page frozen for hours: DogEar's ask brings it back in its place`, near(t.at(), 690, 1) && t.player.paused() === false, { at: t.at() });
+        done(t, method + ', silent, frozen');
+    }
+    {
+        // The source taken away pauses the element before its failure comes: no pause of the listener's.
+        const t = canGoSilent(await directPlay());
+        const seen = [];
+        let pauses = 0;
+        t.el().addEventListener('emptied', () => { if (t.cuts()) { seen.push(t.player.paused()); } });
+        t.hub.deps.events.on(t.player, 'pause', () => { pauses++; });
+        t.silent('waiting');
+        await t.wait(16);
+        check('direct, gone silent: the book is shown as playing all through its cut', t.cuts() === 1 && seen.length > 0 && !seen.includes(true) && pauses === 0, { seen, pauses });
+        done(t, 'direct, silent, shown as playing');
     }
     for (const [what, set, live] of [
         ['a slow connection, its data still coming', t => t.el().dispatchEvent(new t.w.Event('progress'))],

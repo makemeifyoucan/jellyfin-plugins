@@ -2948,7 +2948,8 @@
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included
     // (waitMs, or a second and a half); its second argument tells whether the server answered at all, a refusal included (the
     // book gone since, the sign-in over). A proxy answers for a server that is away: with 502 to 504 or its own codes, some
-    // with a 404 of theirs, which isn't JSON as Jellyfin's is.
+    // with a 404 of theirs. Jellyfin's is JSON, or, DogEar gone from it, empty, with the time it took in a header
+    // (ResponseTimeMiddleware.cs 12.4 line 17).
     // Elsewhere is another device, or another tab of this one: hub.page names this tab, as its player's plays do.
     // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
     // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
@@ -2964,7 +2965,7 @@
                 body = JSON.parse(xhr.responseText);
             } catch (e) { /* not JSON: a proxy's page, or no body */ }
             var said = s === 200 && !!body && typeof body.Moved === 'boolean';
-            done(said && body.Moved, said || s === 401 || s === 403 || s === 500 || (s === 404 && !!body));
+            done(said && body.Moved, said || s === 401 || s === 403 || s === 500 || (s === 404 && !!(body || xhr.getResponseHeader('X-Response-Time-ms'))));
         };
         xhr.send();
     }
@@ -3058,9 +3059,9 @@
     }
 
     // The player's stream broke off (hub.streamLost), of a file that has played here, the sound stopped at left (by
-    // hub.clock: see the player's broke). Answers whether the break is DogEar's: the player then keeps from
-    // jellyfin-web what it would stop the book for. Not in a SyncPlay group, whose devices go on together, nor of a
-    // file DogEar doesn't follow.
+    // hub.clock: see the player's broke), the stream broken off at `at` (the same, but for a paused book). Answers
+    // whether the break is DogEar's: the player then keeps from jellyfin-web what it would stop the book for. Not in a
+    // SyncPlay group, whose devices go on together, nor of a file DogEar doesn't follow.
     // DogEar asks for it (a record stands), unless the book stands paused (the player says so: hub.brokeOff), by the
     // listener or given up on: that one waits for a Play, which asks.
     // A break of the stream that ended the last one, under a minute after its start and with nothing asked for
@@ -3069,7 +3070,7 @@
     // (jellyfin-web alone stops the book at the third).
     // ended: the file is at its end, and waits for the server (player.js, ended). Not one whose end goes no further: a
     // start of DogEar's is on its way, or the book ended already, at its skipped end credits.
-    function streamLost(left, ended) {
+    function streamLost(left, ended, at) {
         var pm = localPlayer(), file = playingId(), r = reconnecting();
         if (!r) {
             if (fileIndexOf(file) < 0 || !pm || pm.syncPlayEnabled || remoteDogEar() || (ended && (planPending() || endHandled(state.detail)))) {
@@ -3078,19 +3079,21 @@
             if (!hub.brokeOff()) {
                 return true;
             }
-            var now = hub.clock(), b = lostBefore, same = !!b && !ended && !askedSince(b) && now - b.back < LOST_SAME_MS;
+            var b = lostBefore, same = !!b && !ended && !askedSince(b) && at - b.back < LOST_SAME_MS;
             r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: left,
-                at: same ? now - (b.back - b.at) : now, tries: same ? b.tries : 0, looks: same ? b.looks : 0, told: same && b.told };
+                at: same ? at - (b.back - b.at) : at, tries: same ? b.tries : 0, looks: same ? b.looks : 0, told: same && b.told };
             countPicks(r);
             diag('stream lost', { ended: ended });
             hub.lost(true);
             lostSoon(r);
             tickSoon();
         }
-        if (ended) { // the last break's new stream can find nothing left to play: asked at once then too
-            r.ended = true;
+        if (ended || r.ended) { // the last break's new stream can find nothing left to play, or a place before the end be picked
+            r.ended = ended;
             lostSoon(r);
-            lostQuestion(r);
+            if (ended) {
+                lostQuestion(r); // at once
+            }
         }
         return true;
     }

@@ -199,10 +199,10 @@
         }
 
         // DogEar's hook hub[name], where audiobooks.js set it, and its answer. A failure in it is thrown on its own.
-        function tellDogEar(name, data, more) {
+        function tellDogEar(name, data, more, last) {
             if (typeof hub[name] === 'function') {
                 try {
-                    return hub[name](data, more);
+                    return hub[name](data, more, last);
                 } catch (e) {
                     setTimeout(function () { throw e; }, 0);
                 }
@@ -451,17 +451,18 @@
             // stands paused. A new stream that fails before it plays leaves that as it was; one that plays ends it
             // (element). A place picked since doesn't move it: DogEar's own seeks (the smart rewind, a credits skip)
             // come as the listener's do, and a question cut short by one would miss a move elsewhere.
-            var now = hub.clock();
+            var when = silenced || hub.clock();
             var minute = errorsLive && at - (opts.playerStartPositionTicks || 0) / TICKS_PER_MS >= 60000;
-            var again = !minute && brokenOff && brokenOff.stream === opts;
-            brokenOff = { at: now, stream: opts, end: end, loads: again ? brokenOff.loads : 0, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || now };
+            // loads: the file's in a row, not the stream's alone: a place picked meanwhile brings another.
+            var loads = !minute && brokenOff ? brokenOff.loads : 0;
+            brokenOff = { at: when, stream: opts, end: end, loads: loads, left: (brokenOff && brokenOff.left) || (startPaused && leftAt) || when };
             if (!end && minute) {
                 uncounted();
             }
             // taken: the break is DogEar's (its answer): it asks for it, or, the book paused, a Play will. One that
             // isn't (a SyncPlay group, a book it doesn't follow, no page) is jellyfin-web's alone, as without this
             // player's asking.
-            return (brokenOff.taken = heard && !!tellDogEar('streamLost', brokenOff.left, !!end));
+            return (brokenOff.taken = heard && !!tellDogEar('streamLost', brokenOff.left, !!end, when));
         }
 
         // A new stream whose start failed (name: its play()'s error) with no failure to answer jellyfin-web with:
@@ -502,6 +503,9 @@
         // told when DogEar takes the break: DogEar asks instead, some seconds on and a few times at most, and an ask
         // (again: DogEar's, or a Play's) starts the retries over.
         function failBreak(again) {
+            if (!again && brokenOff.taken && hub.clock() - brokenOff.at > 60000) {
+                return; // found late (a page frozen in a silence): DogEar asks first whether the book went on elsewhere
+            }
             if (loadAgain(again)) {
                 return;
             }
@@ -649,32 +653,33 @@
         var SILENCE_LOOK_MS = 5000, SILENT_LOOKS = 3, SILENT_LOOKS_STARTING = 12;
         var fed = false;      // data came since the last look
         var watching = 0;     // the next look's timer
-        var silenced = false; // the source was taken away
+        var silenced = 0;     // the source was taken away: when the sound stopped, by hub.clock
 
         function watchSilence() {
             if (!opts || !heard || startPaused || watching) {
                 return;
             }
-            var at = el.currentTime, looks = 0;
+            var at = el.currentTime, stoodAt = hub.clock(), looks = 0;
             fed = false;
             watching = setTimeout(function look() {
                 var moved = el.currentTime !== at, asks = el.networkState === 2;
                 var over = !opts || startPaused || el.error || el.ended || (watchedPm || {}).syncPlayEnabled || (moved && (fed || !asks));
                 looks = moved || fed || !asks ? 0 : looks + 1;
                 at = el.currentTime;
+                stoodAt = looks ? stoodAt : hub.clock();
                 fed = false;
-                var silent = !over && looks >= (errorsLive || direct() ? SILENT_LOOKS : SILENT_LOOKS_STARTING);
+                var silent = !over && looks >= (direct() || el.readyState ? SILENT_LOOKS : SILENT_LOOKS_STARTING);
                 watching = over || silent ? 0 : setTimeout(look, SILENCE_LOOK_MS);
                 if (silent) {
-                    cutSilent();
+                    cutSilent(stoodAt);
                 }
             }, SILENCE_LOOK_MS);
         }
 
-        function cutSilent() {
+        function cutSilent(stoodAt) {
             var ms = fileMs();
             log('stream silent', { s: Math.round(ms / 100) / 10, started: errorsLive });
-            silenced = true;
+            silenced = stoodAt;
             pendingStartS = ms / 1000; // the element is at 0 from here on
             el.src = 'data:,'; // no source at all would give no error
         }
@@ -965,7 +970,7 @@
             heard = heard && more; // a new file's hasn't been
             startAsleep = streamInfo; // DogEar is told should it start into a sound path that stays asleep (watchSleep)
             watching = clearTimeout(watching);
-            silenced = false;
+            silenced = 0;
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
             var startTicks = streamInfo.playerStartPositionTicks || 0;
@@ -1242,7 +1247,7 @@
         // While DogEar asks for a stream that broke off, the book is shown as playing: a press on any control is then
         // a Pause, which ends the asking and keeps the book quiet (dogear-bug-broken-stream-silent).
         function asking() {
-            return asksOn && hub.brokeOff();
+            return (asksOn || (silenced && !el.error)) && hub.brokeOff(); // or is about to: the failure of a silent one is to come
         }
 
         self.paused = function () {
@@ -2680,9 +2685,9 @@
             return direct() ? Math.floor(elementSeconds() * TICKS) : 0;
         };
 
-        // Whether the stream playing ran out (at the file's end too, while that waits: see ended) or failed, not paused by the
-        // listener: the element says paused all the same.
-        hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error); };
+        // Whether the stream playing ran out (at the file's end too, while that waits: see ended), failed or was taken away
+        // (cutSilent), not paused by the listener: the element says paused all the same.
+        hub.brokeOff = function () { return !!opts && !startPaused && !!(el.ended || el.error || silenced); };
         // DogEar's asking for a stream that broke off (audiobooks.js, "a stream that broke off"): whether it is on (lost,
         // told to jellyfin-web as a Play or a Pause when that changes what it was told last), and each ask (askAgain).
         // What it was told last is what paused() answers, except for a pause the asking hid (hidPause) that stands
