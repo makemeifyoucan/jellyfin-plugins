@@ -15649,6 +15649,55 @@ run(async () => {
             t.w.close();
         }
         {
+            // A sleep timer set in the player of a book picked over a file of no book, whose start then fails; then a file of
+            // another book, and the first one again.
+            const t = await signal(Object.assign({}, SPLIT_ROUTES, BOOK2_HERE));
+            interceptGet(t, new RegExp(SLOW + A1), () => Promise.reject({ status: 404 }));
+            await addAudio(t.w, A1, 60);
+            await wait(1300);
+            await t.go(BOOK1); // book2's here
+            t.pm.hold('items');
+            t.page().querySelector('[data-act="resume"], [data-act="play"]').click();
+            await wait(1000);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            for (let i = 0; i < 3; i++) {
+                await wait(9000);
+                if (t.pm.held('items')) {
+                    t.pm.release('items', new Error('no signal'));
+                }
+            }
+            t.pm.unhold('items');
+            await addAudio(t.w, SPLIT_IDS[0], 60);
+            await wait(5000);
+            await addAudio(t.w, A1, 60);
+            await wait(5000);
+            const early = t.hub.element().paused;
+            await wait(15 * 60000);
+            check('a sleep timer set over a file of no book, a file of a book played in between: it still pauses what plays', !early && playingItem(t) === A1 && t.hub.element().paused, { early, item: playingItem(t), paused: t.hub.element().paused, said: t.toasts });
+            t.w.close();
+        }
+        {
+            // A sleep timer set in the player of a book on its way, which plays; then a file of no book.
+            const t = await signal(Object.assign({}, CRED_ROUTES, BOOK2_HERE));
+            interceptGet(t, new RegExp(SLOW + '(' + A1 + '|' + CRED + ')'), () => Promise.reject({ status: 404 }));
+            await addAudio(t.w, A1, 60);
+            await wait(1300);
+            await t.go(BOOK1); // book2's here
+            t.pm.hold('items');
+            t.page().querySelector('[data-act="resume"], [data-act="play"]').click();
+            await wait(1000);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            t.pm.unhold('items');
+            t.pm.release('items');
+            await wait(5000);
+            await addAudio(t.w, CRED, 10);
+            await wait(16 * 60000);
+            check('a sleep timer set as a book is on its way, that book played, then a file of no book: the timer goes with the book', playingItem(t) === CRED && !t.hub.element().paused, { item: playingItem(t), paused: t.hub.element().paused, said: t.toasts });
+            t.w.close();
+        }
+        {
             // A sleep timer set in the player of a book picked over a file of no book, whose start then fails.
             const t = await signal(BOOK2_HERE);
             interceptGet(t, new RegExp(SLOW + A1), () => Promise.reject({ status: 404 }));

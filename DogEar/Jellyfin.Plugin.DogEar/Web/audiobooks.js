@@ -103,7 +103,7 @@
     };
     var resolveCache = {};     // itemId -> bookId | false
     var detailCache = {};      // bookId -> {t, detail}
-    var sleep = null;          // {mode:'time', loose (set as something else than a book shown here plays), endAt | left + pausedAt} | {mode:'chapter', book, chapter, bedtime}: the chapter it ends with, whether bedtime set it
+    var sleep = null;          // {mode:'time', loose (set as something else than a book shown here plays: true, or the id of a book on its way, whose timer it is once that plays), endAt | left + pausedAt} | {mode:'chapter', book, chapter, bedtime}: the chapter it ends with, whether bedtime set it
     // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), New in Your Series and Listen
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
@@ -850,6 +850,9 @@
             resolveNewFile(id);
             lookUnknown(a);
             return;
+        }
+        if (sleep && sleep.loose === state.detail.Book.Id && fileIndexOf(id) >= 0) {
+            sleep.loose = false; // set as this book was on its way: it's here
         }
         if (seekLandedInPlan) {
             seekLandedInPlan = false;
@@ -3942,9 +3945,10 @@
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
     }
 
-    // Whether a timer set now is for what plays, not for the book shown: none is, or a start has shown it already.
+    // Whether a timer set now is for what plays, not for the book shown: none is, or a start has shown it already (then
+    // the book's id: the timer is that book's once it plays, look).
     function timerLoose() {
-        return !state.detail || (!!playingId() && fileIndexOf(playingId()) < 0);
+        return !state.detail || (!!playingId() && fileIndexOf(playingId()) < 0 && state.detail.Book.Id);
     }
 
     // A timer as a report carries it to remotes (remoteReport, and what a remote shows until the next report); shownSleep
