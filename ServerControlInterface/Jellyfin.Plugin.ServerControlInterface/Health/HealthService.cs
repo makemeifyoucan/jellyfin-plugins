@@ -66,8 +66,7 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly object _storageLock = new();
     private readonly string _failingPath;
     private readonly Dictionary<string, DateTime> _failingSince; // by task id (HealthRules.FailedTasks); its own lock
-    private readonly HashSet<string> _unchecked; // those of an earlier start whose last run wasn't looked at yet in this one
-    private readonly DateTime _followedUntilUtc; // the file's, for those
+    private readonly Dictionary<string, DateTime> _unchecked; // those not looked at yet in this start: until when their runs were followed
     private bool _failingUnsaved; // the last write of it failed: the next check tries again
     private Task<List<FolderLine>>? _storage;
     private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
@@ -98,10 +97,9 @@ public sealed class HealthService : IHostedService, IDisposable
         _logger = logger;
         // Kept through a restart: Jellyfin has only a task's last run, so a dismissed alert would come back as a new one.
         _failingPath = Path.Combine(Plugin.StateFolder(paths), "failing-tasks.json");
-        var failing = JsonStateFile.Read<FailingTasks>(_failingPath, logger, "each failing task is told again") ?? new();
-        _failingSince = failing.Since;
-        _unchecked = _failingSince.Keys.ToHashSet();
-        _followedUntilUtc = failing.FollowedUntilUtc;
+        var failing = JsonStateFile.Read<Dictionary<string, FailingTask>>(_failingPath, logger, "each failing task is told again") ?? new();
+        _failingSince = failing.ToDictionary(t => t.Key, t => t.Value.SinceUtc);
+        _unchecked = failing.ToDictionary(t => t.Key, t => t.Value.FollowedUntilUtc);
     }
 
     /// <summary>
@@ -424,8 +422,19 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     // A run as it begins, the result of the one before it still there (12.4's ScheduledTaskWorker.cs:302-318): a task's
-    // first look of this start, should it run before the first check.
-    private void OnTaskExecuting(object? sender, GenericEventArgs<IScheduledTaskWorker> e) => Follow(e.Argument, e.Argument.LastExecutionResult, ended: false);
+    // first look of this start, should it run before the first check. An error here would stop the task, and reading that
+    // result can throw (ScheduledTaskWorker.cs:77-110).
+    private void OnTaskExecuting(object? sender, GenericEventArgs<IScheduledTaskWorker> e)
+    {
+        try
+        {
+            Follow(e.Argument, e.Argument.LastExecutionResult, ended: false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Server Control Interface: couldn't read the last result of {Task}", e.Argument.Name);
+        }
+    }
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
     private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e) => Follow(e.Task, e.Result, ended: true);
@@ -440,7 +449,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
     // The page's check and the alerts' can run at once: the runs are read under the lock too (tasks is read there), so
     // neither goes by older ones. Written when a task starts or stops failing, as each run of a failing one ends (for
-    // FollowedUntilUtc, should Jellyfin crash), or when the last write failed.
+    // the time it was followed until, should Jellyfin crash), or when the last write failed.
     private List<TaskFailure> FailedTasks(IEnumerable<(string Id, string Name, TaskResult? Last)> tasks, bool ended = false)
     {
         lock (_failingSince)
@@ -451,7 +460,7 @@ public sealed class HealthService : IHostedService, IDisposable
             {
                 // Begun once the plugin no longer followed the runs (it was off, say): what came before it isn't known, a
                 // success perhaps, so a failure is a new one. One only under way as Jellyfin stopped began before that.
-                if (_unchecked.Remove(id) && last?.StartTimeUtc > _followedUntilUtc)
+                if (_unchecked.Remove(id, out var followedUntil) && last?.StartTimeUtc > followedUntil)
                 {
                     _failingSince.Remove(id);
                 }
@@ -467,9 +476,15 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // Under the lock.
-    private void SaveFailing() =>
-        _failingUnsaved = !JsonStateFile.Write(_failingPath, new FailingTasks { FollowedUntilUtc = DateTime.UtcNow, Since = _failingSince }, _logger);
+    // Under the lock. A task not looked at yet keeps its time, for the next start to compare.
+    private void SaveFailing()
+    {
+        var now = DateTime.UtcNow;
+        _failingUnsaved = !JsonStateFile.Write(
+            _failingPath,
+            _failingSince.ToDictionary(t => t.Key, t => new FailingTask { SinceUtc = t.Value, FollowedUntilUtc = _unchecked.GetValueOrDefault(t.Key, now) }),
+            _logger);
+    }
 
     private string? HardwareAcceleration()
     {
@@ -639,12 +654,13 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // failing-tasks.json: when each failing task began to fail, by its id, and until when the plugin followed the tasks' runs.
-    private sealed class FailingTasks
+    // In failing-tasks.json, by the task's id: when it began to fail, and until when the plugin followed its runs.
+    // A struct: the file can't hold a null for one, which would stop Jellyfin from starting.
+    private struct FailingTask
     {
-        public DateTime FollowedUntilUtc { get; set; }
+        public DateTime SinceUtc { get; set; }
 
-        public Dictionary<string, DateTime> Since { get; set; } = new();
+        public DateTime FollowedUntilUtc { get; set; }
     }
 
     // The log's errors of the last 24 hours, the latest group first, and when the newest entry read was written.

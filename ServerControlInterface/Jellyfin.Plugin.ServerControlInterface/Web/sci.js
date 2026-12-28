@@ -2297,10 +2297,15 @@
                 return;
             }
             look().then(function (answer) { // Jellyfin's own endpoint takes a restart of any start
-                if (answer && answer.bootId && answer.bootId !== boot) {
-                    sendFailed(d, 'Restart')({ status: 412 });
-                } else if (d.held) { // not cancelled meanwhile, a restart being announced
+                if (!d.held) {
+                    return; // cancelled meanwhile: a restart was announced
+                }
+                if (answer && answer.bootId === boot) {
                     letGo();
+                } else if (answer && (answer.bootId || answer.without)) {
+                    sendFailed(d, 'Restart')({ status: answer.without ? 404 : 412 });
+                } else {
+                    dialogFail(d, 'The server doesn\'t answer, so nothing was done. Try again once it does.');
                 }
             });
             return;

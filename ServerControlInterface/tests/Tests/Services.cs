@@ -640,6 +640,38 @@ static class Services
         following.Dispose();
         check("alerts: a task that failed while the plugin was off is told, one that didn't run meanwhile isn't told again",
             noRun == failedSince && afterOff is not null && afterOff != noRun && ranFirst is not null && ranFirst != afterOff, $"{failedSince} {noRun} {afterOff} {ranFirst}");
+        // On for a moment only, no check run: the times are kept for the next start to compare.
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Completed);
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        following = Follow();
+        var afterMoment = await TaskAlertAsync();
+        following.Dispose();
+        check("alerts: ...also when the plugin came back for a moment only, without a check", afterMoment is not null && afterMoment != ranFirst, $"{ranFirst} {afterMoment}");
+        // Jellyfin can't read a task's last result (its getter throws all but a JsonException): the task it is about to run does.
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        var unreadable = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name == "get_LastExecutionResult" ? throw new IOException("denied") : "unreadable");
+        string? stoppedBy = null;
+        try
+        {
+            executing!(null, new GenericEventArgs<IScheduledTaskWorker>(unreadable));
+        }
+        catch (Exception ex)
+        {
+            stoppedBy = ex.Message;
+        }
+
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        check("alerts: following the tasks' runs never stops one", stoppedBy is null, stoppedBy);
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
         File.Delete(failingFile);

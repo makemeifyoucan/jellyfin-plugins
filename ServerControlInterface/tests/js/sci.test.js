@@ -3434,6 +3434,22 @@ run(async () => {
         check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
         await shut(t);
     }
+    // ...and a request held for it stays held when the server doesn't say which start it runs, or came back without the plugin.
+    for (const [what, change, words] of [
+        ['the server not answering', server => { server.state = 'proxy502'; }, /doesn't answer, so nothing was done\. Try again/],
+        ['the plugin gone since', server => { server.noPlugin = true; }, /isn't loaded on the server/]]) {
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        let answered = null;
+        t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        change(server);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.dialog() && words.test(t.dialog().textContent), 500);
+        check('dialog: another\'s request held, ' + what + ': not sent, and it says so', !!t.dialog() && words.test(t.dialog().textContent) && answered === null && !server.restartRequests,
+            answered + ' / ' + (t.dialog() ? t.dialog().textContent : 'no dialog'));
+        await shut(t);
+    }
     {
         // With the card on, the refusal is how the page hears of that restart: the card tells of it, and the dialog goes.
         const server = makeServer();
