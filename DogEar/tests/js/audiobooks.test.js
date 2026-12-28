@@ -564,7 +564,8 @@ async function pickInQueue(t, index) {
     Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
 }
 // The items the server was told were picked in Jellyfin's lists or queue.
-function pickedIds(t) { return t.calls.map(c => /Audiobooks\/Picked\/([^/?]+)$/.exec(c.path || c.url || '')).filter(Boolean).map(m => m[1]); }
+function pickedCalls(t) { return t.calls.filter(c => /Audiobooks\/Picked\/[^/?]+$/.test(c.path || c.url || '')); }
+function pickedIds(t) { return pickedCalls(t).map(c => (c.path || c.url).split('/').pop()); }
 // The chapter rows' ticks: 'x' for a chapter heard, '-' for one not.
 function doneMarks(rows) { return [...rows].map(r => r.classList.contains('abp-done') ? 'x' : '-').join(''); }
 // An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
@@ -9764,12 +9765,35 @@ run(async () => {
         t.w.close();
     }
     {
+        // A seek into the skipped end credits ends the book: told as a place picked, it could reach the server after the
+        // finish, which it would take back.
+        const t = await queuedDuring();
+        t.pm.seek(28.5 * MIN);
+        await waitFor(() => songPlays(t));
+        check('a seek into the skipped end credits: the book is finished, and no place told as picked', finished(t.calls) === 1
+            && !pickedCalls(t).some(c => c.query.playing), pickedCalls(t).map(c => c.query));
+        t.w.close();
+    }
+    {
+        // Another book goes on after this one, a media key's skip before DogEar knows it: the finished one wasn't moved in.
+        const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => { const r = getJSON(url); return /Resolve|book2/.test(url) ? wait(1500).then(() => r) : r; };
+        await seekTo(t.w, t.a, 28 * 60 - 0.3, () => !!t.hub.item() && t.hub.item().Id === multiFiles[0].ItemId);
+        t.calls.length = 0;
+        t.pm.seek(5 * MIN);
+        await wait(50);
+        check('a seek in another book just gone on to, not known yet: its own file is told of', pickedIds(t).join() === multiFiles[0].ItemId && !followsBook2(t), pickedIds(t).join());
+        t.w.close();
+    }
+    {
         // Another book's file (Play next): DogEar's player plays it, and DogEar follows it.
         const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
-        const followed = () => followsBook2(t), toldBefore = pickedIds(t).length;
+        const followed = () => followsBook2(t);
+        const starts = () => pickedCalls(t).filter(c => !c.query.playing).length, toldBefore = starts(); // seekTo is told as a place picked
         await seekTo(t.w, t.a, 28 * 60 - 0.3, followed);
         await waitFor(followed);
-        check('another book queued after the book, gone on to at the skipped end credits: the server isn\'t told it was picked', pickedIds(t).length === toldBefore, pickedIds(t).join());
+        check('another book queued after the book, gone on to at the skipped end credits: the server isn\'t told it was picked', starts() === toldBefore, pickedIds(t).join());
         check('another book queued after the book (Play next), end credits skipped: at their start the book is finished (once), that book plays on DogEar\'s player, followed; no next book, no Stop',
             followed() && finished(t.calls) === 1 && allFinished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
         t.w.close();
@@ -15339,8 +15363,11 @@ run(async () => {
     }
     // A file picked in Now Playing's queue while the book plays: jellyfin-web plays it, and DogEar's server is told, as
     // the file is the place at once then; not for Jellyfin's Next, nor for the first entry after the one playing was removed.
-    for (const [what, move, want] of [
+    for (const [what, move, want, from = '0'] of [
         ['picked', t => pickInQueue(t, 2), '2'],
+        // The entry a queue was started with keeps the place it was to start from, and plays from there again
+        // (playbackmanager.js 12.4 lines 668, 2353, 3100).
+        ['picked, the one the queue was started with,', t => { t.pm.playlist[2].playOptions = { startPositionTicks: 7200000000 }; return pickInQueue(t, 2); }, '2', '7200000000'],
         ['gone to by Jellyfin\'s Next', t => { t.pm.nextTrack(); }, ''],
         ['gone to as the entry playing is removed', async t => {
             await t.pm.removeFromPlaylist([t.pm.playlist[t.pm.index].PlaylistItemId]);
@@ -15355,7 +15382,38 @@ run(async () => {
         await waitFor(() => playingItem(t) !== MULTI_IDS[0], 4000);
         await wait(300);
         const told = pickedIds(t).map(id => MULTI_IDS.indexOf(id)).join();
-        check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && playingItem(t) !== MULTI_IDS[0], { told, item: playingItem(t) });
+        const at = pickedCalls(t).map(c => c.query.from).join();
+        check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && at === (want && from) && playingItem(t) !== MULTI_IDS[0], { told, at, item: playingItem(t) });
+        t.w.close();
+    }
+    // A chapter tapped in the file playing only moves its player there, with no Play to tell the server, and so do the
+    // slider, a skip, Next and Previous: it is told, as a file just marked listened otherwise stays so for its first 30 s.
+    {
+        const t = await setup('#/home');
+        t.routes['Audiobooks/Books/book1'] = single;
+        const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 0);
+        playTo(t.w, a, 120);
+        await wait(1300);
+        await openQueue(t.w);
+        const told = {}, moved = {};
+        const toldBy = async (what, move) => {
+            t.calls.length = 0;
+            const from = a.currentTime;
+            move();
+            await wait(500);
+            told[what] = pickedCalls(t).map(c => pickedIds(t).join() + ' ' + JSON.stringify(c.query)).join('; ');
+            moved[what] = Math.abs(a.currentTime - from) > 5;
+        };
+        const press = act => () => t.doc.querySelector(`.abp-player [data-act="${act}"]`).click();
+        await toldBy('Next', press('next'));
+        await toldBy('a chapter', () => pickChapter(t, 0));
+        await toldBy('a skip', press('fwd'));
+        await toldBy('the slider', () => t.pm.seekMs(100 * 1000, t.player));
+        // Jellyfin's own ways to its seek: a media key's rewind and forward, a command from another device.
+        await toldBy('Jellyfin\'s seek', () => t.pm.seek(200 * 1e7));
+        await toldBy('Plasma\'s slider, which moves the element alone', () => { a.currentTime = 30; });
+        check('a place picked in the file playing: the server is told', Object.values(moved).every(m => m)
+            && Object.values(told).every(q => q === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true"}'), { told, moved });
         t.w.close();
     }
     // A file picked in Jellyfin's own lists, or played by itself, is told too; no other play is, nor any in a SyncPlay
@@ -15363,6 +15421,11 @@ run(async () => {
     {
         const t = await setup('#/home'), files = MULTI_IDS.map(Id => ({ Id, Type: 'AudioBook' })), songs = MULTI_IDS.map(Id => ({ Id, Type: 'Audio' }));
         const { pm } = t, plays = [];
+        const play = async options => {
+            t.calls.length = 0;
+            try { Promise.resolve(pm.play(options)).catch(() => {}); } catch (e) { /* the fake has no such items: only what is told counts */ }
+            await wait(50);
+        };
         await waitFor(() => pm.__abpHooked, 4000);
         for (const [what, options, want] of [
             ['a file tapped in a list', { items: files, startIndex: 2 }, 2],
@@ -15377,13 +15440,26 @@ run(async () => {
             ['DogEar\'s own play', { ids: MULTI_IDS, startIndex: 2, aspectRatio: 'dogear-1-1' }, -1],
             ['a theme song', { items: [files[0]], enableRemotePlayers: false }, -1]
         ]) {
-            t.calls.length = 0;
-            try { Promise.resolve(pm.play(options)).catch(() => {}); } catch (e) { /* the fake has no such items: only what is told counts */ }
-            await wait(50);
+            await play(options);
             const told = pickedIds(t).join();
             plays.push(told === (want < 0 ? '' : MULTI_IDS[want]) || `${what}: ${told}`);
         }
         check('Jellyfin\'s own plays: the server is told of a file picked, and of no other play', plays.every(p => p === true), plays.filter(p => p !== true).join('; '));
+        // Where it is to start is told beside it, and on which device when another is controlled from here: told to this one,
+        // the file stopped there in its first seconds left the book where it was (dogear-limit-press-keeps-place, 1).
+        const toldOf = async options => {
+            await play(options);
+            return pickedCalls(t).map(c => JSON.stringify(c.query)).join('; ');
+        };
+        const resumed = { items: [files[1]], startPositionTicks: 7200000000 };
+        const here = await toldOf(resumed);
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('session-2'));
+        const there = await toldOf(resumed);
+        pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast', play: () => Promise.resolve() }, { id: 'cc', name: 'TV', deviceName: 'TV', supportedCommands: [] });
+        const cast = await toldOf(resumed);
+        pm.setActivePlayer('localplayer');
+        check('a file picked in Jellyfin\'s lists: the server is told where it starts, and the session it is picked for; of none on a Chromecast',
+            here === '{"from":"7200000000"}' && there === '{"from":"7200000000","sessionId":"session-2"}' && cast === '', { here, there, cast });
         // In the queue, while a song plays, with no book open: a file of a book is told there too, a song isn't.
         pm.getPlaylist = () => Promise.resolve([songs[0], files[1], songs[2]].map((item, i) => Object.assign({ PlaylistItemId: 'entry' + i }, item)));
         pm.getCurrentPlaylistIndex = () => 0;
@@ -17319,6 +17395,7 @@ run(async () => {
         const told = posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body.BookPositionTicks / TICKS).join();
         check('...the chapters up to there are ticked, it says so, and the server is told (it takes back a Mark played by mistake)', marks === 'xx-'
             && /Listened up to Chapter 2/.test(toastsOf(t)) && told === '1200', { marks, told, toasts: toastsOf(t) });
+        check('...and not that the listener picked a place there', !pickedCalls(t).some(c => c.query.playing), JSON.stringify(pickedCalls(t).map(c => c.query)));
         t.w.close();
     }
     {
