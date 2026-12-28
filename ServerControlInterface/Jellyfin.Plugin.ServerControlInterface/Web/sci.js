@@ -2055,8 +2055,7 @@
             if (stale()) {
                 return;
             }
-            d.old = false;
-            d.status = s; // a later look may have failed, leaving the shared one older
+            d.status = d.shown = s; // a later look may have failed, leaving the shared one older
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
             if (d.kind === 'shutdown') {
                 d.part.next.textContent = nextWords(s);
@@ -2104,7 +2103,9 @@
             held: held,
             kind: kind,
             mode: preset || null,
-            knew: status || { BootId: bootNow }, // what the page knows, should the dialog's own look fail
+            // The start and the plan a restart is asked of; at first what the page knows, should the dialog's own look fail.
+            // null once the server refused it as old, until it is read again.
+            shown: status || { BootId: bootNow },
             returnFocus: document.activeElement,
             onKey: function (e) {
                 onDialogKey(d, e);
@@ -2257,14 +2258,14 @@
 
     function onDialogInput(d, e) {
         if (e.target === d.part.minutes) {
-            pickMode(d, 'countdown');
             d.typed = true; // kept when the settings' minutes arrive
+            pickMode(d, 'countdown');
         } else if (e.target === d.part.time) {
             pickMode(d, 'at');
         } else if (e.target === d.part.message) {
             d.wrote = true; // as it was left, empty too
+            updateDialog(d);
         }
-        updateDialog(d);
     }
 
     function pickMode(d, mode) {
@@ -2285,16 +2286,11 @@
         var at = d.at; // before updateDialog, which moves a time just passed to tomorrow
         keepNotifyChoice(d);
         d.focused = d.part.go === document.activeElement;
-        if (d.held && !shutdown && d.mode === 'now') {
-            sendHeld(d);
-            return;
+        if (d.held && (shutdown || d.mode === 'now')) {
+            return shutdown ? letGo(d) : sendHeld(d);
         }
         d.busy = true;
         updateDialog(d);
-        if (d.held && shutdown) {
-            letGo(d);
-            return;
-        }
         if (shutdown) {
             api('ServerControlInterface/Shutdown', { method: 'POST' }).then(json).then(function () {
                 if (dialog === d) {
@@ -2304,9 +2300,11 @@
             }, sendFailed(d, 'Shut down'));
             return;
         }
-        // The start and the plan it shows: no other is restarted, or replaced.
-        var shown = shownIn(d);
-        var body = { Mode: d.mode, BootId: shown.BootId || undefined, Replaces: d.old ? undefined : shown.Plan ? shown.Plan.Id : '' };
+        var body = { Mode: d.mode };
+        if (d.shown) { // no other start is restarted, and no other plan replaced
+            body.BootId = d.shown.BootId || undefined;
+            body.Replaces = d.shown.Plan ? d.shown.Plan.Id : '';
+        }
         if (d.wrote || d.status) {
             body.Message = d.part.message.value; // else the settings' message isn't in the box yet: the server puts it
         }
@@ -2354,7 +2352,7 @@
                 return;
             }
             d.looking = null;
-            var boot = shownIn(d).BootId;
+            var boot = d.shown && d.shown.BootId;
             if (answer && answer.without) {
                 pluginGone(d, 'Restart');
             } else if (boot && answer && answer.bootId && answer.bootId !== boot) {
@@ -2367,17 +2365,10 @@
 
     // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
     function sendFailed(d, verb) {
-        // What the server says now is asked for, and shown above.
-        var failLooking = function (words) {
-            dialogFail(d, words);
-            if (dialog === d) {
-                fillDialog(d);
-            }
-        };
         // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
         // the same (a restart scheduled after all, say).
         var noAnswer = function () {
-            failLooking('No answer came back, so the server may or may not have taken it. See above what it says now.');
+            failLooking(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
         };
         return function (e) {
             var code = e && e.status;
@@ -2402,15 +2393,16 @@
     // What it shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
     // another administrator's plan. Asked once more it is sent, whether or not the server can be read by then.
     function refusedAsOld(d) {
-        d.old = true; // until it is read again
-        dialogFail(d, 'Jellyfin has restarted, or another restart was scheduled, since this opened, so nothing was done. See above what it says now, and send it again if you still want to.');
+        d.shown = null;
+        failLooking(d, 'Jellyfin has restarted, or another restart was scheduled, since this opened, so nothing was done. See above what it says now, and send it again if you still want to.');
+    }
+
+    // What the server says now is asked for, and shown above the words.
+    function failLooking(d, words) {
+        dialogFail(d, words);
         if (dialog === d) {
             fillDialog(d);
         }
-    }
-
-    function shownIn(d) {
-        return d.old ? {} : d.status || d.knew;
     }
 
     function pluginGone(d, verb) {

@@ -438,7 +438,8 @@ public sealed class HealthService : IHostedService, IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Server Control Interface: couldn't read the last result of the scheduled task {Task}", task.Name);
+            // Without its stack trace: the alerts look every five minutes.
+            _logger.LogWarning("Server Control Interface: couldn't read the last result of the scheduled task {Task}: {Error}", task.Name, ex.Message);
             return null;
         }
     }
