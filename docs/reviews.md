@@ -18,10 +18,11 @@ For code, tests, tools and docs alike:
    last. Run both without asking whether to.
 5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
    fix the second round's ones there as step 2 says, then replace the area with something simpler (not with
-   `/simplify`) instead of reviewing it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
+   `/simplify`) instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
    and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. Commit both
    before that round's other fixes. Before the final round, the next fix round starts after them. The final round, or
-   after it the extra round, sees them with the rest. A redesign is not this: it becomes an item, or a question for the user.
+   after it the extra round, sees them with the rest. A redesign is not this: it becomes an item, or a question for the
+   user.
 
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
@@ -77,7 +78,8 @@ For a plan, or another document outside a batch, only when the user asks:
   later rounds `high`. Three rounds at most, no fix rounds, no `/simplify`, and none of a batch's steps 3 to 5.
 - Class, confirm and fix the findings as above. A round that finds only nits or none passes the document.
 - An error in the third round fails the document. With no error, fix what it found: the document has passed.
-- A plan that failed isn't read again: test its doubtful rules in a throwaway build, in a worktree of its own that is never
-  merged or pushed. Then correct the plan by what the round and the build showed, and bring it to the user with both.
+- A plan that failed isn't read again: test its doubtful rules in a throwaway build, in a worktree of its own whose
+  commits are never merged or pushed. Then correct the plan by what the round and the build showed, and bring it to the
+  user with both, saying which corrections no round has read.
 - Any other document that failed: report the round to the user in full, with nothing it found fixed. A fix or a rewrite,
   and the review from round 1 that follows it, wait for the user's word.
