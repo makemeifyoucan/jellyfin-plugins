@@ -16,10 +16,9 @@
  * A player's tracks and quality are its data, which getPlayerData (2163-2179) keeps on the player itself:
  * audioStreamIndex, subtitleStreamIndex, secondarySubtitleStreamIndex, maxStreamingBitrate.
  *
- * The device's settings are the page's (appSettingsOf in tools/fake-jellyfin.js, which makeDeps gives too), or
- * options.appSettings, another page's, for a device that opens Jellyfin again. They are asked through
- * enableAutomaticBitrateDetection and maxStreamingBitrate, as 12.4 asks them (1372, 1407, 1425-1433, 2621-2624), so a
- * wrap of either counts. A limit of 0 isn't sent to the server. The page is on the server's network unless options.inNetwork is false, and a test of the
+ * The device's settings are the page's (makeDeps' appSettings; its extra.settings are what the device saved before).
+ * They are asked through enableAutomaticBitrateDetection and maxStreamingBitrate, as 12.4 asks them (1372, 1407,
+ * 1425-1433, 2621-2624), so a wrap of either counts. A limit of 0 isn't sent to the server. The page is on the server's network unless options.inNetwork is false, and a test of the
  * connection answers options.bandwidth, or 140 Mbps, which it is at least on the server's network (utils/bitrateTest.ts
  * 188-189). The endpoint's answer is one jellyfin-web has already (a promise resolved at once).
  *
@@ -206,9 +205,13 @@ function addStreamMethods(pm, manager, options) {
     // detectBitrate (2606-2633), for playInternal: the connection's, saved, for a video or an audio item where the
     // quality is automatic; else the quality saved.
     return function (type) {
-        if ((type === 'Video' || type === 'Audio') && settings.enableAutomaticBitrateDetection(inNetwork, type)) {
-            settings.maxStreamingBitrate(inNetwork, type, measured());
-            return measured();
+        try {
+            if ((type === 'Video' || type === 'Audio') && settings.enableAutomaticBitrateDetection(inNetwork, type)) {
+                settings.maxStreamingBitrate(inNetwork, type, measured());
+                return measured();
+            }
+        } catch (e) {
+            // as where it isn't automatic (2632)
         }
         return settings.maxStreamingBitrate(inNetwork, type);
     };

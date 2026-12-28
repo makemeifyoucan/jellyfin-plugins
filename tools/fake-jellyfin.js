@@ -141,7 +141,7 @@
  *   'mediaplayer' plugin, there or registered later, joins the list (3764-3770).
  * - The tracks and the quality. Without: none. With: tools/fake-jellyfin-streams.js's methods (audio tracks, subtitles,
  *   the maximum bitrate, and what a state says of them), the tracks and the bitrate a play or a change of stream asks
- *   the server for, and options.appSettings, inNetwork and bandwidth (its header). A change of stream takes what it
+ *   the server for, and options.inNetwork and bandwidth (its header). A change of stream takes what it
  *   isn't given from the player, as the device profile comes (1731-1756); one the server gives no address for cancels
  *   the playback (1765-1770).
  * - An Audio item, for a player that doesn't say useServerPlaybackInfoForAudio (DogEar's does; Jellyfin's own don't).
@@ -258,10 +258,8 @@
  * 1794, which 12.4 doesn't wait for, isn't held) and bitrate (setMaxStreamingBitrate's test of the connection for Auto). pm.hold, pm.unhold, pm.release and pm.held: section "gates". A
  * round trip whose gate isn't held runs as before, on a timer of options.delay.
  *
- * appSettingsOf(window): the page's appSettings, one for each page, over a Map of strings (map): get, set,
- * enableAutomaticBitrateDetection and maxStreamingBitrate.
- *
- * makeDeps(window, pm, extra): events, loading, appSettings (the page's, with extra.settings saved in it),
+ * makeDeps(window, pm, extra): events, loading, appSettings (one for each page, which its playbackManager asks too: get,
+ * set, enableAutomaticBitrateDetection and maxStreamingBitrate over a Map of strings, map; extra.settings are saved in it),
  * playbackManager, globalize, appHost (supports(f) from extra.features, getDeviceProfile() resolving extra.profile, the
  * same object each time, or extra.profile(item, options)), ServerConnections (below), and stubs for the rest.
  *
@@ -2435,7 +2433,7 @@ function makePlaybackManager(window, player, options) {
         };
         // the tracks and the quality, and their changes
         detectBitrate = addStreamMethods(pm, { cur, manages, getCurrentTicks: p => getCurrentTicks(need(p)), changeStream, later,
-            playerData, held, ofPlayer, failedChange, settings: options.appSettings || appSettingsOf(window),
+            playerData, held, ofPlayer, failedChange, settings: appSettingsOf(window),
             Promise: window.Promise }, options);
         // seek (1664-1673): with no player it throws in changeStream's canPlayerSeek (1687-1689)
         pm.seek = function (ticks, p) {
@@ -2529,4 +2527,4 @@ function makePlaybackManager(window, player, options) {
     return pm;
 }
 
-module.exports = { installFakeMedia, installFakeAudioContext, makePlaybackManager, makePluginManager, makeDeps, appSettingsOf, makeEvents, eventsOf, getMediaError };
+module.exports = { installFakeMedia, installFakeAudioContext, makePlaybackManager, makePluginManager, makeDeps, makeEvents, eventsOf, getMediaError };

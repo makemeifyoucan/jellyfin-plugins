@@ -23,7 +23,7 @@
 const virtualClock = require('../virtual-clock');
 const { JSDOM } = require('jsdom');
 const { checks } = require('../checks');
-const { makePlaybackManager, makePluginManager, eventsOf, appSettingsOf, makeDeps } = require('../fake-jellyfin');
+const { makePlaybackManager, makePluginManager, eventsOf, makeDeps } = require('../fake-jellyfin');
 const { makePlayQueueManager } = require('../fake-jellyfin-queue');
 
 // A passing check is progress for the clock (tools/checks.js says why).
@@ -556,19 +556,25 @@ async function aSavedLimit() {
     }
     await kept.play(film('f'));
     pinned('quality: a change without a bitrate leaves the saved limit', last(kept.pm.playbackInfos).maxBitrate, 3000000);
-    const settings = appSettingsOf(page().window);
-    const limits = async (inNetwork, item) => {
-        const t = page({ appSettings: settings, inNetwork });
+    let saved = {};
+    const limits = async (inNetwork, item) => { // each on a page of its own, with what the device saved so far
+        const t = page({ inNetwork });
+        const settings = makeDeps(t.window, t.pm, { settings: saved }).appSettings;
         await t.play(item);
         const first = t.pm.playbackInfos[0].maxBitrate;
         t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 3000000 });
         await turns();
         await t.play(item);
+        saved = Object.fromEntries(settings.map);
         return [first, last(t.pm.playbackInfos).maxBitrate];
     };
+    const again = page();
+    makeDeps(again.window, again.pm, { settings: { 'enableautobitratebitrate-Video-true': 'false', 'maxbitrate-Video-true': 2000000 } });
+    await again.play(film('f'));
+    pinned('quality: a page opened with a saved limit plays under it', last(again.pm.playbackInfos).maxBitrate, 2000000);
     pinned('quality: a limit kept for a video, and for music away from home only', [await limits(true, film('f')), await limits(true, song('s')), await limits(false, song('s'))],
         [[140000000, 3000000], [140000000, 140000000], [140000000, 3000000]]);
-    pinned('quality: saved under 12.4\'s keys', Object.fromEntries(settings.map), {
+    pinned('quality: saved under 12.4\'s keys', saved, {
         'maxbitrate-Video-true': '3000000', 'enableautobitratebitrate-Video-true': 'false',
         'enableautobitratebitrate-Audio-true': 'true',
         'maxbitrate-Audio-false': '3000000', 'enableautobitratebitrate-Audio-false': 'false' });
@@ -590,6 +596,11 @@ async function aWrappedSetting() {
     delete settings.maxStreamingBitrate;
     await t.play(film('f'));
     pinned('quality: the wraps taken off, the connection tested', last(t.pm.playbackInfos).maxBitrate, 140000000);
+    // 2632: detectBitrate's catch
+    settings.set('maxbitrate-Video-false', 4000000);
+    settings.enableAutomaticBitrateDetection = () => { throw new Error('a wrap that fails'); };
+    await t.play(film('f'));
+    pinned('quality: a wrap that fails: the play goes on, under the saved limit', [last(t.pm.playbackInfos).maxBitrate, t.pm.failedPlays.length], [4000000, 0]);
 }
 
 // ---- quality: a player that sets its own (1376-1378, 1397-1399, 1412-1414)
