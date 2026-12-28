@@ -635,6 +635,8 @@ var unreadFound = HealthService.Findings(unreadReport, [], false);
 Check("health: a task whose last result couldn't be read is said, and its last alert kept, not another's",
     unreadFound is [{ Level: Level.Warning, Key: null } unreadLine] && unreadLine.Text.Contains("Scan", StringComparison.Ordinal) &&
     HealthService.Publish(unreadFound, [.. lastAlerts, new() { Key = "task:Scan more:1", Text = "other" }], false, false, unreadReport.UnreadTasks) is [{ Key: "task:Scan:1" }]);
+Check("alerts: a failed task and an unread one of the same name: one alert of one key",
+    HealthService.Publish([new() { Level = Level.Warning, Key = "task:Scan:1", Text = "now" }], lastAlerts, false, false, ["Scan"]) is [{ Text: "now" }]);
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 

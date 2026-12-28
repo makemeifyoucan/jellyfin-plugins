@@ -274,13 +274,18 @@
 
             function drawTasks() {
                 var tasks = list(report.FailedTasks), unread = list(report.UnreadTasks);
-                q('sciTasks').innerHTML = (unread.length ? panel(unread.map(function (name) {
-                    return '<p>' + marked(1, esc(name) + ': its last result couldn\'t be read.') + '</p>';
-                }).join('')) : '') + (tasks.length
-                    ? panel(table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
+                var html = '';
+                if (unread.length) {
+                    html += panel(unread.map(function (name) {
+                        return '<p>' + marked(1, esc(name) + ': its last result couldn\'t be read.') + '</p>';
+                    }).join(''));
+                }
+                if (tasks.length) {
+                    html += panel(table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
                         return [esc(t.Name), esc(when(t.EndUtc)), t.Error ? '<span class="sciError">' + esc(t.Error) + '</span>' : ''];
-                    }))) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
-                    : unread.length ? '' : panel('<p class="sciNothing">None failed the last time they ran.</p>'));
+                    }))) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>';
+                }
+                q('sciTasks').innerHTML = html || panel('<p class="sciNothing">None failed the last time they ran.</p>');
             }
 
             function drawLog() {

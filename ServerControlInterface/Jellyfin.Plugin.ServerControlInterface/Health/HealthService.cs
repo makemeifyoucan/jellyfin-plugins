@@ -329,7 +329,8 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>
     /// The alerts to tell: the findings with a key, worst first, and from the last check's alerts those of a part this one
     /// couldn't check (the storage, when a drive or share didn't answer or the check failed; the plugins, when their list
-    /// couldn't be read; the tasks whose last result couldn't), said to be from an earlier check. A device would otherwise take them as gone. Pure, for tests.
+    /// couldn't be read; the tasks whose last result couldn't), said to be from an earlier check. A device would otherwise
+    /// take them as gone. One of each key: two tasks can have one name. Pure, for tests.
     /// </summary>
     public static List<AlertLine> Publish(IEnumerable<Finding> findings, List<AlertLine>? last, bool storageUnchecked, bool pluginsUnchecked, IReadOnlyList<string> tasksUnchecked)
     {
@@ -339,7 +340,7 @@ public sealed class HealthService : IHostedService, IDisposable
         return findings.Where(f => f.Key is not null).Select(f => new AlertLine { Key = f.Key!, Problem = f.Level == Level.Error, Text = f.Text })
             .Concat((last ?? new List<AlertLine>()).Where(Unchecked)
                 .Select(a => new AlertLine { Key = a.Key, Problem = a.Problem, Text = a.Text.EndsWith(Earlier, StringComparison.Ordinal) ? a.Text : a.Text + Earlier }))
-            .OrderByDescending(a => a.Problem).ToList();
+            .DistinctBy(a => a.Key).OrderByDescending(a => a.Problem).ToList();
     }
 
     /// <summary>Checks the server; the log only with <paramref name="readLog"/> (it reads up to 16 MB).</summary>
@@ -348,10 +349,8 @@ public sealed class HealthService : IHostedService, IDisposable
         var now = DateTime.UtcNow;
         var unclean = _restart.History.Entries.Where(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)).Select(e => e.ReadyUtc).ToList();
         var maintenance = _maintenance.Line();
-        var unread = new List<string>();
         var report = new HealthReport
         {
-            UnreadTasks = unread, // filled as the tasks are read, below
             CheckedUtc = now,
             FfmpegPath = _encoder.EncoderPath,
             FfmpegVersion = _encoder.EncoderVersion?.ToString(),
@@ -361,9 +360,9 @@ public sealed class HealthService : IHostedService, IDisposable
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
-            MaintenanceUnsaved = maintenance.Unsaved,
-            FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t, unread))))
+            MaintenanceUnsaved = maintenance.Unsaved
         };
+        report.FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t, report.UnreadTasks))));
 
         // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
         // wait runs from here too. Each look reads it itself: an earlier read may hang for good, the share mounted anew
@@ -424,7 +423,7 @@ public sealed class HealthService : IHostedService, IDisposable
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
         // With the alerts off, nothing is kept to send at once when they are turned on again. Turned off and on within
         // one tick (WatchAsync clears them too), the last check's are still sent until the next.
-        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null, unread) : null;
+        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null, report.UnreadTasks) : null;
 
         return report;
     }

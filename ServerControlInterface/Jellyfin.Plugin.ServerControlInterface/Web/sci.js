@@ -2033,7 +2033,7 @@
         });
         d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
         var go = d.part.go;
-        go.disabled = !d.mode || d.busy || !!d.looking || !d.shown;
+        go.disabled = !d.mode || d.busy || !!d.looking || !d.asks;
         d.part.cancel.disabled = !!d.busy;
         go.textContent = !d.mode ? 'Pick when'
             : d.mode === 'now' ? (watching ? 'Restart now, interrupting ' + plural(watching, 'stream', 'streams') : 'Restart now')
@@ -2051,11 +2051,17 @@
         var stale = function () {
             return dialog !== d || mine !== d.asked; // closed, or asked again since
         };
+        var ready = function () {
+            d.mode = d.mode || 'now';
+            updateDialog(d);
+            giveFocus(d.part.go, d.focused);
+        };
         look.then(function (s) {
             if (stale()) {
                 return;
             }
-            d.status = d.shown = s; // a later look may have failed, leaving the shared one older
+            d.status = s; // a later look may have failed, leaving the shared one older
+            d.asks = asksOf(s.BootId, s.Plan);
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
             if (d.kind === 'shutdown') {
                 d.part.next.textContent = nextWords(s);
@@ -2068,19 +2074,21 @@
             if (!d.wrote) {
                 d.part.message.value = s.ViewerMessage || '';
             }
-            d.mode = d.mode || 'now';
-            updateDialog(d);
-            giveFocus(d.part.go, d.focused);
+            ready();
         }, function (e) {
             if (stale()) {
                 return;
             }
-            d.shown = d.shown || { any: true };
+            d.asks = d.asks || {};
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
-            d.mode = d.mode || 'now';
-            updateDialog(d);
-            giveFocus(d.part.go, d.focused);
+            ready();
         });
+    }
+
+    // What a restart is asked of, sent with it: the start and the plan it was shown (Replaces: '' for no plan). No other
+    // start is restarted, and no other plan replaced.
+    function asksOf(boot, plan) {
+        return { BootId: boot || undefined, Replaces: plan ? plan.Id : '' };
     }
 
     // -------------------------------- opening it, choosing
@@ -2106,10 +2114,10 @@
             held: held,
             kind: kind,
             mode: preset || null,
-            // The start and the plan a restart is asked of; at first what the page knows, should the dialog's own look fail
-            // (bootNow: a quick check may have told of a newer start than the status). Refused as old, it is null, and
-            // nothing can be sent, until the server is read again; any: it couldn't be, and what it runs isn't compared.
-            shown: { BootId: bootNow, Plan: status && status.Plan },
+            // At first of what the page knows, should the dialog's own look fail (bootNow: a quick check may have told of a
+            // newer start than the status). Refused as old, it is null, and nothing can be sent, until the server is read
+            // again, or couldn't be: then empty, and nothing is compared.
+            asks: asksOf(bootNow, status && status.Plan),
             returnFocus: document.activeElement,
             onKey: function (e) {
                 onDialogKey(d, e);
@@ -2306,11 +2314,7 @@
             }, sendFailed(d, 'Shut down'));
             return;
         }
-        var body = { Mode: d.mode };
-        if (!d.shown.any) { // no other start is restarted, and no other plan replaced
-            body.BootId = d.shown.BootId || undefined;
-            body.Replaces = d.shown.Plan ? d.shown.Plan.Id : '';
-        }
+        var body = { Mode: d.mode, BootId: d.asks.BootId, Replaces: d.asks.Replaces };
         if (d.wrote || d.status) {
             body.Message = d.part.message.value; // else the settings' message isn't in the box yet: the server puts it
         }
@@ -2352,7 +2356,7 @@
     // choice picked.
     function sendHeld(d) {
         var mine = d.looking = {};
-        var boot = d.shown.BootId; // as it was pressed: the dialog's own look may bring a newer one meanwhile
+        var boot = d.asks.BootId; // as it was pressed: the dialog's own look may bring a newer one meanwhile
         updateDialog(d);
         look().then(function (answer) {
             if (dialog !== d || d.looking !== mine) {
@@ -2399,7 +2403,7 @@
     // What it shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
     // another administrator's plan. Asked once more it is sent, whether or not the server can be read by then.
     function refusedAsOld(d) {
-        d.shown = null;
+        d.asks = null;
         failLooking(d, 'Jellyfin has restarted, or another restart was scheduled, since this opened, so nothing was done. See above what it says now, and send it again if you still want to.');
     }
 
