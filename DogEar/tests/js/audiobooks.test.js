@@ -14842,16 +14842,74 @@ run(async () => {
             t.w.close();
         }
         {
-            // A book of several files goes on into the next at its speed, for a user who can't open it.
-            const t = await signal({ 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
+            // A book of several files goes on into the next at its speed and boost, for a user who can't open it.
+            const t = await signal({ __audio: true, __cfg: CFG16, 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
             await addAudio(t.w, MULTI_IDS[0], 60);
             await wait(1300);
+            await openQueue(t.w);
+            t.doc.querySelector('.abp-player [data-act="boost"]').click();
+            await wait(300);
+            const boosted = t.hub.boostOn();
             interceptGet(t, /Audiobooks\/(Books|Resolve)\/.*$/, () => Promise.reject({ status: 404 }));
             t.w.ApiClient.getCurrentUserId = () => 'user2';
             await wait(2500);
             const b = await addAudio(t.w, MULTI_IDS[1], 0);
             await wait(1300);
-            check('another user signed in who can\'t open the book playing: its next file plays at the same speed', b.playbackRate === 1.5 && !b.paused, b.playbackRate);
+            check('another user signed in who can\'t open the book playing: its next file plays at the same speed and boost', b.playbackRate === 1.5 && !b.paused && boosted && t.hub.boostOn(), { rate: b.playbackRate, boosted, boost: t.hub.boostOn() });
+            t.w.close();
+        }
+        {
+            // ... or while the next book's Play is on its way.
+            const t = await signal(CRED_ROUTES), a = await addAudio(t.w, CRED, 28 * 60 - 6);
+            await wait(1300);
+            const starts = recordPlays(t.pm), end = intercept(t, /book6\/Play/, go => wait(4000).then(go));
+            await seekTo(t.w, a, 28 * 60 + 1);
+            await wait(1000);
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(8000);
+            end();
+            check('another user signed in with the next book\'s start on its way: it doesn\'t play', nextStarted(t.calls) === 1 && starts.length === 0, { asked: nextStarted(t.calls), starts: starts.length });
+            t.w.close();
+        }
+        {
+            // Paused with their details still to come, the page hidden: asked for at Play (the lock screen's).
+            const t = await other();
+            t.pm.pause();
+            await wait(1000);
+            Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+            t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+            await wait(20000);
+            t.fail = null;
+            t.since();
+            await wait(20000);
+            const paused = t.asked(B1).length;
+            t.pm.unpause();
+            await wait(3000);
+            check('... paused on a hidden page: not asked for, then at once at Play', paused === 0 && t.a.playbackRate === 1.25, { paused, rate: t.a.playbackRate });
+            t.w.close();
+        }
+        {
+            // A library scan ends while a file's book is looked up.
+            const subs = [], t = await signal({ __api: () => ({ subscribe: (types, fn) => subs.push({ types, fn }) }), 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { Speed: 1.25 } }) });
+            interceptGet(t, /Resolve\/|Books\/book1$/, go => wait(2000).then(go));
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            subs.forEach(s => s.types.includes('LibraryChanged') && s.fn({}, { MessageType: 'LibraryChanged' }));
+            await wait(8000);
+            check('a library scan that ends while the playing file\'s book is looked up: it is found', subs.length > 0 && a.playbackRate === 1.25, { subs: subs.length, rate: a.playbackRate });
+            t.w.close();
+        }
+        {
+            // The page of a book open as another book's file takes its place in the player.
+            const t = await signal({ 'Audiobooks/Books/book2': multi });
+            await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await t.go(BOOK1);
+            await wait(1300);
+            const row = () => t.page().querySelectorAll('.abp-chapters .abp-eq').length, before = row();
+            await addAudio(t.w, MULTI_IDS[0], 5);
+            await wait(2500);
+            check('a book\'s page open, another book played in its place: no chapter shows as playing', before > 0 && row() === 0, { before, after: row() });
             t.w.close();
         }
         {

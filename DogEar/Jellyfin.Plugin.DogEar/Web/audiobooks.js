@@ -86,11 +86,11 @@
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        goingOn: null,         // {book, picks, planned, plan, silent, stopped, paused, seeking}: the book that ended here (its
+        goingOn: null,         // {book, picks, planned, plan, silent, stopped, paused, seeking, off}: the book that ended here (its
                                // details), what had been asked for by then (hub.picks, planned), the next book's start (its
                                // record) once asked for, whether the book plays on meanwhile, unheard, has stopped (bookEnded,
                                // onStopped) or was paused since, and whether a seek asked for before is still to land
-                               // (seeking: backFromEnd)
+                               // (seeking: backFromEnd); off: another user has signed in since, so it doesn't come
         creditsRest: null,     // {book, at}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -850,12 +850,12 @@
             resolveNewFile(id);
             return;
         }
-        askOwed();
         if (seekLandedInPlan) {
             seekLandedInPlan = false;
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
         }
         setPaused(a.paused && !reconnecting()); // see "a stream that broke off"
+        askOwed();
         restSeen(a.paused);
         checkSleep();
         checkCreditsAndUpNext();
@@ -1005,11 +1005,12 @@
     // shown only while the file is still the one followed too (followed; not after a Stop).
     function resolveNewFile(id, known, came) {
         state.playing = false;
+        render(); // the last book's page, open, shows it playing no more
         state.pickedBook = null;
         state.resolving = id;
-        var users = resolveCache;
+        var pending = detailPending; // the user's (forgetUser), as loadDetail's
         function mine() {
-            return state.resolving === id && users === resolveCache; // nor another user's since (forgetUser)
+            return state.resolving === id && pending === detailPending;
         }
         function followed() {
             return mine() && state.itemId === id;
@@ -9993,8 +9994,9 @@
         // user's (look).
         settingsKnown = {};
         state.resolving = null;
+        dropPlan(); // a start of the last user's on its way, their next book's too
         if (state.goingOn) {
-            state.goingOn.off = true; // the last user's next book
+            state.goingOn.off = true; // not asked for yet
         }
         if (fileIndexOf(state.itemId) >= 0) {
             state.detail = anyones(state.detail);
