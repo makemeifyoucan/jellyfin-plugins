@@ -110,8 +110,8 @@ public sealed partial class BookService
 
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
     // the change starts here would keep that one from following (RenameTracker.MoveOverrides), its title, chapters, cover
-    // and match with it. By that pass's rules: of a book that isn't listed any more and is gone from there, whose file can
-    // only be this book's. And one record: of two, it can't be told which is.
+    // and match with it. As that pass does, by the files' keys as they are now: of a book that isn't listed any more and is
+    // gone from there, whose file can only be this book's. And one record: of two, it can't be told which is.
     // Limit: while Jellyfin still lists the renamed book where it was, its record stays there (dogear-limit-edits-put-back).
     private void BringRecord(Book book)
     {

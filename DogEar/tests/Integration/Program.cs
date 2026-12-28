@@ -8661,7 +8661,8 @@ Check("a book's file put in the folder of another whose match was picked: its ow
     pickMovedAtOnce == "Moved in." && overrides.Get(owedDir) is { Overview: "Moved in.", Match: null } && overrides.Get(pickMovedFrom) is null && owedFolder.Overview == "Moved in.", $"{overrides.Get(owedDir)?.Overview} {overrides.Get(owedDir)?.Match?.Id} {overrides.Get(pickMovedFrom)?.Overview} {PickOf(owedFolder)}");
 
 // A book that is still listed keeps its record, though the file it is tied to isn't there any more: that file was moved to a
-// folder of its own, its drive is away, or it is a copy that Jellyfin hasn't seen deleted yet.
+// folder of its own, its drive is away, or it is a copy that Jellyfin hasn't seen deleted yet. On a real folder, its library
+// in reach: that used to be enough to take the record.
 overrides.Set(owedDir, new BookOverride());
 var pickDisk = Directory.CreateTempSubdirectory().FullName;
 _ = Directory.CreateDirectory($"{pickDisk}/Pick Author/On disk (1)");
