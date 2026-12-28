@@ -847,6 +847,7 @@
             resolveNewFile(id);
             return;
         }
+        askAsTheirs();
         if (seekLandedInPlan) {
             seekLandedInPlan = false;
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
@@ -858,11 +859,35 @@
         render();
     }
 
+    // The details of the book in the player as another user signed in, the last user's (forgetUser), until this user's own
+    // have come, asked for every 5 s while it plays: their speed, boost and bookmarks. One they can't open plays on as it is.
+    var lastUsers = { detail: null, at: 0, asking: false };
+
+    function askAsTheirs() {
+        var held = lastUsers, d = held.detail;
+        if (!d || state.detail !== d || held.asking || notYet(held.at + 5000)) {
+            return;
+        }
+        held.asking = true;
+        loadDetail(d.Book.Id, true).then(function (theirs) {
+            if (held === lastUsers && state.detail === d) {
+                held.detail = null;
+                showAgain(theirs);
+                applySavedSound();
+                render();
+                tickSoon();
+            }
+        }, function (err) {
+            held.asking = notFound(err);
+            held.at = Date.now();
+        });
+    }
+
     // The file that plays, as look sees it: another one than before is found in its book, or its book is looked up
     // (false: nothing more is known of it at this look).
     function fileFound(id) {
         // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail), while the file
-        // plays on: after a Stop, or another user's sign-in, that answer is an old one.
+        // plays on: after a Stop that answer is an old one.
         var failed = state.resolveFailed, again = !!failed && failed.id === id && state.itemId === id;
         if (failed && (!again || !notYet(failed.at + 5000) || failed.detail)) {
             state.resolveFailed = null;
@@ -7599,7 +7624,7 @@
         };
         s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
         wireCards(s.el, function (bid) { return s.books[bid]; });
-        if (!s.later.page && detailIs(id)) {
+        if (!s.later.page && detailIs(id) && state.detail !== lastUsers.detail) {
             s.later.page = JSON.stringify(state.detail); // the book in the player (Go to book): its details are here
         }
         s.refresh();
@@ -9943,18 +9968,18 @@
             // user's control of it and its book go. No bye: the new user's token would send it for the last user's watch.
             leaveRemote(true);
         }
-        // The last user's book goes too, with what was theirs in it (speed, a credits chapter picked, bookmarks), and the
-        // sleep timer unless it plays on here: the player's file is looked up again as this user's (look).
-        if (!state.itemId) {
-            clearSleep();
-        }
-        state.detail = null;
-        state.creditsAllowed = null;
-        state.itemId = null;
-        state.resolving = null;
+        // The last user's book goes too, with what was theirs in it (speed, a credits chapter picked, the sleep timer),
+        // unless it plays here: it plays on, with its timer, until this user's details of it come (askAsTheirs).
         settingsKnown = {};
-        render();
-        tickSoon();
+        lastUsers = { detail: state.itemId ? state.detail : null, at: 0, asking: false };
+        if (state.itemId) {
+            tickSoon();
+        } else {
+            state.detail = null;
+            state.creditsAllowed = null;
+            clearSleep();
+            render();
+        }
         earlyHome = null;
         shelfAt = 0;
         shelfFailed = null;

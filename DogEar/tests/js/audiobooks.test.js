@@ -14764,18 +14764,18 @@ run(async () => {
             t.w.close();
         }
         {
-            // A sleep timer in minutes set before runs out all the same, their book not known yet.
+            // A sleep timer in minutes runs out also while the book playing isn't known: the next in Jellyfin's queue, say.
             const t = await signal();
             const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
             await wait(1300);
             await openQueue(t.w);
             await setSleep(t.doc, '15');
             t.fail = ANY;
-            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            const b = await addAudio(t.w, MULTI_IDS[0], 10);
             await wait(14 * 60000);
-            const before = !a.paused;
+            const before = !b.paused;
             await wait(90000);
-            check('a sleep timer set, another user signed in, their book not known for want of a signal: it pauses the book at its end', before && a.paused, { before, paused: a.paused });
+            check('a sleep timer set, then a file whose book isn\'t known for want of a signal: it pauses it at its end', before && b.paused, { before, paused: b.paused });
             t.w.close();
         }
         {
@@ -14786,20 +14786,39 @@ run(async () => {
             await wait(1300);
             await openQueue(t.w);
             await setSleep(t.doc, '30');
+            t.fail = ANY;
+            const b = await addAudio(t.w, MULTI_IDS[0], 10);
+            await wait(1000);
             t.pm.pause();
             await wait(1000);
-            t.fail = ANY;
-            t.w.ApiClient.getCurrentUserId = () => 'user2';
-            await wait(1000);
             setClockBack(t.w, -16 * 60000); // the phone asleep meanwhile
-            t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { SleepTimer: '15', BedtimeHour: new Date().getHours() } });
+            t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { SleepTimer: '15', BedtimeHour: new Date().getHours() } });
             t.pm.unpause();
             await wait(3000);
             t.fail = null;
             await wait(8000);
-            const plays = !a.paused;
+            const plays = !b.paused;
             await wait(15 * 60000);
-            check('a sleep timer over, the book played on before it was known: bedtime starts one', plays && a.paused, { plays, paused: a.paused });
+            check('a sleep timer over, the book played on before it was known: bedtime starts one', plays && b.paused, { plays, paused: b.paused });
+            t.w.close();
+        }
+        for (const [what, option, fail] of [['with no signal then', '15', OFFLINE], ['who can\'t open that book', '15', () => Promise.reject({ status: 404 })], ['with no signal then', 'chapter', OFFLINE]]) {
+            // Another user signs in as a book plays: its sleep timer stays the player's.
+            const t = await signal();
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await openQueue(t.w);
+            await setSleep(t.doc, option);
+            interceptGet(t, /Audiobooks\/(Books\/book1|Resolve\/.*)$/, fail);
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(14 * 60000);
+            const before = !a.paused;
+            if (option === 'chapter') {
+                a.currentTime = 10 * 60 + 1; // on into the next chapter, by listening
+                a.dispatchEvent(new t.w.Event('timeupdate'));
+            }
+            await wait(90000);
+            check(`a sleep timer (${option}), another user signed in ${what}: it pauses the book at its end`, before && a.paused, { before, paused: a.paused });
             t.w.close();
         }
         for (const early of [false, true]) {

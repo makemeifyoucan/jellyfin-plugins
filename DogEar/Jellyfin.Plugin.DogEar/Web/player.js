@@ -2498,7 +2498,7 @@
         // file is on its way, none is current, or Jellyfin's own with nothing loaded (leftBehind), and the Pause is lost.
         // It is passed on naming this player then: kept as between two files before play() arrives, the element paused
         // while the file loads. So, once play() has come, are a skip (3974-3995) and a seek (watchSeeks). Not a speed:
-        // audiobooks.js puts the book's saved speed back once it knows the file (applySavedRate), a limit.
+        // audiobooks.js puts the book's saved speed back once it knows the file (applySavedSound), a limit.
         // [name, the player's argument, whether it waits for the file's play()]
         var PASSED_ON = [['pause', 0], ['unpause', 0], ['playPause', 0], ['fastForward', 0, true], ['rewind', 0, true]];
         function watchPause(pm) {
