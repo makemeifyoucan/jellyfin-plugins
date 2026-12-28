@@ -80,9 +80,9 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
 
     // Over http, a script's Accept says that anything will do, and nothing names the page (12.4's index.html 14 has the browser
     // leave that out). A page's own request (fetch) that carries no sign-in looks the same, and can wait as well, but for
-    // Server Control Interface's, which asks how the start goes. Waiting ones can take all six of a browser's connections to
-    // the server, but Jellyfin would refuse nearly all else meanwhile; a limit on how many wait refused scripts too, where
-    // several come from one route, or from devices behind one address. A player asks for a range.
+    // Server Control Interface's, which asks how the start goes. A page that keeps asking can so fill a browser's six
+    // connections to the server, and its other requests wait too until Jellyfin is ready. There is no limit on how many wait:
+    // one refused scripts, where several come from one route, or from devices behind one address. A player asks for a range.
     private static bool MightBeScript(HttpRequest request) => request.Headers.Accept.ToString() == "*/*"
         && IsBrowser(request.Headers.UserAgent.ToString())
         && !request.Headers.ContainsKey("Sec-Fetch-Dest")
@@ -90,9 +90,11 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
         && !SignIns.Any(request.Headers.ContainsKey)
         && !request.Path.StartsWithSegments("/ServerControlInterface");
 
-    // Not a monitor or a command line. Jellyfin Desktop calls itself by its own name (jellyfin-desktop v1.12.0,
-    // SystemComponent.cpp 217-222: "JellyfinMediaPlayer 1.12.0 (...)").
-    private static bool IsBrowser(string agent) => agent.StartsWith("Mozilla/", StringComparison.Ordinal) || agent.StartsWith("Jellyfin", StringComparison.Ordinal);
+    // Not a command line's. Anything else may be a browser: apps that show Jellyfin's pages call themselves what they like
+    // ("JellyfinMediaPlayer 1.12.0 (...)": jellyfin-desktop v1.12.0, SystemComponent.cpp 217-222), and a monitor held for the
+    // start does less harm than a page without a plugin.
+    private static bool IsBrowser(string agent) => agent.Length > 0
+        && !agent.StartsWith("curl/", StringComparison.OrdinalIgnoreCase) && !agent.StartsWith("Wget/", StringComparison.OrdinalIgnoreCase);
 
     private static bool HasEnding(string? name) => name is not null
         && (name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".css", StringComparison.OrdinalIgnoreCase));
@@ -106,13 +108,14 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
         await ScriptAtStart.ReadyAsync(_host, _lifetime, context, Timeout.InfiniteTimeSpan).ConfigureAwait(false);
 
         // Counted once the plugin sends a script or a style: a name that ends in .js may not exist, and a page's own request
-        // waits too. No device is named; the address only spaces the counts.
+        // waits too. A 304 names no type, so one for what only might be a script isn't. No device is named; the address only
+        // spaces the counts.
         var asksForOne = IsScriptOrStyle(context.Request);
         var address = context.Connection.RemoteIpAddress?.ToString();
         context.Response.OnStarting(() =>
         {
             var response = context.Response;
-            if ((response.StatusCode == StatusCodes.Status304NotModified && asksForOne) // the device has kept it: no type is named
+            if ((response.StatusCode == StatusCodes.Status304NotModified && asksForOne)
                 || (response.StatusCode < StatusCodes.Status400BadRequest && IsScriptOrStyleType(response.ContentType)))
             {
                 _log.RecordSpaced(FixId, address, null, null, null, CountEvery);
