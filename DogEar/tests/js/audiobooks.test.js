@@ -587,6 +587,17 @@ const inputManager = () => {
     return im;
 };
 
+// Back by one of its three ways: 'Escape' (pressed at the target), 'the app\'s back' or 'a remote\'s back'.
+const pressBack = (how, w, im, target) => {
+    if (how === 'Escape') {
+        target.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    } else if (how === 'the app\'s back') {
+        w.NavigationHelper.goBack();
+    } else {
+        im.back(w);
+    }
+};
+
 // Requests whose address matches re go through answer(go), go sending them on.
 const intercept = (t, re, answer) => {
     const ajax = t.w.ApiClient.ajax;
@@ -3337,13 +3348,7 @@ run(async () => {
         const menu = muiMenu(), closed = () => menu.getAttribute('aria-hidden') === 'true';
         muiMenu();
         const back = async () => {
-            if (how === 'Escape') {
-                (closed() ? doc.body : menu.querySelector('li')).dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-            } else if (how === 'the app\'s back') {
-                w.NavigationHelper.goBack();
-            } else {
-                im.back(w);
-            }
+            pressBack(how, w, im, closed() ? doc.body : menu.querySelector('li'));
             await wait(100);
         };
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
@@ -3399,13 +3404,7 @@ run(async () => {
         doc.addEventListener('touchend', e => { if (menu.touched && e.changedTouches.length) { set({ touched: false }); } });
         draw();
         const back = async () => {
-            if (how === 'Escape') {
-                doc.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-            } else if (how === 'the app\'s back') {
-                w.NavigationHelper.goBack();
-            } else {
-                im.back(w);
-            }
+            pressBack(how, w, im, doc.body);
             await wait(300);
         };
         const book = async () => { doc.querySelector('.abp-shelf .abp-card .cardText-first').click(); await wait(150); };
@@ -3415,7 +3414,6 @@ run(async () => {
         check('the side menu held ready by a touch at the edge, ' + how + ': the page closes, the menu stays shut', !doc.querySelector('.abp-book') && !menu.open && !im.exits,
             { pages: doc.querySelectorAll('.abp-book').length, open: menu.open, exits: im.exits });
         if (how !== 'Escape') { // a key's own goes to the menu, which has the focus
-            set({ touched: false, open: false });
             await book();
             set({ open: true, touched: true });
             await back();
