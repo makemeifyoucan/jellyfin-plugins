@@ -1651,18 +1651,19 @@
         }
     }
 
-    // Cancels the planned restart. Fails when it may still come. A 404 is the plugin's (no plan left to cancel) or a proxy's:
-    // the plan itself says which, or the plugin being gone, and its plans with it. Dismissing a missed one leaves another
-    // planned since.
-    function cancelPlan(missed) {
-        return api('ServerControlInterface/Restart' + (missed ? '?missed=true' : ''), { method: 'DELETE' }).then(function (r) {
-            return r.ok ? null : r.status !== 404 ? { Plan: true } : loadStatus().catch(function () {
+    // Cancels, or dismisses, the planned restart with this id, never another planned since. Fails when it may still come. A
+    // 404 is the plugin's (that plan is gone) or a proxy's: the plan there is now says which, or the plugin being gone, and
+    // its plans with it.
+    function cancelPlan(id) {
+        var there = { Plan: { Id: id } };
+        return api('ServerControlInterface/Restart?plan=' + id, { method: 'DELETE' }).then(function (r) {
+            return r.ok ? null : r.status !== 404 ? there : loadStatus().catch(function () {
                 return look().then(function (answer) {
-                    return { Plan: !(answer && answer.without) };
+                    return answer && answer.without ? null : there;
                 });
             });
         }).then(function (now) {
-            if (now && now.Plan) {
+            if (now && now.Plan && now.Plan.Id === id) {
                 throw new Error();
             }
         });
@@ -1704,16 +1705,18 @@
             }
         } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
-            var missed = what === 'dropMissed'; // as the card said: the status may hold another plan by now
-            cancelPlan(missed).then(function () {
+            var id = b.getAttribute('data-plan'); // the plan this card shows: the status may hold another by now
+            cancelPlan(id).then(function () {
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
-                amendStatus('Plan', null);
+                if (status && status.Plan && status.Plan.Id === id) {
+                    amendStatus('Plan', null);
+                }
                 renderPlan();
                 keepFocus(b);
                 loadStatus().catch(function () { /* the next look */ });
-            }).catch(failed('Didn\'t ' + (missed ? 'dismiss' : 'cancel') + '. Try again'));
+            }).catch(failed('Didn\'t ' + (what === 'dropMissed' ? 'dismiss' : 'cancel') + '. Try again'));
         } else if (what === 'planNow') {
             tryOpenDialog('now');
         } else if (what === 'alertsOpen') {
@@ -1849,7 +1852,7 @@
             html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>' + (missed ? 'Scheduled restart missed' : 'Restart scheduled') + '</b></div>' +
                 '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
                 (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '.' + (missed ? '' : ' The server keeps it; this page can close.') + '</p>' : '') + '</div>' +
-                '<div class="sciActions"><button type="button" class="sciButton" data-sci="' + (missed ? 'dropMissed">Dismiss' : 'cancelPlan">Cancel restart') + '</button>' +
+                '<div class="sciActions"><button type="button" class="sciButton" data-plan="' + esc(plan.Id) + '" data-sci="' + (missed ? 'dropMissed">Dismiss' : 'cancelPlan">Cancel restart') + '</button>' +
                 '<button type="button" class="sciButton" data-sci="planNow">' + (missed ? 'Restart…' : 'Restart now…') + '</button></div>';
         }
         var el = cardEl();

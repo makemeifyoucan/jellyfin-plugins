@@ -211,13 +211,14 @@ public sealed class RestartService : IHostedService, IDisposable
 
     /// <summary>
     /// Cancels the scheduled restart, or dismisses one that was missed; false when there is none. With
-    /// <paramref name="missedOnly"/>, a restart scheduled since the missed one was shown stays, and it answers false.
+    /// <paramref name="id"/>, only that plan (<see cref="RestartPlan.Id"/>): another one, scheduled since it was shown,
+    /// stays, and it answers false.
     /// </summary>
-    public bool Cancel(bool missedOnly = false)
+    public bool Cancel(string? id = null)
     {
         lock (_lock)
         {
-            if (_plan is null || (missedOnly && !_plan.Missed))
+            if (_plan is null || (id is not null && _plan.Id != id))
             {
                 return false;
             }

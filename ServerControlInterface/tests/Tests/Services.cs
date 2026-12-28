@@ -769,7 +769,16 @@ static class Services
         var serverApi = new ServerControlController(restart, maintenance, Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
         var planned = serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult;
         check("api: an API key's restart plan names nobody (not \"\")", planned?.Value is PlanLine { By: null }, (planned?.Value as PlanLine)?.By ?? "no plan");
-        restart.Cancel();
+        // Two administrators: the page of one still shows the plan the other has replaced.
+        var api = (string? plan) => (serverApi.CancelRestart(plan) as StatusCodeResult)?.StatusCode;
+        var shown = (planned?.Value as PlanLine)?.Id;
+        var other = ((serverApi.Restart(new RestartRequest { Mode = "countdown", Minutes = 10 }) as OkObjectResult)?.Value as PlanLine)?.Id;
+        var (stale, stays) = (api(shown), restart.Plan?.Id == other);
+        var (own, gone, none) = (api(other), restart.Plan is null, api(null));
+        check("api: cancelling a plan by its id leaves another that took its place (404), and cancels that by its own", !string.IsNullOrEmpty(shown) && stale == 404 && stays && own == 204 && gone && none == 404,
+            $"{shown}: {stale}, stays: {stays}; {other}: {own}, gone: {gone}; none: {none}");
+        serverApi.Restart(new RestartRequest { Mode = "idle" });
+        check("api: ...and without an id, whichever there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
     }
 
     // Four streams as Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): a video converted, a video with only its
@@ -984,13 +993,14 @@ static class Services
 
         Miss();
         var missed = Told();
+        var missedPlan = slept.Plan?.Id;
         slept.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
         var replaced = Told();
-        var kept = !slept.Cancel(missedOnly: true) && slept.Plan is not null;
+        var kept = !slept.Cancel(missedPlan) && slept.Plan is not null && !missed.Contains(slept.Plan.Id, StringComparison.Ordinal);
         check("restart: a plan whose time passed hours ago is told as missed, until another takes its place, which dismissing leaves",
             missed.Contains("\"Missed\":true", StringComparison.Ordinal) && replaced.Contains("\"Missed\":false", StringComparison.Ordinal) && kept, $"{missed} / {replaced} / kept: {kept}");
         Miss();
-        var dismissed = slept.Cancel(missedOnly: true) && slept.Plan is null;
+        var dismissed = slept.Cancel(slept.Plan?.Id) && slept.Plan is null;
         Miss();
         var again = slept.RestartSoon("admin", "now"); // refused, had the plan's been taken
         check("restart: a missed plan restarts nothing: it can be dismissed, and a restart now goes ahead", dismissed && again && slept.Plan is null,

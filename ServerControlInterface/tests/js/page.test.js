@@ -17,7 +17,7 @@ const fullStatus = {
     WaitingPlugins: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }, { Name: 'Old', Version: '1.0', Status: 'Deleted' }],
     FailedPlugins: [{ Name: 'Broken', Version: '2.0', Status: 'Malfunctioned' }],
     Streams: [{ User: 'Sam' }], Tasks: [],
-    Plan: { Mode: 'idle', By: 'admin', CreatedUtc: iso(now) },
+    Plan: { Id: 'p1', Mode: 'idle', By: 'admin', CreatedUtc: iso(now) },
     TypicalSeconds: 24.6,
     History: [
         { StoppedUtc: iso(now - 60000), ReadyUtc: iso(now - 35000), Seconds: 25, Kind: 'restart', By: 'admin', How: 'idle', FailedPlugins: ['Broken 2.0'] },
@@ -136,7 +136,7 @@ run(async () => {
         check('Restart… opens the page script\'s dialog', shown.opened === 1 && !shown.asked);
         doc.querySelector('#sciCancel').click();
         await wait(20);
-        check('Cancel restart: DELETE on the server', shown.ajax.length === 1 && shown.ajax[0].type === 'DELETE' && /ServerControlInterface\/Restart$/.test(shown.ajax[0].url));
+        check('Cancel restart: DELETE on the server, of the plan shown', shown.ajax.length === 1 && shown.ajax[0].type === 'DELETE' && /ServerControlInterface\/Restart\?plan=p1$/.test(shown.ajax[0].url), JSON.stringify(shown.ajax));
         check('Cancel restart: the page script\'s corner card follows at once (it said a restart was scheduled)', shown.cornered === 1, shown.cornered);
         check('no errors', errors.length === 0, errors.join(' | '));
         check('colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(html) &&
@@ -149,17 +149,31 @@ run(async () => {
         check('intro: the health alerts as what they are, a corner card (no sound)', /see in a corner card when a health check turns bad/.test(intro) && !/\bhear\b/.test(intro), intro);
     }
     {
-        const missed = { History: [], Plan: { Mode: 'at', By: 'admin', AtUtc: iso(now - 36e5), Missed: true } };
+        const missed = { History: [], Plan: { Id: 'p1', Mode: 'at', By: 'admin', AtUtc: iso(now - 36e5), Missed: true } };
         const { doc, shown, state, errors } = await open(missed);
         const plan = doc.querySelector('#sciPlan').textContent, button = doc.querySelector('#sciCancel');
         check('plan: a missed restart: says so, with its time, and offers Dismiss', /^Missed: Jellyfin didn't restart on .*\d.*\. The server was asleep then, or its clock was changed\.Asked by admin\.$/.test(plan) &&
             button.textContent === 'Dismiss' && !button.classList.contains('hide'), plan + ' / ' + button.textContent);
-        state.status = { History: [], Plan: { Mode: 'idle', By: 'Sam' } }; // another administrator's, planned meanwhile
+        state.status = { History: [], Plan: { Id: 'p2', Mode: 'idle', By: 'Sam' } }; // another administrator's, planned meanwhile
         button.click();
         await wait(20);
-        check('plan: Dismiss asks for the missed one alone, and shows one planned meanwhile', shown.ajax.length === 1 && /\/Restart\?missed=true$/.test(shown.ajax[0].url) && shown.ajax[0].type === 'DELETE' &&
+        check('plan: Dismiss asks for the missed one alone, and shows one planned meanwhile', shown.ajax.length === 1 && /\/Restart\?plan=p1$/.test(shown.ajax[0].url) && shown.ajax[0].type === 'DELETE' &&
             shown.alerts.length === 0 && /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && button.textContent === 'Cancel restart' && errors.length === 0,
             JSON.stringify(shown.ajax) + shown.alerts.join(' | ') + doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // Another administrator's plan took the place of the one shown: the server refuses (404), and there is nothing to say
+        // but the new one.
+        const { doc, shown, state, errors } = await open({ History: [], Plan: { Id: 'p1', Mode: 'idle', By: 'admin' } }, { ajaxFails: 404 });
+        const button = doc.querySelector('#sciCancel');
+        button.click();
+        await wait(20);
+        const refused = shown.alerts.join(' | ');
+        state.status = { History: [], Plan: { Id: 'p2', Mode: 'at', By: 'Sam', AtUtc: iso(now + 36e5) } };
+        button.click();
+        await wait(20);
+        check('plan: Cancel restart refused: said while that plan is still there, not once another has taken its place, which is shown', /wasn't cancelled/.test(refused) && shown.alerts.length === 1 &&
+            /Asked by Sam/.test(doc.querySelector('#sciPlan').textContent) && !button.classList.contains('hide') && errors.length === 0, shown.alerts.join(' | ') + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
         const { doc, shown, errors } = await open({ History: [], Plan: null });

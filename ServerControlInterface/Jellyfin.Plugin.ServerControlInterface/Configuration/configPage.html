@@ -600,9 +600,9 @@
             });
 
             q('sciCancel').addEventListener('click', function () {
-                var missed = !!(status && status.Plan && status.Plan.Missed);
-                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart' + (missed ? '?missed=true' : '')) }, function () { return !status.Plan || (missed && !status.Plan.Missed); },
-                    missed ? 'The missed restart wasn\'t dismissed. Try again.' : 'The scheduled restart wasn\'t cancelled. Try again.');
+                var plan = status.Plan; // the one shown (without one, the button is hidden): another planned since stays, and is then shown
+                act({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart?plan=' + plan.Id) }, function () { return !status.Plan || status.Plan.Id !== plan.Id; },
+                    plan.Missed ? 'The missed restart wasn\'t dismissed. Try again.' : 'The scheduled restart wasn\'t cancelled. Try again.');
             });
         })();
     </script>

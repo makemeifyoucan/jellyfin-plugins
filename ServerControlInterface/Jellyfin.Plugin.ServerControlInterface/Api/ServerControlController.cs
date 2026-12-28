@@ -113,12 +113,15 @@ public sealed class ServerControlController : ControllerBase
         return _restart.ShutdownSoon(Requester.NameOf(User)) ? NoContent() : Conflict(Refused);
     }
 
-    /// <summary>Cancels the scheduled restart, or dismisses one that was missed (with missed=true, only that).</summary>
+    /// <summary>
+    /// Cancels the scheduled restart, or dismisses one that was missed: with <paramref name="plan"/>, that one alone (404
+    /// when another has taken its place), else whichever there is.
+    /// </summary>
     [HttpDelete("Restart")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult CancelRestart([FromQuery] bool missed = false)
+    public ActionResult CancelRestart([FromQuery] string? plan = null)
     {
-        return _restart.Cancel(missed) ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
+        return _restart.Cancel(plan) ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
     }
 }
 

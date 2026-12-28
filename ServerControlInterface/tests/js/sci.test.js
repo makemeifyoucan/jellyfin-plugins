@@ -118,13 +118,22 @@ function statusReads(server) {
     return server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
 }
 
+// The server's plan as /Status and its own answer have it, with its id: another for each plan a test puts there.
+const planIds = new Map();
+function planOf(server) {
+    if (server.plan && !planIds.has(server.plan)) {
+        planIds.set(server.plan, 'plan-' + (planIds.size + 1));
+    }
+    return server.plan && Object.assign({ Id: planIds.get(server.plan) }, server.plan);
+}
+
 function statusOf(server) {
     return {
         BootId: server.boot, InContainer: server.inContainer !== false, PendingRestart: 'pendingRestart' in server ? server.pendingRestart : server.waiting.length > 0,
         WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
         // The start running now: the newest entry's, once the server has noted it (readyUtc set: not yet).
         ReadyUtc: server.readyUtc || (server.history[0] ? server.history[0].ReadyUtc : null),
-        Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
+        Plan: planOf(server), TypicalSeconds: server.typical, History: server.history,
         CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint, Alerts: server.alerts
     };
 }
@@ -246,7 +255,7 @@ function fakeFetch(server) {
                 if (server.restartAnswerLost) { // taken, but the answer never came: the connection's failure, or a proxy's status
                     return typeof server.restartAnswerLost === 'number' ? respond(server.restartAnswerLost, {}) : Promise.reject(new TypeError('Failed to fetch'));
                 }
-                return respond(200, server.plan);
+                return respond(200, planOf(server));
             };
             const delay = server.restartDelay;
             server.restartDelay = 0;
@@ -261,8 +270,9 @@ function fakeFetch(server) {
             if (server.cancelStatus) {
                 return respond(server.cancelStatus, {});
             }
-            if (/[?&]missed=true/.test(url) && !(server.plan && server.plan.Missed)) {
-                return respond(404, {}); // another plan since, or none: only a missed one is dismissed
+            const one = /[?&]plan=([^&]*)/.exec(url);
+            if (!server.plan || (one && one[1] !== planOf(server).Id)) {
+                return respond(404, {}); // none, or another since: only the one named is cancelled
             }
             const answer = () => {
                 server.plan = null;
@@ -2822,6 +2832,29 @@ run(async () => {
         t.click(t.card().querySelector('[data-sci="dropMissed"]'));
         await until(() => !t.card(), 500);
         check('card: Dismiss: gone, on the server too', !t.card() && !server.plan, t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // Cancel restart on a card from before another administrator's plan took the place of the one it shows: the new one
+        // stays, and is shown. Shown, its own Cancel restart cancels it. Two alike but for their ids: told apart all the same.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        const said = () => (t.card() ? t.card().textContent : 'no card');
+        const cancel = () => t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
+        await until(cancel);
+        server.plan = { Mode: 'countdown', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
+        cancel().focus();
+        t.click(cancel());
+        await until(() => t.card() && /Asked by Sam/.test(t.card().textContent), 500);
+        check('card: Cancel restart with another restart planned meanwhile: that one stays, and is shown', !!server.plan && /Restart scheduled/.test(said()) && /Asked by Sam/.test(said()) &&
+            !/Didn't cancel/.test(said()), said() + ' / ' + JSON.stringify(server.plan));
+        check('card: ...the focus on the card, not on the new one\'s Cancel', t.doc.activeElement === t.card(), t.doc.activeElement && t.doc.activeElement.outerHTML.slice(0, 120));
+        server.plan = Object.assign({}, server.plan);
+        await t.w.ServerControlInterface.refresh();
+        t.click(cancel());
+        await until(() => !t.card(), 500);
+        check('card: ...and cancelled once it is the one shown', !t.card() && !server.plan, said());
         await shut(t);
     }
     {
