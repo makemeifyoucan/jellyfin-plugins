@@ -113,17 +113,16 @@ public sealed partial class BookService
         detail.Genres = detail.Book.Genres;
         detail.ProviderIds = new Dictionary<string, string>(rep.ProviderIds ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
 
-        var owed = _overrides.ItemEdit(book.Key).Owed; // the item's narrators aren't the edit's yet
-        foreach (var p in PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Writer || (p.Type is PersonKind.Narrator && !owed)).Take(20))
+        var owed = rep.SupportsPeople ? _overrides.ItemEdit(book.Key).Owed : null; // the item's narrators aren't these yet
+        IEnumerable<PersonDto> Named(IEnumerable<string> names, PersonKind kind) => names.Take(20).Select(n => ToPerson(new PersonInfo { Name = n, Type = kind }));
+        detail.People.AddRange(owed?.Authors is { } authors
+            ? Named(authors, PersonKind.Author)
+            : PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Writer || (p.Type is PersonKind.Narrator && owed is null)).Take(20).Select(ToPerson));
+        if (owed is not null || !rep.SupportsPeople)
         {
-            detail.People.Add(ToPerson(p));
-        }
-
-        if (owed || !rep.SupportsPeople)
-        {
-            // The edit's, none when it emptied them. Or a book of several files: Jellyfin keeps no people for its
+            // Those owed, none when an edit emptied them. Or a book of several files: Jellyfin keeps no people for its
             // folder, so only an edit's narrators are known.
-            detail.People.AddRange((owed ? _overrides.GetNarrators(book.Key) ?? Array.Empty<string>() : NarratorsOf(book)).Take(20).Select(n => ToPerson(new PersonInfo { Name = n, Type = PersonKind.Narrator })));
+            detail.People.AddRange(Named(owed?.Narrators ?? NarratorsOf(book), PersonKind.Narrator));
         }
 
         long offset = 0;
@@ -252,19 +251,19 @@ public sealed partial class BookService
     // which reads a description from an audiobook file's tags and the genres from any audio file's
     // (MediaBrowser.Providers/MediaInfo/AudioFileProber.cs v12.4 lines 412 and 430), and nothing for the folder. Not
     // the files' once an edit has emptied them (BookOverride.OverviewEmptied): they would come back.
-    // An edit still owed to the item (BookOverrides.ItemEdit) is shown as the item will have it: the item has none of it, and
-    // the dialog, which reads these, would save that over the edit.
+    // A match or an edit still owed to the item (BookOverrides.ItemEdit) is shown as the item will have it: the item has none
+    // of it, and the dialog, which reads these, would save that over it.
     // files: the ones that can stand in for the item, all the book's when not given.
     public string? OverviewOf(Book book, IReadOnlyList<BaseItem>? files = null)
     {
         var edit = _overrides.ItemEdit(book.Key);
-        return (edit.Owed ? edit.Overview : book.Representative.Overview) ?? (edit.OverviewEmptied ? null : FilesOverview(book, files ?? book.Files));
+        return (edit.Owed is { } owed ? owed.Overview : book.Representative.Overview) ?? (edit.OverviewEmptied ? null : FilesOverview(book, files ?? book.Files));
     }
 
     public string[] GenresOf(Book book, IReadOnlyList<BaseItem>? files = null)
     {
         var edit = _overrides.ItemEdit(book.Key);
-        var own = edit.Owed ? edit.Genres : book.Representative.Genres;
+        var own = edit.Owed is { } owed ? owed.Genres : book.Representative.Genres;
         return own is { Length: > 0 } ? own : edit.GenresEmptied ? Array.Empty<string>() : FilesGenres(book, files ?? book.Files);
     }
 

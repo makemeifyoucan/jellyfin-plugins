@@ -279,6 +279,20 @@ public sealed class BookMetadataService
         }, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Puts a match picked in Identify on the item again, as <see cref="ApplyAsync"/> wrote it then
+    /// (<see cref="ApplyMode.Replace"/>), but for its cover; the caller saves the item. <paramref name="people"/>: whether
+    /// its people go on too, which an edit over the match replaces.
+    /// </summary>
+    internal static async Task PutPickAsync(ILibraryManager library, BaseItem item, BookCandidate c, bool people)
+    {
+        ApplyFields(item, c, ApplyMode.Replace, keepAsin: false, keepYear: false);
+        if (people)
+        {
+            await library.UpdatePeopleAsync(item, BuildPeople(c), CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
     // The match's fields and ids, onto the item in memory. Returns the fields that stay locked.
     private static HashSet<MetadataField> ApplyFields(BaseItem item, BookCandidate c, ApplyMode mode, bool keepAsin, bool keepYear)
     {
@@ -413,19 +427,14 @@ public sealed class BookMetadataService
         }
     }
 
+    /// <summary>A match's authors or narrators, as they go on an item: each once, five at most.</summary>
+    internal static IEnumerable<string> Credited(IEnumerable<string> names) => names.Distinct(StringComparer.OrdinalIgnoreCase).Take(5).Select(n => n.Trim());
+
     public static List<PersonInfo> BuildPeople(BookCandidate c)
     {
         var people = new List<PersonInfo>();
-        foreach (var a in c.Authors.Distinct(StringComparer.OrdinalIgnoreCase).Take(5))
-        {
-            people.Add(new PersonInfo { Name = a.Trim(), Type = PersonKind.Author });
-        }
-
-        foreach (var n in c.Narrators.Distinct(StringComparer.OrdinalIgnoreCase).Take(5))
-        {
-            people.Add(new PersonInfo { Name = n.Trim(), Type = PersonKind.Narrator });
-        }
-
+        people.AddRange(Credited(c.Authors).Select(a => new PersonInfo { Name = a, Type = PersonKind.Author }));
+        people.AddRange(Credited(c.Narrators).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
         return people;
     }
 }
