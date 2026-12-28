@@ -30,8 +30,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// 1. At a Start it remembers the item and what the session shows of it; reports of the same item refresh that. A Start
 ///    of another item ends it, and after a report of another item from the app it is never put back. One of
 ///    Jellyfin's own ticks for another item makes it forget what it remembered, until the next report of the item.
-///    When the session shows nothing by then, a Stop handled since Jellyfin showed the item cleared it. Unless that was
-///    the item's own, what the Start's event holds of the item is remembered, for 2.
+///    When the session shows nothing by then, a Stop handled since Jellyfin showed the item cleared it. Unless the
+///    item's own or more than one was heard, what the Start's event holds of the item is remembered, for 2.
 /// 2. At a Stop of another item, one that names a play session (Jellyfin's idle check names none), after which the
 ///    session shows nothing, it puts back what it remembered: the item, its play state and its playlist id. When
 ///    that Stop's event came before the Start's, the Start's does it.
@@ -153,10 +153,11 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         else
         {
             // Cleared since Jellyfin showed it for this Start: by a late Stop, whose own event puts it back, or this one
-            // does when that came first; or by the item's own Stop, and then it stays so. Of two Starts handled at once,
-            // the last one heard is taken for the one that plays: nothing Jellyfin keeps tells which it showed last.
+            // does when that came first; or by the item's own Stop, and then it stays so. It does after two Stops too: one
+            // of them can be its own. Of two Starts handled at once, the last one heard is taken for the one that plays:
+            // nothing Jellyfin keeps tells which it showed last.
             var stop = followed.LastStop is { } last && last.AtUtc >= session.LastPlaybackCheckIn ? last : null;
-            if (stop is null || !play.IsOf(stop))
+            if (stop is null || (stop.Alone && !play.IsOf(stop)))
             {
                 play.RememberStart(start);
                 PutBack(play, session, stop, mode);
@@ -192,7 +193,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     private void Stopped(SessionInfo session, PlaybackStopEventArgs stopped, string? playId, FixMode mode)
     {
         var followed = _sessions.GetOrCreateValue(session);
-        var stop = followed.LastStop = new Stop(stopped.Item?.Id, playId, DateTime.UtcNow);
+        var alone = !(followed.LastStop?.AtUtc >= session.LastPlaybackCheckIn);
+        var stop = followed.LastStop = new Stop(stopped.Item?.Id, playId, DateTime.UtcNow, alone);
         if (followed.Play is not { } play)
         {
             if (stop.Named)
@@ -290,8 +292,9 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
         session.PlayState = new PlayerStateInfo();
     }
 
-    // A Stop, as its event told it, and when it did. PlayId: as kept (KeptId).
-    private sealed record Stop(Guid? Item, string? PlayId, DateTime AtUtc)
+    // A Stop, as its event told it, and when it did. PlayId: as kept (KeptId). Alone: the first one heard since the session's
+    // last Start or report of its app.
+    private sealed record Stop(Guid? Item, string? PlayId, DateTime AtUtc, bool Alone)
     {
         // A transcoded item's Stop names its play session. Jellyfin's idle check names none, and neither does
         // jellyfin-web for an item played directly.

@@ -251,6 +251,7 @@ static class LateStopTests
         Nothing("when the item's own Stop did, after a late one", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Stop(First, "a"); s.Stop(Next, "b"); }); });
         Nothing("when that Stop had no play id", s => { s.Start(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(First, "a"); s.Stop(Next, null); }); });
         Nothing("when only its own Stop, not done yet, cleared it: the one before had stopped in time", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => s.Clear(Next)); });
+        Nothing("when its own Stop did, and then another's: after an item that ran out, nothing is followed", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(Next, null); s.Stop(First, "a"); }); });
         Nothing("at the item's own Stop, not done yet as a late one was", s => { s.Start(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(First, "a"); s.Clear(Next); }); s.Stopped(Next, null); });
         Nothing("when only its own Stop, which nothing tells apart from a later play's, came before its Start was done, and another late Stop after", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => s.Stop(Next, null)); s.Stop(First, "a"); });
         Nothing("when two Starts were handled at once, and the session showed the other", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => s.Start(Third, "c")); s.Stop(First, "a"); });
