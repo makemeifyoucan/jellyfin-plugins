@@ -146,7 +146,7 @@ static class SharedFolderTests
         check("shared folder: a book kept while its files change stays in both, once", during == "The Shared Book in All | The Shared Book in Kids | " + Both, during);
 
         // ---------------- its author's folder renamed: Jellyfin makes every item anew
-        var tracker = new RenameTracker(index, books, store, overrides, library, users, userData, NullLogger<RenameTracker>.Instance);
+        var tracker = new RenameTracker(index, books, store, overrides, library, users, userData, Fakes.ReadyHost(), NullLogger<RenameTracker>.Instance);
         foreach (var each in index.GetBooks())
         {
             books.SetPosition(each, user, 40 * Minute);
