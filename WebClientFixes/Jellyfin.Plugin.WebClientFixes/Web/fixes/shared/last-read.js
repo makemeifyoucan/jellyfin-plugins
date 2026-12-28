@@ -14,7 +14,7 @@
 // The players whose code says 'playing' (jellyfin-web's and Jellyfin Desktop's mpv ones).
 var LOADING_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'mpvaudioplayer', 'mpvvideoplayer'];
 var POSITION_NEAR = 100000000; // 10 s: a time read this near a place is it
-var SOUGHT_NEAR = 20000000; // 2 s: for one sought to
+var SOUGHT_NEAR = 20000000; // 2 s: for a time from before the last seek
 var SEEK_ANSWERED = 30000; // a seek's own stream not here by then: the one playing counts again
 var placesFollowed = false;
 var onStateRead = null; // onStateRead(state, player, away, args, current): loading-place's look at each state
@@ -31,7 +31,7 @@ function loadingPlayer(player) {
 // put back on the player still has its.
 // - item; openings: its playOptions, noted now: a new press of Resume gives the item its own while this one plays (2353);
 // - stream: the one last noted at its place, none before; ticks: the place, noted there or sought to; paused;
-// - sought: a seek was made since the last change was asked for, or since stream was first at its place;
+// - sought: the ticks of the last seek;
 // - asked, askedAt: the ticks of a seek that asked the server for a stream of its own, still to come, and when;
 // - sent: the stream about to be sent to the item's place (stream-position);
 // - loading-place's: played, once the player has said 'playing' for the item; atZero, once a report may have taken its
@@ -104,10 +104,13 @@ function placeOf(player) {
     return ticks === undefined ? startOf(player.streamInfo) : ticks;
 }
 
-// Whether ticks is another place than the one noted for the item of a player.
+// Whether a time read of a player's item, a new stream's start or where it is, is another place than the one noted. One
+// read some seconds before is behind it, as the item played on, and is let be. One from before the last seek isn't: it
+// is short of where that went, or ahead of where the item is by now.
 function farFromPlace(player, ticks) {
-    var notes = placeNotes(player);
-    return notes.ticks !== undefined && Math.abs(ticks - notes.ticks) > (notes.sought ? SOUGHT_NEAR : POSITION_NEAR);
+    var notes = placeNotes(player), ahead = ticks - notes.ticks, near = SOUGHT_NEAR;
+    return notes.ticks !== undefined && (Math.abs(ahead) > POSITION_NEAR ||
+        (notes.sought !== undefined && (ahead > near || (ahead < -near && ticks < notes.sought - near))));
 }
 
 // A player's play, before any fix's: a change's stream goes on with the notes of the play it changes; the one a seek
@@ -116,7 +119,7 @@ function farFromPlace(player, ticks) {
 function handedOver(stream, play, player) {
     var notes = player.__wcfNotes;
     // By its Id: each pick fetches the item anew.
-    var same = !!notes && (notes.item === stream.item || (!!streamItem(notes) && streamItem(notes) === streamItem(stream)));
+    var same = !!notes && !!stream.item && (notes.item === stream.item || (!!streamItem(notes) && streamItem(notes) === streamItem(stream)));
     if (same && isReload(stream)) {
         if (startOf(stream) === notes.asked) {
             notes.ticks = withinItem(stream, notes.asked);
@@ -158,10 +161,11 @@ function noteRead(play, player) {
         return !!notes.stream;
     }
     if (notes.stream !== stream) {
-        var elsewhere = farFromPlace(player, play.PositionTicks);
+        // Its start tells, too: one that started right may have played on before it is first read, in a background tab.
+        var sent = farFromPlace(player, play.PositionTicks) && farFromPlace(player, startOf(stream)) &&
+            !!onStartedElsewhere && onStartedElsewhere(player, play.PositionTicks);
         notes.stream = stream;
-        notes.sought = false;
-        if (elsewhere && onStartedElsewhere && onStartedElsewhere(player, play.PositionTicks)) {
+        if (sent) {
             notes.sent = stream;
             return true;
         }
@@ -171,9 +175,10 @@ function noteRead(play, player) {
     return false;
 }
 
-// ticks, no further than the end of a stream's item: the element stops there.
+// ticks, no further than the end of what a stream plays: the element stops there. That is the version's length, not the
+// item's own, which is its main version's.
 function withinItem(stream, ticks) {
-    return Math.min(ticks, (stream.item || {}).RunTimeTicks || ticks);
+    return Math.min(ticks, (stream.mediaSource || {}).RunTimeTicks || (stream.item || {}).RunTimeTicks || ticks);
 }
 
 // playbackManager.seek(ticks, player), done: every seek (seekPercent, seekRelative, the OSD's slider) goes through it.
@@ -182,8 +187,7 @@ function withinItem(stream, ticks) {
 function noteSeek(player, ticks) {
     if (loadingPlayer(player) && player.streamInfo) {
         var notes = placeNotes(player);
-        notes.ticks = withinItem(player.streamInfo, ticks);
-        notes.sought = true;
+        notes.ticks = notes.sought = withinItem(player.streamInfo, ticks);
         notes.asked = /\.m3u8/i.test(player.streamInfo.url) || !player.seekable || player.seekable() ? undefined : ticks;
         notes.askedAt = Date.now();
     }

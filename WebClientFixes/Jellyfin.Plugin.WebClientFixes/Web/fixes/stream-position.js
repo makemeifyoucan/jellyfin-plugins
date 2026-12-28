@@ -45,14 +45,16 @@ function tellSent(player, from) {
 // A stream first at its place, elsewhere (read) than where the item is by now: whether it is sent there. In a turn of
 // its own: this is a state being read, perhaps for a stop.
 function playsElsewhere(player, read) {
-    var stream = player.streamInfo;
+    var stream = player.streamInfo, notes = placeNotes(player), before = notes.stream;
     if (!keepsPlace(player)) {
         return false;
     }
     setTimeout(function () {
-        if (player.streamInfo === stream && !stream.ended) {
+        notes.sent = null;
+        if (player.streamInfo !== stream) {
+            notes.stream = before; // put back on the player later, it is first at its place then
+        } else if (!stream.ended) {
             var place = placeOf(player);
-            placeNotes(player).sent = null;
             tellSent(player, read);
             foundPm.seek(place, player);
         }
@@ -95,7 +97,6 @@ function hookStreamChanges(pm) {
                 // Where it is now, if it plays: the last state read can be a quarter of a second old.
                 attempt('playbackManager.' + name, noteRead, [{ PositionTicks: readOwn(timeTicks, player), IsPaused: player.paused() }, player]);
                 player.__wcfTimeRead = null;
-                placeNotes(player).sought = false; // what is sought from now on, this change's start doesn't know of
                 var result = method.apply(this, arguments);
                 // A quality change reads the time later (it asks the server first, 1410), a track's at once, or it reloads
                 // nothing.

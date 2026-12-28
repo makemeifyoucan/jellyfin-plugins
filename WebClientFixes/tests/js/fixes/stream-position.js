@@ -205,6 +205,50 @@ test('stream-position', async check => {
     check('stream-position: 9:00 sought after a change was asked for: the new stream starts there, counted; off, at 8:26', on.start === NINE && on.counted === 1 && off.start === AT_826, `${on.start} ${on.counted} | ${off.start}`);
     check('stream-position: ...a film 5 s on by then: as Jellyfin has it', played.start === AT_826 && played.again === '' && !played.counted, `${played.start} ${played.again}`);
 });
+const back5 = t => { t.pm.seekRelative(-50000000, t.player); };
+test('stream-position', async check => {
+    // Short skips, each made after Jellyfin read where a change's stream is to start: Rewind (5 s) as that stream loads,
+    // the quality then changed again; and as a film opened at 5:00 loads, its sound just changed.
+    const twice = await restarted('f=stream-position', { during: t => { back5(t); t.pm.setMaxStreamingBitrate({ maxBitrate: 2e6 }); } });
+    const first = await streamChanges('f=stream-position', { hls: true, loading: true, start: 3000000000 }), el = first.elem;
+    await first.change(() => first.pm.setAudioStreamIndex(2, first.player)); back5(first); await settle();
+    first.manifests(); await first.plays(); await turns(); await settle(); await wait(10);
+    await first.reload();
+    const start = first.player.streamInfo.playerStartPositionTicks;
+    check('stream-position: Rewind (5 s) as a change\'s stream loads, then another change: at 8:21', twice.again === String(AT_826 - 50000000), twice.again);
+    check('stream-position: ...as a film opened at 5:00 loads, its sound just changed: the new stream starts at 4:55', start === 2950000000, String(start));
+});
+test('stream-position', async check => {
+    // 9:00 sought before Jellyfin reads the time for a change, the film 3 s on as the server answers: as Jellyfin has it.
+    const t = await streamChanges('f=stream-position', { hls: true });
+    await t.change(() => { t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); toNine(t); });
+    await settle(); t.media.advance(t.elem, 3); t.position(); await t.reload();
+    check('stream-position: a seek Jellyfin knew of as it asked for a change, the film 3 s on by then: its start left as it is', t.player.streamInfo.playerStartPositionTicks === NINE && !/went on from/.test(JSON.stringify(t.w.__webClientFixes.log)), `${t.reads()} ${t.player.streamInfo.playerStartPositionTicks}`);
+});
+test('stream-position', async check => {
+    // The longer version of a film of 9:00 plays: 9:20 sought, its quality lowered while that hangs.
+    const t = await streamChanges('f=stream-position', { hls: true });
+    t.player.streamInfo.item.RunTimeTicks = NINE;
+    hangs(t, () => t.pm.seek(5600000000, t.player)); await bitrate(t);
+    check('stream-position: a place past the end of the film\'s main version, a longer one playing: kept', t.reads().join() === '5600000000', t.reads().join());
+});
+test('stream-position', async check => {
+    // The change's stream, first seen away from 9:00, is taken off the player before it is sent there, and put back.
+    const t = await streamChanges('f=stream-position', { hls: true }), el = t.elem;
+    await bitrate(t); await t.reload(); toNine(t); await settle();
+    const stream = t.player.streamInfo, before = t.pm.nativeSeeks.length;
+    t.manifests(); await t.plays(); el.currentTime = AT_826 / 10000000; t.position();
+    t.player.streamInfo = Object.assign({}, stream, { item: transcoded('film2'), __wcfNotes: null }); await wait(10);
+    t.player.streamInfo = stream; await turns(); t.media.advance(el, 1); await settle(); await wait(10);
+    const again = t.pm.nativeSeeks.slice(before).join(); t.media.advance(el, 20); t.position();
+    check('stream-position: a stream put back on the player after the time to send it to its place: sent then, and the player\'s own time after', again === String(NINE) && t.player.currentTime() === t.ownTime(), `${again} ${t.player.currentTime()} ${t.ownTime()}`);
+});
+test('stream-position', async check => {
+    // Another script's own plays, with no item.
+    const t = await streamChanges('f=stream-position');
+    for (let i = 0; i < 2; i++) { t.player.streamInfo = { url: 'https://example.org/a.mp4' }; Promise.resolve(t.player.play(t.player.streamInfo)).catch(() => {}); await settle(); }
+    check('stream-position: a player given a stream with no item twice: nothing of the plugin\'s fails', !t.w.__webClientFixes.failed.length, t.w.__webClientFixes.failed.join());
+});
 test('stream-position', async check => {
     // Seeks that each have the film converted anew (not HLS), their streams told by their start: one that comes after
     // 31 s isn't undone, and one behind a change's stream, or behind another seek's, isn't made again.
