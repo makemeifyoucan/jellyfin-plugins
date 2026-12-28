@@ -29,7 +29,8 @@ static class PluginScriptsTests
     // script, and for a page's own request too (a style's Accept: "text/css,*/*;q=0.1").
     private static readonly (string, string)[] OverHttp = [("Accept", "*/*"), ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")];
 
-    // What jQuery 3.7.1 sent for a script in HTML it puts in the page, which stops the page until it is answered.
+    // What jQuery 3.7.1 sent for any script: getScript's, JSONP's, and one in HTML it puts in the page, which stops the page until
+    // it is answered. None may wait, since an address can't tell them apart for sure: that one can have a "_" of its own.
     private static readonly (string, string)[] FromJQuery = [("Accept", "text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01"), ("X-Requested-With", "XMLHttpRequest")];
 
     public static async Task Run(Action<string, bool, string?> check, Func<string, FixRetirement> retirement, Func<string, FixRetirement> retiredByJellyfin)
@@ -53,7 +54,7 @@ static class PluginScriptsTests
             {
                 Get(Script), Get(Script, ("Accept", "*/*"), ("User-Agent", "curl/8.5.0")), Get(Script, ("Accept", "*/*"), ("User-Agent", "Wget/1.21.4")), Get(Script, ("Accept", "*/*")), Get(Script, [.. OverHttp, ("Sec-Fetch-Dest", "empty")]), Get(Script, [.. OverHttp, ("Range", "bytes=0-")]),
                 Get(Script, [.. OverHttp, ("Authorization", "MediaBrowser Token=x")]), Get(Script, [.. OverHttp, ("X-Emby-Token", "x")]), Get(Script, [.. OverHttp, FromJQuery[1]]),
-                Get(Script, FromJQuery), Get(Other, FromJQuery), Get("/web/ConfigurationPage?name=other.js", FromJQuery), Get(Other + "?_=1.2.0", FromJQuery),
+                Get(Script, FromJQuery), Get(Other, FromJQuery), Get("/web/ConfigurationPage?name=other.js", FromJQuery), Get(Other + "?_=1.2.0", FromJQuery), Get(Script + "?_=1798479837439", FromJQuery),
                 Get("/JellyfinEnhanced/data?cb=jQuery371_1&_=2", FromJQuery), Get("/JellyfinEnhanced/data?_=2", ("Accept", "application/json, text/javascript, */*; q=0.01"), FromJQuery[1]), Get(Script, ("Accept", "application/json"), OverHttp[1]),
                 Get("/ServerControlInterface/Ping", OverHttp), Get("/web/ConfigurationPage?name=Other", ("Accept", "text/html")), Get("/nobody/has/this.js"), server.Ask(root + Other, [], HttpMethod.Post),
             };
