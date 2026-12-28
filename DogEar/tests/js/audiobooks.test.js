@@ -14537,12 +14537,15 @@ run(async () => {
                 act(t);
                 await wait(1200);
                 const same = t.again() === button; // it can have the focus
+                t.since();
+                await wait(7000);
+                const soon = t.asked(path).length; // back online with the server not there yet: 1 s, 2, 4... again
                 t.fail = null;
                 t.since();
                 act(t);
                 await wait(1200);
-                check(`${what} page, no signal for minutes, then ${how}: there within a second`, failed && slow <= 1 && same && t.asked(path).length === 1
-                    && !!t.page().querySelector(shows) && spins === 0, { failed, slow, same, asks: t.asked(path), spins });
+                check(`${what} page, no signal for minutes, then ${how}: there within a second`, failed && slow <= 1 && same && (how === 'Try again pressed' || soon >= 2) && t.asked(path).length === 1
+                    && !!t.page().querySelector(shows) && spins === 0, { failed, slow, same, soon, asks: t.asked(path), spins });
                 t.w.close();
             }
         }
@@ -14634,7 +14637,7 @@ run(async () => {
         }
         {
             // Back to it, the server's answer the same: drawn once (a tap on it as the answer comes isn't lost), and its
-            // parts asked for as at any other opening.
+            // parts asked for as at any other opening. The row alone refused: it comes with the signal.
             const t = await seen(), ROW = /Audiobooks\/Books\?/;
             t.fail = ROW;
             let release;
@@ -14646,6 +14649,14 @@ run(async () => {
             await wait(500);
             check('a book\'s page seen before, Back to it: drawn once when nothing changed, its parts asked for with the answer', !!first && row && early === 0
                 && t.page().querySelector('.abp-chapters') === first && t.asked(PARTS).length === 2, { row, early, once: t.page().querySelector('.abp-chapters') === first, parts: t.asked(PARTS) });
+            await wait(8000);
+            const asks = t.asked(ROW);
+            t.fail = null;
+            t.online();
+            await wait(1300);
+            t.since();
+            await wait(20000);
+            check('...its series\' row refused alone: asked for again in 1 s, 2, 4..., then not again once it came', spaced(asks) && t.asked(ROW).length === 0 && t.row(), { asks, after: t.asked(ROW) });
             t.w.close();
         }
         {

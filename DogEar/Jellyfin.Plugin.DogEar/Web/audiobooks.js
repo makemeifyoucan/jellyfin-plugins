@@ -5261,7 +5261,7 @@
     }
 
     // A part of a page (selector) filled by a request of its own, asked for at each draw of an answer to the page's
-    // (loadScreen draws the copy kept before it has asked). What it last showed
+    // (loadScreen draws the copy kept before it has asked), and again when it fails (askFailed). What it last showed
     // (s.later) is drawn with the page: drawn again, or reopened by Back (openScreen), the page is as long as it was, and
     // its place still fits. An answer is drawn when it differs, in the page's latest draw, while that asks the same and
     // no newer answer has come (newestLoad), and for the user who asked (forgetUser gives the page a new s.later).
@@ -5862,7 +5862,7 @@
 
     // The record of a failure now. before: the one of the failure before it, null for none.
     function failedNow(before, most) {
-        return { at: Date.now(), wait: before && before.onlines === onlines ? Math.min(before.wait * 2, most || 30000) : 1000, first: !before, onlines: onlines, asked: false };
+        return { at: Date.now(), wait: before ? Math.min(before.wait * 2, most || 30000) : 1000, first: !before, onlines: before ? before.onlines : onlines, asked: false };
     }
 
     // Whether to ask again now for what failed (f: its record, null when nothing did).
@@ -5872,7 +5872,10 @@
 
     function asking(f) {
         if (f) {
-            f.onlines = onlines;
+            if (f.onlines !== onlines) {
+                f.onlines = onlines;
+                f.wait = 500; // should it fail once more, it waits 1 s again
+            }
             f.asked = true;
         }
     }
@@ -5880,10 +5883,12 @@
     var routeFailed = null; // the item of the address Jellyfin shows couldn't be asked about (takeOver)
 
     function askFailed() {
-        var top = topScreen();
-        if (top && due(top.failed)) {
-            top.refresh();
-        }
+        var top = topScreen(), parts = (top && top.parts) || {};
+        [top].concat(Object.keys(parts).map(function (path) { return parts[path]; })).forEach(function (what) {
+            if (what && what.refresh && due(what.failed)) { // the player page's parts are its elements
+                what.refresh();
+            }
+        });
         if (due(routeFailed)) {
             asking(routeFailed);
             takeOver();
