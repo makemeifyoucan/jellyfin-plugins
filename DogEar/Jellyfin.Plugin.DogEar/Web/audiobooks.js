@@ -2271,7 +2271,7 @@
             startLocally(pm, plan, planned);
         }
         // A retry (the first attempt never started) asks again with the same options, "from the beginning" too: the
-        // server clears the place only once the book really starts.
+        // server clears the place only once the book is heard.
         watchStart(plan, {
             tried: false,
             run: function () {
@@ -4125,13 +4125,14 @@
         hookListPick(pm);
     }
 
-    // The listener picked this item in Jellyfin's lists or queue, to play here: a file of a book so picked is the book's
+    // The listener picked this item in Jellyfin's lists or queue, to play from that place on, here or on the device
+    // controlled from here (there: remotePlayer's): the server tells a play left before it loads by the place. A file of a book so picked is the book's
     // place from its first seconds, which one Next or Previous comes to isn't (as a chapter picked: goChapter). Not in a
     // SyncPlay group, whose moves come as picks on every device (`syncPlay/core/QueueCore.js` 12.4 lines 70-91, 249-258).
     // Untold, the file is the place 10 s on. item: an id alone when a play by ids doesn't tell its type.
-    function tellPicked(pm, item) {
+    function tellPicked(pm, item, from, there) {
         if (item && (!item.Id || item.Type === 'AudioBook' || item.IsFolder) && !pm.syncPlayEnabled) {
-            api.post('Picked/' + (item.Id || item)).then(null, function () { /* untold, then */ });
+            api.post('Picked/' + (item.Id || item), there ? { from: from, sessionId: there.id } : { from: from }).then(null, function () { /* untold, then */ });
         }
     }
 
@@ -4146,10 +4147,10 @@
             return;
         }
         pm.play = function (o) {
-            var list = o && (o.items || o.ids), at = o && o.startIndex || 0;
+            var list = o && (o.items || o.ids), at = o && o.startIndex || 0, there = remotePlayer();
             if (list && (o.startIndex != null || list.length === 1) && !o.aspectRatio && o.enableRemotePlayers !== false
-                && !(o.ids && 'mediaSourceId' in o) && playingHere()) {
-                tellPicked(pm, list[at]);
+                && !(o.ids && 'mediaSourceId' in o) && (there || playingHere())) {
+                tellPicked(pm, list[at], o.startPositionTicks || 0, there);
             }
             return play.apply(this, arguments);
         };
@@ -4218,7 +4219,7 @@
                 // Playing (`sessionPlayer/plugin.js` 12.4 lines 586-599), nor with the entry playing gone (above).
                 if (!own && isHere(player || currentPlayer(pm))) {
                     queueOf(pm).then(function (q) {
-                        tellPicked(pm, q && q.at >= 0 && picked(q));
+                        tellPicked(pm, q && q.at >= 0 && picked(q), 0);
                     });
                 }
                 return orig.apply(pm, args);

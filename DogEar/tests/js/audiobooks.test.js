@@ -15226,6 +15226,23 @@ run(async () => {
             plays.push(told === (want < 0 ? '' : MULTI_IDS[want]) || `${what}: ${told}`);
         }
         check('Jellyfin\'s own plays: the server is told of a file picked, and of no other play', plays.every(p => p === true), plays.filter(p => p !== true).join('; '));
+        // Where it is to start is told beside it, and on which device when another is controlled from here: told to this one,
+        // the file stopped there in its first seconds left the book where it was (dogear-limit-press-keeps-place, 1).
+        const toldOf = async options => {
+            t.calls.length = 0;
+            try { Promise.resolve(pm.play(options)).catch(() => {}); } catch (e) { /* as above */ }
+            await wait(50);
+            return t.calls.filter(c => /Audiobooks\/Picked\//.test(c.path)).map(c => JSON.stringify(c.query)).join('; ');
+        };
+        const resumed = { items: [files[1]], startPositionTicks: 7200000000 };
+        const here = await toldOf(resumed);
+        pm.setActivePlayer({ isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', play: () => Promise.resolve() }, { id: 'session-2', name: 'Phone', deviceName: 'Phone', supportedCommands: ['SendKey'] });
+        const there = await toldOf(resumed);
+        pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast', play: () => Promise.resolve() }, { id: 'cc', name: 'TV', deviceName: 'TV', supportedCommands: [] });
+        const cast = await toldOf(resumed);
+        pm.setActivePlayer('localplayer');
+        check('a file picked in Jellyfin\'s lists: the server is told where it starts, and the session it is picked for; of none on a Chromecast',
+            here === '{"from":"7200000000"}' && there === '{"from":"7200000000","sessionId":"session-2"}' && cast === '', { here, there, cast });
         // In the queue, while a song plays, with no book open: a file of a book is told there too, a song isn't.
         pm.getPlaylist = () => Promise.resolve([songs[0], files[1], songs[2]].map((item, i) => Object.assign({ PlaylistItemId: 'entry' + i }, item)));
         pm.getCurrentPlaylistIndex = () => 0;
