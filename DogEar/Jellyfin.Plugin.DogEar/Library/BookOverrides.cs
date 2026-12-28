@@ -222,11 +222,13 @@ public sealed class BookOverrides : IDisposable
     {
         lock (_lock)
         {
-            if (Moved(from, to, out unusedCover) is not { } o)
+            unusedCover = null;
+            if (Moved(from, to) is not { } o)
             {
                 return false;
             }
 
+            unusedCover = new[] { from, to.Key }.Select(at => _items.GetValueOrDefault(at)?.CoverFile).FirstOrDefault(cover => cover != o.CoverFile);
             o.ItemMadeAgain();
             _items.Remove(from);
             _items[to.Key] = o;
@@ -240,18 +242,15 @@ public sealed class BookOverrides : IDisposable
     {
         lock (_lock)
         {
-            return Moved(from, to, out _) is not null;
+            return Moved(from, to) is not null;
         }
     }
 
     // Under the lock. What the book has once the record at its old path has followed it; null when it can't.
-    private BookOverride? Moved(string from, Book to, out string? unusedCover)
-    {
-        unusedCover = null;
-        return !_items.TryGetValue(from, out var o) ? null
-            : _items.TryGetValue(to.Key, out var there) ? BookOverride.Joined(o, there, to, out unusedCover)
+    private BookOverride? Moved(string from, Book to) =>
+        !_items.TryGetValue(from, out var o) ? null
+            : _items.TryGetValue(to.Key, out var there) ? BookOverride.Joined(o, there, to)
             : o;
-    }
 
     /// <summary>
     /// Notes, in one save, that Jellyfin has made the items of these books again, where they were

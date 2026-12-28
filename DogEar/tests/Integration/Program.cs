@@ -8379,14 +8379,20 @@ Check("a match picked during a scan, whose save of the item as it was undoes it:
     pickInScan == "True " + PickShows.Replace("Pick Title", "Picked (6)", StringComparison.Ordinal).Replace("2011", "2012", StringComparison.Ordinal).Replace("Pick text", "Second text", StringComparison.Ordinal).Replace("Pick genre", "Second genre", StringComparison.Ordinal).Replace("Pick House B0PICK0001", "Second House B0PICK0002", StringComparison.Ordinal)
     && PickOf(owedFolder) == Picked2 && owedFolder.HasImage(ImageType.Primary, 0) && !PickOwed(), $"{pickInScan} | {PickOf(owedFolder)}");
 
+// The book edited, with a chapter of its own.
+async Task EditedWithChapter(string title, string chapter)
+{
+    await svc.EditAsync(OwedBook(), new EditRequest { Title = title, Author = "Pick Author", Overview = "Forgotten." }, default);
+    var keys = OwedBook().FileKeys();
+    overrides.Update(owedDir, o => { o!.Chapters = new ChapterEdit { Files = keys, Titles = new() { [0] = chapter } }; return o; }); // ! : just edited
+}
+
 // Picked on the renamed book before the pass that brings its record there: the pick, with what a pick leaves of the record.
 async Task<(string Title, BookOverride? Record, string? OldCopy)> PickedBeforePass(string name, int number)
 {
-    await svc.EditAsync(OwedBook(), new EditRequest { Title = "A Title Kept", Author = "Pick Author", Overview = "Forgotten." }, default);
+    await EditedWithChapter("A Title Kept", "A chapter kept");
     await svc.SaveCoverAsync(OwedBook(), Png(32), default);
     var (from, copy) = (owedDir, CoverAt(overrides.Get(owedDir)?.CoverFile));
-    var keys = OwedBook().FileKeys();
-    overrides.Update(from, o => { o!.Chapters = new ChapterEdit { Files = keys, Titles = new() { [0] = "A chapter kept" } }; return o; }); // ! : just edited
     PickRename(name);
     await Pick(number);
     await renames.MigrateAsync();
@@ -8464,8 +8470,7 @@ Check("a match picked on a book with a title of its own: another record of its f
     overrides.Get(owedDir) is { Title: "Its Own", Match.Id: "B0PICK0001" } && overrides.Get(pickCopy) is { Title: "Another", Overview: "Another's." }, $"{overrides.Get(owedDir)?.Title} {overrides.Get(pickCopy)?.Title}");
 overrides.Set(pickCopy, new BookOverride());
 
-// Picked, renamed, edited before the pass (whose record then stays apart), renamed again: the older record goes first and
-// doesn't take the edit's in.
+// Picked, renamed, edited before the pass, renamed again: the two are joined, whichever goes first.
 overrides.Set(owedDir, new BookOverride());
 await Pick();
 var pickOldest = owedDir;
@@ -8474,7 +8479,7 @@ await svc.EditAsync(OwedBook(), new EditRequest { Title = "Edited Since", Author
 await svc.SaveCoverAsync(OwedBook(), Png(33), default);
 var (pickEditedAt, pickEditedCopy) = (owedDir, CoverAt(overrides.Get(owedDir)?.CoverFile));
 PickRename("Picked, edited (1)");
-_ = overrides.Rekey(pickOldest, OwedBook(), out _); // as the pass does when it comes to this one first (the store has no order)
+_ = overrides.Rekey(pickOldest, OwedBook(), out _); // the older first: the pass takes the newer first
 await renames.MigrateAsync();
 Check("two records of a renamed book, the older with a picked match: the newer one's edit and cover over the match, and nothing lost",
     overrides.Get(owedDir) is { Overview: "Edited since.", CoverFile: not null, Match.Id: "B0PICK0001" } && overrides.Get(pickEditedAt) is null && owedFolder.Overview == "Edited since." && File.Exists(pickEditedCopy), $"{overrides.Get(owedDir)?.Overview} {overrides.Get(pickEditedAt)?.Overview} {PickOf(owedFolder)} {File.Exists(pickEditedCopy)}");
@@ -8498,9 +8503,7 @@ foreach (var back in new[] { false, true })
 {
     overrides.Set(owedDir, new BookOverride());
     PickRename("Edited, first");
-    await svc.EditAsync(OwedBook(), new EditRequest { Title = "Edited First", Author = "Pick Author", Overview = "Forgotten." }, default);
-    var pickKeys = OwedBook().FileKeys();
-    overrides.Update(owedDir, o => { o!.Chapters = new ChapterEdit { Files = pickKeys, Titles = new() { [0] = "First's" } }; return o; }); // ! : just edited
+    await EditedWithChapter("Edited First", "First's");
     var pickFirst = owedDir;
     PickRename("Edited, then picked");
     await Pick();
