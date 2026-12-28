@@ -36,6 +36,12 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     // Stepped in: the files of the pages an address opens during a start count once.
     private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
 
+    // Jellyfin's controllers, all but one in Jellyfin.Api (TmdbController.cs 17).
+    private static readonly string[] Jellyfins = ["Jellyfin.Api", "MediaBrowser.Providers"];
+
+    // Where a request can carry a sign-in (AuthorizationContext.cs 85-110 and 235): the browser adds none for a script.
+    private static readonly string[] SignIns = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token"];
+
     private readonly IServerApplicationHost _host;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly FixLog _log;
@@ -59,10 +65,10 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates) =>
         _host.CoreStartupHasCompleted || !IsScriptOrStyle(httpContext.Request) || !IsOn ? Task.CompletedTask : WaitAsync(httpContext);
 
-    // Jellyfin's controllers are all in Jellyfin.Api. One of them sends plugins' files too: whatever a plugin lists with its
-    // pages, by the name asked for (DashboardController.cs 73-95).
+    // One of Jellyfin's own sends plugins' files too: whatever a plugin lists with its pages, by the name asked for
+    // (DashboardController.cs 73-95).
     private static bool IsPlugins(Endpoint endpoint) => endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } action
-        && (action.ControllerTypeInfo.Assembly.GetName().Name != "Jellyfin.Api" || action.ActionName == "GetDashboardConfigurationPage");
+        && (!Jellyfins.Contains(action.ControllerTypeInfo.Assembly.GetName().Name) || action.ActionName == "GetDashboardConfigurationPage");
 
     private static bool IsScriptOrStyle(HttpRequest request)
     {
@@ -83,13 +89,14 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
             return dest is "script" or "style";
         }
 
-        // Over http, a style's Accept tells it. A script's says anything will do: so does a page's own request (fetch) that
-        // carries no sign-in, which can wait as well, but for Server Control Interface's, which asks how the start goes. A
-        // player asks for a range, and an app or a monitor names no page.
+        // Over http, a style's Accept tells it. A script's says anything will do, and index.html has the browser name no page
+        // (its referrer policy): a page's own request (fetch) that carries no sign-in looks the same, and can wait as well,
+        // but for Server Control Interface's, which asks how the start goes. A player asks for a range, and an app or a
+        // monitor doesn't call itself a browser.
         var accept = headers.Accept.ToString();
         return accept.StartsWith("text/css", StringComparison.OrdinalIgnoreCase)
-            || (accept == "*/*" && headers.Referer.Count > 0 && headers.Range.Count == 0 && headers.Authorization.Count == 0
-                && !request.Path.StartsWithSegments("/ServerControlInterface"));
+            || (accept == "*/*" && headers.UserAgent.ToString().StartsWith("Mozilla/", StringComparison.Ordinal)
+                && headers.Range.Count == 0 && !SignIns.Any(headers.ContainsKey) && !request.Path.StartsWithSegments("/ServerControlInterface"));
     }
 
     private static bool HasEnding(string? name) => name is not null
@@ -100,12 +107,14 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     {
         await ScriptAtStart.ReadyAsync(_host, _lifetime, context, Timeout.InfiniteTimeSpan).ConfigureAwait(false);
 
-        // Counted once the plugin sends it: anyone can ask for a name that ends in .js. Such a request carries no sign-in, so
+        // Counted once the plugin sends a script or a style: anyone can ask for a name that ends in .js. Such a request carries no sign-in, so
         // no device is named; the address only spaces the counts.
         var address = context.Connection.RemoteIpAddress?.ToString();
         context.Response.OnStarting(() =>
         {
-            if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
+            var type = context.Response.ContentType ?? string.Empty;
+            if (context.Response.StatusCode < StatusCodes.Status400BadRequest
+                && (type.Contains("javascript", StringComparison.OrdinalIgnoreCase) || type.Contains("css", StringComparison.OrdinalIgnoreCase)))
             {
                 _log.RecordSpaced(FixId, address, null, null, null, CountEvery);
             }
