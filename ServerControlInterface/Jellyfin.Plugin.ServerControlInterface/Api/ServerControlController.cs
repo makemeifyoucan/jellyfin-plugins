@@ -86,29 +86,31 @@ public sealed class ServerControlController : ControllerBase
             case "now":
                 return _restart.RestartSoon(by, "now") ? NoContent() : Conflict(Refused);
             case "idle":
-                return Scheduled(RestartPlan.Idle(now, by));
+                return Scheduled(RestartPlan.Idle(now, by), request);
             case "countdown":
                 if (request.Minutes is not (>= 1 and <= 1440))
                 {
                     return BadRequest("Minutes must be 1 to 1440.");
                 }
 
-                return Scheduled(RestartPlan.Countdown(now, request.Minutes.Value, message, by));
+                return Scheduled(RestartPlan.Countdown(now, request.Minutes.Value, message, by), request);
             case "at":
                 if (request.At is not { } at || at.UtcDateTime <= now || at.UtcDateTime > now.AddDays(1))
                 {
                     return BadRequest("The time must be in the next 24 hours.");
                 }
 
-                return Scheduled(RestartPlan.At(now, at.UtcDateTime, message, by));
+                return Scheduled(RestartPlan.At(now, at.UtcDateTime, message, by), request);
             default:
                 return BadRequest("Mode must be now, idle, countdown or at.");
         }
     }
 
-    // A restart already under way (or Jellyfin stopping) takes no plan: 409, saying why.
-    private ActionResult Scheduled(RestartPlan plan) =>
-        _restart.Schedule(plan) ? Ok(PlanLine.From(_restart.Plan)) : Conflict(Refused);
+    // A restart already under way (or Jellyfin stopping) takes no plan: 409, saying why. Nor is a plan replaced that the
+    // asker wasn't shown: 412.
+    private ActionResult Scheduled(RestartPlan plan, RestartRequest request) =>
+        _restart.Schedule(plan, request.Replaces) ? Ok(PlanLine.From(plan))
+            : _restart.IsRestarting ? Conflict(Refused) : StatusCode(StatusCodes.Status412PreconditionFailed);
 
     /// <summary>Shuts Jellyfin down now, noting who asked (the Shut down dialog; Jellyfin's own /System/Shutdown notes nobody).</summary>
     [HttpPost("Shutdown")]
@@ -132,6 +134,10 @@ public sealed class ServerControlController : ControllerBase
         {
             plan = _restart.Plan is { Missed: true } gone ? gone.Id : string.Empty; // no plan's id
         }
+        else if (plan is null && Request.Query.ContainsKey("plan"))
+        {
+            plan = string.Empty; // named, with nothing: ASP.NET makes that null, which is any plan
+        }
 
         return _restart.Cancel(plan) || !_restart.IsRestarting ? NoContent() : Conflict(Refused);
     }
@@ -144,6 +150,12 @@ public sealed class RestartRequest
     /// nothing is done, and the answer is 412.
     /// </summary>
     public string? BootId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the id of the plan the asker was shown (<see cref="RestartPlan.Id"/>), empty for none, or null: with
+    /// another there, a new plan doesn't take its place, and the answer is 412.
+    /// </summary>
+    public string? Replaces { get; set; }
 
     /// <summary>Gets or sets "now", "idle", "countdown" or "at".</summary>
     public string? Mode { get; set; }

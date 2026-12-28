@@ -247,8 +247,9 @@ function fakeFetch(server) {
                 if (server.restartStatus) {
                     return respond(server.restartStatus, {});
                 }
-                if (body.BootId && body.BootId !== server.boot) {
-                    return respond(412, {}); // asked of the start before this one
+                if ((body.BootId && body.BootId !== server.boot)
+                    || (body.Mode !== 'now' && 'Replaces' in body && server.plan && body.Replaces !== planOf(server).Id)) {
+                    return respond(412, {}); // asked of the start before this one, or of another plan than there is
                 }
                 if (body.Mode === 'now') {
                     server.restartRequests++;
@@ -274,9 +275,6 @@ function fakeFetch(server) {
                 return respond(server.cancelStatus, {});
             }
             const one = /[?&]plan=([^&]*)/.exec(url);
-            if (!server.plan && !one) {
-                return respond(404, {});
-            }
             const answer = () => {
                 if (!one || (server.plan && one[1] === planOf(server).Id)) { // the one named, not another since
                     server.plan = null;
@@ -3131,13 +3129,14 @@ run(async () => {
         // before it (jellyfin-web opens on its home page or a route of its own before the dashboard).
         const server = makeServer();
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
-        for (const [when, key] of [['', 'srv1|ffmpeg'], [' by a version that kept no server with it', 'ffmpeg']]) {
+        for (const [when, key, still] of [['', 'srv1|ffmpeg', true], [' by a version that didn\'t say on which server', 'ffmpeg', false]]) {
             const t = await open({ server, hash: '#/home', prefs: { alertsSeen: { [key]: Date.now() } } });
             const before = statusReads(server);
             t.w.location.hash = '#/dashboard';
             await until(() => statusReads(server) > before);
             await wait(60);
-            check('alerts: dismissed on an earlier page load' + when + ': still dismissed', !t.card() && seenOn(t).join() === 'ffmpeg', t.w.localStorage.getItem('sci-prefs'));
+            check('alerts: dismissed on an earlier page load' + when + (still ? ': still dismissed' : ': told again, as it may have been another\'s'), !t.card() === still &&
+                seenOn(t).join() === (still ? 'ffmpeg' : ''), t.w.localStorage.getItem('sci-prefs'));
             await shut(t);
         }
     }
@@ -3428,7 +3427,7 @@ run(async () => {
         await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent), 500);
         const words = t.dialog() ? t.dialog().textContent : 'no dialog';
         check('dialog: ' + (held ? 'another\'s request held, ' : '') + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
-            /has already restarted since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
+            /has restarted, or another restart was scheduled, since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
         t.click(go());
         await until(() => !t.dialog() && (!held || answered), 500);
         check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
@@ -3452,6 +3451,67 @@ run(async () => {
         check('dialog: another\'s request held, ' + what + (words ? ': not sent, and it says so' : ': sent, and answered ' + sent), (words ? !!t.dialog() && words.test(t.dialog().textContent) : !t.dialog()) &&
             answered === sent && server.restartRequests === (sent === 204 ? 1 : 0),
             answered + ' / ' + (t.dialog() ? t.dialog().textContent : 'no dialog'));
+        await shut(t);
+    }
+    {
+        // The page only asks which start it is, nothing sent yet: Cancel and Escape still close the dialog, and another
+        // choice picked meanwhile is what counts.
+        for (const what of ['cancel', 'Escape', 'idle']) {
+            const server = makeServer();
+            const t = await open({ server });
+            let answered = null;
+            t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+            await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+            server.pingDelay = 200;
+            t.click(t.dialog().querySelector('[data-act="go"]'));
+            if (what === 'Escape') {
+                t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            } else {
+                t.click(t.dialog().querySelector(what === 'cancel' ? '[data-act="cancel"]' : '[data-mode="idle"]'));
+            }
+            await wait(400);
+            const go = t.dialog() && t.dialog().querySelector('[data-act="go"]');
+            check('dialog: another\'s request held, Now pressed, then ' + what + ' before it was sent: it isn\'t', !server.restartRequests &&
+                (what === 'idle' ? !!go && !go.disabled && /When nobody is watching/i.test(go.textContent) && answered === null : !t.dialog() && answered === 'AbortError'), answered + ' / ' + (go && go.outerHTML));
+            await shut(t);
+        }
+    }
+    {
+        // Its own look failed (Jellyfin going down as it opened): the start the page knew is still the one asked for.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        await t.w.ServerControlInterface.refresh();
+        server.statusStatus = 503;
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /Couldn't ask the server/.test(t.dialog().textContent), 500);
+        server.boot = 'boot-2';
+        const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
+        t.click(go());
+        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent), 500);
+        const refused = !server.restartRequests && !!go() && !go().disabled;
+        t.click(go());
+        await until(() => !t.dialog(), 500);
+        check('dialog: Jellyfin restarted since it opened, its own look having failed: nothing done, until it is asked again', refused && server.restartRequests === 1 && !t.dialog(), refused + ' ' + server.restartRequests);
+        await shut(t);
+    }
+    for (const first of [null, { Mode: 'idle', By: 'admin' }]) {
+        // Another administrator scheduled a restart since the dialog opened: it isn't replaced before it is shown.
+        const server = makeServer();
+        server.plan = first;
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        server.plan = { Mode: 'at', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
+        t.click(t.dialog().querySelector('[data-mode="countdown"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent) && /Already scheduled/.test(t.dialog().textContent), 500);
+        const kept = server.plan.By === 'Sam' && !!t.dialog() && /Already scheduled: .*This replaces it/.test(t.dialog().textContent);
+        if (t.dialog()) {
+            t.click(t.dialog().querySelector('[data-act="go"]'));
+        }
+        await until(() => !t.dialog(), 500);
+        check('dialog: a restart scheduled by another since it opened (' + (first ? 'in place of the one it shows' : 'none before') + '): kept and shown, replaced once asked again', kept && server.plan.Mode === 'countdown',
+            kept + ' ' + JSON.stringify(server.plan));
         await shut(t);
     }
     {

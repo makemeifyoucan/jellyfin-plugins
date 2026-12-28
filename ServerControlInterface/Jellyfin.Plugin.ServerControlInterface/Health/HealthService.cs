@@ -354,7 +354,7 @@ public sealed class HealthService : IHostedService, IDisposable
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
-            FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, (TaskResult?)t.LastExecutionResult)))
+            FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t))))
         };
 
         // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
@@ -422,22 +422,26 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     // A run as it begins, the result of the one before it still there (12.4's ScheduledTaskWorker.cs:302-318): a task's
-    // first look of this start, should it run before the first check. An error here would stop the task, and reading that
-    // result can throw (ScheduledTaskWorker.cs:77-110).
-    private void OnTaskExecuting(object? sender, GenericEventArgs<IScheduledTaskWorker> e)
-    {
-        try
-        {
-            Follow(e.Argument, e.Argument.LastExecutionResult, ended: false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Server Control Interface: couldn't read the last result of {Task}", e.Argument.Name);
-        }
-    }
+    // first look of this start, should it run before the first check.
+    private void OnTaskExecuting(object? sender, GenericEventArgs<IScheduledTaskWorker> e) => Follow(e.Argument, LastRun(e.Argument), ended: false);
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
     private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e) => Follow(e.Task, e.Result, ended: true);
+
+    // The task's last result, or null when it never ran, or when it can't be read: Jellyfin's getter then throws
+    // (ScheduledTaskWorker.cs:77-110), which would stop the task about to run, and every other check.
+    private TaskResult? LastRun(IScheduledTaskWorker task)
+    {
+        try
+        {
+            return task.LastExecutionResult;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Server Control Interface: couldn't read the last result of the scheduled task {Task}", task.Name);
+            return null;
+        }
+    }
 
     private void Follow(IScheduledTaskWorker task, TaskResult? last, bool ended)
     {
@@ -460,7 +464,7 @@ public sealed class HealthService : IHostedService, IDisposable
             {
                 // Begun once the plugin no longer followed the runs (it was off, say): what came before it isn't known, a
                 // success perhaps, so a failure is a new one. One only under way as Jellyfin stopped began before that.
-                if (_unchecked.Remove(id, out var followedUntil) && last?.StartTimeUtc > followedUntil)
+                if (last is not null && _unchecked.Remove(id, out var followedUntil) && last.StartTimeUtc > followedUntil)
                 {
                     _failingSince.Remove(id);
                 }

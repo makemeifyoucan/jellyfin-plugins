@@ -672,6 +672,20 @@ static class Services
         await following.StopAsync(CancellationToken.None);
         following.Dispose();
         check("alerts: following the tasks' runs never stops one", stoppedBy is null, stoppedBy);
+        var others = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, tasks: Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? new[] { unreadable, scan } : null));
+        string checkedOthers;
+        try
+        {
+            await others.CheckAsync(false);
+            checkedOthers = string.Join(" | ", (others.Alerts ?? new()).Select(a => a.Key));
+        }
+        catch (IOException ex)
+        {
+            checkedOthers = ex.Message;
+        }
+
+        others.Dispose();
+        check("alerts: a task whose last result can't be read is left out, the rest checked", checkedOthers.Contains("task:Scan:", StringComparison.Ordinal) && checkedOthers.Contains("plugin:Broken", StringComparison.Ordinal), checkedOthers);
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
         File.Delete(failingFile);
@@ -881,6 +895,21 @@ static class Services
         check("api: ...and one asked of this start is", serverApi.Restart(new RestartRequest { Mode = "idle", BootId = restart.BootId }) is OkObjectResult && restart.Plan is not null, null);
         serverApi.Restart(new RestartRequest { Mode = "idle" });
         check("api: cancelled without an id, whichever plan there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
+        // Another administrator's plan, made since the page was drawn: not replaced before the page has shown it.
+        var plan = (string? replaces) => serverApi.Restart(new RestartRequest { Mode = "idle", Replaces = replaces });
+        var onlyPlan = ((plan(string.Empty) as OkObjectResult)?.Value as PlanLine)?.Id;
+        var unseen = (plan(string.Empty) as StatusCodeResult)?.StatusCode;
+        var another = (plan("another") as StatusCodeResult)?.StatusCode;
+        var unchanged = restart.Plan?.Id == onlyPlan;
+        var inPlace = ((plan(onlyPlan) as OkObjectResult)?.Value as PlanLine)?.Id;
+        restart.Cancel();
+        check("api: a restart is scheduled in place of the plan the asker was shown alone (412), or where there is none any more",
+            onlyPlan is not null && unseen == 412 && another == 412 && unchanged && inPlace is not null && inPlace != onlyPlan && plan(onlyPlan) is OkObjectResult, $"{unseen} {another} {unchanged} {inPlace}");
+        serverApi.Request.QueryString = new QueryString("?plan=");
+        var unnamed = (api(null), restart.Plan is not null);
+        serverApi.Request.QueryString = QueryString.Empty;
+        check("api: a cancel that names no plan (an empty id) cancels none", unnamed == (204, true), unnamed.ToString());
+        restart.Cancel();
         // The page script of 0.6.0.0, which goes on in a tab left open: it dismisses with missed=true, which names no plan.
         serverApi.Restart(new RestartRequest { Mode = "idle" });
         var (dismissing, planStays) = ((serverApi.CancelRestart(missed: true) as StatusCodeResult)?.StatusCode, restart.Plan is not null);

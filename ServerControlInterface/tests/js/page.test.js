@@ -522,6 +522,16 @@ run(async () => {
             errors.length === 0, shown.alerts.join(' | ') + ' / ' + errors.join(' | '));
     }
     {
+        // Asked of the start the page shows: Jellyfin restarted since, so it isn't restarted again, and the page shows it now.
+        const { doc, shown, state } = await open({ BootId: 'boot-1', History: [], Plan: null }, { confirm: true, ajaxFails: 412 });
+        const gets = shown.gets;
+        state.status = { BootId: 'boot-2', History: [], Plan: null };
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, Jellyfin restarted since the page was drawn (412): nothing done, said, the state asked again', JSON.parse(shown.ajax[0].data).BootId === 'boot-1' &&
+            /already restarted/.test(shown.alerts.join()) && shown.alerts.length === 1 && shown.gets === gets + 1, shown.ajax[0].data + ' ' + shown.alerts.join(' | '));
+    }
+    {
         const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 502 });
         doc.querySelector('#sciRestart').click();
         await wait(20);
@@ -689,7 +699,7 @@ run(async () => {
         state.Plan = null;
         doc.querySelector('#sciCancel').click();
         await wait(20);
-        check('Cancel restart answered 404 (no plan left): nothing said, the corner card follows, spinner gone', shown.alerts.length === 0 && shown.cornered === 1 &&
+        check('Cancel restart answered 404 by a proxy, the plan gone all the same: nothing said, the corner card follows, spinner gone', shown.alerts.length === 0 && shown.cornered === 1 &&
             shown.loading === 0 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.cornered);
     }
     {

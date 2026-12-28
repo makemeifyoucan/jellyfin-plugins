@@ -1,4 +1,5 @@
 using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Updates;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
@@ -14,10 +15,12 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 public sealed class UpdatesController : ControllerBase
 {
     private readonly UpdatesService _updates;
+    private readonly RestartService _restart;
 
-    public UpdatesController(UpdatesService updates)
+    public UpdatesController(UpdatesService updates, RestartService restart)
     {
         _updates = updates;
+        _restart = restart;
     }
 
     /// <summary>Jellyfin's newest version, and each installed plugin's update.</summary>
@@ -25,6 +28,8 @@ public sealed class UpdatesController : ControllerBase
     public async Task<ActionResult<UpdatesReport>> Updates()
     {
         Response.Headers.CacheControl = "no-store";
-        return await _updates.CheckAsync().ConfigureAwait(false);
+        var report = await _updates.CheckAsync().ConfigureAwait(false);
+        report.BootId = _restart.BootId;
+        return report;
     }
 }

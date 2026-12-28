@@ -1805,9 +1805,8 @@
             }
         });
         all.forEach(function (a) {
-            var k = seenKey(a.Key);
-            if (seen[k] || seen[a.Key]) { // a.Key alone: dismissed by 0.6.0.0 or older, for whichever server; gone in a day
-                seen[k] = now;
+            if (seen[seenKey(a.Key)]) { // not a.Key alone, as up to 0.6.0.0: which server's isn't known, so it is told again
+                seen[seenKey(a.Key)] = now;
             }
         });
         savePrefs(p);
@@ -2034,7 +2033,7 @@
         });
         d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
         var go = d.part.go;
-        go.disabled = !d.mode || d.busy;
+        go.disabled = !d.mode || d.busy || !!d.looking;
         d.part.cancel.disabled = !!d.busy;
         go.textContent = !d.mode ? 'Pick when'
             : d.mode === 'now' ? (watching ? 'Restart now, interrupting ' + plural(watching, 'stream', 'streams') : 'Restart now')
@@ -2056,6 +2055,7 @@
             if (stale()) {
                 return;
             }
+            d.old = false;
             d.status = s; // a later look may have failed, leaving the shared one older
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
             if (d.kind === 'shutdown') {
@@ -2104,6 +2104,7 @@
             held: held,
             kind: kind,
             mode: preset || null,
+            knew: status || { BootId: bootNow }, // what the page knows, should the dialog's own look fail
             returnFocus: document.activeElement,
             onKey: function (e) {
                 onDialogKey(d, e);
@@ -2256,10 +2257,10 @@
 
     function onDialogInput(d, e) {
         if (e.target === d.part.minutes) {
-            d.mode = 'countdown';
+            pickMode(d, 'countdown');
             d.typed = true; // kept when the settings' minutes arrive
         } else if (e.target === d.part.time) {
-            d.mode = 'at';
+            pickMode(d, 'at');
         } else if (e.target === d.part.message) {
             d.wrote = true; // as it was left, empty too
         }
@@ -2268,6 +2269,7 @@
 
     function pickMode(d, mode) {
         d.mode = mode;
+        d.looking = null; // a Now not sent yet (sendHeld) isn't any more
         updateDialog(d);
     }
 
@@ -2277,39 +2279,20 @@
     // button; otherwise the plugin's endpoint, which notes who asked.
     function sendDialog(d) {
         var shutdown = d.kind === 'shutdown';
-        if (!(d.mode || shutdown) || d.busy) {
+        if (!(d.mode || shutdown) || d.busy || d.looking) {
             return;
         }
         var at = d.at; // before updateDialog, which moves a time just passed to tomorrow
         keepNotifyChoice(d);
         d.focused = d.part.go === document.activeElement;
+        if (d.held && !shutdown && d.mode === 'now') {
+            sendHeld(d);
+            return;
+        }
         d.busy = true;
         updateDialog(d);
-        if (d.held && (shutdown || d.mode === 'now')) {
-            // Let it go, so its caller sees it succeed.
-            var letGo = function () {
-                closeDialog(false);
-                d.held.proceed();
-            };
-            var boot = !shutdown && d.status && d.status.BootId;
-            if (!boot) {
-                letGo();
-                return;
-            }
-            // Jellyfin's own endpoint takes a restart of any start: held back only when the server is known to run another. Any
-            // other answer says nothing of that (a slow server, a proxy), and a server still starting refuses it itself.
-            look().then(function (answer) {
-                if (!d.held) {
-                    return; // cancelled meanwhile: a restart was announced
-                }
-                if (answer && answer.without) {
-                    pluginGone(d, 'Restart');
-                } else if (answer && answer.bootId && answer.bootId !== boot) {
-                    sendFailed(d, 'Restart')({ status: 412 });
-                } else {
-                    letGo();
-                }
-            });
+        if (d.held && shutdown) {
+            letGo(d);
             return;
         }
         if (shutdown) {
@@ -2321,7 +2304,9 @@
             }, sendFailed(d, 'Shut down'));
             return;
         }
-        var body = { Mode: d.mode, BootId: d.status ? d.status.BootId : undefined }; // the start it shows: no other is restarted
+        // The start and the plan it shows: no other is restarted, or replaced.
+        var shown = shownIn(d);
+        var body = { Mode: d.mode, BootId: shown.BootId || undefined, Replaces: d.old ? undefined : shown.Plan ? shown.Plan.Id : '' };
         if (d.wrote || d.status) {
             body.Message = d.part.message.value; // else the settings' message isn't in the box yet: the server puts it
         }
@@ -2351,6 +2336,35 @@
         }, sendFailed(d, 'Restart'));
     }
 
+    // So its caller sees it succeed.
+    function letGo(d) {
+        closeDialog(false);
+        d.held.proceed();
+    }
+
+    // A restart now of Jellyfin's own: its endpoint takes one of any start, so the server is asked first which it runs. Held
+    // back only when that is known to be another: any other answer says nothing of it (a slow server, a proxy), and a server
+    // still starting refuses the request itself. Nothing is sent meanwhile, so the dialog can still be closed, or another
+    // choice picked.
+    function sendHeld(d) {
+        var mine = d.looking = {};
+        updateDialog(d);
+        look().then(function (answer) {
+            if (dialog !== d || d.looking !== mine) {
+                return;
+            }
+            d.looking = null;
+            var boot = shownIn(d).BootId;
+            if (answer && answer.without) {
+                pluginGone(d, 'Restart');
+            } else if (boot && answer && answer.bootId && answer.bootId !== boot) {
+                refusedAsOld(d);
+            } else {
+                letGo(d);
+            }
+        });
+    }
+
     // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
     function sendFailed(d, verb) {
         // What the server says now is asked for, and shown above.
@@ -2377,12 +2391,26 @@
                 });
             } else if (!code || code > 500) {
                 noAnswer();
-            } else if (code === 412) { // a restart nobody told this page of (Docker's, say, with the restart card off)
-                failLooking('Jellyfin has already restarted since this opened, so nothing was done. See above what it says now, and restart again if you still want to.');
+            } else if (code === 412) {
+                refusedAsOld(d);
             } else {
                 dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }
         };
+    }
+
+    // What it shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
+    // another administrator's plan. Asked once more it is sent, whether or not the server can be read by then.
+    function refusedAsOld(d) {
+        d.old = true; // until it is read again
+        dialogFail(d, 'Jellyfin has restarted, or another restart was scheduled, since this opened, so nothing was done. See above what it says now, and send it again if you still want to.');
+        if (dialog === d) {
+            fillDialog(d);
+        }
+    }
+
+    function shownIn(d) {
+        return d.old ? {} : d.status || d.knew;
     }
 
     function pluginGone(d, verb) {
