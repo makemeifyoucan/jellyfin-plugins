@@ -5834,6 +5834,12 @@ await Restarted();
 JellyfinReport(1, 27);
 Check("...nor one taken off by a place set by hand before the restart", PlaceNow() == "1 12" && JellyfinHas(1) == "12 False", $"{PlaceNow()}, {JellyfinHas(1)}");
 await Paused(1, 27);
+svc.MarkFinished(relisten, user);
+OnPhone(0, 0, 9); // from the start: the files after it are open again, and keep their marks
+await Restarted();
+JellyfinReport(1, 27);
+Check("...but one set by hand, on a file open again for a new listen, does stay", PlaceNow() == "0 9" && JellyfinHas(1) == "0 True", $"{PlaceNow()}, {JellyfinHas(1)}");
+await Paused(1, 27);
 svc.ResetProgress(relisten, user);
 OnPhone(0, 0, 9);
 await Restarted();

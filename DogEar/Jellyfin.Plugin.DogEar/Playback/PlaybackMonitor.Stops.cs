@@ -379,12 +379,13 @@ public sealed partial class PlaybackMonitor
     // Whether Jellyfin's played mark on the file is from before a play whose start wasn't seen, by its first report since
     // the server started. One that marks no file by itself finds the mark as it was. After any other the file is marked
     // either way, and nothing tells by whom: the mark is taken for an earlier listen's while DogEar has a place for the
-    // file that a play gave it last. A place set by hand last took the mark off, and in a file with no place the mark
+    // file. Not for one last set by hand part-way in the file, which took the mark off (SetPosition): a file marked played by
+    // hand keeps its mark, also once a new listen opened it again, at 0 (Reopen). And in a file with no place the mark
     // would have it count as heard. Known limit (dogear-limit-first-report-after-restart): a mark such a play set itself
     // stays, which only Jellyfin's own pages show, and an earlier listen's is lost on a file DogEar has no place for.
     private bool MarkedEarlier(PlaybackProgressEventArgs e, User user) =>
         MarksPlayed(e.PlaybackPositionTicks ?? 0, e.Item.RunTimeTicks ?? 0)
-            ? _store.Get(user.Id, e.Item.Id) is { } place && !(place.C?.H > place.C?.A)
+            ? _store.Get(user.Id, e.Item.Id) is { } place && !(place is { F: false, P: > 0 } && place.C?.H > place.C?.A)
             : _books.PlayedInJellyfin(user, e.Item);
 
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
