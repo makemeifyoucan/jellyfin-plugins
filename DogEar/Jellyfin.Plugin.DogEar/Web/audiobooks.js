@@ -3917,10 +3917,10 @@
             if (!pressesStand(pm, h)) {
                 return;
             }
-            // A queue that can't be read: the first press alone, as it is.
+            // A queue that can't be read: the first press alone, as it is; not over a Pause since.
             var first = h.moves[0], paused = pausedShown() && !h.paused;
             var to = q ? heldTo(pm, q, h.moves) : { entry: { PlaylistItemId: first.pick }, owed: first.step, picked: !!first.pick };
-            if ((!to.picked && !to.owed) || (paused && queuedAfter(to.entry))) {
+            if ((!to.picked && !to.owed) || (paused && (!q || queuedAfter(to.entry)))) {
                 return; // nowhere, or back to the file playing; or out of a book paused since
             }
             if (!to.picked && !paused) {

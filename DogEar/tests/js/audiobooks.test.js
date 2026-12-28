@@ -12910,6 +12910,22 @@ run(async () => {
             check('the server slow to answer, Next, then the file\'s own end: one file on', t.file() === 1 && !t.player.paused(), state(t));
             t.w.close();
         }
+        for (const [what, make, pause, want] of [['Next', next, false, 2], ['Next, then Pause', next, true, 1], ['a file picked, then Pause', pickOf(2), true, 1]]) {
+            // Jellyfin's queue can't be read (another plugin's wrapper that throws, say): the first press goes as it is,
+            // but not over a Pause since, which the coming file wouldn't keep.
+            const t = await playing(NO);
+            t.up();
+            t.answerIn = 1500;
+            make(t);
+            await wait(200);
+            t.pm.getPlaylist = () => Promise.reject(new Error('a wrapper failed'));
+            if (pause) {
+                t.pm.pause();
+            }
+            await wait(6000);
+            check(`the server slow to answer, the queue unreadable, ${what}`, t.file() === want && t.player.paused() === pause && t.hub.element().paused === pause, state(t));
+            t.w.close();
+        }
         {
             // An answer hours late (a page the phone froze meanwhile) moves nothing.
             const t = await playing(NO);
