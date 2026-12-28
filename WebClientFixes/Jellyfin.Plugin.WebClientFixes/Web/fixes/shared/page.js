@@ -324,3 +324,21 @@ function layoutIs(name) {
 function routeOf(hash) {
     return String(hash || '').replace(/^#!?/, '').split('?')[0];
 }
+
+// jellyfin-web's side menu on phones (MUI's SwipeableDrawer): shut, though it may show, held for a swipe or fading out. Its
+// paper is deaf to taps until it is open.
+function sideMenuShut(menu) {
+    return menu.querySelector('.MuiDrawer-paper').style.pointerEvents === 'none';
+}
+
+// Ends the touch the side menu follows as if it hadn't moved: MUI (@mui/material 6.5.0, SwipeableDrawer.js, on the
+// document) hears no touchcancel, and a plain touchend opens or closes the menu when the touch was fast or came past half
+// of it (handleBodyTouchEnd). A move to no place (NaN) leaves it no speed and no distance to go by, so it puts the menu
+// back where it was. With no touch followed, both do nothing.
+function endMenuTouch() {
+    ['touchmove', 'touchend'].forEach(function (type) {
+        var e = new Event(type);
+        e.touches = e.changedTouches = [{ pageX: NaN, clientY: NaN }];
+        document.dispatchEvent(e);
+    });
+}
