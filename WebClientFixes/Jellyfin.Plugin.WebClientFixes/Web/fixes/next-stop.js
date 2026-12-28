@@ -38,6 +38,8 @@ var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop
 var themeItems = {}; // by Id, the items of its theme plays
 var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts, or that stop comes (themeStopAnswered)
 var themeLeft = false; // another page has been shown since the theme was asked for (themePages)
+var shownItem = null; // the item of the page shown (its Id), if it is one's
+var themePageItem = null; // that of the page the theme was asked for on
 var themeTaken = false; // a stop taken for that one as an item picked over the theme was coming
 
 // ------------------------------------------------------------------ next-stop: the gap, the move and the players
@@ -194,7 +196,12 @@ function otherQueuedPlayer(player) {
 // listener, on the document, may stop it at once.
 function themePages() {
     window.addEventListener('viewshow', function (e) {
-        themeLeft = themeLeft || !(e.detail && e.detail.options && e.detail.options.supportsThemeMedia);
+        var detail = e.detail || {};
+        if (detail.options && detail.options.supportsThemeMedia) {
+            return;
+        }
+        shownItem = (detail.params && detail.params.id) || null;
+        themeLeft = themeLeft || !shownItem || shownItem !== themePageItem; // back on the theme's own, it plays on (112)
     }, true);
 }
 
@@ -879,6 +886,7 @@ function hookPicks(pm) {
         }
         if (theme) {
             themeLeft = false;
+            themePageItem = shownItem;
             options.items.forEach(function (i) {
                 if (i && i.Id) {
                     themeItems[i.Id] = true;

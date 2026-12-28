@@ -1038,6 +1038,13 @@ test('next-stop', async check => {
     check('next-stop: a film picked while a theme video plays, the bar\'s Stop while its file loads: the film not reported playing, counted once', !!film.el && stoppedFilm(film) && checksOf(film) === 'next-stop:bug' && !film.w.__webClientFixes.failed.length, film.detail());
 });
 test('next-stop', async check => {
+    // Back on the theme's own page from the queue's, where the theme plays on: jellyfin-web makes no stop of it
+    // (themeMediaPlayer.js v12.4 112), so one naming no player as an item loads is the user's (a remote's).
+    const back = await firstStop('f=next-stop', { slow: true }), page = id => viewEvent(back.w.document.body, 'viewshow', { params: { id }, options: {} });
+    page('album1'); await back.pick(songItem('theme1'), THEME_PLAY); await back.fetched(); await back.arrive(); await until(() => back.startedItems() === 'theme1', 30000);
+    show(back, { supportsThemeMedia: true }); page('album1');
+    await back.pick(); await back.pm.stop(); await back.fetched(); await wait(20);
+    check('next-stop: the queue opened from a theme\'s page, and back, an item picked, a Stop naming no player: the user\'s, the item not started', back.startedItems() === 'theme1' && !back.plays() && appliedCount(back.w, 'next-stop') >= 1, back.detail());
     // A book of another plugin's player that tells nothing of its stop ends, and Stop comes before Jellyfin's own Next.
     const book = await nextStops(['next-stop'], 'book');
     await book.ends(); await book.stop(); await book.user(); await book.fetch(); await wait(3000);
