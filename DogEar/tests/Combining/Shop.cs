@@ -67,7 +67,7 @@ abstract class Shop : IDisposable
         store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
         var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchState>.Instance);
         var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
-        var covers = new CoverDownloader(Fake<IHttpClientFactory>.Create(Nothing), Fake<IProviderManager>.Create(Nothing));
+        var covers = new CoverDownloader(Fake<IHttpClientFactory>.Create(Nothing), Fake<IProviderManager>.Create(Nothing), Fake<IImageProcessor>.Create(Nothing));
         var books = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, Fake<IImageProcessor>.Create(Nothing), Fake<IProviderManager>.Create(Nothing), covers, overrides, watch, listening, NullLogger<BookService>.Instance);
         var listing = new FolderListing(library, Fake<ILibraryMonitor>.Create(Nothing), Fake<MediaBrowser.Model.IO.IFileSystem>.Create(Nothing), NullLogger<FolderListing>.Instance);
         NewCombiner = encoder =>

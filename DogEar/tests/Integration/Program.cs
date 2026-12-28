@@ -294,7 +294,17 @@ bool OnChapterRead()
 }
 
 Task Record(Action act) { lock (sentLock) { act(); } return Task.CompletedTask; }
-var images = Fake<IImageProcessor>.Create(Common);
+// Jellyfin's measure of an image file (SkiaEncoder.cs v12.4 line 179): none for text, however it starts, nor for an AVIF. A
+// few first bytes stand for a whole JPEG, PNG, GIF or WebP here.
+Exception? measureFails = null;
+var images = Fake<IImageProcessor>.Create((m, a) => m.Name == "GetImageDimensions" && a is [string file] ? Measured(file) : Common(m, a));
+MediaBrowser.Model.Drawing.ImageDimensions Measured(string file)
+{
+    if (measureFails is { } why) { throw why; }
+    var bytes = File.ReadAllBytes(file);
+    return bytes is [0xFF, 0xD8, ..] or [0x89, (byte)'P', ..] or [(byte)'G', (byte)'I', ..] or [(byte)'R', (byte)'I', ..] && bytes.AsSpan().IndexOf("<html>"u8) < 0 ? new(600, 600) : default;
+}
+
 var tmp = Directory.CreateTempSubdirectory().FullName;
 var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? tmp : Common(m, a));
 var serverConfig = new ServerConfiguration();
@@ -374,7 +384,7 @@ var providers = Fake<IProviderManager>.Create((m, a) =>
     lock (imageTokens) { imageTokens.Add(imageToken); }
     return a[1] is string address && a.Length == 5 ? JellyfinSavesAddress((BaseItem)a[0]!, address, imageToken) : WriteImage((BaseItem)a[0]!, a[1] as Stream, a[2] as string, imageToken);
 });
-var covers = new CoverDownloader(imageHttp, providers);
+var covers = new CoverDownloader(imageHttp, providers, images);
 Jellyfin.Plugin.DogEar.Plugin.Config.SmartRewind = false; // the fixed-rewind checks below; smart rewind has its own
 var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchState>.Instance);
 var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
@@ -2146,9 +2156,10 @@ var coverCopy = overrides.Get(NewDir)!.CoverFile!;
 var copies = Directory.GetFiles(overrides.CoverDirectory).Length;
 Check("empty cover upload: refused, nothing kept", !await svc.SaveCoverAsync(renamed, new MemoryStream(), default)
     && Directory.GetFiles(overrides.CoverDirectory).Length == copies && overrides.Get(NewDir)!.CoverFile == coverCopy);
-// A body that doesn't start as an image does (a File's properties as text; a signature cut short; another RIFF file).
+// A body that doesn't start as an image does (a File's properties as text; a signature cut short; another RIFF file), or only starts
+// as one.
 var imagesBefore = savedImages.Count;
-var notImages = new[] { fileAsText, new byte[] { 0xFF, 0xD8 }, "RIFF\0\0\0\0WAVEfmt "u8.ToArray(), "GIF89"u8.ToArray() };
+var notImages = new[] { fileAsText, new byte[] { 0xFF, 0xD8 }, "RIFF\0\0\0\0WAVEfmt "u8.ToArray(), "GIF89"u8.ToArray(), Png(1).ToArray().Concat("<html>"u8.ToArray()).ToArray() };
 var refusals = new List<bool>();
 foreach (var notImage in notImages)
 {
@@ -8706,6 +8717,32 @@ await renames.MigrateAsync();
 Check("a renamed book with a cover uploaded after its match was picked: that cover, the match's not asked for",
     owedFolder.GetProviderId(ProviderKeys.Match) == "Audible:B0PICK0001" && PickAsked("B0PICK0001") == pickAsked && savedImages.Count == pickImages + 1 && lastImageType == "image/png", $"{PickOf(owedFolder)} asked {PickAsked("B0PICK0001") - pickAsked}");
 
+// Its copy can't be read just as it is asked whether it is a picture: that doesn't say it is none.
+measureFails = new IOException("Too many open files");
+PickRename("Picked (4) read");
+pickImages = savedImages.Count;
+await renames.MigrateAsync();
+measureFails = null;
+Check("...whose copy couldn't be read at first: it stays the book's cover",
+    savedImages.Count == pickImages + 1 && lastImageType == "image/png" && File.Exists(CoverAt(overrides.Get(owedDir)?.CoverFile)) && PickAsked("B0PICK0001") == pickAsked, $"{savedImages.Count - pickImages} {lastImageType} {overrides.Get(owedDir)?.CoverFile}");
+// The copy as 0.9.6.0 kept an uploaded cover: text (dogear-limit-cover-kept-text-reapplied). Seen live on 12.4: a broken picture.
+var pickText = CoverAt(overrides.Get(owedDir)!.CoverFile); // ! : uploaded above
+File.WriteAllBytes(pickText, fileAsText);
+PickRename("Picked (4) text");
+pickImages = savedImages.Count;
+await renames.MigrateAsync();
+Check("...whose copy isn't a picture: it is left out, and the match's cover is the book's",
+    savedImages.Count == pickImages + 1 && lastImageType == "image/jpeg" && PickAsked("B0PICK0001") == pickAsked + 1 && overrides.Get(owedDir) is { CoverFile: null, Match: not null } && !File.Exists(pickText) && !PickOwed(),
+    $"{savedImages.Count - pickImages} {lastImageType} asked {PickAsked("B0PICK0001") - pickAsked} {overrides.Get(owedDir)?.CoverFile} {File.Exists(pickText)} {PickOwed()}");
+
+// Picked with a cover whose address gives a web page as an image/jpeg: the match without it.
+owedFolder.ImageInfos = Array.Empty<ItemImageInfo>();
+imageHosts.Image = "\u00FF\u00D8\u00FF<html>Not found</html>".Select(c => (byte)c).ToArray();
+pickImages = savedImages.Count;
+await Pick(2);
+imageHosts.Image = ImageHosts.Jpeg;
+Check("a match picked whose cover isn't a picture: the match, without a cover", PickOf(owedFolder) == Picked2 && savedImages.Count == pickImages && overrides.Get(owedDir)?.Match is { CoverUrl: null }, $"{PickOf(owedFolder)} {savedImages.Count - pickImages}");
+
 // Picked again while the renamed book's cover is downloaded: the older match's cover isn't put over the newer one's.
 await Pick();
 PickRename("Picked (5)");
@@ -11982,6 +12019,31 @@ var slowWhy = await FromUrl("https://slow.example.org/c.jpg");
 imageHosts.Hanging = null;
 Check("cover from an address that can't be read, or doesn't answer in time: 400 with the reason",
     hugeWhy.StartsWith("No image could be read from that address: ", StringComparison.Ordinal) && slowWhy == "That address didn't answer in time", $"{hugeWhy} | {slowWhy}");
+
+// ...or gives something else, or nothing, labelled image/jpeg (dogear-limit-cover-address-unchecked). Seen live on 12.4: it
+// became the cover, shown as a broken picture, and the page said Saved.
+var addressCover = overrides.Get(cutBook.Key)?.CoverUrl;
+async Task<string> Gives(byte[] image)
+{
+    (imageHosts.Image, lastImageType) = (image, null);
+    var why = await FromUrl("https://any.example.org/c.jpg");
+    imageHosts.Image = ImageHosts.Jpeg;
+    return $"{why} {lastImageType}";
+}
+
+byte[] Ftyp(string brands) => new byte[] { 0, 0, 0, 0x1C }.Concat(System.Text.Encoding.ASCII.GetBytes("ftyp" + brands)).ToArray();
+var notCovers = new List<string>();
+foreach (var body in new[] { "<html>Not found</html>"u8.ToArray(), Array.Empty<byte>(), "II*\0"u8.ToArray(), Png(1).ToArray().Concat("<html>"u8.ToArray()).ToArray(), Ftyp("heic\0\0\0\0mif1heic") }) { notCovers.Add(await Gives(body)); }
+Check("cover from an address that gives something else labelled as an image: 400 with the reason, the cover as it was",
+    notCovers.All(w => w == "No image could be read from that address: its answer isn't a picture Jellyfin can read ") && overrides.Get(cutBook.Key)?.CoverUrl == addressCover, string.Join(" | ", notCovers));
+var addressKinds = new List<string>();
+foreach (var body in new[] { Png(1).ToArray(), Ftyp("avif\0\0\0\0mif1miaf"), Ftyp("mif1\0\0\0\0avifmiaf") }) { addressKinds.Add(await Gives(body)); }
+measureFails = new NotImplementedException(); // Jellyfin's NullImageEncoder
+addressKinds.Add(await Gives(ImageHosts.Jpeg));
+measureFails = null;
+Check("cover from an address: a PNG by its bytes' type, an AVIF, which Jellyfin can't measure, and on a server that measures no picture any",
+    addressKinds.SequenceEqual(new[] { "no reason image/png", "no reason image/jpeg", "no reason image/jpeg", "no reason image/jpeg" }), string.Join(" | ", addressKinds));
+Check("covers from addresses: nothing left in the temporary folder", !Directory.EnumerateFiles(Path.GetTempPath(), "dogear-cover-*").Any());
 
 // A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.
 sessionList.Add(diagSession);

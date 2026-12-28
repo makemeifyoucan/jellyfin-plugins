@@ -321,6 +321,7 @@ public sealed partial class BookService
     // they have it, and the cover's failure is thrown.
     private async Task PutBackAsync(Book book, BookOverride o)
     {
+        LeaveOutText(book, o);
         (string? coverFile, string? coverUrl) = o.Owed.HasFlag(RecordParts.Cover) ? (o.CoverFile, o.CoverAddress) : (null, null);
         var copy = _overrides.CoverCopy(coverFile);
         (byte[] Image, string MimeType)? downloaded = null;
@@ -370,6 +371,44 @@ public sealed partial class BookService
             Settle(book, o, now => now.Owed &= ~(RecordParts.Match | RecordParts.Edit));
             ExceptionDispatchInfo.Throw(coverFailed);
         }
+    }
+
+    // A copy that isn't a picture, owed to the item: 0.9.6.0 kept an uploaded cover as text (SaveCoverAsync), which shows as a
+    // broken picture. The book has no cover of its own then, and gets its match's: the copy goes, and so does its name, in
+    // the record and in <paramref name="o"/>, the caller's copy of it. One that can't be read now is left to the write.
+    // Limit (dogear-limit-cover-kept-text-reapplied): on a book that isn't renamed it stays, until a cover is uploaded.
+    private void LeaveOutText(Book book, BookOverride o)
+    {
+        if (!o.Owed.HasFlag(RecordParts.Cover) || o.CoverFile is not { } kept || _overrides.CoverCopy(kept) is not { } copy || !System.IO.File.Exists(copy))
+        {
+            return;
+        }
+
+        try
+        {
+            if (_covers.IsPicture(copy))
+            {
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return; // the details mustn't wait for it, and the write that follows says why it can't be read, and is tried again
+        }
+
+        _logger.LogWarning("DogEar: the cover of '{Title}' isn't put back, as the copy kept of it ({Copy}) isn't a picture: upload it again in the book's edit dialog", book.Title, kept);
+        o.CoverFile = null;
+        _overrides.Update(book.Key, now =>
+        {
+            if (now?.CoverFile != kept)
+            {
+                return null; // another cover, set since
+            }
+
+            now.CoverFile = null;
+            return now;
+        });
+        DeleteCoverCopy(kept);
     }
 
     // The one write of a put-back (PutBackAsync), with one save at its end. Returns why the cover couldn't be saved, when
@@ -720,8 +759,8 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Sets an uploaded cover; false (nothing changed or kept) unless it starts as a JPEG, PNG, GIF or WebP image does
-    /// (<see cref="ImageExtensionOf"/>). Its type is its bytes', not the request's: a client can name an image type over
+    /// Sets an uploaded cover; false (nothing changed or kept) unless it is a JPEG, PNG, GIF or WebP image: it starts as one
+    /// does (<see cref="ImageExtensionOf"/>), and Jellyfin can read it (<see cref="Metadata.CoverDownloader.IsPicture"/>). Its type is its bytes', not the request's: a client can name an image type over
     /// any body (jellyfin-web's ApiClient sends a File given as a request's data as text: jellyfin-apiclient 1.11.0,
     /// `src/apiClient.js:103-110`).
     /// </summary>
@@ -744,6 +783,12 @@ public sealed partial class BookService
             {
                 await output.WriteAsync(head.AsMemory(0, read), ct).ConfigureAwait(false);
                 await image.CopyToAsync(output, ct).ConfigureAwait(false);
+            }
+
+            if (!_covers.IsPicture(copy))
+            {
+                DeleteCoverCopy(copy);
+                return false;
             }
 
             await SetCoverAsync(book, copy).ConfigureAwait(false);

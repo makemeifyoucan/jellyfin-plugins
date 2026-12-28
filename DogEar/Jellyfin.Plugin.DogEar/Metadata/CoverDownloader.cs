@@ -5,6 +5,8 @@ using System.Net.Http;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Library;
+using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
@@ -32,11 +34,13 @@ public sealed class CoverDownloader
 {
     private readonly IHttpClientFactory _http;
     private readonly IProviderManager _providers;
+    private readonly IImageProcessor _images;
 
-    public CoverDownloader(IHttpClientFactory http, IProviderManager providers)
+    public CoverDownloader(IHttpClientFactory http, IProviderManager providers, IImageProcessor images)
     {
         _http = http;
         _providers = providers;
+        _images = images;
     }
 
     /// <summary>
@@ -68,7 +72,8 @@ public sealed class CoverDownloader
     /// <summary>
     /// Downloads the image at the address, whole, with its type. It fails as Jellyfin's own download does: an error
     /// status or an answer that isn't an image is an <see cref="HttpRequestException"/>, and the timeout a
-    /// <see cref="TaskCanceledException"/> with <paramref name="ct"/> not cancelled.
+    /// <see cref="TaskCanceledException"/> with <paramref name="ct"/> not cancelled. Jellyfin goes by the answer's label
+    /// alone: a web page labelled image/jpeg became the cover, and showed as a broken picture (seen live on 12.4).
     /// </summary>
     public async Task<(byte[] Image, string MimeType)> DownloadAsync(string url, CancellationToken ct)
     {
@@ -88,6 +93,62 @@ public sealed class CoverDownloader
             throw new HttpRequestException($"Request returned '{mimeType}' instead of an image type", null, HttpStatusCode.NotFound);
         }
 
-        return (await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), mimeType);
+        var image = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        if (BookService.ImageExtensionOf(image) is { } kind)
+        {
+            mimeType = MimeTypes.GetMimeType("cover" + kind); // its bytes', as an upload's
+        }
+
+        // Jellyfin measures a file, and reads one as an SVG by its name alone. The temporary folder can be missing (a cache
+        // cleared at a restart), and .NET doesn't make it, except on Windows.
+        var file = Path.Combine(Directory.CreateDirectory(Path.GetTempPath()).FullName, "dogear-cover-" + Guid.NewGuid().ToString("N") + MimeTypes.ToExtension(mimeType));
+        try
+        {
+            await File.WriteAllBytesAsync(file, image, ct).ConfigureAwait(false);
+            return IsPicture(file) ? (image, mimeType) : throw new HttpRequestException("its answer isn't a picture Jellyfin can read", null, HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
+
+    /// <summary>
+    /// Whether the file is a picture that can be shown: one Jellyfin can measure (`SkiaEncoder.cs` v12.4 line 179, which reads
+    /// its first part alone, so a picture cut short is one still), or an AVIF, which it can't and sends to browsers as it is.
+    /// </summary>
+    /// <exception cref="IOException">The file couldn't be read, which doesn't say what it is; so for an <see cref="UnauthorizedAccessException"/>.</exception>
+    public bool IsPicture(string file)
+    {
+        // Read here first: of a file it can't open, Jellyfin only says that it has no size.
+        var head = new byte[64];
+        int read;
+        using (var input = File.OpenRead(file))
+        {
+            read = input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        }
+
+        if (IsAvif(head.AsSpan(0, read)))
+        {
+            return true;
+        }
+
+        try
+        {
+            return _images.GetImageDimensions(file) is { Width: > 0, Height: > 0 };
+        }
+        catch (NotImplementedException)
+        {
+            return true; // a server without Skia (NullImageEncoder.cs line 32) measures none, and sends each as it is
+        }
+        catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException))
+        {
+            return false; // text named .svg, say
+        }
+    }
+
+    // The kinds a file of this family is read as are named in its first box ("ftyp"), the main one first: some AVIFs name
+    // another there.
+    private static bool IsAvif(ReadOnlySpan<byte> head) =>
+        head.Length >= 12 && head[4..].StartsWith("ftyp"u8) && (head[8..].IndexOf("avif"u8) >= 0 || head[8..].IndexOf("avis"u8) >= 0);
 }
