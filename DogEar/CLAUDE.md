@@ -51,6 +51,8 @@ for its window's `Date.now` and `performance.now`, and the timers of a second or
   - its one wait of a book's end at its skipped end credits (`queueBackOrStop`, 20 s at most);
   - its asking for a book whose stream broke off (`lostSoon`, every 15 s while the break's record stands, every
     5 s for a file at its end): a locked phone's book comes back by itself;
+  - `player.js`'s `watchSilence` (every 5 s from a `waiting`, a `stalled` or a Play until the sound moves on with data
+    coming): a stream gone silent gives no error, so a locked phone's book would stay silent;
   - `player.js`'s `watchSleep` (Android's sleeping sound path): don't change it without a device.
 
   Short waits that follow a press or a player's event (a start's timeout, say) run there as well. Nothing else runs on

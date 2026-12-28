@@ -27,7 +27,7 @@
  * the one wrapper of Events.trigger, then five parts (marked "// ===="), some in sections (marked "// ----"). The first
  * three are the player's constructor (DogEarPlayer) and share its state; the other two are outside it.
  *   the player          (its state first) where it is in the file · the element · smart rewind ·
- *                       a file's end, a stop, an error · how a start went · speed and volume ·
+ *                       a file's end, a stop, an error · a stream gone silent · how a start went · speed and volume ·
  *                       where a seek lands · what jellyfin-web asks of a player · a play and its stream ·
  *                       what jellyfin-web asks of a player: its controls · the voice boost's sound path
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
@@ -308,6 +308,7 @@
                 announceToPlasma();
                 rewindAfterPause();
                 hidPause = false;
+                watchSilence();
                 fire('unpause');
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
@@ -327,7 +328,9 @@
                     landed(s, fileMs());
                 }
             });
-            el.addEventListener('waiting', function () { fire('waiting'); });
+            el.addEventListener('waiting', function () { watchSilence(); fire('waiting'); });
+            el.addEventListener('stalled', watchSilence);
+            el.addEventListener('progress', function () { fed = true; });
             el.addEventListener('ended', ended);
             el.addEventListener('error', onError);
             return el;
@@ -543,8 +546,8 @@
                 }
             }, function (e) {
                 var name = nameOf(e);
-                if (!loaded.stands()) {
-                    return; // stopped, or loaded once more
+                if (!loaded.stands() || silenced === loads) {
+                    return; // stopped, loaded once more, or gone silent (onError)
                 }
                 if (name === 'notallowederror' || name === 'aborterror') {
                     startBlocked(stream, name, start, loaded.started);
@@ -609,6 +612,15 @@
             if (!opts || code === 1 || !code) {
                 return; // nothing plays, aborted for a new source, or no code
             }
+            var silent = silenced === loads;
+            if (silent && !errorsLive) { // a new stream that never came: its play() was interrupted, and isn't answered
+                self.isChangingStream = false;
+                log('new stream silent');
+                if (!broke()) {
+                    fail('NETWORK_ERROR');
+                }
+                return;
+            }
             if (!errorsLive) {
                 broke();
                 // Not started: the element's play() can stay pending for good (a decode or network error once the
@@ -628,11 +640,61 @@
             }
             log('error', { code: code, msg: el.error && el.error.message });
             broke();
-            if (code === 2 || (code === 4 && brokenOff.loads)) { // loaded again, and refused: some browsers answer play() first
+            if (code === 2 || silent || (code === 4 && brokenOff.loads)) { // loaded again, and refused: some browsers answer play() first
                 failBreak();
             } else {
                 fail(code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED');
             }
+        }
+
+        // ---- a stream gone silent
+
+        // A connection can go silent without closing (a router that vanishes): the element then waits for good, with no
+        // error, also once the network is back (seen live in Chromium and Firefox). It says 'waiting' as it runs dry
+        // (Firefox not always, its readyState still 4) and 'stalled' once, after 3 s with no data. From either on, or a
+        // Play, it is looked at every 5 s until it moves on with data coming, or none needed. Asking for data
+        // (networkState 2), getting none and standing still for 15 s, or a minute as a conversion starts (ffmpeg can be
+        // that slow), its source is taken away: it fails, a break as any other (onError). Not in a SyncPlay group, where
+        // jellyfin-web answers a break by stopping the book. dogear-bug-silent-connection.
+        var SILENCE_LOOK_MS = 5000, SILENT_LOOKS = 3, SILENT_LOOKS_STARTING = 12;
+        var fed = false;  // data came since the last look
+        var watched = 0;  // the stream looked at (its number, see load)
+        var silenced = 0; // the stream whose source was taken away
+
+        function watchSilence() {
+            if (!opts || !heard || startPaused || watched === loads) {
+                return;
+            }
+            var mine = watched = loads, at = el.currentTime, looks = 0;
+            fed = false;
+            var timer = setInterval(function () {
+                var moved = el.currentTime !== at, asks = el.networkState === 2;
+                var over = mine !== loads || !opts || startPaused || el.error || el.ended
+                    || (watchedPm || {}).syncPlayEnabled || (moved && (fed || !asks));
+                looks = moved || fed || !asks ? 0 : looks + 1;
+                at = el.currentTime;
+                fed = false;
+                if (over || looks >= (errorsLive || direct() ? SILENT_LOOKS : SILENT_LOOKS_STARTING)) {
+                    clearInterval(timer);
+                    watched = mine === loads ? 0 : watched;
+                    if (!over) {
+                        cutSilent();
+                    }
+                }
+            }, SILENCE_LOOK_MS);
+        }
+
+        function cutSilent() {
+            var ms = fileMs();
+            log('stream silent', { s: Math.round(ms / 100) / 10, started: errorsLive });
+            silenced = loads;
+            if (direct()) { // the element is at 0 from here on: where it was is kept as where it is to start
+                pendingStartS = ms / 1000;
+            } else {
+                startMs = ms;
+                absolute = null;
+            }
+            el.src = 'data:,'; // no source at all would give no error
         }
 
         // ---- how a start went
@@ -981,6 +1043,9 @@
         // A stream's play() was refused, interrupted or failed: the answer play() gives jellyfin-web.
         function startFailed(streamInfo, start, e, started) {
             var name = nameOf(e), held = opts === streamInfo;
+            if (held && silenced === loads) {
+                return new Promise(noop); // the element's error follows (onError)
+            }
             if (name === 'notallowederror' || name === 'aborterror') {
                 startBlocked(streamInfo, name, start, started);
                 // Blocked until a tap (the listener can press play), or replaced by a newer source; or a Stop overtook it

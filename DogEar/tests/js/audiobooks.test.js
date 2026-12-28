@@ -4259,7 +4259,7 @@ run(async () => {
             t.back();
             await wait(3000);
             const reads = countCalls(t.hub, 'position');
-            await wait(60000);
+            await wait(40000); // under the minute after which it counts as silent
             check('a stream broke off just before a chapter, its new stream loading: the page doesn\'t wake for the chapter over and over', reads() < 100 && t.hub.brokeOff() === false && t.player.paused() === false, reads());
             t.w.close();
         }
