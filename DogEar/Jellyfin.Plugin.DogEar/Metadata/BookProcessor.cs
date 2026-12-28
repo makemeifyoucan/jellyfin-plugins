@@ -174,7 +174,7 @@ public sealed class BookProcessor
     private bool AskedLately(string attempt) => _state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _);
 
     // The narrators of a book that has all else, matched before they were kept. A match whose record names none, or is gone,
-    // is asked for again after a while, or once the settings (the region) change, as a book no source has.
+    // is asked for again after a while, or once the region changes.
     private async Task<bool> AddNarratorsAsync(Book book, CancellationToken ct)
     {
         if (!_metadata.LacksNarrators(book.Representative))
@@ -182,7 +182,7 @@ public sealed class BookProcessor
             return false;
         }
 
-        var attempt = string.Join('|', book.Key, "narrators", book.Representative.GetProviderId(ProviderKeys.Match), BookMetadataService.SearchSettings);
+        var attempt = string.Join('|', book.Key, "narrators", book.Representative.GetProviderId(ProviderKeys.Match), Regions.Code);
         if (AskedLately(attempt))
         {
             return false;

@@ -298,7 +298,8 @@ public sealed class BookMetadataService
     /// <exception cref="SourceUnavailableException">The record couldn't be asked.</exception>
     public async Task<bool> AddNarratorsAsync(BaseItem folder, CancellationToken ct)
     {
-        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || await RecordOfAsync(match, ct).ConfigureAwait(false) is not { } record || record.Narrators.Count == 0)
+        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || await RecordOfAsync(match, ct).ConfigureAwait(false) is not { } record
+            || NarratorLines(record) is not { Length: > 0 } narrators)
         {
             return false;
         }
@@ -308,7 +309,7 @@ public sealed class BookMetadataService
             // Not over a match picked meanwhile, nor on a book locked since.
             if (LacksNarrators(current) && current.GetProviderId(ProviderKeys.Match) == match && !current.IsLocked)
             {
-                SetOrRemove(current, ProviderKeys.Narrators, NarratorLines(record), remove: false);
+                current.SetProviderId(ProviderKeys.Narrators, narrators);
                 await current.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);

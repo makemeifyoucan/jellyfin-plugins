@@ -8464,8 +8464,8 @@ var voiceHttp = new AnswerHandler(u =>
     };
 });
 using var voiceState = new ScanState(paths, NullLogger<ScanState>.Instance);
-var voiceProc = new BookProcessor(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, voiceState, NullLogger<BookProcessor>.Instance);
-async Task VoiceScan() { ResponseCache.Clear(); index.Invalidate(); await voiceProc.FillMetadataAsync(VoiceBook(), false, default); }
+BookProcessor VoiceProc(ScanState state) => new(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance);
+async Task VoiceScan(ScanState? state = null) { ResponseCache.Clear(); index.Invalidate(); await VoiceProc(state ?? voiceState).FillMetadataAsync(VoiceBook(), false, default); }
 await VoiceScan();
 VoiceIs("a match's, each once, before the files'", "Match Voice,Other, Jr.");
 var voiceAsked = voiceSearches;
@@ -8476,8 +8476,9 @@ await VoiceScan();
 VoiceIs("a book matched before DogEar kept them gets them at the next scan", "Match Voice,Other, Jr.");
 Check("...with one more look at its match", voiceSearches == voiceAsked + 1, $"{voiceAsked} {voiceSearches}");
 // Such a book, complete, gets nothing else: not what was changed in Jellyfin, and never another match.
-async Task<string> VoiceLateScans(string match)
+async Task<string> VoiceLateScans(string match, bool down = false)
 {
+    voiceDown = down;
     voiceFolder.RemoveProviderId(ProviderKeys.Narrators);
     voiceFolder.SetProviderId(ProviderKeys.Match, "Audible:" + match);
     voiceFolder.SetProviderId(ProviderKeys.Audible, match);
@@ -8486,6 +8487,7 @@ async Task<string> VoiceLateScans(string match)
     await VoiceScan();
     var once = voiceCalls - asked;
     await VoiceScan();
+    voiceDown = false;
     return $"{voiceFolder.GetProviderId(ProviderKeys.Match)} {voiceFolder.GetProviderId(ProviderKeys.Audible)} [{voiceFolder.Overview}] {voiceFolder.ProductionYear} asked {once > 0} again {voiceCalls - asked - once} saves {SavesOf(voiceFolder.Id) - saves}";
 }
 
@@ -8494,22 +8496,17 @@ Check("a book matched before DogEar kept the narrators, its match gone from Audi
 var voiceNone = await VoiceLateScans("B0VOICE002");
 Check("...one whose match names none: nothing changed on it", voiceNone == "Audible:B0VOICE002 B0VOICE002 [By hand.]  asked True again 0 saves 0", voiceNone);
 VoiceIs("a match that names none: its files'", "Tag Reader,Tag Other");
-voiceDown = true;
-await VoiceLateScans("B0VOICE001");
-voiceDown = false;
+await VoiceLateScans("B0VOICE001", down: true);
 VoiceIs("Audnexus down, and Audible's own record names none: its files'", "Tag Reader,Tag Other");
 var voiceRegion = Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion;
 Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk";
 await VoiceScan();
 Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = voiceRegion;
 VoiceIs("...asked again at the next scan once the region changes", "Match Voice,Other, Jr.");
-voiceDown = true;
-await VoiceLateScans("B0VOICE001");
-voiceDown = false;
+await VoiceLateScans("B0VOICE001", down: true);
 using (var voiceLater = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance)) // as once the retry period is over
 {
-    ResponseCache.Clear();
-    await new BookProcessor(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, voiceLater, NullLogger<BookProcessor>.Instance).FillMetadataAsync(VoiceBook(), false, default);
+    await VoiceScan(voiceLater);
 }
 
 VoiceIs("...and after a while", "Match Voice,Other, Jr.");

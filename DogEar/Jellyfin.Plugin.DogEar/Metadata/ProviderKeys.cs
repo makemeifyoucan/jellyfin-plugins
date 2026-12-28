@@ -12,8 +12,8 @@ public static class ProviderKeys
     public const string Match = "AudiobooksMatch";
 
     /// <summary>
-    /// The match's narrators, on the folder of a book of several files: Jellyfin keeps no people for one. Written and read by
-    /// <see cref="BookMetadataService"/> (NarratorLines, NarratorsOn).
+    /// The match's narrators, on the folder of a book of several files: Jellyfin keeps no people for one. One a line, written
+    /// and read by <see cref="BookMetadataService"/>.
     /// </summary>
     public const string Narrators = "AudiobooksNarrators";
 
