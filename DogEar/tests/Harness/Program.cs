@@ -407,6 +407,11 @@ Match("a hyphenated series name before the dash", true, "Spider-Man - Forever Yo
 Match("'Series 1' is book 1, named after the series", true, "Dungeon Crawler Carl 1", "Matt Dinniman", "Dungeon Crawler Carl");
 Eq("html", "Para one.\n\nPara two & more", TextMatch.HtmlToText("<p>Para one.</p><p>Para two &amp; more</p>"));
 Eq("html: markup alone is no text", (null, null, null), (TextMatch.HtmlToText("<p></p>"), TextMatch.HtmlToText("<p>&nbsp;</p><br/>"), TextMatch.HtmlToText(" ")));
+Eq("html: a heading, a list and any line break end their line", "About\nOne\nTwo\nThree\nFour", TextMatch.HtmlToText("<h2>About</h2><ul><li>One</li><li>Two</li></ul>Three<BR clear=\"all\">Four"));
+Eq("a description with HTML shown as text", "Best & brightest\n\nA site", TextMatch.PlainText("<p><b>Best</b> &amp; brightest</p><P class=\"x\">A <a href=\"https://example.org\">site</a></P>"));
+Eq("a plain description shown as it is", "I <3 books, a < b > c,  and <untitled>\r\n Line 2", TextMatch.PlainText("I <3 books, a < b > c,  and <untitled>\r\n Line 2"));
+Eq("a plain description's entities shown as their signs", "It\u2019s Q&A; <untitled>", TextMatch.PlainText("It&rsquo;s Q&amp;A; <untitled>"));
+Eq("a description of markup alone, and none", (null, null, ""), (TextMatch.PlainText("<p></p>"), TextMatch.PlainText(null), TextMatch.PlainText("")));
 
 // ---------------- SidecarText: a chapter file's letters
 byte[] In(int codePage, string text) => (System.Text.CodePagesEncodingProvider.Instance.GetEncoding(codePage) ?? System.Text.Encoding.GetEncoding(codePage)).GetBytes(text);

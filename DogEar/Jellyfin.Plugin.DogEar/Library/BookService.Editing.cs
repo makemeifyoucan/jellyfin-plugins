@@ -56,7 +56,7 @@ public sealed partial class BookService
             Series = book.Series,
             SeriesIndex = book.SeriesIndex,
             Year = book.Year,
-            Overview = OverviewOf(book),
+            Overview = Metadata.TextMatch.PlainText(OverviewOf(book)),
             Genres = GenresOf(book),
             Publisher = owed is null ? rep.Studios?.FirstOrDefault() : owed.Publisher,
             Narrators = rep.SupportsPeople && owed is null

@@ -45,6 +45,14 @@ public static partial class TextMatch
     [GeneratedRegex(@"[\(\[].*?[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketRegex();
 
+    // The tags a description is written with, so that "<3" or "<untitled>" in a plain one isn't taken for HTML.
+    [GeneratedRegex(@"</?(p|br|hr|b|i|u|em|strong|small|sup|sub|font|center|span|div|ul|ol|li|a|h[1-6]|blockquote)(\s[^<>]*)?/?>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlRegex();
+
+    // Where a line ends in HTML.
+    [GeneratedRegex(@"<br\b[^>]*>|</(li|div|h[1-6])>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex LineEndRegex();
+
     [GeneratedRegex(@"<[^>]+>", RegexOptions.CultureInvariant)]
     private static partial Regex TagRegex();
 
@@ -334,6 +342,13 @@ public static partial class TextMatch
         Math.Max(Similarity(title, candidateTitle), Similarity(title, (candidateTitle + " " + candidateSubtitle).Trim()));
 
     /// <summary>
+    /// A description Jellyfin has, as the text DogEar's pages show: Jellyfin keeps the HTML a file's tags hold, and its
+    /// own page renders it. One without HTML stays as it is, but for the signs written as entities.
+    /// </summary>
+    public static string? PlainText(string? overview) =>
+        overview is not null && HtmlRegex().IsMatch(overview) ? HtmlToText(overview) : WebUtility.HtmlDecode(overview);
+
+    /// <summary>
     /// Converts HTML descriptions to plain text with paragraph breaks; null when there is no text in it.
     /// </summary>
     public static string? HtmlToText(string? html)
@@ -343,10 +358,7 @@ public static partial class TextMatch
             return null;
         }
 
-        var s = html.Replace("<br>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("<br/>", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("<br />", "\n", StringComparison.OrdinalIgnoreCase)
-            .Replace("</p>", "\n\n", StringComparison.OrdinalIgnoreCase);
+        var s = LineEndRegex().Replace(html, "\n").Replace("</p>", "\n\n", StringComparison.OrdinalIgnoreCase);
         s = TagRegex().Replace(s, string.Empty);
         s = WebUtility.HtmlDecode(s);
         var lines = s.Split('\n').Select(l => l.Trim());

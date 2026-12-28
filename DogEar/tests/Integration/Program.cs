@@ -5819,6 +5819,15 @@ Check("a book of several files: a description and genres emptied in the dialog s
     TagShown() == TagNone && overrides.Get(tagDir) is { OverviewEmptied: true, GenresEmptied: true, Overview: null }, TagShown());
 await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
 Check("a book of several files: emptied, they stay empty through a later save of the dialog", TagShown() == TagNone, TagShown());
+// Its files' description in HTML, as some publishers write the tag (dogear-bug-pages-review-low, 3): shown as text, and a
+// combine still writes the tag as the files have it.
+overrides.Set(tagDir, new BookOverride());
+(tagFolder.Overview, tagFolder.LockedFields, tagParts[0].Overview) = (null, Array.Empty<MetadataField>(), "<p><b>Best</b> &amp; new.</p>");
+index.Invalidate();
+var (tagPage, tagDialog, tagRaw) = (svc.ToDetail(TagBook(), user).Overview, svc.GetEditInfo(TagBook()).Overview, svc.OverviewOf(TagBook()));
+Check("a description with HTML in the files' tags: text on the book's page and in the edit dialog, the tag's own for a combine",
+    (tagPage, tagDialog, tagRaw) == ("Best & new.", "Best & new.", "<p><b>Best</b> &amp; new.</p>"), $"[{tagPage}] [{tagDialog}] [{tagRaw}]");
+await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = ("  ", Array.Empty<string>())), default);
 // Renamed: Jellyfin makes the folder and its files again, with the files' tags, and the edit follows.
 var tagNewDir = $"{Root}/Tag Author/Tagged (2020)";
 var tagMoved = new[] { UpPart(tagNewDir, "01.m4a", 43_000_001), UpPart(tagNewDir, "02.m4a", 43_000_002) };
