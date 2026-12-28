@@ -248,6 +248,7 @@ function numberAskedPlays(player) {
         return;
     }
     player.__wcfPlayAsked = true;
+    noteStreams(player); // for the fixes that put a stream back, or close it (closeLive)
     var make = function (before) {
         return function (item, options) {
             var asks = playAsks(options);
@@ -299,8 +300,7 @@ function songOrVideoPlayer(player) {
 }
 
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers, which take
-// them out (step 3): this step into play is the first, so under every fix's. And, for the plays they end, the streams noted
-// that the server closes by itself (closeLive).
+// them out (step 3): this step into play is the first, so under every fix's.
 if (on['skipped-load'] || on['next-stop']) {
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
@@ -308,12 +308,6 @@ if (on['skipped-load'] || on['next-stop']) {
                 return numberPlay(pm, play, this, arguments);
             };
         });
-        onPlaybackEvent(pm, 'playbackstop', reported);
-    });
-    onEachPlayer(function (player) {
-        if (songOrVideoPlayer(player)) {
-            noteStreams(player);
-        }
     });
 }
 
@@ -326,6 +320,7 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
             Promise.resolve().then(function () { askedAhead = null; });
+            reported(info);
         });
     });
     onEachPlayer(numberAskedPlays);

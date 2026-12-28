@@ -243,7 +243,7 @@ function closeLive(streamInfo) {
 
 // At a playbackstop: the stream its report names (2221), the player's or, for something else picked, the one it had
 // (3627), is the server's to close.
-function reported(e, info) {
+function reported(info) {
     var player = info && info.player, stream = player && (player.streamInfo || player.__wcfHad);
     var play = info && info.state && info.state.PlayState;
     if (liveStream(stream) && play && play.LiveStreamId === stream.liveStreamId) {
@@ -254,11 +254,7 @@ function reported(e, info) {
 // Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
 // just before its play (1806, 2768), and none just before a playbackstop naming a next item (3627).
 function noteStreams(player) {
-    if ('__wcfHad' in player) {
-        return;
-    }
     var stream = player.streamInfo;
-    player.__wcfHad = undefined;
     Object.defineProperty(player, 'streamInfo', {
         configurable: true,
         enumerable: true,
@@ -361,16 +357,41 @@ function tearDown(player) {
     player.destroy();
 }
 
-// A load (stream, which player was handed and hasn't started) ended by a fix, as playbackManager's stop would, with no
-// 'stopped'. Begun all the same (its element made only after this), a film doesn't ask for its page: the player reads
-// that of the stream as it begins to play (htmlVideoPlayer/plugin.js v12.4 1126-1133).
-function endLoad(player, stream) {
-    stream.fullscreen = false;
-    if (player.streamInfo === stream) {
+// A fix's load ({ player, stream, el }: a stream its player was handed and hasn't started) ended, as playbackManager's
+// stop would, with no 'stopped'. Begun all the same (its element made only after this), a film doesn't ask for its page:
+// the player reads that of the stream as it begins to play (htmlVideoPlayer/plugin.js v12.4 1126-1133).
+function tearLoad(load) {
+    var player = load.player;
+    load.stream.fullscreen = false;
+    if (player.streamInfo === load.stream) {
         player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
     }
     attempt('a player\'s play', tearDown, [player]);
-    closeLive(stream);
+    silenceOrphan(load); // it would load on
+    closeLive(load.stream);
+}
+
+// Rule 8 of skipped-load: the player playbackManager had current with no stream, let go of for item, until something
+// starts, or a Stop has Jellyfin stop it (takeLetGoBack).
+var letGoPlayer = null;
+
+function letPlayerGo(player, item) {
+    foundPm._currentPlayer = null;
+    letGoPlayer = player;
+    if (item && !player.canPlayMediaType(item.MediaType)) {
+        attempt('a player\'s play', tearDown, [player]); // as Jellyfin's own stop for another player's item (3626-3631)
+    }
+}
+
+// That player, current again, or null.
+function takeLetGoBack() {
+    var player = letGoPlayer;
+    letGoPlayer = null;
+    if (!player || player.streamInfo) {
+        return null;
+    }
+    foundPm._currentPlayer = player;
+    return player;
 }
 
 // A <video> out of the page, of a load a stop ended.
@@ -407,10 +428,10 @@ function loadElement(player) {
 
 // The element of an ended load (load, if there is one), given its source after the stop took it out
 // of the page (the play was waiting for it): out of the player's reach, and it would play there.
-function silenceOrphan(player, load) {
+function silenceOrphan(load) {
     var el = load && load.el;
     if (el && !el.isConnected && hasSource(el)) {
-        silence(el, player);
+        silence(el, load.player);
     }
 }
 

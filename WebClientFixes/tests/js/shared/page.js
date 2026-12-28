@@ -51,7 +51,7 @@ async function setup(fixes, opts = {}) {
     if (opts.audio !== false) { webAudio(w); }
     if (opts.apiClient !== false) {
         w.ApiClient = {
-            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: p => 'http://srv/' + p,
+            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: (p, query) => 'http://srv/' + p + (query ? '?' + new URLSearchParams(query) : ''),
             ajax(req) { posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
         };
     }

@@ -61,7 +61,7 @@ var themeTaken = false; // a stop taken for that one as an item picked over the 
 
 // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
 function newGap(item, from) {
-    return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, played: false, underWay: false, queued: [] };
+    return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false, underWay: false, queued: [], loads: [] };
 }
 
 // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
@@ -79,8 +79,9 @@ function newGap(item, from) {
 // left to that plugin.
 
 // Whether a playbackManager.stop in gap or move g is the user's Stop (see above): no player named, the current one,
-// or, with none current, the one g began from. One naming none that may be jellyfin-web's own, of its theme, isn't
-// asked here: the stop hook has it first (themeStopAnswered).
+// or, with none current, the one g began from (before a first start, the one skipped-load let go of for the picks:
+// letGoPlayer). One naming none that may be jellyfin-web's own, of its theme, isn't asked here: the stop hook has it
+// first (themeStopAnswered).
 function usersStop(player, current, g) {
     return !player || player === (current || g.from);
 }
@@ -150,7 +151,7 @@ function otherQueuedPlayer(player) {
 // alone, the later pick played.)
 //
 // What loads in another player than the one Jellyfin's stop is for (a film picked while a song plays) is ended at the
-// Stop, as before a first start (rule 2 there: endUnderWay). Withheld only as it answers, a film would have begun to play
+// Stop, as before a first start (rule 2 there: stopPlays). Withheld only as it answers, a film would have begun to play
 // and asked for the video page (htmlVideoPlayer's onPlaying: showVideoOsd, before its play answers), which, shown with
 // no player, goes Home or stays empty (playback/video/index.js v12.4 lines 581-586 and 1668-1714).
 //
@@ -186,8 +187,7 @@ function otherQueuedPlayer(player) {
 // page with the same theme (themeMediaPlayer.js v12.4 lines 80-133). Any later stop, and any naming the player (the
 // now-playing bar's), is held as the user's, but for the first after another pick made while only the theme has
 // started (themeTaken: the one taken may have been the user's).
-// Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open (none
-// once a channel loads, or a film over a theme song: nextPlay).
+// Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open.
 function themeStopAnswered(h, current) {
     var loads = streamItem(current && current.streamInfo);
     return (!!loads && themeItems[loads] !== true) || (!!h && !!current && !listening(current, 'stopped'));
@@ -267,8 +267,7 @@ function stopInGap(g, p, run) {
     g.player = p;
     g.empty = !holdsSource(p); // where a buggy Jellyfin hears nothing (the audio player after an item's end)
     g.heard = stopsWithoutNext;
-    stopPlays(g);
-    endUnderWay(g, p);
+    stopPlays(g, p);
     setTimeout(function () {
         if (heldGap === g) {
             heldGap = null;
@@ -370,8 +369,7 @@ function stopInMove(m, p, run) {
     m.stopped = true;
     m.player = p;
     m.heard = stopsWithoutNext;
-    stopPlays(m);
-    endUnderWay(m, p); // a film handed to its player before the pick (skipped-load ends it there)
+    stopPlays(m, p);
     setTimeout(function () {
         if (move === m) {
             endMove(m);
@@ -453,50 +451,23 @@ function stopRule(player, stream) {
 }
 
 // s, a Stop: every play asked for before it goes no further, but those a player has under way that no rule above is for.
-function stopPlays(s) {
+// What is under way in jellyfin-web's players (rule 2) is ended, but in the one Jellyfin's own stop is for (but).
+function stopPlays(s, but) {
     if (foundPm.syncPlayEnabled) {
         return;
     }
     stopBefore = s;
     s.plays = playsNumbered;
-    s.left = foundPm.getPlayers().filter(function (player) {
-        var stream = player.streamInfo;
-        return stream && !stream.started && !stopRule(player, stream);
-    }).map(function (player) {
-        return player.streamInfo.__wcfPlay || numberIn(player.streamInfo.aspectRatio); // another plugin's player still has it there
-    });
-}
-
-// A Stop with no player current that is the user's (no SyncPlay group), naming none or the one skipped-load let go of.
-function stopFirst(pm) {
-    var s = move && move.first ? move : newGap(null, null);
-    s.first = s.stopped = true;
-    stopPlays(s);
-    endUnderWay(s, null);
-    var player = letGoPlayer;
-    if (repairing('next-stop')) {
-        if (!s.left.length) {
-            hideSpinner(); // else what is left still loads
+    s.left = [];
+    foundPm.getPlayers().forEach(function (player) {
+        var stream = player.streamInfo, rule = stream && !stream.started && stopRule(player, stream), load = player.__wcfLoad;
+        if (rule === 0) {
+            s.left.push(stream.__wcfPlay || numberIn(stream.aspectRatio)); // another plugin's player still has it there
+        } else if (rule === 2 && player !== but) {
+            load.stopped = s;
+            noteEnded(player);
+            s.loads.push(load);
         }
-        letGoPlayer = null;
-        if (player && !player.streamInfo) {
-            pm._currentPlayer = player; // its item stopped for the picks: the queue and the now-playing bar are still that one's
-            handStopped(player);
-        }
-    }
-}
-
-// A Stop (s) ends what is under way in jellyfin-web's players (rule 2 above), but in the one Jellyfin's own stop is for
-// (but).
-function endUnderWay(s, but) {
-    s.loads = foundPm.syncPlayEnabled ? [] : foundPm.getPlayers().filter(function (player) {
-        var stream = player.streamInfo;
-        return player !== but && stream && !stream.started && stopRule(player, stream) === 2; // else left, or rule 3: nextPlay withholds its answer
-    }).map(function (player) {
-        var load = player.__wcfLoad;
-        load.stopped = s;
-        endLoads(player);
-        return { player: player, load: load };
     });
     tearLoads(s);
 }
@@ -504,11 +475,26 @@ function endUnderWay(s, but) {
 // Those loads torn down: at the Stop, or, with the fix only watching, once it has seen the bug.
 function tearLoads(s) {
     if (repairing('next-stop')) {
-        s.loads.splice(0).forEach(function (l) {
-            endLoad(l.player, l.load.stream);
-            silenceOrphan(l.player, l.load); // a video's element, out of the page with its source: it would load on
+        s.loads.splice(0).forEach(function (load) {
+            tearLoad(load);
             stepped(s, 'kept an item, loading at a Stop, from playing');
         });
+    }
+}
+
+// A Stop with no player current that is the user's (no SyncPlay group), naming none or the one skipped-load let go of.
+function stopFirst(pm) {
+    var s = move && move.first ? move : newGap(null, null);
+    s.first = s.stopped = true;
+    stopPlays(s, null);
+    if (repairing('next-stop')) {
+        if (!s.left.length) {
+            hideSpinner(); // else what is left still loads
+        }
+        var player = takeLetGoBack();
+        if (player) {
+            handStopped(player); // its item stopped for the picks: the queue and the now-playing bar are still that one's
+        }
     }
 }
 
@@ -579,7 +565,6 @@ function stoppedInGap(g) {
     if (!g.player || g.picked || !notedBug(g, 'Stop pressed as the next item was starting: Jellyfin set it aside')) {
         return;
     }
-    tearLoads(g);
     if (finishStop(g)) {
         stepped(g, 'carried out a Stop Jellyfin set aside as the next item was starting');
     }
@@ -587,7 +572,9 @@ function stoppedInGap(g) {
 
 function notedBug(g, detail) {
     g.bug = true;
-    return bug('next-stop', detail);
+    var repair = bug('next-stop', detail);
+    tearLoads(g); // left until the bug was seen
+    return repair;
 }
 
 // One count for each Stop the fix carried out, whatever it took.
@@ -638,8 +625,10 @@ function handStopped(player) {
 }
 
 // A play of the next item, not started or withheld: playbackManager isn't to have it (the player's stream what plays
-// there since a pick, else none), nor its spinner unless something was picked since.
+// there since a pick, else none), nor its spinner unless something was picked since. The stream the server opened for it
+// is closed.
 function letGo(g, player, streamInfo) {
+    closeLive(streamInfo);
     if (player.streamInfo === streamInfo) {
         player.streamInfo = player.__wcfPlaying || null;
     }
@@ -653,7 +642,6 @@ function heldPlay(g, play, player, streamInfo) {
     if (!notedBug(g, stopWords(g).bug)) {
         return play();
     }
-    closeLive(streamInfo);
     try {
         letGo(g, player, streamInfo);
         finishStop(g, player);
@@ -717,11 +705,10 @@ function withheldAnswer(g, player, streamInfo, load, bugDetail, done) {
     if (!notedBug(g, bugDetail)) {
         return false;
     }
-    closeLive(streamInfo);
     try {
         letGo(g, player, streamInfo);
         finishStop(g, player);
-        silenceOrphan(player, load);
+        silenceOrphan(load);
         if (stoppedPlay(player.__wcfLastPlay) && holdsSource(player)) {
             tearDown(player);
         }
@@ -752,14 +739,14 @@ function nextPlay(streamInfo, begin, player) {
     if (!g || item !== g.item) {
         mine.n = playNumber(streamInfo);
         return stopRule(player, streamInfo) === 3 ? answerUnless(play(), function () {
-            var s = stoppedBefore(mine.n); // a Stop before a first start, since this play began (rule 3)
+            var s = stoppedBefore(mine.n); // a Stop since this play began (rule 3)
             return !!s && withheldAnswer(s, player, streamInfo, null, 'Stop pressed while an item loaded: Jellyfin was about to have it playing', 'kept an item, loading at a Stop, from playing');
         }) : play();
     }
     var paged = streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false; // asks for the video page
     if (paged && player !== g.from && !webPlayer(player)) {
         // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above). Any other is withheld,
-        // below: a Stop empties its player (endUnderWay), which then never begins to play, nor asks for the page.
+        // below: a Stop empties its player (stopPlays), which then never begins to play, nor asks for the page.
         gap = null;
         return play();
     }
@@ -792,8 +779,8 @@ function nextPlay(streamInfo, begin, player) {
 // So a load is noted as its player is handed it, and a 'stopped' from that player before it answers ends it.
 // - Ended by a Stop, its answer is withheld: the bug, repaired and counted. (Shaka Player does the same: an operation
 //   answers only while its number is the player's latest, lib/player.js operationId_.) nextPlay's part, inside this
-//   one, has the answer first: a Stop in the item's gap is counted there. A Stop pressed before a first start ends
-//   the loads under way itself (stopFirst), with no 'stopped' to go by: such a load says which Stop (stopped).
+//   one, has the answer first: a Stop in the item's gap is counted there. A Stop ends the loads under way in the other
+//   players itself (stopPlays), with no 'stopped' to go by: such a load says which Stop (stopped).
 // - Ended by Jellyfin's own stop, for something picked over it, its answer goes on to Jellyfin, which needs it: that
 //   start moves the queue to the item (Next pressed again goes on from there), and gives the player back a stream,
 //   without which onPlaybackChanging throws at the next pick (line 3617) and the pick is lost. But it is a late start
@@ -803,7 +790,7 @@ function nextPlay(streamInfo, begin, player) {
 
 // 'stopped' from a player: its loads not answered yet are over, and the element they load on is kept, as the player's
 // destroy, after this, lets go of it.
-function endLoads(player) {
+function noteEnded(player) {
     var load = player && player.__wcfLoad;
     if (load) {
         player.__wcfLoad = null; // the next play's is another
@@ -819,7 +806,7 @@ function endedLoad(streamInfo, play, player) {
     if (isReload(streamInfo)) {
         return play(); // stream-stop's
     }
-    var load = player.__wcfLoad = player.__wcfLoad || { ended: false, stream: null, el: null, stopped: null }, stops = stopsWithoutNext;
+    var load = player.__wcfLoad = player.__wcfLoad || { player: player, ended: false, stream: null, el: null, stopped: null }, stops = stopsWithoutNext;
     return answerUnless(play(), function () {
         if (load.ended && !load.stopped && stopsWithoutNext === stops) {
             streamInfo.__wcfLate = true;
@@ -832,16 +819,17 @@ function endedLoad(streamInfo, play, player) {
         // A channel's, unless the Stop's report named it: of two picks over nothing it names the first, whose late
         // start made its own stream the player's.
         closeLive(streamInfo);
-        attempt('a player\'s play', letLoadGo, [player, load]); // failing, withheld all the same
+        attempt('a player\'s play', letLoadGo, [load]); // failing, withheld all the same
         return true;
     });
 }
 
 // A load ended by a Stop, its answer withheld. Its element, emptied by the stop, given its source after that: silenced
 // out of the page, torn down in it, unless a play begun since the Stop has it (one the Stop ended too hasn't). With
-// no element yet at the Stop, the one the player has made since is its own. One count for a Stop before a first start.
-function letLoadGo(player, load) {
-    silenceOrphan(player, load);
+// no element yet at the Stop, the one the player has made since is its own. One count for a Stop that ended several.
+function letLoadGo(load) {
+    var player = load.player;
+    silenceOrphan(load);
     var last = player.__wcfLastPlay.load, detail = 'kept an item, loading at a Stop, from being shown as playing';
     if (last && last.ended) {
         var el = load.el || loadElement(player);
@@ -927,7 +915,7 @@ function hookNextStops(pm) {
                 return move.answer; // pressed again while the first Stop waits: passed on, it would cut the fade-out short
             }
             var first = !!h && h.first; // a move carryOutDropped left
-            if (!current && !pm.syncPlayEnabled && (h ? first && usersStop(player, current, h) : !player || player === letGoPlayer)) {
+            if (!current && !pm.syncPlayEnabled && (!h || first) && usersStop(player, current, h || { from: letGoPlayer })) {
                 attempt('playbackManager\'s stop', stopFirst, [pm]); // failing, the Stop as Jellyfin has it
             }
             if (!h || first || !usersStop(player, current, h)) {
@@ -988,7 +976,7 @@ FIXES['next-stop'] = function () {
     withPlaybackManager(hookNextStops);
     onPlayAsked(askedAfterStop);
     onTrigger('stopped', function (player, args, dispatch) {
-        endLoads(player);
+        noteEnded(player);
         return dispatch();
     });
 };

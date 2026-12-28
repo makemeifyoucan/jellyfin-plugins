@@ -2,7 +2,7 @@
 'use strict';
 const {
     appliedCount, appliedDetails, cachedView, checks, checksOf, filmItem, firstStop, followed, heldBeforeAsked, introFilm, introTwice,
-    letOn, liveChannels, modeOf, nextStopDetail, nextStops, quiet, sheetHeld, songItem, test, THEME_PLAY, until, viewDefaults, viewKey, wait
+    letOn, liveChannels, modeOf, nextStopDetail, nextStops, quiet, sheetHeld, songItem, test, THEME_PLAY, unanswered, until, viewDefaults, viewKey, wait
 } = require('../shared');
 
 test('next-stop', async check => {
@@ -1453,19 +1453,14 @@ test('next-stop', async check => {
     check('next-stop: ...picked twice over nothing: nothing plays after it, and the second\'s stream, which no stop report names, is closed', twice.starts() === twice.atStop && !twice.plays() && !twice.pm.getCurrentPlayer() && twice.ends() === 'report 1,encoding 2,close 2', twice.ends() + ' ' + twice.detail());
     // Its file loading, picked over nothing, a song or a film, its player's play never answered (hls.js's, once ended):
     // ended at the Stop, counted then, and no spinner left turning.
-    const unanswered = async (fixes, over) => {
-        const t = await firstStop(fixes, { slow: true, registered: true, players: p => {
-            const play = p.video.play;
-            p.video.play = function (s) { const played = play.apply(this, arguments); return s.item.Id === 'channel' ? new Promise(() => {}) : played; };
-            return [p.audio, p.video];
-        } });
+    const silent = async (fixes, over) => {
+        const t = await firstStop(fixes, { slow: true, registered: true, players: unanswered('channel').players });
         if (over) { await afterSong(t, over); }
         await t.pick(filmItem('channel')); t.goLive(t.video); await t.fetched(); await until(() => t.loading().length > 0, 30000);
-        t.spun = t.spinner.shown;
         await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(1500);
         return t;
     };
-    const [first, song, film, filmOff] = await Promise.all([unanswered('f=next-stop'), unanswered('f=next-stop', songItem('song0')), unanswered('f=next-stop', filmItem('film0')), unanswered('f=', filmItem('film0'))]);
+    const [first, song, film, filmOff] = await Promise.all([silent('f=next-stop'), silent('f=next-stop', songItem('song0')), silent('f=next-stop', filmItem('film0')), silent('f=', filmItem('film0'))]);
     for (const [t, what, ends] of [[first, 'nothing', 'encoding 1,close 1'], [song, 'a song', 'encoding 1,close 1'], [film, 'a film', 'report 1']]) {
         check(`next-stop: a channel picked over ${what}, Stop while it loads, its play never answered: nothing plays, no spinner, its stream closed once`,
             nothingOn(t) && !t.spinner.shown && t.ends() === ends && !t.w.__webClientFixes.failed.length, `${t.ends()} ${t.detail()}`);
@@ -1473,12 +1468,7 @@ test('next-stop', async check => {
     check('next-stop: ...counted at the Stop where Jellyfin sets it aside', appliedCount(first.w, 'next-stop') === 1 && appliedCount(song.w, 'next-stop') === 1, first.detail() + ' | ' + song.detail());
     // Over a film, then a song: Jellyfin's stop for the song names the channel's stream in its report. Its play answers
     // only after a Stop pressed as the song loads: withheld, and its stream not closed a second time.
-    let answer = null;
-    const late = await firstStop('f=next-stop', { slow: true, registered: true, players: p => {
-        const play = p.video.play;
-        p.video.play = function (s) { const played = play.apply(this, arguments); return s.item.Id === 'channel' ? new Promise(resolve => { answer = resolve; }) : played; };
-        return [p.audio, p.video];
-    } });
+    const { answer, players } = unanswered('channel'), late = await firstStop('f=next-stop', { slow: true, registered: true, players });
     await afterSong(late, filmItem('film0'));
     await late.pick(filmItem('channel')); late.goLive(late.video); await late.fetched(); await until(() => late.loading().length > 0, 30000);
     await late.pick(songItem('song1')); await late.fetched(); await followed();
@@ -1529,8 +1519,7 @@ test('next-stop', async check => {
         await t.pm.stop(bar ? t.audio : undefined); await followed();
         const stops = t.pm.stops.filter(info => !info.nextItem).length;
         const atStop = !t.pm.playlist.length && !t.spinner.shown && !t.pm.getCurrentPlayer();
-        t.pm.unhold('playbackInfo'); while (t.pm.held('playbackInfo')) { await t.fetched(); }
-        await t.arriveAll();
+        t.pm.unhold('playbackInfo'); await letOn(t); await t.arriveAll();
         check(`next-stop: a Stop ${bar ? 'on the now-playing bar' : 'naming no player'} after two films picked over a song, the first one ${loads ? 'loading' : 'being fetched'}: nothing plays, and Jellyfin stops`,
             none && queued === 1 && atStop && stops === 1 && t.startedItems() === 'song0' && nothingOn(t), `${none} ${queued} ${atStop} ${stops} ${t.detail()}`);
     }

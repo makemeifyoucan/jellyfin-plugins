@@ -64,7 +64,7 @@
 //    play beside the pick; nor by a play handed to any other player.
 //    Not given a stream to hold its place (5): playbackManager would report the item it had as stopped again, at 0:00.
 //    Jellyfin's own stop of that player for another player's item tears it down (3626-3631): done here in its place, or
-//    a film's box stays in the page (seen live on 12.4). And it is remembered (letGoPlayer): nothing started since, a
+//    a film's box stays in the page (seen live on 12.4). And it is remembered (letPlayerGo): nothing started since, a
 //    Stop is for it too (next-stop: stopFirst), or the queue and the now-playing bar keep the item it had.
 //    A play with another plugin's mark, a book of DogEar's, makes older ones go no further the same way.
 // 9. A song or film picked while a book loads in another plugin's player, whose play is out of sight (2), plays, and
@@ -90,7 +90,6 @@
 // Retired by a plugin release (FixedIn).
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
-var letGoPlayer = null; // the player rule 8 let go of, until something starts or a Stop (next-stop: stopFirst)
 var stoppedFor = null; // the number of the last play playbackManager stopped another plugin's player for (playChosen)
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
@@ -133,7 +132,7 @@ function passLoads(loads, next) {
         if (player !== next && player !== currentPlayer(foundPm)) {
             noteElement(load);
             tellDropped(load);
-            endLoad(player, load.stream);
+            tearLoad(load);
         }
     });
 }
@@ -182,7 +181,7 @@ function dropLoad(load) {
     var player = load.player;
     closeLoad(load);
     tellDropped(load);
-    silenceOrphan(player, load);
+    silenceOrphan(load);
     if (holdsElement(load)) {
         tearDown(player);
     }
@@ -192,11 +191,13 @@ function dropLoad(load) {
 }
 
 // Rule 5: stream, as one that hasn't started or ended: the other fixes would take it for what plays, or has just ended
-// (early-pause: a Pause lost). Its stop's report doesn't name the stream the server opened for it (2221): closed already.
+// (early-pause: a Pause lost). And as one the server opened no stream for, closed already: neither its stop's report nor a
+// change of its stream names it (2221, 1720).
 function holdPlace(player, stream) {
     player.streamInfo = player.__wcfPlace = copyOf(stream, {
         started: false,
         ended: false,
+        liveStreamId: null,
         mediaSource: copyOf(stream.mediaSource, { LiveStreamId: null })
     });
 }
@@ -254,15 +255,6 @@ function canEndNewest() {
     });
 }
 
-// Rule 8: player, the current one with no stream, let go of for item.
-function letGoOf(player, item) {
-    foundPm._currentPlayer = null;
-    letGoPlayer = player;
-    if (item && !player.canPlayMediaType(item.MediaType)) {
-        attempt('a player\'s play', tearDown, [player]); // as Jellyfin's own stop for another player's item (3626-3631)
-    }
-}
-
 // Rules 7 and 8, as a player is chosen for play n, which may be older with another plugin's mark.
 function playChosen(n, item) {
     if (!n) {
@@ -277,7 +269,7 @@ function playChosen(n, item) {
         stoppedFor = n;
     }
     if (ends && webPlayer(current) && !current.streamInfo) {
-        letGoOf(current, item);
+        letPlayerGo(current, item);
         current = null;
     }
     if (!current || current.streamInfo) { // else this play is lost (3617)
@@ -338,10 +330,8 @@ function firstPlay(stream, play, player) {
     playHanded(n);
     if (isReload(stream)) {
         if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
-            player.streamInfo = had || place;
             player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
-            closeLive(stream);
-            return new Promise(noop);
+            return withhold(player, stream, had || place, noop);
         }
     } else if (theme && ours && !themeDue(stream)) {
         return withhold(player, stream, had, tellRefused, currentPlayer(foundPm));

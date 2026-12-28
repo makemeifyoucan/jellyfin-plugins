@@ -117,7 +117,6 @@ function liveChannels(t, players, { shared } = {}) {
         const id = info.state.PlayState && info.state.PlayState.LiveStreamId;
         if (id) { ends.push('report ' + number(id)); }
     });
-    client.getUrl = (path, query) => 'http://srv/' + path + (query ? '?' + new URLSearchParams(query) : '');
     client.stopActiveEncodings = id => { ends.push('encoding ' + id.slice(7)); return w.Promise.reject(new w.Error('404')); };
     client.ajax = function (req) {
         const closed = /LiveStreams\/Close\?liveStreamId=(live\d*)$/.exec(req.url);

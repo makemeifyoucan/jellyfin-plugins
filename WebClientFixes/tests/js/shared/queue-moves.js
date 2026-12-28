@@ -235,4 +235,18 @@ function sheetHeld() {
     return { come: () => come(), players: p => { const play = p.video.play; p.video.play = function (s) { return waits.then(() => play.call(this, s)); }; return [p.audio, p.video]; } };
 }
 
-module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introFilm, introTwice, heldBeforeAsked, letOn, sheetHeld };
+// players (as sheetHeld's): the video player's play of item id begins, and answers only once answer() is called, if ever
+// (hls.js's, once ended, never does).
+function unanswered(id) {
+    let answer = null;
+    return { answer: () => answer(), players: p => {
+        const play = p.video.play;
+        p.video.play = function (s) {
+            const played = play.apply(this, arguments);
+            return s.item.Id === id ? new Promise(resolve => { answer = resolve; }) : played;
+        };
+        return [p.audio, p.video];
+    } };
+}
+
+module.exports = { nextTwices, quiet, THEME_PLAY, nextStops, nextStopDetail, firstStop, introFilm, introTwice, heldBeforeAsked, letOn, sheetHeld, unanswered };
