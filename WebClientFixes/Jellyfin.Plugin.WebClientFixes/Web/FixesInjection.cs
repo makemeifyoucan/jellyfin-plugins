@@ -76,7 +76,8 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path. Fix ids are [a-z-] only.
-        var tag = $"<script defer src=\"../{ScriptPath}{(starting ? "\" data-v=\"" : "?v=")}{version}\" data-f=\"{string.Join(',', modes.Fix)}\""
+        var address = starting ? $"src=\"../{ScriptPath}\" data-v=\"{version}\"" : $"src=\"../{ScriptPath}?v={version}\"";
+        var tag = $"<script defer {address} data-f=\"{string.Join(',', modes.Fix)}\""
             + (modes.Check.Count > 0 ? $" data-c=\"{string.Join(',', modes.Check)}\"" : string.Empty)
             + (modes.Watch.Count > 0 ? $" data-w=\"{string.Join(',', modes.Watch)}\"" : string.Empty)
             + "></script>";

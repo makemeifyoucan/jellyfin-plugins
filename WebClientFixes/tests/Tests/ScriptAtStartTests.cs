@@ -53,9 +53,9 @@ static class ScriptAtStartTests
     }
 
     // Ended, or given up on: a wait that never ends fails its check.
-    private static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
+    internal static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
 
-    private static string Say(IEnumerable<Task<int>> requests) => string.Join(" ", requests.Select(r => r.IsCompletedSuccessfully ? r.Result.ToString() : r.Status.ToString()));
+    internal static string Say<T>(IEnumerable<Task<T>> requests) => string.Join(" ", requests.Select(r => r.IsCompletedSuccessfully ? $"{r.Result}" : r.Status.ToString()));
 
     private sealed class Server
     {

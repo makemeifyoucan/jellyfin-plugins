@@ -51,9 +51,11 @@ public sealed class ScriptAtStart : IStartupFilter
         };
     }
 
-    /// <summary>Ends once Jellyfin's start-up tasks are done, or when <paramref name="enough"/> is cancelled.</summary>
-    internal static async Task ReadyAsync(IServerApplicationHost host, CancellationToken enough)
+    /// <summary>Ends once Jellyfin's start-up tasks are done, the device has gone, Jellyfin stops again, or after <paramref name="most"/>.</summary>
+    internal static async Task ReadyAsync(IServerApplicationHost host, IHostApplicationLifetime lifetime, HttpContext context, TimeSpan most)
     {
+        using var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+        enough.CancelAfter(most);
         while (!host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
         {
             await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
@@ -64,17 +66,11 @@ public sealed class ScriptAtStart : IStartupFilter
     private static bool IsScript(HttpRequest request) => HttpMethods.IsGet(request.Method)
         && request.Path.Value?.EndsWith("/" + FixesInjectionStartupFilter.ScriptPath, StringComparison.OrdinalIgnoreCase) == true;
 
-    // The wait ends too when the device has gone or Jellyfin stops again. The script needs nothing of Jellyfin's, which
-    // would still answer 503 past the wait: then it is sent from here. That is ahead of Jellyfin's remote access rules, as
-    // its own web files always are (Startup.cs 214 and 238).
+    // The script needs nothing of Jellyfin's, which would still answer 503 past the wait: then it is sent from here. That is
+    // ahead of Jellyfin's remote access rules, as its own web files always are (Startup.cs 214 and 238).
     private async Task SendAsync(HttpContext context, RequestDelegate rest)
     {
-        using (var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping))
-        {
-            enough.CancelAfter(ReadyWait);
-            await ReadyAsync(_host, enough.Token).ConfigureAwait(false);
-        }
-
+        await ReadyAsync(_host, _lifetime, context, ReadyWait).ConfigureAwait(false);
         if (_host.CoreStartupHasCompleted || FixesController.ScriptFor(context) is not { } script)
         {
             await rest(context).ConfigureAwait(false);

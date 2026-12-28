@@ -50,7 +50,7 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     /// <inheritdoc />
     public override int Order => int.MaxValue; // after those that rule endpoints out
 
-    private static bool IsOn => !Plugin.StandsAside && Plugin.Config.FixPluginScripts && FixRetirement.ModeNow(FixId) is not null;
+    private static bool IsOn => Plugin.Config.FixPluginScripts && FixRetirement.ModeNow(FixId) is not null;
 
     /// <summary>Whether any of the endpoints is a plugin's: Jellyfin's routes never come here again.</summary>
     public bool AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints) => endpoints.Any(IsPlugins);
@@ -95,14 +95,10 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     private static bool HasEnding(string? name) => name is not null
         && (name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".css", StringComparison.OrdinalIgnoreCase));
 
-    // However long the start: nobody but the plugin can send its file, and it can't before. The wait ends too when the
-    // device has gone or Jellyfin stops again.
+    // However long the start: nobody but the plugin can send its file, and it can't before.
     private async Task WaitAsync(HttpContext context)
     {
-        using (var enough = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _lifetime.ApplicationStopping))
-        {
-            await ScriptAtStart.ReadyAsync(_host, enough.Token).ConfigureAwait(false);
-        }
+        await ScriptAtStart.ReadyAsync(_host, _lifetime, context, Timeout.InfiniteTimeSpan).ConfigureAwait(false);
 
         // Counted once the plugin sends it: anyone can ask for a name that ends in .js. Such a request carries no sign-in, so
         // no device is named; the address only spaces the counts.

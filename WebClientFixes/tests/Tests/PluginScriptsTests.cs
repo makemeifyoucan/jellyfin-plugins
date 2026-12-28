@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using static ScriptAtStartTests;
 
 static class PluginScriptsTests
 {
@@ -104,11 +105,6 @@ static class PluginScriptsTests
         var type = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Jellyfin.Api"), AssemblyBuilderAccess.Run).DefineDynamicModule("m").DefineType("C").CreateType();
         return new RouteEndpoint(_ => Task.CompletedTask, Microsoft.AspNetCore.Routing.Patterns.RoutePatternFactory.Parse("/x"), 0, new EndpointMetadataCollection(new ControllerActionDescriptor { ActionName = action, ControllerTypeInfo = type.GetTypeInfo() }), null);
     }
-
-    // Ended, or given up on: a wait that never ends fails its check.
-    private static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
-
-    private static string Say(IEnumerable<Task<string>> requests) => string.Join(" ", requests.Select(r => r.IsCompletedSuccessfully ? r.Result : r.Status.ToString()));
 
     private sealed class Server : IAsyncDisposable
     {
