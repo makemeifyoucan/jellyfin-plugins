@@ -346,6 +346,13 @@ public sealed class BookMetadataService
         // An edited ASIN (or one an edit cleared) wins over automatic runs, not over Identify. A locked title keeps the
         // ASIN too, as it always has.
         var asin = item.GetProviderId(ProviderKeys.Audible);
+        if (!item.SupportsPeople)
+        {
+            // Another match's narrators don't stay; the same match's do, should its answer lack them this time.
+            var another = replace || !string.Equals(item.GetProviderId(ProviderKeys.Match), c.MatchId, StringComparison.OrdinalIgnoreCase);
+            SetOrRemove(item, ProviderKeys.Narrators, string.Join('\n', Credited(c.Narrators)), remove: another);
+        }
+
         SetIds(item, c, replace);
         if (!replace && (keepAsin || (locked.Contains(MetadataField.Name) && !string.IsNullOrEmpty(asin))))
         {

@@ -2488,7 +2488,7 @@ var n1 = svcPeople.NarratorsOf(credBook);
 var n2 = svcPeople.NarratorsOf(credBook);
 Check("narrators from people", n1.Length == 1 && n1[0] == "Nigel Planer");
 Check("narrators cached until the item changes", narratorCalls == 1, narratorCalls.ToString());
-credBook.Representative.DateLastSaved = DateTime.UtcNow.AddMinutes(1);
+credBook.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); // a book of several files: Jellyfin has them on its files
 svcPeople.NarratorsOf(credBook);
 Check("narrators re-read after a change", narratorCalls == 2);
 var flakyCalls = 0;
@@ -8385,6 +8385,143 @@ Check("a renamed book of one file: the picked match's author and narrator, shown
     pickPeopleWait == "Author Pick Author,Narrator Pick Voice dialog Pick Voice" && PickOf(pickOne) == Picked1 && string.Join(",", peopleOf[pickOne.Id].Select(p => $"{p.Type} {p.Name}")) == "Author Pick Author,Narrator Pick Voice",
     $"{pickPeopleWait} | {PickOf(pickOne)} | {string.Join(",", peopleOf[pickOne.Id].Select(p => $"{p.Type} {p.Name}"))}");
 allItems.Remove(pickOne);
+
+// ---------- a book of several files: its narrators, and its files' names (dogear-bug-metadata-review-low, 1 and 2).
+// Jellyfin keeps no people for its folder (LibraryManager.cs v12.4 line 3738), but does for its files. Seen live on 12.4:
+// the narrators of a match, and those in the files' tags, showed nowhere.
+var voiceDir = $"{Root}/Voice Author/Voiced";
+var voiceParts = new[] { UpPart(voiceDir, "01.mp3", 49_000_001), UpPart(voiceDir, "02.mp3", 49_000_002) };
+var voiceFolder = FolderAt(voiceDir);
+voiceFolder.ImageInfos = new[] { new ItemImageInfo { Path = "/voiced.jpg", Type = ImageType.Primary } };
+folders.Add(voiceFolder);
+allItems.AddRange(voiceParts);
+foreach (var part in voiceParts) { keepPeople.Add(part.Id); }
+void VoiceTags(int file, params string[] names)
+{
+    peopleOf[voiceParts[file].Id] = names.Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }).Append(new PersonInfo { Name = "Voice Author", Type = PersonKind.Author }).ToList();
+    voiceParts[file].DateLastSaved = voiceParts[file].DateLastSaved.AddMinutes(1);
+    index.Invalidate();
+}
+
+Book VoiceBook() => index.GetBook(voiceFolder.Id)!; // ! : in the library throughout
+string VoiceShown()
+{
+    index.Invalidate();
+    return $"page [{string.Join(",", svc.ToDetail(VoiceBook(), user).People.Where(p => p.Role == "Narrator").Select(p => p.Name))}] list [{string.Join(",", svc.NarratorsOf(VoiceBook()))}] dialog [{string.Join(",", svc.GetEditInfo(VoiceBook()).Narrators)}]";
+}
+
+string VoiceAll(string names) => $"page [{names}] list [{names}] dialog [{names}]";
+void VoiceIs(string what, string names)
+{
+    var shown = VoiceShown();
+    Check("narrators of a book of several files: " + what, shown == VoiceAll(names), shown);
+}
+
+Task VoiceSave(Action<EditRequest>? change = null)
+{
+    var e = svc.GetEditInfo(VoiceBook());
+    var req = new EditRequest { Title = e.Title, Author = e.Author, Year = e.Year, Overview = e.Overview, Genres = e.Genres, Narrators = e.Narrators, Publisher = e.Publisher, Asin = e.Asin };
+    change?.Invoke(req);
+    return svc.EditAsync(VoiceBook(), req, default);
+}
+
+VoiceTags(0);
+VoiceTags(1, "Second File");
+VoiceIs("none its first file or a match names", "");
+VoiceTags(0, "Tag Reader", "Tag Other");
+VoiceIs("no match: its first file's", "Tag Reader,Tag Other");
+failPeopleOf = voiceParts[0].Id;
+voiceParts[0].DateLastSaved = voiceParts[0].DateLastSaved.AddMinutes(1);
+index.Invalidate();
+var voiceFailed = await Asked1(() => svc.GetEditInfo(VoiceBook()));
+Check("...which Jellyfin can't give now: none on the page, a failure in the dialog, whose Save would keep none", voiceFailed && svc.NarratorsOf(VoiceBook()).Length == 0);
+await svc.EditAsync(VoiceBook(), new EditRequest { Title = "Voiced", Author = "Voice Author", Narrators = Array.Empty<string>() }, default);
+failPeopleOf = null;
+VoiceIs("emptied in the dialog while Jellyfin can't give them: they stay empty", "");
+Task<bool> Asked1(Action ask)
+{
+    try { ask(); return Task.FromResult(false); } catch (InvalidOperationException) { return Task.FromResult(true); }
+}
+
+overrides.Set(voiceDir, new BookOverride());
+voiceFolder.LockedFields = Array.Empty<MetadataField>();
+var voiceSearches = 0;
+var voiceHttp = new AnswerHandler(u =>
+{
+    voiceSearches += u.AbsolutePath == "/books/B0VOICE001" ? 1 : 0;
+    return u.AbsolutePath switch
+    {
+        "/1.0/catalog/products" => (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}]}]}"""),
+        "/books/B0VOICE001" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}],"narrators":[{"name":"Match Voice"},{"name":"Other, Jr."},{"name":"match voice"}],"summary":"Match text."}"""),
+        "/books/B0VOICE002" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE002","title":"Voiced","authors":[{"name":"Voice Author"}],"summary":"Nobody named."}"""),
+        "/books/B0VOICE003" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE003","title":"Voiced","authors":[{"name":"Voice Author"}],"narrators":[{"name":"Third Voice"}],"summary":"Third."}"""),
+        _ => (System.Net.HttpStatusCode.NotFound, string.Empty)
+    };
+});
+using var voiceState = new ScanState(paths, NullLogger<ScanState>.Instance);
+var voiceProc = new BookProcessor(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, voiceState, NullLogger<BookProcessor>.Instance);
+async Task VoiceScan() { ResponseCache.Clear(); index.Invalidate(); await voiceProc.FillMetadataAsync(VoiceBook(), false, default); }
+await VoiceScan();
+VoiceIs("a match's, each once, before the files'", "Match Voice,Other, Jr.");
+var voiceAsked = voiceSearches;
+await VoiceScan();
+Check("...and it isn't asked for again", voiceAsked > 0 && voiceSearches == voiceAsked, $"{voiceAsked} {voiceSearches}");
+voiceFolder.RemoveProviderId(ProviderKeys.Narrators); // as 0.12.0.0 matched it
+await VoiceScan();
+VoiceIs("a book matched before DogEar kept them gets them at the next scan", "Match Voice,Other, Jr.");
+Check("...with one more look at its match", voiceSearches == voiceAsked + 1, $"{voiceAsked} {voiceSearches}");
+
+// The edit dialog: what it shows is kept, and emptied they stay empty.
+await VoiceSave(r => r.Publisher = "Tor");
+VoiceIs("another field saved: they stay", "Match Voice,Other, Jr.");
+await VoiceSave(r => r.Narrators = new[] { "Typed Voice" });
+VoiceIs("an edit's, before the match's", "Typed Voice");
+await VoiceSave(r => r.Narrators = Array.Empty<string>());
+VoiceIs("emptied in the dialog: none", "");
+await VoiceSave(r => r.Publisher = "Orbit");
+VoiceIs("...also after a later save of the dialog", "");
+overrides.Update(voiceDir, o => { o!.Owe(RecordParts.Edit); return o; }); // ! : edited above
+VoiceIs("...and while the edit is owed to its item", "");
+// A record of 0.12.0.0, whose dialog showed none and saved it so.
+overrides.Set(voiceDir, new BookOverride { HasItemEdits = true, Narrators = Array.Empty<string>() });
+VoiceIs("edited in 0.12.0.0, whose dialog showed none: the match's still show", "Match Voice,Other, Jr.");
+overrides.Set(voiceDir, new BookOverride());
+voiceFolder.LockedFields = Array.Empty<MetadataField>();
+await VoiceSave(r => r.Narrators = Array.Empty<string>());
+
+// Another match picked in Identify: its narrators, or none. The files keep the first match, which they got by themselves.
+var voiceEdits = new EditController(svc, users, MetaWith(new NotFoundHandler(), voiceHttp)) { ControllerContext = controller.ControllerContext };
+async Task VoicePick(int number) { ResponseCache.Clear(); _ = await voiceEdits.ApplyMetadataAsync(voiceFolder.Id, new MatchRequest { Source = "Audible", Id = $"B0VOICE00{number}" }, default); }
+voiceParts[0].SetProviderId(ProviderKeys.Match, "Audible:B0VOICE001");
+await VoicePick(3);
+VoiceIs("a match picked in Identify after they were emptied: that match's", "Third Voice");
+await VoicePick(2);
+VoiceIs("a match picked that names none: not the one before's, nor those of the match its files have", "");
+voiceParts[0].SetProviderId(ProviderKeys.Match, "Audible:B0VOICE002");
+VoiceIs("...its files' when they have the same match", "Tag Reader,Tag Other");
+overrides.Update(voiceDir, o => { o!.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = "B0VOICE003", Title = "Voiced", Narrators = { "Third Voice" } }, false), owed: true); return o; }); // ! : picked above
+VoiceIs("a match picked that is still owed to its item: that match's", "Third Voice");
+overrides.Set(voiceDir, new BookOverride());
+
+// The files' own names are their chapters'. Jellyfin asks DogEar about each file, and got the book's title for it: seen live
+// on 12.4, every chapter of a new book lost its name with "online titles" on.
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = true;
+var voiceDisc = UpPart(voiceDir + "/Disc 2", "03.mp3", 49_000_003);
+voiceDisc.IsInMixedFolder = false; // alone in its disc's folder
+var voiceOne = Ab($"{Root}/Voice Author/Voiced Alone/one.m4b", 10, mixed: false);
+var voiceLoose = Ab($"{Root}/Voice Author/Voiced Loose.m4b", 10);
+allItems.AddRange(new[] { voiceDisc, voiceOne, voiceLoose });
+var voiceProvider = ProviderOf(new RouteHandler(new Dictionary<string, string> { ["/books/B0PICK0001"] = PickRecord("B0PICK0001", "Pick", 2011) }));
+AudioBookProvider ProviderOf(System.Net.Http.HttpMessageHandler audible) => new(MetaWith(new NotFoundHandler(), audible), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+async Task<string> VoiceNamed(string path) =>
+    (await voiceProvider.GetMetadata(new SongInfo { Path = path, Name = "01", ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0PICK0001" } }, default)).Item is { } said ? $"{said.Name ?? "-"} {said.ProductionYear}" : "empty";
+var voiceNames = new List<string>();
+foreach (var item in new[] { voiceParts[0], voiceDisc, voiceOne, voiceLoose }) { voiceNames.Add(await VoiceNamed(item.Path)); }
+Check("online titles: a file of a book of several keeps its own name, a book of one file gets the match's title", voiceNames.SequenceEqual(new[] { "- 2011", "- 2011", "Pick Title 2011", "Pick Title 2011" }), string.Join(" | ", voiceNames));
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
+allItems.RemoveAll(i => voiceParts.Contains(i) || i == voiceDisc || i == voiceOne || i == voiceLoose);
+folders.Remove(voiceFolder);
+index.Invalidate();
 
 // Its library removed and added again: Jellyfin makes the item again where it was.
 var pickTracker = Tracker();

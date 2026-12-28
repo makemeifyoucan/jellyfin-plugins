@@ -438,7 +438,8 @@ public sealed partial class M4bCombiner
 
     // The book's tags; title is the book's, or a file's own when the book keeps its files. MP3's ID3 tags have no
     // place for the m4b ones that mark an audiobook and its series. The description and genres are the ones the book's page
-    // shows (BookService.OverviewOf); where files give them, only sources do, the files the new one is made from.
+    // shows (BookService.OverviewOf), and so are the narrators; where files give them, only sources do, the files the new one is made
+    // from. Narrators Jellyfin can't give now end the job here, before anything is made: the new file would never have them.
     private Dictionary<string, string?> Tags(Book book, AudioFormat format, string? fileTitle, IReadOnlyList<BaseItem> sources)
     {
         var overview = _books.OverviewOf(book, sources);
@@ -448,7 +449,7 @@ public sealed partial class M4bCombiner
             ["album"] = book.Title,
             ["artist"] = book.Author,
             ["album_artist"] = book.Author,
-            ["composer"] = string.Join(BetweenValues, _books.NarratorsOf(book)),
+            ["composer"] = string.Join(BetweenValues, _books.ReadNarrators(book, sources)),
             ["genre"] = string.Join(BetweenValues, _books.GenresOf(book, sources)),
             ["date"] = book.Year?.ToString(CultureInfo.InvariantCulture),
             ["comment"] = overview

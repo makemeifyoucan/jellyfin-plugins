@@ -44,10 +44,9 @@ public sealed partial class BookService
 
     /// <summary>
     /// What the edit dialog shows, and sends back whole at Save. So narrators Jellyfin can't give now (its database busy) are
-    /// a failure here, not none, which Save would keep; and a book of several files has only the edit's own, as Jellyfin
-    /// keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line 3738). Its description and
-    /// genres are the ones its page shows, its files' where its own item has none (<see cref="OverviewOf"/>): shown
-    /// as empty, they couldn't be changed or emptied, and Save kept them as none.
+    /// a failure here, not none, which Save would keep. A book of several files has the ones its page shows
+    /// (<see cref="ReadNarrators"/>), and so for its description and genres, its files' where its own item has none
+    /// (<see cref="OverviewOf"/>): shown as empty, they couldn't be changed or emptied, and Save kept them as none.
     /// </summary>
     public EditInfoDto GetEditInfo(Book book)
     {
@@ -66,7 +65,7 @@ public sealed partial class BookService
             Overview = Metadata.TextMatch.PlainText(OverviewOf(book)),
             Genres = GenresOf(book),
             Publisher = owed is null ? rep.Studios?.FirstOrDefault() : owed.Publisher,
-            Narrators = !rep.SupportsPeople ? o?.Narrators ?? Array.Empty<string>()
+            Narrators = !rep.SupportsPeople ? ReadNarrators(book)
                 : owed?.Narrators ?? _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).ToArray(),
             Asin = owed is null ? rep.GetProviderId(Metadata.ProviderKeys.Audible) : owed.Asin,
             HasOverrides = o is not null
@@ -102,10 +101,11 @@ public sealed partial class BookService
         // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
         // renders that, and a combine writes it to the tag.
         var overview = Metadata.TextMatch.FromPlainText(req.Overview, OverviewOf(book));
+        var narrated = TryNarrators(book) is not { Length: 0 }; // not known now: the dialog showed them, or it would have failed
         BringRecord(book); // after the read above: the dialog showed the item without it
 
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
-        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview))!; // never null: Edited returns it
+        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, narrated))!; // never null: Edited returns it
     }
 
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
@@ -135,7 +135,7 @@ public sealed partial class BookService
         }
     }
 
-    private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview)
+    private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview, bool narrated)
     {
         // Each layout field is kept only where it differs from what the folders give, so a later rename of the author's
         // or the series' folder still shows: the edit dialog sends them all, whatever was changed. A record that pinned
@@ -169,6 +169,7 @@ public sealed partial class BookService
         o.OverviewEmptied = o.Overview is null && FilesOverview(book, book.Files) is not null;
         o.GenresEmptied = o.Genres.Length == 0 && FilesGenres(book, book.Files).Length > 0;
         o.Narrators = Names(req.Narrators); // each whole: a name can hold a comma, and the dialog splits those typed
+        o.NarratorsEmptied = o.Narrators.Length == 0 && (narrated || o.NarratorsEmptied);
         o.Publisher = Trimmed(req.Publisher);
         o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
         o.TieTo(book.KeyAt(0), replace: true);

@@ -47,6 +47,13 @@ public sealed class BookOverride
 
     public string[]? Narrators { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the edit emptied the narrators the book showed: a book of several files
+    /// shows its match's or its first file's without it (BookService.NarratorsOf). Not in records of 0.12.0.0 and earlier,
+    /// whose dialog showed those as none: theirs still show.
+    /// </summary>
+    public bool NarratorsEmptied { get; set; }
+
     public string? Publisher { get; set; }
 
     public string? Asin { get; set; }
@@ -152,6 +159,7 @@ public sealed class BookOverride
         Genres = null;
         GenresEmptied = false;
         Narrators = null;
+        NarratorsEmptied = false;
         Publisher = null;
         Asin = null;
         if (match.CoverUrl is not null)

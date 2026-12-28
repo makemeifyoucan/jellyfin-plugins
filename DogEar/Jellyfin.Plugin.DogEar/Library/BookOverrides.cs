@@ -94,28 +94,16 @@ public sealed class BookOverrides : IDisposable
     }
 
     /// <summary>
-    /// A copy of the book's edited narrators, or null. Only they are copied, not the whole edit as <see cref="Get"/> does:
-    /// the book list asks for every book's.
-    /// </summary>
-    public string[]? GetNarrators(string key)
-    {
-        lock (_lock)
-        {
-            return _items.TryGetValue(key, out var o) ? o.Narrators?.ToArray() : null;
-        }
-    }
-
-    /// <summary>
     /// What the book's record says of its item's details: all of them, while they are owed to the item
-    /// (<see cref="BookOverride.OwedDetails"/>: nearly never), and whether the edit emptied the description and genres
-    /// the book's files give (<see cref="BookOverride.OverviewEmptied"/>). Only these are read, as
-    /// <see cref="GetNarrators"/> reads only the narrators.
+    /// (<see cref="BookOverride.OwedDetails"/>: nearly never), its edited narrators, and whether the edit emptied what the
+    /// book would show without it (<see cref="BookOverride.OverviewEmptied"/>). Only these are read, not the whole record as
+    /// <see cref="Get"/> copies it: the book list asks for every book's.
     /// </summary>
-    public (ItemDetails? Owed, bool OverviewEmptied, bool GenresEmptied) ItemEdit(string key)
+    public (ItemDetails? Owed, bool OverviewEmptied, bool GenresEmptied, string[]? Narrators, bool NarratorsEmptied) ItemEdit(string key)
     {
         lock (_lock)
         {
-            return _items.TryGetValue(key, out var o) ? (o.OwedDetails, o.OverviewEmptied, o.GenresEmptied) : default;
+            return _items.TryGetValue(key, out var o) ? (o.OwedDetails, o.OverviewEmptied, o.GenresEmptied, o.Narrators?.ToArray(), o.NarratorsEmptied) : default;
         }
     }
 
