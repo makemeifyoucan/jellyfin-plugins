@@ -85,8 +85,8 @@ function answered(noted, status, header, method, url, text) {
 // fn(input, init) of onFetchSend's runs as a request is made and may return the init to send instead (a copy: the
 // caller's own is left as it was); then onResponse's fixes hear of it; then each fn(input, init, result, send) of
 // onFetchResult's may return a promise to give the caller instead of fetch's (result), send() making the same
-// request again, heard by onResponse's fixes as the first was; send(true) past the browser's cache, where it would wait
-// for the first one, still unanswered (20 s in Chromium). On a browser without fetch (old TVs' Chrome),
+// request again, heard by onResponse's fixes as the first was; send(signal) with a signal to give
+// it up by, and past the browser's cache, where it would wait for the first one, still unanswered (20 s in Chromium). On a browser without fetch (old TVs' Chrome),
 // jellyfin-web's polyfill is wrapped once it is set; it sends through XMLHttpRequest, whose open() inside the
 // wrapper (fetching) onResponse's listener leaves to the wrapper.
 var fetchSendFns = null, fetchResultFns = null, fetching = false;
@@ -120,11 +120,11 @@ function fetchWrapper(f) {
                 args = [input, init];
             }
         }
-        var send = function (fresh) {
+        var send = function (signal) {
             var sent;
             fetching = true;
             try {
-                sent = f.apply(window, fresh ? [input, copyOf(init, { cache: 'no-store' })] : args);
+                sent = f.apply(window, signal ? [input, copyOf(init, { cache: 'no-store', signal: signal })] : args);
             } finally {
                 fetching = false;
             }

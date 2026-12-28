@@ -264,17 +264,20 @@ function stillPlays(player, stream) {
     return startedPlayer() === player && player.streamInfo === stream && !player.isChangingStream;
 }
 
-// Whether what waits still does: nor loaded, nor, gone silent, going on by itself.
-function stillWaits(wait) {
-    return wait.stream.__wcfWait === wait && stillPlays(wait.player, wait.stream) && wait.el.error === wait.error &&
-        (!wait.silent || isSilent(wait.silent));
+// Whether what waited doesn't any more: loaded, or, gone silent, going on by itself. Its stream is then free for another.
+function waitOver(wait) {
+    if (wait.stream.__wcfWait !== wait) {
+        return true;
+    }
+    if (stillPlays(wait.player, wait.stream) && wait.el.error === wait.error && (!wait.silent || isSilent(wait.silent))) {
+        return false;
+    }
+    wait.stream.__wcfWait = null;
+    return true;
 }
 
 function askForStream(wait) {
-    if (!stillWaits(wait)) {
-        if (wait.stream.__wcfWait === wait) {
-            wait.stream.__wcfWait = null;
-        }
+    if (waitOver(wait)) {
         return;
     }
     var giveUp = new window.AbortController(); // jellyfin-web brings one where the browser has none
@@ -288,7 +291,7 @@ function askForStream(wait) {
         signal: giveUp.signal
     })).then(function (status) {
         clearTimeout(limit);
-        if (stillWaits(wait)) {
+        if (!waitOver(wait)) {
             streamAnswered(wait, status);
         }
     });
@@ -580,11 +583,15 @@ function noAnswer() {
 // ten seconds it counts as refused, but its answer still counts if it comes (a slow server's).
 function waitForAnswer(held, first, send, resolve) {
     var last = first, tries = 1, quiet = false, timer = null, silence = null, isPick = held === heldPick;
+    var again = null; // the last try but the first: { sent, giveUp }
     // The request answered, for jellyfin-web, or over.
     var end = function (answer) {
         [timer, silence].forEach(clearTimeout);
         window.removeEventListener('online', ask);
         last = held.ask = held.drop = null;
+        if (again && again.sent !== answer) {
+            again.giveUp.abort();
+        }
         if (answer) {
             held.answered();
             resolve(answer);
@@ -592,7 +599,11 @@ function waitForAnswer(held, first, send, resolve) {
     };
     var ask = function () {
         tries++;
-        listen(last = send(true));
+        if (again) {
+            again.giveUp.abort(); // or those that hang would fill the browser's few connections to the server
+        }
+        again = { giveUp: new window.AbortController() };
+        listen(last = again.sent = send(again.giveUp.signal));
     };
     var askLater = function () {
         clearTimeout(timer);

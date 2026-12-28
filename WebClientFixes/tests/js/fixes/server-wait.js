@@ -107,7 +107,8 @@ async function playing(answers, opts = {}) {
             win.Dashboard = { alert: text => notes.push(text) };
             win.fetch = (url, init = {}) => {
                 asked.push(Object.assign({ url }, init));
-                const status = answers.length > 1 ? answers.shift() : answers[0];
+                let status = answers.length > 1 ? answers.shift() : answers[0];
+                if (typeof status === 'function') { status = status(); }
                 if (status === 'silence') { return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('AbortError')))); }
                 return fetched(status);
             };
@@ -390,6 +391,14 @@ test('server-wait', async check => {
     }
 });
 test('server-wait', async check => {
+    // Something comes while the server is asked, and then nothing more: asked for afresh.
+    const t = await silentStream([() => { if (t.asked.length === 1) { progress(t); } return 200; }]);
+    await wait(17000);
+    const early = t.reloads();
+    await wait(45000);
+    check('silent: again, after a moment in which it wasn\'t: loaded again', !early && t.reloads() === 1, early + ' ' + t.reloads() + ' ' + t.asked.length);
+});
+test('server-wait', async check => {
     // Loaded again, and silent again: a slow server gets longer each time, a dead connection is still seen.
     const t = await silentStream([200]), at = [];
     t.media.defaultDuration = undefined; // nothing comes of a load
@@ -597,7 +606,7 @@ const LIMIT = 300000;
 // a list of what the server is away for, the rest answered. asked: the ids asked for since the first
 // item; starts: the items started; notes, spinner (shown or not); said(): Jellyfin's error messages.
 async function queue(items, opts = {}) {
-    const server = { status: 200 }, asked = [], caches = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
+    const server = { status: 200 }, asked = [], caches = [], signals = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
         players: opts.players, app: opts.app, hls: opts.hls,
         head: url => t.w.fetch(url, { method: 'HEAD' }).then(r => (r.status < 400 ? 'audio/mpeg' : Promise.reject(r))),
@@ -618,6 +627,7 @@ async function queue(items, opts = {}) {
                 const what = init.method === 'HEAD' ? 'stream' : /Items\?/.test(url) ? 'items' : /([^/?]+)$/.exec(url)[1];
                 asked.push(what);
                 caches.push(init.cache || '');
+                signals.push(init.signal);
                 if (server.fetch) { return server.fetch(what); }
                 const status = server.only && !server.only.includes(what) ? 200 : server.status;
                 return fetched(status).catch(() => { throw new win.TypeError('Failed to fetch'); });
@@ -635,9 +645,9 @@ async function queue(items, opts = {}) {
     t.pm.play({ items });
     await until(() => starts.length);
     await wait(10);
-    asked.length = caches.length = 0;
+    asked.length = caches.length = signals.length = 0;
     return Object.assign(t, {
-        server, asked, caches, starts, notes, spinner,
+        server, asked, caches, signals, starts, notes, spinner,
         said: () => t.pm.messages.join(),
         next: () => t.pm.nextTrack(t.pm.getCurrentPlayer()),
         previous: () => t.pm.previousTrack(t.pm.getCurrentPlayer()),
@@ -1293,6 +1303,13 @@ test('server-wait', async check => {
     picks(slow);
     await wait(30000);
     check('play: a slow server\'s answer counts, late as it is, and once', slow.starts.join() === 'song1,picked' && slow.asked.filter(what => what === 'items').length === 1, slow.detail());
+    const many = await queue(songs());
+    many.server.fetch = never;
+    picks(many);
+    await wait(100000);
+    const open = many.signals.filter(signal => !signal || !signal.aborted).length;
+    many.stop();
+    check('play: requests that hang are given up as another is made, but for the first', many.asked.length > 6 && open === 2 && many.signals.slice(1).every(signal => signal.aborted), many.asked.length + ' ' + open);
     const fresh = await queue(songs());
     fresh.server.fetch = never;
     picks(fresh);
