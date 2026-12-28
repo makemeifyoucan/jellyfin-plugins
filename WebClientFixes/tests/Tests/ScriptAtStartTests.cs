@@ -46,7 +46,7 @@ static class ScriptAtStartTests
         var stopped = server.Get(Script);
         gone.Cancel();
         await Settle(left);
-        check("start-up: the wait ends when the device has gone, for that device alone", left.IsCompleted && !stopped.IsCompleted, Say([left, stopped]));
+        check("start-up: the wait ends when the device has gone, for that device alone, and nothing is sent to it", Got(200, left) && server.Sent == 0 && !stopped.IsCompleted, Say([left, stopped]));
         server.Lifetime.StopApplication();
         await Settle(stopped);
         check("start-up: and when Jellyfin stops", stopped.IsCompleted, Say([stopped]));
