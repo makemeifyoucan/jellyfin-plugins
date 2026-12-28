@@ -568,8 +568,9 @@ page, the episode fix only in Jellyfin Desktop). Most of its timers are single l
 event (the stale player 3 s after playback stops, say). The ones that repeat run only while something is awaited:
 - the subtitle check, while it is checking: four times a second for at most 10 s after a video reads the subtitle
   setting, three times a page at most;
-- `server-wait`, while the server is away with something playing, or with the queue's next item due: every 2 seconds
-  until the server answers or the player moves on, and for a next item five minutes at most;
+- `server-wait`, while the server is away with something playing, or with a Play's or the queue's next item due: every 2
+  seconds until the server answers or the player moves on, and for an item that is due five minutes at most; and while
+  what plays stands still, a look every 5 seconds;
 - `keep-sign-in`, while the server can't answer the sign-in check at start-up: after 1 to 16 seconds, for 90 at most;
 - a report to the server: every 2 seconds until someone signs in, while the page is shown; one the server didn't take,
   once a minute (a check's result ten times at most).
