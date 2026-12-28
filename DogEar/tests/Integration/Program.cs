@@ -8624,6 +8624,23 @@ await renames.MigrateAsync();
 Check("a copy of a book deleted that had a title of its own: the other copy, whose match was picked, doesn't get it", overrides.Get(owedDir) is { Title: null, Match.Id: "B0PICK0001" }, overrides.Get(owedDir)?.Title);
 overrides.Set(pickCopyDir, new BookOverride());
 
+// A record of a book that is gone, whose file was as long as several of this one's (parts cut to the same length): it can't
+// be told whose it is, and it stays where it is.
+overrides.Set(owedDir, new BookOverride());
+var (pickSizes, pickGone) = ((owedSizes[0], owedSizes[1]), $"{Root}/Pick Author/Long gone");
+(owedSizes[0], owedSizes[1]) = (47_500_000, 47_500_000);
+PickRename("Even parts");
+var pickGoneRecord = new BookOverride { Title = "Long Gone" };
+pickGoneRecord.TieTo(new FileKey(47_500_000, "part 1.mp3"));
+overrides.Set(pickGone, pickGoneRecord);
+await svc.SaveCoverAsync(OwedBook(), Png(36), default);
+Check("a cover saved on a book with parts of one size, which a deleted book's file had too: that one's record isn't taken for its own",
+    overrides.Get(owedDir) is { Title: null, CoverFile: not null } && overrides.Get(pickGone) is { Title: "Long Gone" }, overrides.Get(owedDir)?.Title);
+overrides.Set(pickGone, new BookOverride());
+overrides.Set(owedDir, new BookOverride());
+(owedSizes[0], owedSizes[1]) = pickSizes;
+PickRename("Of two sizes");
+
 // Its file put in the folder of another book, whose own is gone and had a match picked: the moved book's record replaces
 // that one.
 overrides.Set(owedDir, new BookOverride());
@@ -8643,48 +8660,29 @@ await pickTracker.MigrateAsync(); // after a pass of its own still under way
 Check("a book's file put in the folder of another whose match was picked: its own record follows it whole, the other's match is forgotten",
     pickMovedAtOnce == "Moved in." && overrides.Get(owedDir) is { Overview: "Moved in.", Match: null } && overrides.Get(pickMovedFrom) is null && owedFolder.Overview == "Moved in.", $"{overrides.Get(owedDir)?.Overview} {overrides.Get(owedDir)?.Match?.Id} {overrides.Get(pickMovedFrom)?.Overview} {PickOf(owedFolder)}");
 
-// The renamed book and its old item can both be listed for a while: the old one's files are gone, its library's folder isn't.
-// What Jellyfin's own editor changes after the pass isn't written over once the old item goes.
+// A book that is still listed keeps its record, though the file it is tied to isn't there any more: that file was moved to a
+// folder of its own, its drive is away, or it is a copy that Jellyfin hasn't seen deleted yet.
 overrides.Set(owedDir, new BookOverride());
 var pickDisk = Directory.CreateTempSubdirectory().FullName;
 _ = Directory.CreateDirectory($"{pickDisk}/Pick Author/On disk (1)");
 libraryLocations.Add(pickDisk);
 OwedRename($"{pickDisk}/Pick Author/On disk");
 owedFolder.DateLastRefreshed = readByJellyfin;
-await svc.EditAsync(OwedBook(), new EditRequest { Title = "Moves Too", Author = "Pick Author" }, default);
-var pickOld = (Dir: owedDir, Box: (Folder: owedFolder, Parts: owedParts));
+await svc.EditAsync(OwedBook(), new EditRequest { Title = "Still Listed", Author = "Pick Author" }, default);
+(pickCopyDir, pickCopied) = (owedDir, (owedFolder, owedParts));
 OwedRename($"{pickDisk}/Pick Author/On disk (1)");
-PickMatchedByItself(owedFolder);
 owedFolder.DateLastRefreshed = readByJellyfin;
-PickCopyListed(pickOld.Box, true);
+PickCopyListed(pickCopied, true);
 await Pick();
-await renames.MigrateAsync();
-var pickBoth = $"{overrides.Get(pickOld.Dir) is null} {overrides.Get(owedDir)?.Title} {overrides.Get(owedDir)?.Match?.Id} {PickOf(owedFolder) == Picked1}";
-owedFolder.Overview = "Jellyfin's own.";
-PickCopyListed(pickOld.Box, false);
-await renames.MigrateAsync();
-Check("a match picked on a renamed book while Jellyfin still lists the old one: its record has come along, and is written on its item once",
-    pickBoth == "True Moves Too B0PICK0001 True" && owedFolder.Overview == "Jellyfin's own.", $"{pickBoth} | {owedFolder.Overview}");
-overrides.Set(owedDir, new BookOverride());
-// The library's folder is empty, as its drive's is while it is away: the old one may be there still, and this one a copy.
-var pickAway = $"{pickDisk} away";
-_ = Directory.CreateDirectory(pickAway);
-libraryLocations.Add(pickAway);
-OwedRename($"{pickAway}/Pick Author/Away");
-await svc.EditAsync(OwedBook(), new EditRequest { Title = "Away Now", Author = "Pick Author" }, default);
-pickOld = (owedDir, (owedFolder, owedParts));
-OwedRename($"{pickDisk}/Pick Author/On disk (1)");
-PickCopyListed(pickOld.Box, true);
-await Pick();
-Check("a match picked on a copy of a book whose drive is away: that one keeps its record", overrides.Get(pickOld.Dir) is { Title: "Away Now", Match: null } && overrides.Get(owedDir) is { Title: null, Match.Id: "B0PICK0001" }, $"{overrides.Get(pickOld.Dir)?.Title} {overrides.Get(owedDir)?.Title}");
-PickCopyListed(pickOld.Box, false);
-overrides.Set(pickOld.Dir, new BookOverride());
+Check("a match picked on a book with the file of another that is listed still: that one keeps its record",
+    overrides.Get(pickCopyDir) is { Title: "Still Listed", Match: null } && overrides.Get(owedDir) is { Title: null, Match.Id: "B0PICK0001" }, $"{overrides.Get(pickCopyDir)?.Title} {overrides.Get(owedDir)?.Title}");
+PickCopyListed(pickCopied, false);
+overrides.Set(pickCopyDir, new BookOverride());
 overrides.Set(owedDir, new BookOverride());
 OwedRename($"{Root}/Pick Author/Off that disk");
-libraryLocations.RemoveAll(l => l == pickDisk || l == pickAway);
+_ = libraryLocations.Remove(pickDisk);
 index.Invalidate();
 Directory.Delete(pickDisk, true);
-Directory.Delete(pickAway);
 
 // The book's item made again where it was, with these files, and a pass that sees it made.
 async Task PickMadeAgain(Func<AudioBook[]> files, Action given)
