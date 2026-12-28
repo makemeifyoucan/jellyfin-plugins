@@ -274,11 +274,13 @@ function fakeFetch(server) {
                 return respond(server.cancelStatus, {});
             }
             const one = /[?&]plan=([^&]*)/.exec(url);
-            if (!server.plan || (one && one[1] !== planOf(server).Id)) {
-                return respond(404, {}); // none, or another since: only the one named is cancelled
+            if (!server.plan && !one) {
+                return respond(404, {});
             }
             const answer = () => {
-                server.plan = null;
+                if (!one || (server.plan && one[1] === planOf(server).Id)) { // the one named, not another since
+                    server.plan = null;
+                }
                 return respond(204, null);
             };
             return server.deleteDelay ? wait(server.deleteDelay).then(answer) : answer();
@@ -2847,12 +2849,10 @@ run(async () => {
         const cancel = () => t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
         await until(cancel);
         server.plan = { Mode: 'countdown', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
-        cancel().focus();
         t.click(cancel());
         await until(() => t.card() && /Asked by Sam/.test(t.card().textContent), 500);
         check('card: Cancel restart with another restart planned meanwhile: that one stays, and is shown', !!server.plan && /Restart scheduled/.test(said()) && /Asked by Sam/.test(said()) &&
             !/Didn't cancel/.test(said()), said() + ' / ' + JSON.stringify(server.plan));
-        check('card: ...the focus on the card, not on the new one\'s Cancel', t.doc.activeElement === t.card(), t.doc.activeElement && t.doc.activeElement.outerHTML.slice(0, 120));
         server.plan = Object.assign({}, server.plan);
         await t.w.ServerControlInterface.refresh();
         t.click(cancel());
@@ -2862,7 +2862,7 @@ run(async () => {
     }
     {
         // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. So with a
-        // proxy's 404, Jellyfin's route gone for a moment. The plugin's own, the plan already gone, counts as cancelled.
+        // proxy's 404, Jellyfin's route gone for a moment. One already gone counts as cancelled.
         const server = makeServer();
         server.plan = { Mode: 'idle', By: 'admin' };
         server.cancelStatus = 403;
@@ -2889,13 +2889,14 @@ run(async () => {
         t.click(b);
         await wait(50);
         check('card: ...nor when only the cancel met it: it stays', !!t.card() && /Didn't cancel/.test(t.card().textContent) && !!t.w.ServerControlInterface.state().status.Plan, t.card() && t.card().textContent);
-        server.plan = null; // the plugin's own: no plan left to cancel
+        server.cancelStatus = 0;
+        server.plan = null; // cancelled elsewhere meanwhile
         const held = t.w.ServerControlInterface.state().status;
         if (b) {
             t.click(b);
         }
         await until(() => !t.card());
-        check('card: ...and a plan already gone (404) counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
+        check('card: ...and a plan already gone counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
         check('card: ...in a status of its own: one taken before the cancel still holds the plan', !!held.Plan);
         await shut(t);
     }

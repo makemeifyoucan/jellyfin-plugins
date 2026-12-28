@@ -1652,19 +1652,15 @@
         }
     }
 
-    // Cancels, or dismisses, the planned restart with this id, never another planned since. Fails when it may still come. A
-    // 404 is the plugin's (that plan is gone) or a proxy's: the plan there is now says which, or the plugin being gone, and
-    // its plans with it.
+    // Cancels, or dismisses, the planned restart with this id, never another planned since. Fails when it may still come: the
+    // plugin has no 404 for it (gone already is as good), so that is a proxy's, or the plugin is gone and its plans with it.
     function cancelPlan(id) {
-        var there = { Plan: { Id: id } };
         return api('ServerControlInterface/Restart?plan=' + id, { method: 'DELETE' }).then(function (r) {
-            return r.ok ? null : r.status !== 404 ? there : loadStatus().catch(function () {
-                return look().then(function (answer) {
-                    return answer && answer.without ? null : there;
-                });
-            });
-        }).then(function (now) {
-            if (now && now.Plan && now.Plan.Id === id) {
+            return r.ok || (r.status === 404 && look().then(function (answer) {
+                return answer && answer.without;
+            }));
+        }).then(function (gone) {
+            if (!gone) {
                 throw new Error();
             }
         });
@@ -1711,7 +1707,7 @@
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
-                if (status && status.Plan && status.Plan.Id === id) {
+                if (status && status.Plan && status.Plan.Id === id) { // not one a look has shown meanwhile
                     amendStatus('Plan', null);
                 }
                 renderPlan();
@@ -2043,7 +2039,8 @@
     }
 
     // What is happening on the server, once it answers, and Now chosen if nothing is yet: watched or not, as most streams
-    // go on by themselves after a restart. Only then, so nobody presses it before seeing who is watching.
+    // go on by themselves after a restart. Only then (or once it can't be asked), so nobody presses it before seeing who is
+    // watching.
     function fillDialog(d) {
         var look = loadStatus();
         var mine = d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
@@ -2074,9 +2071,7 @@
                 return;
             }
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
-            if (!d.mode && d.kind !== 'shutdown') {
-                d.mode = 'now';
-            }
+            d.mode = d.mode || 'now';
             updateDialog(d);
         });
     }

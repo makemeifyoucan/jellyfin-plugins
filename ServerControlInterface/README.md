@@ -209,13 +209,13 @@ problem*, the first three findings, **Dismiss** (those shown; the rest come up) 
 finding stays quiet on that device until it changes (a disk from low to full, a task that fails again after it
 succeeded, another unclean start), or until that device hasn't had it from the server for a day: gone for a day and
 back, or a day without a look at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet, and so
-does a task that goes on failing, through a restart of Jellyfin too. While a drive or share
-doesn't answer, the card keeps what the last check that reached it found, marked as from an earlier check. Not in it: a
-plugin waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own,
-but a change to it that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the
-settings: no check in the background, and no card. Each check asks every library folder whether it is there and how much
-room is left, as Jellyfin's dashboard does when it opens: if disks or a NAS set to sleep stop sleeping once the alerts
-are on, turn them off.
+does a task that goes on failing, through a restart of Jellyfin too. While a drive or share doesn't answer, the card
+keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin waiting for a
+restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own, but a change to it
+that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the settings: no check
+in the background, and no card. Each check asks every library folder whether it is there and how much room is left, as
+Jellyfin's dashboard does when it opens: if disks or a NAS set to sleep stop sleeping once the alerts are on, turn them
+off.
 
 ## Updates
 
@@ -404,14 +404,14 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   and would forget the sign-in if refused). The state is kept in `plugins/configurations/ServerControlInterface/maintenance.json`.
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
-  file cache the kernel can take back, as Docker counts it). Health
-  uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of each of the last
-  24 hours' log files: the days' logs, then Jellyfin's under another name (a `logging.json` of your own), the newest
-  first and 16 MB in all; the page says so, and when the newest entry it read was written, not whether every error is
-  there: a log can end or change its format without a trace. The health alerts' findings, each with a key that changes
-  only when the finding does, go to the dashboard's pages in `Status`, which they ask for every 5 minutes; a device
-  keeps the keys it dismissed in its local storage, under this server's id. When each failing task began to fail, which Jellyfin doesn't keep, is
-  in `plugins/configurations/ServerControlInterface/failing-tasks.json`.
+  file cache the kernel can take back, as Docker counts it). Health uses Jellyfin's own storage report, its scheduled
+  tasks and plugin list, and reads the end (4 MB) of each of the last 24 hours' log files: the days' logs, then
+  Jellyfin's under another name (a `logging.json` of your own), the newest first and 16 MB in all; the page says so, and
+  when the newest entry it read was written, not whether every error is there: a log can end or change its format
+  without a trace. The health alerts' findings, each with a key that changes only when the finding does, go to the
+  dashboard's pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local
+  storage, under this server's id. When each failing task began to fail, which Jellyfin doesn't keep, is in
+  `plugins/configurations/ServerControlInterface/failing-tasks.json`.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
   for a newer version of itself. An update is installed by Jellyfin's own installer (`Packages/Installed`), for that

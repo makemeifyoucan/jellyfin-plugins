@@ -162,7 +162,7 @@ run(async () => {
             JSON.stringify(shown.ajax) + shown.alerts.join(' | ') + doc.querySelector('#sciPlan').textContent);
     }
     {
-        // Another administrator's plan took the place of the one shown: the server refuses (404), and there is nothing to say
+        // Another administrator's plan took the place of the one shown, and no answer of the plugin's came: nothing to say
         // but the new one.
         const { doc, shown, state, errors } = await open({ History: [], Plan: { Id: 'p1', Mode: 'idle', By: 'admin' } }, { ajaxFails: 404 });
         const button = doc.querySelector('#sciCancel');

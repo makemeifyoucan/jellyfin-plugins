@@ -416,7 +416,7 @@ static class TwoCopies
         _ => null
     });
 
-    // The folder of the plugin's own files (maintenance.json, history.json, stopping.json) under PathsIn's folders.
+    // The folder of the plugin's own files (maintenance.json, history.json, stopping.json, failing-tasks.json) under PathsIn's folders.
     internal static string StateFolder(string root) => Path.Combine(root, "plugins", "configurations", "ServerControlInterface");
 
     // One of the plugin's own files, written as given (its folder made).

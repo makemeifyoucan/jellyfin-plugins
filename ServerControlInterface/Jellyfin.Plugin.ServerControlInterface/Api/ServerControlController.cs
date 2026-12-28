@@ -119,14 +119,14 @@ public sealed class ServerControlController : ControllerBase
     }
 
     /// <summary>
-    /// Cancels the scheduled restart, or dismisses one that was missed: with <paramref name="plan"/>, that one alone (404
-    /// when another has taken its place), else whichever there is.
+    /// Cancels the scheduled restart, or dismisses one that was missed: with <paramref name="plan"/>, that one alone (done
+    /// too when it is gone already, or another has taken its place), else whichever there is (404 when there is none).
     /// </summary>
     [HttpDelete("Restart")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult CancelRestart([FromQuery] string? plan = null)
     {
-        return _restart.Cancel(plan) ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
+        return _restart.Cancel(plan) || plan is not null ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
     }
 }
 
