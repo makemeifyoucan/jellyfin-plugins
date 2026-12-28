@@ -27,7 +27,7 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
     public const string ScriptPath = "WebClientFixes/fixes.js";
 
     // The script URL's ?v=: the plugin version, which only an update changes.
-    private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+    internal static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
 
     private readonly IServerApplicationHost _host;
     private readonly ILogger<FixesInjectionStartupFilter> _logger;

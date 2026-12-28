@@ -37,6 +37,33 @@ static class PluginScriptsTests
     {
         retirement(PluginScripts.FixId).OnStartup(new Version(12, 4, 0), Plugin.Config);
         Plugin.Config.FixPluginScripts = true;
+        await WhatWaits(check);
+        await HowTheWaitEnds(check);
+        await WhatIsCounted(check);
+        await HowManyWait(check);
+        var registered = new ServiceCollection();
+        new PluginServiceRegistrator().RegisterServices(registered, Fake<IServerApplicationHost>.Of((_, _) => null));
+        check("plugin-scripts: the plugin registers it as routing looks for it", registered.Count(s => s.ServiceType == typeof(MatcherPolicy) && s.ImplementationType == typeof(PluginScripts) && s.Lifetime == ServiceLifetime.Singleton) == 1, null);
+
+        // The bug, as Jellyfin has it.
+        Plugin.Config.FixPluginScripts = false;
+        await Left("switched off");
+        Plugin.Config.FixPluginScripts = true;
+        retiredByJellyfin(PluginScripts.FixId);
+        await Left("retired");
+        retirement(PluginScripts.FixId + "-after").OnStartup(new Version(12, 4, 0), Plugin.Config);
+
+        async Task Left(string when)
+        {
+            await using var server = await Server.Start();
+            var other = server.Ask(Other);
+            await Settle(other);
+            check($"plugin-scripts: {when}, the bug: another plugin's script is refused", Got("503", other) && server.Stepped == 0, Say([other]));
+        }
+    }
+
+    private static async Task WhatWaits(Action<string, bool, string?> check)
+    {
         foreach (var root in new[] { string.Empty, "/jellyfin" })
         {
             await using var server = await Server.Start(root);
@@ -70,7 +97,10 @@ static class PluginScriptsTests
             check($"plugin-scripts: they are sent once Jellyfin is ready, a page's counted once (base URL \"{root}\")", Got("200", held) && server.Stepped == 1, $"{Say(held)} {server.Stepped}");
             check($"plugin-scripts: nothing waits after that (base URL \"{root}\")", await Get(Other) == "200" && server.Stepped == 1, null);
         }
+    }
 
+    private static async Task HowTheWaitEnds(Action<string, bool, string?> check)
+    {
         await using (var server = await Server.Start())
         {
             var missing = server.Ask("/jellyemu/assets/injection/none.js");
@@ -81,11 +111,20 @@ static class PluginScriptsTests
             gone.Cancel();
             await Settle(left);
             check("plugin-scripts: the wait ends when the device has gone, for that device alone", left.IsCompleted && !stopped.IsCompleted, Say([left, stopped]));
+            for (var i = 0; i < 50 && server.Refused == 0; i++)
+            {
+                await Task.Delay(50);
+            }
+
+            check("plugin-scripts: and Jellyfin's answer to it fails quietly: an error there is logged against the other plugin's file", server.Refused == 1 && server.Errors == 0, $"{server.Refused} {server.Errors}");
             server.Stop();
             await Settle(Task.WhenAll(missing, stopped));
             check("plugin-scripts: and when Jellyfin stops; one still refused isn't counted", stopped.IsCompleted && missing.IsCompleted && server.Stepped == 0, $"{Say([stopped, missing])} {server.Stepped}");
         }
+    }
 
+    private static async Task WhatIsCounted(Action<string, bool, string?> check)
+    {
         await using (var server = await Server.Start())
         {
             var missing = server.Ask("/jellyemu/assets/injection/none.js");
@@ -111,8 +150,12 @@ static class PluginScriptsTests
             server.Ready = true;
             await Settle(kept);
             check("plugin-scripts: a script the device has kept is", Got("304", kept) && server.Stepped == 1, $"{Say([kept])} {server.Stepped}");
+            check("plugin-scripts: it is counted as the server's work", server.Where == "the server, Jellyfin", server.Where);
         }
+    }
 
+    private static async Task HowManyWait(Action<string, bool, string?> check)
+    {
         // Four files of one route, or four devices behind one address with the same browser.
         await using (var server = await Server.Start())
         {
@@ -122,26 +165,6 @@ static class PluginScriptsTests
             server.Ready = true;
             await Settle(Task.WhenAll(many));
             check("plugin-scripts: and all are sent it", Got("200", many), Say(many));
-        }
-
-        var registered = new ServiceCollection();
-        new PluginServiceRegistrator().RegisterServices(registered, Fake<IServerApplicationHost>.Of((_, _) => null));
-        check("plugin-scripts: the plugin registers it as routing looks for it", registered.Count(s => s.ServiceType == typeof(MatcherPolicy) && s.ImplementationType == typeof(PluginScripts) && s.Lifetime == ServiceLifetime.Singleton) == 1, null);
-
-        // The bug, as Jellyfin has it.
-        Plugin.Config.FixPluginScripts = false;
-        await Left("switched off");
-        Plugin.Config.FixPluginScripts = true;
-        retiredByJellyfin(PluginScripts.FixId);
-        await Left("retired");
-        retirement(PluginScripts.FixId + "-after").OnStartup(new Version(12, 4, 0), Plugin.Config);
-
-        async Task Left(string when)
-        {
-            await using var server = await Server.Start();
-            var other = server.Ask(Other);
-            await Settle(other);
-            check($"plugin-scripts: {when}, the bug: another plugin's script is refused", Got("503", other) && server.Stepped == 0, Say([other]));
         }
     }
 
@@ -158,10 +181,20 @@ static class PluginScriptsTests
         private readonly FixLog _log = new(NullLogger.Instance, null, () => "12.4");
         private WebApplication _app = null!; // Start sets it
         private volatile bool _ready;
+        private int _refused;
+        private int _errors;
 
         public bool Ready { set => _ready = value; }
 
         public int Stepped => _log.Status().Single(x => x.Id == PluginScripts.FixId).Count;
+
+        // Where the last one was, as the settings page and the log say.
+        public string Where => _log.Status().Single(x => x.Id == PluginScripts.FixId) is var fix ? $"{fix.LastDevice}, {fix.LastClient}" : string.Empty;
+
+        // Jellyfin's 503s, and what they threw: it logs that as an error (ExceptionMiddleware.cs 49-79).
+        public int Refused => Volatile.Read(ref _refused);
+
+        public int Errors => Volatile.Read(ref _errors);
 
         public IServiceProvider Services => _app.Services;
 
@@ -184,15 +217,25 @@ static class PluginScriptsTests
             {
                 jellyfin.Use((context, rest) => context.Request.Path.Value is "/web/main.js" or "/api-docs/swagger/swagger-ui.css" or "/MyTheme/theme.css" ? context.Response.WriteAsync("sent") : rest(context));
                 jellyfin.UseRouting();
-                jellyfin.Use((context, rest) =>
+                jellyfin.Use(async (context, rest) =>
                 {
                     if (server._ready)
                     {
-                        return rest(context);
+                        await rest(context);
+                        return;
                     }
 
                     context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                    return context.Response.WriteAsync("starting");
+                    try
+                    {
+                        await context.Response.WriteAsync("starting", context.RequestAborted);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        Interlocked.Increment(ref server._errors);
+                    }
+
+                    Interlocked.Increment(ref server._refused);
                 });
                 jellyfin.UseEndpoints(endpoints => endpoints.MapControllers());
             });

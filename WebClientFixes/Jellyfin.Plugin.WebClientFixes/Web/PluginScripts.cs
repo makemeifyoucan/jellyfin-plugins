@@ -116,7 +116,7 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
         await ScriptAtStart.ReadyAsync(_host, _lifetime, context, Timeout.InfiniteTimeSpan).ConfigureAwait(false);
 
         // Counted once the plugin sends a script or a style: a name that ends in .js may not exist, and a page's own request
-        // waits too. A 304 names no type, so one for what only might be a script isn't. No device is named; the address only
+        // waits too. A 304 names no type, so one for what only might be a script isn't. No device is known; the address only
         // spaces the counts.
         var asksForOne = IsScriptOrStyle(context.Request);
         var address = context.Connection.RemoteIpAddress?.ToString();
@@ -126,7 +126,7 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
             if ((response.StatusCode == StatusCodes.Status304NotModified && asksForOne)
                 || (response.StatusCode < StatusCodes.Status400BadRequest && IsScriptOrStyleType(response.ContentType)))
             {
-                _log.RecordSpaced(FixId, address, null, null, null, CountEvery);
+                _log.RecordSpaced(FixId, address, "the server", "Jellyfin", null, CountEvery);
             }
 
             return Task.CompletedTask;

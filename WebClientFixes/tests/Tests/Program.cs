@@ -703,9 +703,12 @@ foreach (var (name, users) in new[] { ("before", string.Empty), ("null", ", \"Us
 }
 
 var sc = Controller(log2);
-sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
+sc.HttpContext.Request.QueryString = new QueryString($"?v={typeof(Plugin).Assembly.GetName().Version}&f=stale-player");
 var script = sc.GetScript() as FileContentResult;
 var text = script is null ? string.Empty : Encoding.UTF8.GetString(script.FileContents);
+var another = Controller(log2);
+another.HttpContext.Request.QueryString = new QueryString("?v=0.1.0.0"); // a page from just before an update
+Check("api: fixes.js isn't kept as another version's", another.GetScript() is FileContentResult && another.Response.Headers.CacheControl == "no-cache", another.Response.Headers.CacheControl);
 Check("api: fixes.js served, immutable when versioned", script is not null && text.Contains("__webClientFixes", StringComparison.Ordinal) && sc.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal) && string.IsNullOrEmpty(sc.Response.Headers.ContentEncoding));
 var gz = Controller(log2);
 gz.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");

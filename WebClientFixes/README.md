@@ -670,7 +670,8 @@ in place before jellyfin-web starts, which keeps the contexts that route Jellyfi
 fixes of each of those routed (`onAudioRoute`); every call goes on to the method as it was, and another plugin's element
 routed through it is left out. Another plugin's wrapper of the same method works with it either way round.
 
-Four fixes work on the server. `parental-refusal`'s `Web/ParentalRefusal.cs`, a second startup filter, looks at
+Some fixes work on the server; those with no paragraph here are told in full in the table of fixes, and all that work
+there alone are `OnServer` in the catalogue. `parental-refusal`'s `Web/ParentalRefusal.cs`, a second startup filter, looks at
 each response as it starts while the fix's switch is on (read on every request, so no restart), and at a 403 only:
 a refusal of an endpoint whose authorization looks at the access schedule (its policy, as ASP.NET Core combines it,
 has a requirement with `ValidateParentalSchedule` on: Jellyfin's default and permission policies, not its

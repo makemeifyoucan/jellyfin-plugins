@@ -60,6 +60,13 @@ public sealed class ScriptAtStart : IStartupFilter
         {
             await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
         }
+
+        // Nobody is left to answer: with this token, Jellyfin's write of its 503 would throw, and it would log an error for each
+        // file the page had asked for (12.4, ServerStartupMessageMiddleware.cs 49, ExceptionMiddleware.cs 65-82).
+        if (context.RequestAborted.IsCancellationRequested)
+        {
+            context.RequestAborted = CancellationToken.None;
+        }
     }
 
     // With any base URL: Jellyfin takes it off the path only further on.
