@@ -597,7 +597,7 @@ const LIMIT = 300000;
 // a list of what the server is away for, the rest answered. asked: the ids asked for since the first
 // item; starts: the items started; notes, spinner (shown or not); said(): Jellyfin's error messages.
 async function queue(items, opts = {}) {
-    const server = { status: 200 }, asked = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
+    const server = { status: 200 }, asked = [], caches = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
         players: opts.players, app: opts.app, hls: opts.hls,
         head: url => t.w.fetch(url, { method: 'HEAD' }).then(r => (r.status < 400 ? 'audio/mpeg' : Promise.reject(r))),
@@ -618,6 +618,7 @@ async function queue(items, opts = {}) {
             win.fetch = (url, init = {}) => {
                 const what = init.method === 'HEAD' ? 'stream' : /Items\?/.test(url) ? 'items' : /([^/?]+)$/.exec(url)[1];
                 asked.push(what);
+                caches.push(init.cache || '');
                 if (server.fetch) { return server.fetch(what); }
                 const status = server.only && !server.only.includes(what) ? 200 : server.status;
                 return fetched(status).catch(() => { throw new win.TypeError('Failed to fetch'); });
@@ -635,9 +636,9 @@ async function queue(items, opts = {}) {
     t.pm.play({ items });
     await until(() => starts.length);
     await wait(10);
-    asked.length = 0;
+    asked.length = caches.length = 0;
     return Object.assign(t, {
-        server, asked, starts, notes, spinner,
+        server, asked, caches, starts, notes, spinner,
         said: () => t.pm.messages.join(),
         next: () => t.pm.nextTrack(t.pm.getCurrentPlayer()),
         previous: () => t.pm.previousTrack(t.pm.getCurrentPlayer()),
@@ -1299,6 +1300,11 @@ test('server-wait', async check => {
     picks(slow);
     await wait(30000);
     check('play: a slow server\'s answer counts, late as it is, and once', slow.starts.join() === 'song1,picked' && slow.asked.filter(what => what === 'items').length === 1, slow.detail());
+    const fresh = await queue(songs());
+    fresh.server.fetch = never;
+    picks(fresh);
+    await wait(15000);
+    fresh.stop();
     const stopped = await queue(songs());
     stopped.server.fetch = never;
     stopped.spinner.on = true;
@@ -1309,6 +1315,7 @@ test('server-wait', async check => {
     const over = stopped.answer instanceof stopped.w.TypeError && !stopped.spinner.on;
     stopped.server.fetch = null;
     await wait(20000);
+    check('play: asked for again past the browser\'s cache, which would keep it behind the one that hangs', fresh.caches.join() === ',no-store', fresh.caches.join());
     check('play: a Stop ends one that hangs, and its spinner', over && stopped.starts.length === 1, over + ' ' + stopped.detail());
     const book = await pressed();
     Promise.resolve(book.pm.play({ items: [songItem('other')], aspectRatio: 'other-1' })).catch(() => {});

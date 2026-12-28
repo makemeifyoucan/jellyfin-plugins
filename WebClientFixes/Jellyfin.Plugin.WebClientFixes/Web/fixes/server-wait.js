@@ -604,7 +604,7 @@ function waitForAnswer(held, first, send, resolve) {
     };
     var ask = function () {
         tries++;
-        listen(last = send());
+        listen(last = send(true));
     };
     var askLater = function () {
         clearTimeout(timer);
