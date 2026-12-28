@@ -63,7 +63,7 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
 - **Watch state.** Mark finished or unplayed, start over, or mark **listened up to here** on any chapter, without playing anything.
 - **Listening history.** DogEar keeps the time listened per book and day, from the players' progress reports (seeks left out), and when books were finished.
   - **Listening stats** is a button in the library page's toolbar. It shows today, the last 7 days, this month and this year, the current and longest streak, a chart of the last 30 days, books finished per year, and this month's most listened books, in your own time zone.
-  - A book you've finished more than once says so on its page ("Finished twice"). Finishing it again counts once at least half of it has been heard since the last finish, at any speed. Playing its end again, or marking it unplayed and then finished, doesn't count. Mark unplayed right after a mistaken Mark played takes that finish back.
+  - A book you've finished more than once says so on its page ("Finished twice"). Finishing it again counts once at least half of it has been heard since the last finish, at any speed. Playing its end again, or marking it unplayed and then finished, doesn't count. Mark unplayed right after a mistaken Mark played takes that finish back. A book marked played by mistake while it is open in a player loses that finish by itself, once the player puts its place back half a minute later.
 - **File changes.** With Jellyfin's *Real-time monitoring* on, new books get metadata and chapters about 90 s after Jellyfin adds them. Renaming or moving a book's folder or files keeps everyone's progress, finished state, bookmarks, favourites, speed and voice boost, edits, uploaded cover and the match picked in Identify. Jellyfin itself treats a rename as a new item and forgets all of that.
 - **Audiobook libraries.** The server fixes Jellyfin's library content types, so a plugin can't add an "Audiobooks" type. Instead, the Books libraries you pick get audiobook behaviour. Each of these is a toggle:
   - Jellyfin's own Continue Listening row is hidden, while DogEar's own is on.
@@ -285,6 +285,8 @@ keep them cheap.
 - **Start-up.** The repository's `tools/live-start.js` times `audiobooks.js`'s start in a real Jellyfin, as a computer's browser and as the Android app, with the CPU slowed four times to stand in for a phone. It fails when the median takes more than 100 ms on first visits or 20 ms on reloads. 0.9.5's medians in the cloud container were 22-49 ms and 5-7 ms. Run it at the repository root, with the live server running, inside the build lock as above: `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget 100,20 --android`.
 
 ## REST API (all under `/Audiobooks`, normal user auth)
+
+A Jellyfin API key belongs to no user, so what needs one answers it with 401.
 
 Books and progress:
 - `GET Books?libraryId&author&series&search&filter=inprogress|unplayed|finished|favorites&people=true`. `people` adds narrators.

@@ -384,7 +384,7 @@ public sealed partial class PlaybackMonitor
         // book's next file starts right after, it counts as finished then (OnPlaybackStart).
         return e.PlaybackPositionTicks is null
             || NearEnd(ticks, runtime)
-            || (runtime > 0 && e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id));
+            || (runtime > 0 && e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && (book ??= _books.Index.FindByAnyId(e.Item.Id))?.IsLastFile(e.Item.Id) == true);
     }
 
     // Whether a report is its stopped play's, sent before its Stop and handled after it: of the Stop's play session id
@@ -450,8 +450,6 @@ public sealed partial class PlaybackMonitor
 
         return true;
     }
-
-    private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
     // StartedAt: by ListeningClock; StartedUtc: as the store dates places.
     private readonly record struct Play(DateTime StartedAt, DateTime StartedUtc, bool CarriedId, Stop? Stopped);

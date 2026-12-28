@@ -22,15 +22,19 @@ public sealed partial class BookService
     // lookup that failed (the database busy during a scan) isn't kept: the next request asks again.
     private readonly ConcurrentDictionary<Guid, (DateTime Saved, IReadOnlyList<PersonInfo> People)> _people = new();
 
-    public BookSummaryDto ToSummary(Book book, User? user) => ToSummary(book, user, user is null ? null : GetResume(book, user));
+    /// <summary>The library a book is shown under: the first of those it is in that is among the user's (<see cref="GetUserLibraryIds"/>).</summary>
+    public static Guid LibraryFor(Book book, HashSet<Guid> libraries) => book.LibraryIds.FirstOrDefault(libraries.Contains, book.LibraryIds[0]);
+
+    /// <summary>A book's card. <paramref name="libraries"/>: the user's library ids (<see cref="GetUserLibraryIds"/>).</summary>
+    public BookSummaryDto ToSummary(Book book, User user, HashSet<Guid> libraries) => ToSummary(book, user, GetResume(book, user), libraries);
 
     /// <summary>A book's card, with progress already worked out by the caller.</summary>
-    public BookSummaryDto ToSummary(Book book, User? user, ResumePoint? resume)
+    public BookSummaryDto ToSummary(Book book, User user, ResumePoint resume, HashSet<Guid> libraries)
     {
         var dto = new BookSummaryDto
         {
             Id = book.Id,
-            LibraryId = book.LibraryId,
+            LibraryId = LibraryFor(book, libraries),
             Title = book.Title,
             Author = book.Author,
             Series = book.Series,
@@ -39,7 +43,11 @@ public sealed partial class BookService
             DurationTicks = book.DurationTicks,
             FileCount = book.Files.Count,
             DateAdded = book.DateAdded,
-            Genres = GenresOf(book)
+            Genres = GenresOf(book),
+            Progress = ToProgressDto(resume, null),
+
+            // Jellyfin's own favourite flag on the book's item, so it shows (and can be set) on Jellyfin's pages too.
+            IsFavorite = IsFavorite(user, book)
         };
 
         var imageItem = book.CoverItem;
@@ -55,17 +63,6 @@ public sealed partial class BookService
             {
                 _logger.LogDebug(ex, "No image tag for {Id}", imageItem.Id);
             }
-        }
-
-        if (resume is not null)
-        {
-            dto.Progress = ToProgressDto(resume, null);
-        }
-
-        if (user is not null)
-        {
-            // Jellyfin's own favourite flag on the book's item, so it shows (and can be set) on Jellyfin's pages too.
-            dto.IsFavorite = IsFavorite(user, book);
         }
 
         return dto;
@@ -107,8 +104,9 @@ public sealed partial class BookService
     /// </summary>
     public BookDetailDto ToDetail(Book book, User user, HashSet<Guid>? libraries = null)
     {
+        libraries ??= GetUserLibraryIds(user);
         var rp = GetResume(book, user);
-        var detail = new BookDetailDto { Book = ToSummary(book, user, rp) };
+        var detail = new BookDetailDto { Book = ToSummary(book, user, rp, libraries) };
         var rep = book.Representative;
 
         detail.Overview = Metadata.TextMatch.PlainText(OverviewOf(book));

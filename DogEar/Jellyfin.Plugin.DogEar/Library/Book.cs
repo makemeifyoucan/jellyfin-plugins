@@ -19,7 +19,8 @@ public sealed class Book
     /// <summary>Gets the id clients use for this book: the AudioBook item for single-file books, otherwise the book folder.</summary>
     public required Guid Id { get; init; }
 
-    public required Guid LibraryId { get; init; }
+    /// <summary>Gets every library the book is in: more than one when they have a folder in common.</summary>
+    public required IReadOnlyList<Guid> LibraryIds { get; init; }
 
     public required BaseItem Representative { get; init; }
 
@@ -109,6 +110,8 @@ public sealed class Book
         var number = book(ordered[at]).SeriesIndex;
         return ordered.Skip(at + 1).FirstOrDefault(x => (number is null || book(x).SeriesIndex != number) && !finished(x));
     }
+
+    public bool IsLastFile(Guid fileId) => IndexOf(fileId) == Files.Count - 1;
 
     public int IndexOf(Guid fileId)
     {
