@@ -36,10 +36,11 @@ async function backSetup(fixes, opts = {}) {
                 win.setTimeout(() => { off(top); top.el.classList.add('MuiModal-hidden'); }, 225);
             });
             doc.addEventListener('touchend', e => stack.filter(m => m.swipe).forEach(m => {
-                const fling = m.swipe === 'fling' && e.changedTouches[0].pageX >= 0;
+                const fling = m.swipe === 'fling' && e.changedTouches.length === 1;
                 m.swipe = null;
                 if (fling) { closed.push(m.name); off(m); m.el.firstChild.style.pointerEvents = 'none'; }
             }));
+            doc.addEventListener('touchmove', () => leaked.push('touchmove')); // jellyfin-web's lyrics, which stop following the song
             win.addEventListener('keydown', e => leaked.push(e.key)); // jellyfin-web's keyboardNavigation
         }
     });
@@ -114,7 +115,7 @@ test('app-back', async check => {
     const w = await backSetup(['app-back']);
     const side = w.open('side menu', { swipe: true, html: '<div class="MuiPaper-root MuiDrawer-paper"></div>' });
     w.back();
-    check('app-back: a Back swipe on the open side menu: it closes, and MUI no longer follows the touch', w.closed() === 'side menu' && side.swipe === null && !w.did.length, `${w.closed()} ${side.swipe}`);
+    check('app-back: a Back swipe on the open side menu: it closes, and MUI no longer follows the touch', w.closed() === 'side menu' && side.swipe === null && !w.did.length && !w.leaked.length, `${w.closed()} ${side.swipe} ${w.leaked}`);
     const f = await backSetup(['app-back']);
     f.open('side menu', { swipe: 'fling', html: '<div class="MuiPaper-root MuiDrawer-paper"></div>' });
     f.back();

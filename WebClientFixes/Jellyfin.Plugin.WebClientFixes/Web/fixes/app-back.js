@@ -25,13 +25,14 @@ function tookEscape(menu) {
 
 // The side menu. Shut, it may still show, held for a swipe the phone took over (edge-swipe): jellyfin-web would answer
 // the Escape by opening it (AppLayout.tsx, onToggleDrawer), so it is passed by. Open, it may be following such a touch,
-// and would come out again at the next drag on the page once closed: that touch is ended first.
+// and would come out again at the next drag on the page once closed: that touch is ended first, which closes
+// the menu by itself after a fast swipe.
 function sideMenuTook(menu) {
     if (sideMenuShut(menu)) {
         return false;
     }
-    endMenuTouch();
-    return tookEscape(menu);
+    touchNowhere('touchend');
+    return sideMenuShut(menu) || tookEscape(menu);
 }
 
 // Whether the menu took this Back. Not the dashboard's backup or restore in progress (BackupProgressDialog.tsx,

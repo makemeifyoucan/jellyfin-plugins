@@ -324,7 +324,7 @@
                                 <details class="fieldDescription wcfAbout">
                                     <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
                                     <div>After you go back with a swipe from the left edge of the screen, the first thing you tap doesn't open. The side menu opens instead, or nothing happens.</div>
-                                    <div>Touching that edge readies the side menu for a swipe of its own. When the phone takes the swipe for Back, Jellyfin's menu isn't told, and waits over the page, unseen, where it takes your next tap. The fix tells it. This affects the Android app and Android browsers, on phones set to go back with a swipe. Not reported to Jellyfin.</div>
+                                    <div>Touching that edge readies the side menu for a swipe of its own. When the phone takes the swipe for Back, Jellyfin's menu isn't told. A strip of it stays at the edge, and it waits over the page, where it takes your next tap. The fix tells it. This affects the Android app and Android browsers, on phones set to go back with a swipe. This fix isn't checked after upgrades, because checking would mean leaving the menu in the way. Not reported to Jellyfin.</div>
                                 </details>
                             </div>
                             <div class="wcfFix" data-fix="home-empty">
