@@ -305,7 +305,7 @@ test('server-wait', async check => {
 // ---------------------------------------------------------------- a stream gone silent
 
 // A connection that died without closing: the element dry at its place, 'waiting' said, no error.
-const dry = (t, el = t.el) => { t.media.state(el).readyState = 2; el.dispatchEvent(new t.w.Event('waiting')); };
+const dry = t => { t.media.state(t.el).readyState = 2; t.el.dispatchEvent(new t.w.Event('waiting')); };
 const progress = t => t.el.dispatchEvent(new t.w.Event('progress'));
 async function silentStream(answers, opts) {
     const t = await playing(answers, opts);
@@ -474,7 +474,7 @@ test('server-wait', async check => {
 });
 // A segment on its way through hls.js, which has given it size bytes so far.
 async function segmentComing(opts = {}) {
-    const s = await segmentAsked(() => 200, Object.assign({}, opts, { before: t => { if (opts.before) { opts.before(t); } } }));
+    const s = await segmentAsked(() => 200, opts);
     clearTimeout(s.loader.request);
     s.loader.stats = { loaded: 0, loading: { end: 0 } };
     s.loader.callbacks.onTimeout = () => s.heard.push('timeout');
@@ -605,7 +605,6 @@ async function queue(items, opts = {}) {
         made: pm => {
             const play = pm.play;
             pm.play = function (o) {
-                if (opts.asks) { opts.asks(o); }
                 return !o.ids || o.ids[0] === 'photo1' ? play.call(pm, o) : t.w.fetch('http://srv/Users/u1/Items?Ids=' + o.ids).then(r => {
                     if (r.status < 400) { return play.call(pm, o); }
                     throw r;
@@ -657,7 +656,7 @@ const songs = () => ['song1', 'song2', 'song3'].map(songItem), shows = () => ['s
 // The same, its server away, and Next pressed: waiting for ms.
 async function waiting(items, opts = {}, ms = 5000) {
     const t = await queue(items, opts);
-    t.server.status = opts.status == null ? 0 : opts.status;
+    Object.assign(t.server, { status: opts.status == null ? 0 : opts.status, only: opts.only });
     t.next();
     await wait(ms);
     return t;
@@ -1138,13 +1137,7 @@ test('server-wait', async check => {
 const albumSongs = () => songs().map(s => Object.assign(s, { AlbumId: 'album1' }));
 const LATER = [['its album', 'album1'], ['its stream', 'stream']];
 // Songs of an album, its server away from the next one's request for what on (its album, its stream): waiting for ms.
-async function goesAway(what, opts = {}, ms = 5000) {
-    const t = await queue(albumSongs(), Object.assign({ hls: true }, opts));
-    Object.assign(t.server, { status: opts.status == null ? 0 : opts.status, only: [what] });
-    t.next();
-    await wait(ms);
-    return t;
-}
+const goesAway = (what, opts, ms) => waiting(albumSongs(), Object.assign({ hls: true, only: [what] }, opts), ms);
 test('server-wait', async check => {
     for (const [name, what] of LATER) {
         for (const status of [0, 503, 'silence']) {
