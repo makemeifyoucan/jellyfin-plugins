@@ -107,7 +107,7 @@ public sealed class BookProcessor
         // A book that found nothing last time is left alone for a while (unless its title or author, or the settings it is
         // searched with, changed).
         var attempt = string.Join('|', book.Key, book.Title, book.Author, settings);
-        if (!overwrite && (_state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _)))
+        if (!overwrite && AskedLately(attempt))
         {
             return false;
         }
@@ -171,12 +171,19 @@ public sealed class BookProcessor
         return c is not null;
     }
 
+    private bool AskedLately(string attempt) => _state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _);
+
     // The narrators of a book that has all else, matched before they were kept. A match whose record is gone is asked for
     // again after a while, as a book no source has: the region can be changed back.
     private async Task<bool> AddNarratorsAsync(Book book, CancellationToken ct)
     {
+        if (!_metadata.LacksNarrators(book.Representative))
+        {
+            return false;
+        }
+
         var attempt = book.Key + "|narrators|" + book.Representative.GetProviderId(ProviderKeys.Match);
-        if (!_metadata.LacksNarrators(book.Representative) || _state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _))
+        if (AskedLately(attempt))
         {
             return false;
         }

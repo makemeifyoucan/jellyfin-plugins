@@ -207,9 +207,7 @@ public sealed partial class BookService
             return Array.Empty<string>();
         }
 
-        return rep.GetProviderId(Metadata.ProviderKeys.Narrators) is { Length: > 0 } matched && matched != Metadata.ProviderKeys.NoNarrators
-            ? matched.Split('\n')
-            : FileNarrators(rep, (files ?? book.Files)[0]);
+        return Metadata.BookMetadataService.NarratorsOn(rep) is { Length: > 0 } matched ? matched : FileNarrators(rep, (files ?? book.Files)[0]);
     }
 
     // Not those of a file with another match than the book's: Identify changes the folder's alone. Which of them are its

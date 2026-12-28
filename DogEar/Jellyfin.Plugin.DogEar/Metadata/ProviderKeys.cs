@@ -11,11 +11,11 @@ public static class ProviderKeys
     /// <summary>"source:id" of the match this plugin chose, so a refresh re-uses it.</summary>
     public const string Match = "AudiobooksMatch";
 
-    /// <summary>The match's narrators, a line each, on the folder of a book of several files: Jellyfin keeps no people for one.</summary>
+    /// <summary>
+    /// The match's narrators, on the folder of a book of several files: Jellyfin keeps no people for one. Written and read by
+    /// <see cref="BookMetadataService"/> (SetNarrators, NarratorsOn).
+    /// </summary>
     public const string Narrators = "AudiobooksNarrators";
-
-    /// <summary>The <see cref="Narrators"/> of a match that names none: it was asked.</summary>
-    public const string NoNarrators = "-";
 
     public const string Isbn = "ISBN";
 }

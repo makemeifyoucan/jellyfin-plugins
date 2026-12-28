@@ -144,12 +144,16 @@ public sealed class BookMetadataService
     private bool IsConfident(BookCandidate c, string? author) => c.Score >= Plugin.Config.MatchThreshold
         && ((_sources.TryGetValue(c.Source, out var source) && source.KeepsToAuthor) || TextMatch.CanBeBy(author, c.Authors));
 
+    // The record a stored match names; null when its source has none. Throws when it couldn't be asked.
+    private async Task<BookCandidate?> RecordOfAsync(string matchId, CancellationToken ct) =>
+        Split(matchId) is var (source, id) ? await source.GetAsync(id, ct).ConfigureAwait(false) : null;
+
     /// <summary>The record of a match picked in Identify; null when there is none or it couldn't be asked.</summary>
     public async Task<BookCandidate?> GetByMatchIdAsync(string matchId, CancellationToken ct)
     {
         try
         {
-            return Split(matchId) is var (source, id) ? await source.GetAsync(id, ct).ConfigureAwait(false) : null;
+            return await RecordOfAsync(matchId, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -294,7 +298,7 @@ public sealed class BookMetadataService
     /// <exception cref="SourceUnavailableException">The record couldn't be asked.</exception>
     public async Task<bool> AddNarratorsAsync(BaseItem folder, CancellationToken ct)
     {
-        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || Split(match) is not var (source, id) || await source.GetAsync(id, ct).ConfigureAwait(false) is not { } record)
+        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || await RecordOfAsync(match, ct).ConfigureAwait(false) is not { } record)
         {
             return false;
         }
@@ -311,8 +315,15 @@ public sealed class BookMetadataService
         return true;
     }
 
+    // The narrators of a match that names none: it was asked.
+    private const string NoNarrators = "-";
+
     private static void SetNarrators(BaseItem folder, BookCandidate c) =>
-        folder.SetProviderId(ProviderKeys.Narrators, string.Join('\n', Credited(c.Narrators)) is { Length: > 0 } names ? names : ProviderKeys.NoNarrators);
+        folder.SetProviderId(ProviderKeys.Narrators, string.Join('\n', Credited(c.Narrators)) is { Length: > 0 } names ? names : NoNarrators);
+
+    /// <summary>The narrators of the folder's match, as kept on it; empty when it names none or they aren't known.</summary>
+    public static string[] NarratorsOn(BaseItem folder) =>
+        folder.GetProviderId(ProviderKeys.Narrators) is { Length: > 0 } names && names != NoNarrators ? names.Split('\n') : Array.Empty<string>();
 
     /// <summary>
     /// Puts a match picked in Identify on the item again, as <see cref="ApplyAsync"/> wrote it then
@@ -382,8 +393,8 @@ public sealed class BookMetadataService
         // ASIN too, as it always has.
         var asin = item.GetProviderId(ProviderKeys.Audible);
         // Another match's narrators don't stay; the same match's do, should its answer lack them this time.
-        if (!item.SupportsPeople && (c.Narrators.Count > 0 || replace || !item.HasProviderId(ProviderKeys.Narrators)
-            || !string.Equals(item.GetProviderId(ProviderKeys.Match), c.MatchId, StringComparison.OrdinalIgnoreCase)))
+        var another = replace || !string.Equals(item.GetProviderId(ProviderKeys.Match), c.MatchId, StringComparison.OrdinalIgnoreCase);
+        if (!item.SupportsPeople && (another || c.Narrators.Count > 0 || !item.HasProviderId(ProviderKeys.Narrators)))
         {
             SetNarrators(item, c);
         }
