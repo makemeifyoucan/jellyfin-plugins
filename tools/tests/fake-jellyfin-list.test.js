@@ -23,7 +23,7 @@
 const virtualClock = require('../virtual-clock');
 const { JSDOM } = require('jsdom');
 const { checks } = require('../checks');
-const { makePlaybackManager, makePluginManager, eventsOf } = require('../fake-jellyfin');
+const { makePlaybackManager, makePluginManager, eventsOf, appSettingsOf, makeDeps } = require('../fake-jellyfin');
 const { makePlayQueueManager } = require('../fake-jellyfin-queue');
 
 // A passing check is progress for the clock (tools/checks.js says why).
@@ -556,8 +556,7 @@ async function aSavedLimit() {
     }
     await kept.play(film('f'));
     pinned('quality: a change without a bitrate leaves the saved limit', last(kept.pm.playbackInfos).maxBitrate, 3000000);
-    const saved = {};
-    const settings = { get: k => (k in saved ? saved[k] : null), set: (k, v) => { saved[k] = String(v); } };
+    const settings = appSettingsOf(page().window);
     const limits = async (inNetwork, item) => {
         const t = page({ appSettings: settings, inNetwork });
         await t.play(item);
@@ -569,10 +568,28 @@ async function aSavedLimit() {
     };
     pinned('quality: a limit kept for a video, and for music away from home only', [await limits(true, film('f')), await limits(true, song('s')), await limits(false, song('s'))],
         [[140000000, 3000000], [140000000, 140000000], [140000000, 3000000]]);
-    pinned('quality: saved under 12.4\'s keys', saved, {
+    pinned('quality: saved under 12.4\'s keys', Object.fromEntries(settings.map), {
         'maxbitrate-Video-true': '3000000', 'enableautobitratebitrate-Video-true': 'false',
         'enableautobitratebitrate-Audio-true': 'true',
         'maxbitrate-Audio-false': '3000000', 'enableautobitratebitrate-Audio-false': 'false' });
+}
+
+// ---- quality: a plugin's wrap of the two settings, as DogEar's of a book that needs no test of the connection
+
+async function aWrappedSetting() {
+    const t = page({ inNetwork: false });
+    const settings = makeDeps(t.window, t.pm).appSettings; // as a plugin gets them
+    const asked = [];
+    settings.enableAutomaticBitrateDetection = (...a) => { asked.push(['auto', ...a]); return false; };
+    settings.maxStreamingBitrate = (...a) => { asked.push(['limit', ...a]); return 0; };
+    await t.play(film('f'));
+    pinned('quality: the settings asked before a play', asked.slice(0, 2), [['auto', false, 'Video'], ['limit', false, 'Video']]);
+    const { method, maxBitrate } = last(t.pm.playbackInfos);
+    pinned('quality: a play told not to test the connection, with no limit', [method, maxBitrate === undefined, settings.map.size], ['DirectPlay', true, 0]);
+    delete settings.enableAutomaticBitrateDetection;
+    delete settings.maxStreamingBitrate;
+    await t.play(film('f'));
+    pinned('quality: the wraps taken off, the connection tested', last(t.pm.playbackInfos).maxBitrate, 140000000);
 }
 
 // ---- quality: a player that sets its own (1376-1378, 1397-1399, 1412-1414)
@@ -795,7 +812,7 @@ async function theSpinner() {
 // ---- the run
 
 const SECTIONS = [theQueueAlone, aMove, theRepeatMode, theQueueThroughTheManager, aQueueSetByATest, aReplacedQueueManager, introsFirst, noIntros,
-    aStartsTracks, theServersAnswers, aUniversalAddress, anAudioTrackSwitched, anAudioTrackReloaded, subtitles, twoSubtitles, aLimit, auto, aSavedLimit, itsOwnQuality, itsSession,
+    aStartsTracks, theServersAnswers, aUniversalAddress, anAudioTrackSwitched, anAudioTrackReloaded, subtitles, twoSubtitles, aLimit, auto, aSavedLimit, aWrappedSetting, itsOwnQuality, itsSession,
     whatAChangeAsks, aStopOnTheWay, noAddress, interceptorsInOrder, aRefusal, noPromise, registeredLater, theSpinner];
 
 run(async () => {

@@ -258,7 +258,10 @@
  * 1794, which 12.4 doesn't wait for, isn't held) and bitrate (setMaxStreamingBitrate's test of the connection for Auto). pm.hold, pm.unhold, pm.release and pm.held: section "gates". A
  * round trip whose gate isn't held runs as before, on a timer of options.delay.
  *
- * makeDeps(window, pm, extra): events, loading, appSettings (get/set over a Map of strings; extra.settings),
+ * appSettingsOf(window): the page's appSettings, one for each page, over a Map of strings (map): get, set,
+ * enableAutomaticBitrateDetection and maxStreamingBitrate.
+ *
+ * makeDeps(window, pm, extra): events, loading, appSettings (the page's, with extra.settings saved in it),
  * playbackManager, globalize, appHost (supports(f) from extra.features, getDeviceProfile() resolving extra.profile, the
  * same object each time, or extra.profile(item, options)), ServerConnections (below), and stubs for the rest.
  *
@@ -766,14 +769,35 @@ function eventsOf(window) {
     return window.Events;
 }
 
-// jellyfin-web's appSettings: the device's settings, strings (map).
-function makeAppSettings(settings) {
-    const map = new Map(Object.entries(settings || {}).map(([k, v]) => [k, String(v)]));
-    return {
-        map,
-        get: k => (map.has(k) ? map.get(k) : null),
-        set: (k, v) => { map.set(k, v == null ? v : String(v)); }
-    };
+// jellyfin-web's appSettings (appSettings.js, 12.4): the device's settings, strings (map).
+class AppSettings {
+    constructor() { this.map = new Map(); }
+    get(k) { return this.map.has(k) ? this.map.get(k) : null; }
+    set(k, v) { this.map.set(k, v == null ? v : String(v)); }
+    // Whether the quality is automatic, and its limit, by the network and the media type (56-89): read, or saved first
+    // when val is given. Music on the server's network is always automatic, with no limit.
+    enableAutomaticBitrateDetection(inNetwork, type, val) {
+        const key = 'enableautobitratebitrate-' + type + '-' + inNetwork, music = inNetwork && type === 'Audio';
+        if (val !== undefined) {
+            this.set(key, music || val);
+        }
+        return music || this.get(key) !== 'false';
+    }
+    maxStreamingBitrate(inNetwork, type, val) {
+        const key = 'maxbitrate-' + type + '-' + inNetwork, music = inNetwork && type === 'Audio';
+        if (val !== undefined && !music) {
+            this.set(key, val);
+        }
+        return music ? 150000000 : parseInt(this.get(key) || '0', 10) || 1500000;
+    }
+}
+// One per page, as 12.4 has one that its playbackManager and the plugins share, so a plugin's wrap of a function is met.
+const pageSettings = new WeakMap();
+function appSettingsOf(window) {
+    if (!pageSettings.has(window)) {
+        pageSettings.set(window, new AppSettings());
+    }
+    return pageSettings.get(window);
 }
 
 // jellyfin-web's ServerConnections, one per page (connectionManager.js and ServerConnections.js, 12.4), as far as a
@@ -816,10 +840,12 @@ function makeDeps(window, pm, extra) {
     extra = extra || {};
     const features = new Set(extra.features || []);
     const noop = () => {};
+    const appSettings = appSettingsOf(window);
+    Object.entries(extra.settings || {}).forEach(([k, v]) => appSettings.set(k, v));
     const deps = {
         events: eventsOf(window),
         loading: { show: noop, hide: noop },
-        appSettings: makeAppSettings(extra.settings),
+        appSettings,
         playbackManager: pm,
         globalize: { translate: k => k, loadStrings: () => Promise.resolve() },
         appHost: {
@@ -1090,7 +1116,7 @@ function makePlaybackManager(window, player, options) {
         const made = video ? [{ Type: 'Video', Codec: videoCodec, Index: 0 }, { Type: 'Audio', Codec: codec, Index: 1 }]
             : [{ Type: 'Audio', Codec: codec, Index: 0 }];
         const picked = listed ? pickTracks(item, profile, q, made) : { streams: made, audio: made[made.length - 1], video: made[0] };
-        const asked = { audioStreamIndex: q.audioStreamIndex, subtitleStreamIndex: q.subtitleStreamIndex, maxBitrate: q.maxBitrate }; // with a list
+        const asked = { audioStreamIndex: q.audioStreamIndex, subtitleStreamIndex: q.subtitleStreamIndex, maxBitrate: q.maxBitrate || undefined }; // with a list; a limit of 0 isn't sent (482-484)
         let answer = options.answer ? options.answer(item, Object.assign({ profile, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method: q.method }, asked)) : null;
         answer = typeof answer === 'string' ? { method: answer } : (answer || {});
         const canTranscode = item.SupportsTranscoding !== false;
@@ -2409,7 +2435,7 @@ function makePlaybackManager(window, player, options) {
         };
         // the tracks and the quality, and their changes
         detectBitrate = addStreamMethods(pm, { cur, manages, getCurrentTicks: p => getCurrentTicks(need(p)), changeStream, later,
-            playerData, held, ofPlayer, failedChange, settings: options.appSettings || makeAppSettings(),
+            playerData, held, ofPlayer, failedChange, settings: options.appSettings || appSettingsOf(window),
             Promise: window.Promise }, options);
         // seek (1664-1673): with no player it throws in changeStream's canPlayerSeek (1687-1689)
         pm.seek = function (ticks, p) {
@@ -2503,4 +2529,4 @@ function makePlaybackManager(window, player, options) {
     return pm;
 }
 
-module.exports = { installFakeMedia, installFakeAudioContext, makePlaybackManager, makePluginManager, makeDeps, makeEvents, eventsOf, getMediaError };
+module.exports = { installFakeMedia, installFakeAudioContext, makePlaybackManager, makePluginManager, makeDeps, appSettingsOf, makeEvents, eventsOf, getMediaError };
