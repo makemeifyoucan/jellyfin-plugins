@@ -12786,6 +12786,140 @@ run(async () => {
             w.close();
         }
     }
+    // ---------------- Next, Previous or a file picked in the queue while the server is away: the press waits for DogEar's
+    // server, and the file playing goes on without an answer (dogear-bug-next-server-away)
+    {
+        const NOBODY = 'No connection to the server. Press again when it is back.';
+        // Without a player jellyfin-web's own throw: the book is gone, as the checks then say.
+        const press = move => t => { try { t.pm[move](); } catch (e) { /* no player */ } };
+        const next = press('nextTrack'), previous = press('previousTrack'), pickOf = i => t => pickInQueue(t, i).catch(() => {});
+        const gives = (status, responseText, gives) => () => ({ raw: { status, responseText, gives } });
+        // The three-file book's second file plays. The server is away until t.up(): DogEar's question gets t.answer (NONE:
+        // nothing, its own timeout), and what jellyfin-web asks for to play a file fails (down, called after each press).
+        const playing = async (answer, { queue = multiFiles.map(f => f.ItemId), at = 1 } = {}) => {
+            const counts = [];
+            const t = await setup('#/home', { __own: true, __play: placedPlay, __made: jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'), countCalls(jf, 'setCurrentPlaylistItem')) });
+            await t.pm.play({ items: queue.map(t.itemFor), startIndex: at });
+            await wait(1300);
+            playTo(t.w, t.hub.element(), 60);
+            fakeElsewhere(t, answer);
+            t.toasted = t.toastLog();
+            t.pm.hold('playbackInfo');
+            let away = true;
+            const id = () => (t.hub.item() ? t.hub.item().Id : null);
+            return Object.assign(t, {
+                id, file: () => multiFiles.findIndex(f => f.ItemId === id()),
+                moves: () => counts.reduce((n, c) => n + c(), 0),
+                up: () => { away = false; t.answer = NO; t.pm.unhold('playbackInfo'); },
+                down: async ms => {
+                    for (; ms > 0; ms -= 200) {
+                        await wait(200);
+                        while (away && t.pm.held('playbackInfo')) {
+                            t.pm.release('playbackInfo', new Error('Failed to fetch'));
+                        }
+                    }
+                } });
+        };
+        const state = t => ({ file: t.file(), moves: t.moves(), asked: t.asked.length, toasts: t.toasted, paused: t.player.paused(), messages: t.pm.messages, stops: t.pm.stops.length });
+        for (const [name, make] of [['Next', next], ['Previous', previous], ['a file picked in the queue', pickOf(2)]]) {
+            for (const [how, answer, failsIn] of [['the connection refused', NONE, 1], ['no answer at all', NONE], ['a proxy\'s 503', gives(503, '<html>')]]) {
+                const t = await playing(answer);
+                t.failsIn = failsIn;
+                await make(t);
+                await t.down(6000);
+                check(`${name} while the server is away (${how}): the file plays on, with a message`, t.file() === 1 && !t.player.paused() && !t.hub.element().paused
+                    && t.moves() === 0 && !t.pm.messages.length && t.toasted.length === 1 && t.toasted[0] === NOBODY, state(t));
+                t.up();
+                await wait(20000);
+                const stayed = t.file() === 1;
+                await make(t);
+                await wait(1500);
+                check(`...: not made by itself once the server is back; pressed again (${name}), it goes at once`, stayed && t.file() === (name === 'Previous' ? 0 : 2) && !t.player.paused(), state(t));
+                t.w.close();
+            }
+        }
+        // The server answers 1.5 s after the press: what is pressed meanwhile counts, in its order.
+        const slow = (t, ...presses) => presses.reduce((p, make) => p.then(() => make(t)).then(() => wait(200)), Promise.resolve());
+        const SONG2 = SONG.replace(/.$/, 'e');
+        for (const [what, presses, want, { at, queue, paused = false, moves } = {}] of [
+            ['Next', [next], 2],
+            ['Next twice', [next, next], 2, { at: 0 }],
+            ['Next, then Previous', [next, previous], 1],
+            ['Previous, then Next', [previous, next], 1],
+            ['a double click on Jellyfin\'s Previous', [t => { t.bar.doubleClick(); }], 1, { at: 2 }],
+            ['Next, then a file picked: that one alone', [next, pickOf(0)], 0, { moves: 1 }],
+            ['Next, then Pause', [next, t => t.pm.pause()], 2, { paused: true }],
+            ['a file picked, then Pause', [pickOf(2), t => t.pm.pause()], 2, { paused: true }],
+            ['Next, then Stop', [next, t => { t.pm.stop(); }], null, { moves: 0 }],
+            ['Next, then a song played', [next, t => { t.pm.play({ items: [t.itemFor(SONG)] }); }], null, { moves: 0 }],
+            ['Next to a song queued', [next], SONG, { at: 2, queue: multiFiles.map(f => f.ItemId).concat(SONG, SONG2) }],
+            ['Next to a song queued, then Next', [next, next], SONG, { at: 2, queue: multiFiles.map(f => f.ItemId).concat(SONG, SONG2) }],
+            ['a file picked, then Next: the file picked, as with the server near', [pickOf(2), next], 2, { at: 0 }],
+            ['Next, then into a SyncPlay group', [next, t => { t.pm.syncPlayEnabled = true; }], 1, { moves: 0 }]
+        ]) {
+            const t = await playing(NO, { at, queue });
+            t.up();
+            t.answerIn = 1500;
+            t.bar = jellyfinBar(t.w, t.pm, t.player);
+            await slow(t, ...presses);
+            const before = t.moves();
+            await wait(6000);
+            const own = (t.pm.currentItem(t.own.audio) || {}).Id;
+            check(`the server slow to answer, ${what}: held until it does, then made`, before === 0 && (moves == null || t.moves() === moves) && !t.toasted.includes(NOBODY)
+                && (typeof want === 'string' ? own === want : want === null ? t.id() === null : t.file() === want && t.player.paused() === paused && t.hub.element().paused === paused),
+                Object.assign(state(t), { before, own }));
+            t.w.close();
+        }
+        {
+            // The file ends before the answer: jellyfin-web goes on to the next one by itself, and the press adds nothing.
+            const t = await playing(NO, { at: 0 });
+            t.up();
+            t.answerIn = 1500;
+            next(t);
+            await wait(200);
+            await playToEnd(t.w, t.hub.element());
+            await wait(6000);
+            check('the server slow to answer, Next, then the file\'s own end: one file on', t.file() === 1 && !t.player.paused(), state(t));
+            t.w.close();
+        }
+        {
+            // An answer hours late (a page the phone froze meanwhile) moves nothing.
+            const t = await playing(NO);
+            t.up();
+            t.answerIn = 1500;
+            next(t);
+            t.later(3600 * 1000);
+            await wait(3000);
+            check('Next, its answer hours late: the file plays on', t.file() === 1 && t.moves() === 0, state(t));
+            t.w.close();
+        }
+        for (const [name, make, want] of [['Next', next, 2], ['Previous', previous, 0]]) {
+            // The file at its end waits for the server itself: a press then is held too, and either way the book is kept.
+            const t = await playing(NONE);
+            t.failsIn = 1;
+            t.media.finish(t.hub.element());
+            await t.down(3000);
+            make(t);
+            await t.down(3000);
+            const kept = t.file() === 1 && t.moves() === 0 && t.toasted.includes(NOBODY);
+            t.up();
+            make(t);
+            await wait(2000);
+            check(`${name} at a file's end that waits for the server: the book is kept, and the press goes once the server is back`, kept && t.file() === want && !t.player.paused(), Object.assign(state(t), { kept }));
+            t.w.close();
+        }
+        {
+            // DogEar's own moves ask the server first themselves: a paused book's Next isn't held as well.
+            const t = await playing(NO);
+            t.up();
+            t.pm.pause();
+            await wait(300);
+            next(t);
+            await wait(2000);
+            check('Next in a paused book: DogEar\'s own move, not held', t.asked.length === 0 && t.player.paused(), state(t));
+            t.w.close();
+        }
+    }
     // ---------------- the release review before 0.10.0.0 (final round, audiobooks.js)
     {
         // 5: a chapter picked in another file of the book playing, whose play never comes (pm.play's items held for

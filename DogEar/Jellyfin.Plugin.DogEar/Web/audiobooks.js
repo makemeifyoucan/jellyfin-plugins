@@ -14,7 +14,8 @@
  *              starting a book [what is queued with the book · watching the start until it plays] ·
  *              commands [seeks and skips · play and pause · Play after a long pause · a stream that broke off · chapters and stop] ·
  *              smart rewind · voice boost · speed · sleep timer ·
- *              next, previous and seeks by chapter [a Next or Previous while the last one's file comes · the hooks] ·
+ *              next, previous and seeks by chapter [a press held until the server answers ·
+ *              a Next or Previous while the last one's file comes · the hooks] ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs ·
@@ -3803,6 +3804,52 @@
         });
     }
 
+    // ---- a press held until the server answers
+
+    // A Next, a Previous or a file picked in the queue that goes to jellyfin-web has it stop the file that plays, and only
+    // then ask the server for the next one (playAfterBitrateDetect, `playbackmanager.js` 12.4 lines 2635-2646). Refused,
+    // it drops the player (onPlaybackRejection, 2436-2452): the book was gone. So such a press is held until DogEar's
+    // server has answered, as a file's end is (see "a stream that broke off"), and made then, as if pressed at that
+    // moment. Further ones are held with it and made in order; a file picked takes the place of those before it. With no
+    // answer in PRESS_WAIT_MS the file plays on, and a message says so: a press made minutes later would come out of
+    // nowhere. Dropped with anything else asked meanwhile (a Stop, a play, a start of DogEar's) or another file playing;
+    // a Pause stands, and the press goes by it.
+    // Not held: DogEar's own moves (chapters, a paused book's), which ask first themselves, and a press while a change is
+    // on its way or a Play waits (waiting). dogear-bug-next-server-away.
+    var PRESS_WAIT_MS = 5000;
+    var held = null; // { file, picks, planned, at, presses: the functions that make them }
+
+    // Whether the press is held; make: makes it, called once the server has answered; picked: a file picked.
+    function holdPress(pm, player, make, picked) {
+        var file = playingId(), h = held;
+        if (!forOurPlayer(pm, player) || !audioEl() || fileIndexOf(file) < 0 || waiting()) {
+            return false;
+        }
+        if (h && h.file === file && nothingAskedSince(h)) {
+            h.presses = (picked ? [] : h.presses).concat(make);
+            return true;
+        }
+        if (switching()) {
+            return false;
+        }
+        h = held = { file: file, picks: hub.picks(), planned: state.planned, at: Date.now(), presses: [make] };
+        askElsewhere(state.detail.Book.Id, 0, function (moved, there) {
+            if (held !== h) {
+                return;
+            }
+            held = null;
+            if (!nothingAskedSince(h) || playingId() !== h.file || !forOurPlayer(pm, player)) {
+                return;
+            }
+            if (there && elapsed(h.at) < ELSEWHERE_LATE_MS) { // not hours on, from a page the phone froze meanwhile
+                h.presses.forEach(function (press) { press(); });
+            } else {
+                toast('No connection to the server. Press again when it is back.');
+            }
+        }, PRESS_WAIT_MS);
+        return true;
+    }
+
     // ---- a Next or Previous while the last one's file comes
 
     // jellyfin-web's Next and Previous read where they go from the queue's place, which moves only once the file has
@@ -3817,12 +3864,12 @@
 
     // Whether a Next (step 1) or Previous (-1) is kept: only until a file starts (moved: jellyfin-web goes on from there
     // itself), and for 15 s, as long as player.js takes a file to be coming (PLAY_SETTLES): after it, a press asks again.
-    function keepMove(pm, player, step) {
+    // click: clickOf's, read as it was pressed.
+    function keepMove(pm, player, step, click) {
         var m = coming;
         if (!m || m.moved || !nothingAskedSince(m) || elapsed(m.at) >= 15000 || !forOurPlayer(pm, player)) {
             return false;
         }
-        var click = clickOf(step);
         if (click < 2 || !m.clicked) {
             m.owed = Math.max(m.min, Math.min(m.max, m.owed + step));
         }
@@ -3839,14 +3886,14 @@
     }
 
     // A Next or Previous passed on, told (tellMove) first, as that can count as a pick; to: where it goes in a queue.
-    function noteMove(pm, player, step, to) {
+    function noteMove(pm, player, step, to, click) {
         coming = null;
         if (!forOurPlayer(pm, player)) {
             return;
         }
         var m = coming = {
             file: null, at: Date.now(), picks: hub.picks(), planned: state.planned,
-            owed: 0, min: -2, max: 2, moved: false, plays: false, clicked: clickOf(step) > 0
+            owed: 0, min: -2, max: 2, moved: false, plays: false, clicked: click > 0
         };
         queueOf(pm).then(function (q) {
             var entry = q && to(q);
@@ -3926,8 +3973,12 @@
             prevPress = false;
             var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
             var to = function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; };
+            var step = next ? 1 : -1, click = clickOf(step), sure = false; // sure: the server has answered (holdPress)
             var pass = function (atEnd) {
-                if (!atEnd && keepMove(pm, args[0], next ? 1 : -1)) {
+                if (!atEnd && keepMove(pm, args[0], step, click)) {
+                    return;
+                }
+                if (!atEnd && !sure && holdPress(pm, args[0], function () { sure = true; press(); })) {
                     return;
                 }
                 // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
@@ -3938,12 +3989,37 @@
                 if (atEnd) {
                     coming = null; // the file playing ended first: jellyfin-web's own move takes the press's place
                 } else {
-                    noteMove(pm, args[0], next ? 1 : -1, to);
+                    noteMove(pm, args[0], step, to, click);
                 }
                 return orig.apply(pm, args);
             };
+            var press = function () {
+                if (next && audioEl() && creditsUnheard()) {
+                    return; // the book has ended, the next one on its way (bookEnded): not on into its credits' own file
+                }
+                if (audioEl() || remoteOn() || planPending()) {
+                    if (chapterNavActive()) {
+                        return move();
+                    }
+                    var nav = pausedChapterNav(next);
+                    if (nav === null) {
+                        return;
+                    }
+                    if (nav) {
+                        if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
+                            return nextChapter(); // waiting at its skipped end credits: the book ends, whatever is queued
+                        }
+                        var at = currentChapter().Index, goes = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
+                        return inQueueOrder(pm, next, goes).then(function (ours) {
+                            return !ours ? pass() : next ? nextChapter() : goChapter(goes, 'pressed');
+                        });
+                    }
+                }
+                return pass();
+            };
             if (passingKept) {
                 passingKept = false;
+                sure = true; // the server has just answered for the file it goes on from
                 return pass();
             }
             // jellyfin-web's own, at a file's end (onPlaybackStopped, `playbackmanager.js:3599` at 12.4), isn't the
@@ -3954,28 +4030,7 @@
                 fileEnded = false;
                 return planPending() && state.planned.file ? undefined : pass(true);
             }
-            if (next && audioEl() && creditsUnheard()) {
-                return; // the book has ended, the next one on its way (bookEnded): not on into its credits' own file
-            }
-            if (audioEl() || remoteOn() || planPending()) {
-                if (chapterNavActive()) {
-                    return move();
-                }
-                var nav = pausedChapterNav(next);
-                if (nav === null) {
-                    return;
-                }
-                if (nav) {
-                    if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
-                        return nextChapter(); // waiting at its skipped end credits: the book ends, whatever is queued
-                    }
-                    var at = currentChapter().Index, goes = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
-                    return inQueueOrder(pm, next, goes).then(function (ours) {
-                        return !ours ? pass() : next ? nextChapter() : goChapter(goes, 'pressed');
-                    });
-                }
-            }
-            return pass();
+            return press();
         };
     }
 
@@ -4075,7 +4130,11 @@
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments, own = handingOver; // read now: a paused book's pick waits for the queue
             var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
+            var sure = false; // the server has answered (holdPress)
             var pass = function () {
+                if (!own && !sure && holdPress(pm, player, function () { sure = true; press(); }, true)) {
+                    return undefined;
+                }
                 queueMoved = true;
                 coming = null;
                 tellMove(pm, player, picked);
@@ -4088,18 +4147,21 @@
                 }
                 return orig.apply(pm, args);
             };
-            if (!ours(player)) {
-                return pass();
-            }
-            return queueOf(pm).then(function (q) {
-                var entry = q && picked(q);
-                // ours read again once the queue is in: another plugin's getPlaylist may take its time
-                var file = q && q.at >= 0 && entry && ours(player) ? fileIndexOf(normId(entry.Id)) : -1;
-                if (file < 0) {
+            var press = function () {
+                if (!ours(player)) {
                     return pass();
                 }
-                seekBook(fileStart(file));
-            });
+                return queueOf(pm).then(function (q) {
+                    var entry = q && picked(q);
+                    // ours read again once the queue is in: another plugin's getPlaylist may take its time
+                    var file = q && q.at >= 0 && entry && ours(player) ? fileIndexOf(normId(entry.Id)) : -1;
+                    if (file < 0) {
+                        return pass();
+                    }
+                    seekBook(fileStart(file));
+                });
+            };
+            return press();
         };
     }
 
