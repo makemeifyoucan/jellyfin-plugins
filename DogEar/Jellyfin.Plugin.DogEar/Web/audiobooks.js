@@ -349,9 +349,9 @@
                 return client().ajax(req);
             });
         },
-        del: function (path) {
+        del: function (path, query) {
             return request(function () {
-                return client().ajax({ type: 'DELETE', url: api.url(path) });
+                return client().ajax({ type: 'DELETE', url: api.url(path, query) });
             });
         },
         // A file, as it is, through fetch: ApiClient.ajax sends a File as text, its properties in place of its bytes
@@ -446,11 +446,13 @@
             if (pending !== detailPending) {
                 throw new Error('asked for by a user signed out since');
             }
-            d.Served = d.Settings;
+            // Not among what a page keeps of them (loadScreen compares two answers' text).
+            Object.defineProperty(d, 'served', { value: { settings: d.Settings, asked: asked } });
+            d.Settings = withPicks(d);
             if (newest()) {
                 cache[bookId] = { t: Date.now(), detail: d };
                 detailArrived(bookId, d);
-                sleepPrefsArrived(d, asked);
+                sleepPrefsArrived(d);
             }
             if (!later()) {
                 out.got = { k: k, d: d };
@@ -525,36 +527,46 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
-    // {book, at}: the book whose settings were last changed here, and when the server answered the save (Infinity until
-    // then: details asked for meanwhile may not hold the change). saveSettings, planAnswered.
-    var settingsChanged = null;
+    // What was picked here that the server's answers may not hold yet, by setting, the book's own (Speed, Boost) by book
+    // too: {value, at: when the server took it (Infinity: not yet), failed: it didn't, was: what an answer without it can
+    // hold: the server's value then and the picks before it}. This user's (forgetUser).
+    var picks = {};
 
-    // d.Settings: as they are here; d.Served: as the server last had them (loadDetail). They differ while a save hasn't
-    // gone through, or for good when it failed.
-    function saveSettings(d, changes) {
-        d.Settings = Object.assign({}, d.Settings, changes);
-        var c = settingsChanged = { book: d.Book.Id, at: Infinity };
-        api.post('Books/' + d.Book.Id + '/Settings', null, changes).then(function () {
-            var now = detailIs(d.Book.Id) ? state.detail : d;
-            now.Served = Object.assign({}, now.Served, changes);
-        }, function () { diag('settings not saved', changes); }).then(function () { c.at = Date.now(); });
+    function pickKey(d, name) {
+        return name === 'Speed' || name === 'Boost' ? d.Book.Id + name : name;
     }
 
-    // Newer details (d) of the book loaded here: another device's change is followed, a setting the server still has as it
-    // last was stays as it is here (one whose save failed).
-    function followSettings(d) {
-        var here = state.detail, was = here.Served || {}, now = d.Served || {};
-        d.Settings = Object.assign({}, now);
-        Object.keys(here.Settings || {}).forEach(function (key) {
-            if (now[key] === was[key]) {
-                d.Settings[key] = here.Settings[key];
+    function saveSettings(d, changes) {
+        var made = Object.keys(changes).map(function (name) {
+            var before = picks[pickKey(d, name)], was = [(d.served.settings || {})[name]];
+            if (before && !(before.at <= d.served.asked)) {
+                was = was.concat(before.was, before.value);
             }
+            return (picks[pickKey(d, name)] = { value: changes[name], at: Infinity, failed: false, was: was });
+        });
+        d.Settings = Object.assign({}, d.Settings, changes);
+        api.post('Books/' + d.Book.Id + '/Settings', null, changes).then(function () {
+            made.forEach(function (pick) { pick.at = Date.now(); });
+        }, function () {
+            made.forEach(function (pick) { pick.failed = true; });
+            diag('settings not saved', changes);
         });
     }
 
-    function keepSettings(d) {
-        d.Settings = state.detail.Settings;
-        d.Served = state.detail.Served;
+    // The settings of a book's details as the server gave them (served: loadDetail), with what was picked here
+    // over them: a pick saved since they were asked for, or whose save failed, until another device's change shows (the
+    // server has another value than it can have without the pick).
+    function withPicks(d) {
+        var out = Object.assign({}, d.served.settings);
+        ['Speed', 'DefaultSpeed', 'Boost', 'SleepTimer', 'BedtimeHour'].forEach(function (name) {
+            var pick = picks[pickKey(d, name)];
+            if (pick && pick.failed && pick.was.indexOf(out[name]) < 0) {
+                delete picks[pickKey(d, name)];
+            } else if (pick && (pick.failed || pick.at > d.served.asked)) {
+                out[name] = pick.value;
+            }
+        });
+        return out;
     }
 
     // ------------------------------------------------------------------ following the player
@@ -2325,12 +2337,7 @@
             if (!d) {
                 return true; // sent all the same: the book is shown once it plays (look)
             }
-            // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
-            // answered by then, may not be in these details: it stays.
-            var c = settingsChanged;
-            if (detailIs(d.Book.Id)) {
-                (c && c.at > start.pressedAt && c.book === d.Book.Id ? keepSettings : followSettings)(d);
-            }
+            d.Settings = withPicks(d); // a speed picked since they came included (setRate, with no file yet)
             showDetail(d);
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
@@ -3020,12 +3027,17 @@
     }
 
     // Whether anything was asked for since p was noted ({file, sent, starts}: countPicks), for its file: a Stop, another
-    // item, a start of DogEar's, the book's end. The one rule for a Play that waits and for a stream that broke off; that
-    // one outlives a start the server hasn't answered (startUnanswered), which may be refused.
+    // item, a start of DogEar's, the book's end. The one rule for a Play that waits and for a stream that broke off.
     function askedSince(p) {
-        return picksOver(p).since || (planPending() && !(p === lost && startUnanswered())) || playingId() !== p.file || endHandled(state.detail);
+        return leftSince(p) || planPending();
     }
 
+    // The same without DogEar's starts.
+    function leftSince(p) {
+        return picksOver(p).since || playingId() !== p.file || endHandled(state.detail);
+    }
+
+    // A start of DogEar's the server hasn't answered yet: it may be refused.
     function startUnanswered() {
         return planPending() && !state.planned.file;
     }
@@ -3161,16 +3173,16 @@
     var wentOn = 0;  // the book, left then (hub.leftAt), went on elsewhere while its stream was away: Play goes there
 
     // The break that still counts, or null. One rule, as waiting() is for a Play: anything asked for since ends it (a
-    // Stop, another item, a start of DogEar's once the server has answered it, the book's end), and so do five minutes with the stream still broken
-    // off, by the clock: a page the phone froze asks nothing hours later. Not while the stream asked for last is
-    // loading: its start, or its failure, settles it. A new stream that stands paused does too (the browser paused it
-    // as it loaded: a call, the headphones unplugged): the book is paused.
+    // Stop, another item, a start of DogEar's once the server has answered it, the book's end), and so do five minutes
+    // with the stream still broken off, by the clock: a page the phone froze asks nothing hours later. Not while the
+    // stream asked for last is loading: its start, or its failure, settles it. A new stream that stands paused does too
+    // (the browser paused it as it loaded: a call, the headphones unplugged): the book is paused.
     function reconnecting() {
         // The player says it plays for as long as it is broken off. A file's end is over once jellyfin-web heard of it, or
         // the listener went back from it: no new stream is to come.
-        if (lost && (askedSince(lost) || hub.player.paused() || (lost.ended && !hub.brokeOff()))) {
+        if (lost && (leftSince(lost) || (planPending() && !startUnanswered()) || hub.player.paused() || (lost.ended && !hub.brokeOff()))) {
             endLost();
-        } else if (lost && hub.brokeOff() && hub.clock() - lost.at > LOST_MS && !startUnanswered()) {
+        } else if (lost && hub.brokeOff() && hub.clock() - lost.at > LOST_MS && !startToCome(lost)) {
             endLost(true);
         }
         return lost;
@@ -3251,7 +3263,7 @@
         }
         r.looks++;
         lostSoon(r);
-        if (pressGoes(r) || startUnanswered()) {
+        if (startToCome(r)) {
             return;
         }
         if (!hub.brokeOff() || r.asking) {
@@ -3270,9 +3282,10 @@
         }
     }
 
-    // Whether a press made at the file's end (makeHeld) has its file still to come: it gets 15 s, as a kept one does.
-    function pressGoes(r) {
-        return !!r.pressed && hub.clock() - r.pressed < 15000;
+    // Whether a file is still to come that a press asked for: a start the server hasn't answered, or a press made at the
+    // file's end (makeHeld), which gets 15 s, as a kept one does.
+    function startToCome(r) {
+        return startUnanswered() || (!!r.pressed && hub.clock() - r.pressed < 15000);
     }
 
     function lostQuestion(r) {
@@ -3282,7 +3295,7 @@
         r.asking = true;
         askElsewhere(r.book, hub.clock() - r.left, function (moved, answered) {
             r.asking = false;
-            if (reconnecting() !== r || !hub.brokeOff() || pressGoes(r) || startUnanswered()) {
+            if (reconnecting() !== r || !hub.brokeOff() || startToCome(r)) {
                 return;
             }
             if (!answered) {
@@ -3623,21 +3636,19 @@
     // From the first book detail that has them, should none have arrived yet (sleepPrefsArrived); changed here too.
     function sleepPrefsFrom(d) {
         if (!sleepPrefs.loaded) {
-            sleepPrefsArrived(d, Infinity);
+            sleepPrefsArrived(d);
         }
         return sleepPrefs;
     }
 
-    // They are taken from each book's details as they arrive fresh from the server (loadDetail; asked: when it was asked
-    // for them), so a bedtime set or turned off on another device reaches a page left open for days (a TV, the desktop
-    // app). Not from details asked for before the server answered a save from here (settingsChanged): they may not hold
-    // it. The same object until another user signs in (forgetUser): the bedtime menu keeps it while it is open.
-    function sleepPrefsArrived(d, asked) {
-        var st = d && d.Settings, c = settingsChanged;
-        if (st && !(c && c.at > asked)) {
+    // They are taken from each book's details as they arrive fresh from the server (loadDetail), so a bedtime set or turned
+    // off on another device reaches a page left open for days (a TV, the desktop app); with what was picked here since
+    // (withPicks). The same object until another user signs in (forgetUser): the bedtime menu keeps it while it is open.
+    function sleepPrefsArrived(d) {
+        if (d && d.served.settings) {
             sleepPrefs.loaded = true;
-            sleepPrefs.timer = st.SleepTimer || null;
-            sleepPrefs.bedtime = st.BedtimeHour >= 0 ? st.BedtimeHour : null;
+            sleepPrefs.timer = d.Settings.SleepTimer || null;
+            sleepPrefs.bedtime = d.Settings.BedtimeHour >= 0 ? d.Settings.BedtimeHour : null;
         }
     }
 
@@ -4182,7 +4193,7 @@
                     return;
                 }
                 // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
-                if (!planPending() || state.planned.file) {
+                if (!startUnanswered()) {
                     queueMoved = !atEnd;
                     tellMove(pm, args[0], to, next && normId(hub.stoppedFor()));
                 }
@@ -6826,12 +6837,10 @@
 
     // ------------------------------------------------------------------ book actions (cards, buttons, menus)
 
-    // Marking it not played clears the listener's place, so the server is asked first whether it is played still: what shows
-    // can be older (a page's kept copy, loadScreen; a card), the book started again since.
+    // Marking it not played clears the listener's place, so only a book played still (ifFinished): what shows can be older
+    // (a page's kept copy, loadScreen; a card), the book started again since.
     function togglePlayed(b) {
-        var req = !isFinished(b) ? api.post('Books/' + b.Id + '/Finished') : loadDetail(b.Id, true).then(function (d) {
-            return isFinished(d.Book) ? api.del('Books/' + b.Id + '/Progress') : null;
-        });
+        var req = isFinished(b) ? api.del('Books/' + b.Id + '/Progress', { ifFinished: true }) : api.post('Books/' + b.Id + '/Finished');
         return req.then(function () {
             bookChanged(b.Id);
         }, function () { toast('Could not update progress'); });
@@ -7080,7 +7089,7 @@
                 if (detailIs(id)) {
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
-                    keepSettings(fresh);
+                    fresh.Settings = state.detail.Settings;
                     showAgain(fresh);
                     render();
                     tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
@@ -9929,7 +9938,7 @@
         state.creditsAllowed = null;
         state.itemId = null;
         state.resolving = null;
-        settingsChanged = null;
+        picks = {};
         render();
         tickSoon();
         earlyHome = null;
