@@ -9,7 +9,7 @@ const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('../../../tools/fake-jellyfin');
+const { installFakeMedia, makePlaybackManager, makeDeps, makePluginManager, eventsOf } = require('../../../tools/fake-jellyfin');
 const { checks } = require('../../../tools/checks');
 const { ownPlayers, leftEmpty, playsSong } = require('./own-players');
 
@@ -12826,6 +12826,89 @@ run(async () => {
             w.close();
         }
     }
+    // ---------------- jellyfin-web's connection test before a play: none for a light file of a book
+    // (dogear-bug-first-play-bitrate-test)
+    {
+        // A page away from the server's network, with jellyfin-web's appSettings (appSettings.js 12.4 lines 56-89) on
+        // DogEar's hands, saved as given. t.asks logs what a play asks of them: 'test' or 'no test', then the limit read.
+        // The fake playbackManager reads the settings by their keys (an open item: all-task-fake-app-settings), so its
+        // keys go through the two functions here. bitrates: those of book2's files (null: an item with none).
+        const page = async (bitrates, saved) => {
+            const asks = [];
+            let settings = null, plugins = null;
+            const keys = {
+                get(key) {
+                    const type = key.split('-')[1];
+                    if (key.startsWith('maxbitrate')) {
+                        const limit = settings.maxStreamingBitrate(false, type);
+                        asks.push('limit ' + limit);
+                        return limit;
+                    }
+                    const auto = settings.enableAutomaticBitrateDetection(false, type);
+                    asks.push(auto ? 'test' : 'no test');
+                    return String(auto);
+                },
+                set(key, value) { settings.maxStreamingBitrate(false, key.split('-')[1], value); }
+            };
+            const t = await setup('#/details?id=' + BOOK2_PAGE, Object.assign({
+                __own: true,
+                __items: Object.fromEntries(MULTI_IDS.map((id, i) => [id, { RunTimeTicks: 5 * MIN, MediaSources: bitrates[i] && [{ Id: id, Bitrate: bitrates[i] }] }])),
+                __before: d => { plugins = makePluginManager(d.defaultView); },
+                __pm: { appSettings: keys, inNetwork: false, bandwidth: 4000000, get pluginManager() { return plugins; } },
+                __made: (pm, deps) => {
+                    settings = Object.assign(deps.appSettings, {
+                        enableAutomaticBitrateDetection(inNetwork, type, value) {
+                            if (value !== undefined) { saved.auto = value; }
+                            return saved.auto !== false;
+                        },
+                        maxStreamingBitrate(inNetwork, type, value) {
+                            if (value !== undefined) { saved.max = value; }
+                            return saved.max || 1500000;
+                        }
+                    });
+                }
+            }, BOOK2_LOCATE));
+            // as player.js hands it over once jellyfin-web registers its first plugin (player.test.js)
+            t.hub.plugins({ loadPlugin: module => module.then(m => plugins.register(new m.default())) });
+            await turns();
+            return Object.assign(t, { asks, plugins });
+        };
+        // NONE's limit isn't 0: jellyfin-web would read the settings' for the file's next streams (seen live; the fake
+        // puts its own 1500000 for a 0)
+        const LIGHT = [64000, 64000, 64000], NONE = ['no test', 'limit 150000000'], TEST = ['test'];
+        const start = t => t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        const song = t => t.pm.play({ items: [t.itemFor(SONG)] }), queueSong = t => t.pm.queue({ items: [t.itemFor(SONG)] });
+        const next = t => t.pm.nextTrack(), previous = t => t.pm.previousTrack(), ends = t => playToEnd(t.w, t.hub.element(), 300);
+        const card = t => t.pm.play({ ids: [MULTI_IDS[1]] });
+        // each step with what its play asks
+        for (const [what, bitrates, steps, saved = {}] of [
+            ['a light book, Next, Previous, a file\'s end and a pick in the queue: none', LIGHT, [[start, NONE], [next, NONE], [previous, NONE], [ends, NONE], [t => pickInQueue(t, 2), NONE]]],
+            ['a light book\'s file played from Jellyfin\'s own page: none', LIGHT, [[card, NONE]]],
+            ['by each file, 500 kbps still light: the test for the heavier alone', [500000, 500001, 64000], [[start, NONE], [next, TEST], [next, NONE]]],
+            ['a file with no bitrate known: the test', [null, 64000, 64000], [[start, TEST], [next, NONE]]],
+            ['a quality set by hand: that one', LIGHT, [[start, ['no test', 'limit 64000']]], { auto: false, max: 64000 }],
+            ['a song after a light book, played or queued: the test', LIGHT, [[start, NONE], [queueSong, []], [next, NONE], [next, NONE], [next, TEST], [start, NONE], [song, TEST]]]
+        ]) {
+            const was = JSON.stringify(saved), t = await page(bitrates, saved), got = [];
+            await waitFor(() => t.doc.querySelector('.abp-book [data-act="resume"]'));
+            for (const [step] of steps) {
+                t.asks.length = 0;
+                await step(t);
+                await wait(1500);
+                got.push(t.asks.join());
+            }
+            check('the connection test: ' + what, got.join(' | ') === steps.map(s => s[1].join()).join(' | '), got.join(' | '));
+            const tested = got.includes('test');
+            check('... the settings saved are the listener\'s, or a test\'s answer', tested ? saved.max === 4000000 && saved.auto === undefined : JSON.stringify(saved) === was, JSON.stringify(saved));
+            t.w.close();
+        }
+        // A play DogEar can't judge (another plugin's wrapper of getCurrentPlayer throwing) goes on, with the test.
+        const t = await page(LIGHT, {});
+        t.pm.getCurrentPlayer = () => { throw new Error('a wrapper failed'); };
+        const passed = await t.plugins.ofType('preplayintercept')[0].intercept({ item: t.itemFor(MULTI_IDS[0]) }).then(() => true, () => false);
+        check('the connection test: an error of DogEar\'s doesn\'t refuse the play', passed);
+        t.w.close();
+    }
     // ---------------- Next, Previous or a file picked in the queue while the server is away: the press waits for DogEar's
     // server, and the file playing goes on without an answer (dogear-bug-next-server-away)
     {
@@ -19437,6 +19520,8 @@ run(async () => {
             __made: (made, deps) => {
                 watch(made, 'playbackManager');
                 watch(deps.appRouter, 'appRouter');
+                Object.assign(deps.appSettings, { enableAutomaticBitrateDetection: () => true, maxStreamingBitrate: () => 1500000 });
+                watch(deps.appSettings, 'appSettings');
                 watch(Object.getPrototypeOf(deps.ServerConnections.getApiClient('srv1')), 'ApiClient.prototype', ['stopActiveEncodings']);
             }
         });
@@ -19500,6 +19585,8 @@ run(async () => {
             'audiobooks.js: the now-playing bar\'s slider.getBubbleText', 'audiobooks.js: the now-playing bar\'s slider.setBufferedRanges',
             'audiobooks.js: navigator.mediaSession.metadata',
             'audiobooks.js: NativeShell.updateMediaSession', 'audiobooks.js: NativeShell.hideMediaSession',
+            // the connection's test before a play, which a light file doesn't need
+            'audiobooks.js: appSettings.enableAutomaticBitrateDetection', 'audiobooks.js: appSettings.maxStreamingBitrate',
             // the Android app's back closes DogEar's screens first; Jellyfin's router changes pages
             'audiobooks.js: NavigationHelper.goBack', 'audiobooks.js: history.pushState', 'audiobooks.js: history.replaceState'
         ];

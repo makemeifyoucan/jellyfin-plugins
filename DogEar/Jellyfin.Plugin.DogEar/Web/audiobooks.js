@@ -11,7 +11,8 @@
  *              following the player [looking at the player · a change on its way] · when to look at the player ·
  *              where the player is in the book · the book's end [Jellyfin's queue after the book] ·
  *              reaching the player reliably [how long the player takes to respond] ·
- *              starting a book [what is queued with the book · watching the start until it plays] ·
+ *              starting a book [the connection test a light file doesn't need · what is queued with the book ·
+ *              watching the start until it plays] ·
  *              commands [seeks and skips · play and pause · Play after a long pause · a stream that broke off · chapters and stop] ·
  *              smart rewind · voice boost · speed · sleep timer ·
  *              next, previous and seeks by chapter [a press held until the server answers ·
@@ -561,8 +562,9 @@
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, whether a Play after one waits
     // (and a Pause asked meanwhile), a speed picked in Jellyfin's own controls, a file played to its end, how a start
-    // went, a seek landed, a Stop asked for, and its diagnostics. Once jellyfin-web has made it (ready), its playback
-    // events are hooked, and the settings asked for (a hidden page, which boot leaves alone).
+    // went, a seek landed, a Stop asked for, its diagnostics, and jellyfin-web's pluginManager handed over. Once
+    // jellyfin-web has made the player (ready), its playback events are hooked, and the settings asked for (a hidden
+    // page, which boot leaves alone).
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
@@ -580,6 +582,7 @@
         hub.started = onStarted;
         hub.seeked = onSeeked;
         hub.log = diag;
+        hub.plugins = addStartWatch;
         hub.stopAsked = function () {
             creditsWaits.splice(0).forEach(function (over) { over(false); });
         };
@@ -587,6 +590,7 @@
             // each on its own: one that fails keeps no other from being hooked
             safely('player hook', hookPlayer);
             safely('sign-in hook', hookSignIn);
+            safely('connection test hook', hookConnectionTest);
             safely('queue watch', function () { watchQueue(player); });
             safely('pause watch', function () { watchPauseBetween(player); });
             tickSoon();
@@ -2362,6 +2366,77 @@
             diag('local play failed', String(e && e.message || e));
             tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
         }
+    }
+
+    // ---- the connection test a light file doesn't need
+    //
+    // Before every play and every change of file, jellyfin-web measures the connection and waits for the answer
+    // (`playbackmanager.js` 12.4 lines 2407 and 2606-2633, detectBitrate; `utils/bitrateTest.ts`). An answer is kept an
+    // hour, but under about 800 kbps the first test (500 KB) ends at its 5 s limit with none, so on a weak signal every
+    // one waits again. The answer only says from what bitrate on the server converts a file, and no finished test answers
+    // less than 560 kbps, 70% of those 800 (but by the mistake in Android's limit, jellyfin-web #8554, which has files
+    // converted that needn't be): it can't matter to a file under that. Heavier ones (FLAC) keep the test: on a weak
+    // signal they need it.
+    // jellyfin-web asks its plugins of type preplayintercept before each play, just before the test, with the item about
+    // to play (runInterceptors, lines 2400 and 2458-2496), however the play came: DogEar's start, Next, a file's end, a
+    // card of Jellyfin's. One of DogEar's notes there whether it is a light file for DogEar's player. jellyfin-web's
+    // setting for automatic quality then says no, once, and the quality it reads instead is the one it has for music on
+    // the server's network. The settings themselves stay as they are, and a quality the listener set by hand counts.
+    var LIGHT_BITRATE = 500000; // above any MP3 (320 kbps), under what a test can answer
+    // jellyfin-web's own number for "always play the file as it is" (appSettings.js 12.4 line 85). Not 0, none: it keeps the
+    // number for the file's next streams (a seek in a converted one), and for 0 reads the settings' then
+    // (playbackmanager.js lines 1383 and 1741), an old one maybe.
+    var NO_LIMIT = 150000000;
+    var untested = ''; // 'test': the play on its way needs no test; 'limit': it had none, and reads its limit next
+
+    // Whether an item is a file for DogEar's player here that no answer of the test could have converted.
+    function isLight(item) {
+        var sources = item.MediaSources || [];
+        return playingHere() && !!hub.player && hub.player.canPlayItem(item) && sources.length > 0 && sources.every(function (s) {
+            return s.Bitrate > 0 && s.Bitrate <= LIGHT_BITRATE; // the server's own number, which it compares with the limit
+        });
+    }
+
+    // Last among them (jellyfin-web's own have priorities up to 10, and one can wait for the listener). It lets every play
+    // through: a refusal, or an error, would cancel it.
+    function StartWatch() {
+        this.name = 'DogEar Start Watch';
+        this.type = 'preplayintercept';
+        this.id = 'dogearstartwatch';
+        this.priority = 100;
+        this.intercept = function (options) {
+            untested = safely('connection test', function () { return isLight(options.item); }) ? 'test' : '';
+            return Promise.resolve();
+        };
+    }
+
+    // pluginManager loads a plugin given as a promise of its module (pluginManager.js 12.4, loadPlugin).
+    function addStartWatch(pluginManager) {
+        pluginManager.loadPlugin(Promise.resolve({ default: StartWatch }));
+    }
+
+    function hookConnectionTest() {
+        var settings = jellyfin('appSettings');
+        if (!settings || settings.__abpHooked || typeof settings.enableAutomaticBitrateDetection !== 'function' || typeof settings.maxStreamingBitrate !== 'function') {
+            return;
+        }
+        settings.__abpHooked = true;
+        var automatic = settings.enableAutomaticBitrateDetection, limit = settings.maxStreamingBitrate;
+        settings.enableAutomaticBitrateDetection = function (inNetwork, mediaType, value) {
+            var answer = automatic.apply(this, arguments);
+            if (untested !== 'test' || mediaType !== 'Audio' || value !== undefined) {
+                return answer;
+            }
+            untested = answer ? 'limit' : '';
+            return false;
+        };
+        settings.maxStreamingBitrate = function (inNetwork, mediaType, value) {
+            if (untested !== 'limit' || mediaType !== 'Audio' || value !== undefined) {
+                return limit.apply(this, arguments);
+            }
+            untested = '';
+            return NO_LIMIT;
+        };
     }
 
     // ---- what is queued with the book: kept through a start within it
