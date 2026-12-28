@@ -3913,6 +3913,72 @@
         }
     }
 
+    // Jellyfin's Next or Previous (name), jumping chapters. Only while the book's file plays or is paused (here, or on the
+    // device controlled from here), or DogEar's own start of another of its files is on its way (planPending: the player
+    // holds nothing until it plays). Otherwise, between two items, a nextTrack is jellyfin-web's own, going on through its
+    // queue (onPlaybackStopped), to the book's next file or to an item queued after the book.
+    function hookMove(pm, name) {
+        var orig = pm[name];
+        if (typeof orig !== 'function') {
+            return;
+        }
+        pm[name] = function () {
+            prevPress = false;
+            var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
+            var to = function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; };
+            var pass = function (atEnd) {
+                if (!atEnd && keepMove(pm, args[0], next ? 1 : -1)) {
+                    return;
+                }
+                // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
+                if (!planPending() || state.planned.file) {
+                    queueMoved = !atEnd;
+                    tellMove(pm, args[0], to, next && normId(hub.stoppedFor()));
+                }
+                if (atEnd) {
+                    coming = null; // the file playing ended first: jellyfin-web's own move takes the press's place
+                } else {
+                    noteMove(pm, args[0], next ? 1 : -1, to);
+                }
+                return orig.apply(pm, args);
+            };
+            if (passingKept) {
+                passingKept = false;
+                return pass();
+            }
+            // jellyfin-web's own, at a file's end (onPlaybackStopped, `playbackmanager.js:3599` at 12.4), isn't the
+            // listener's Next: with a start of DogEar's on its way it went on a chapter from there, one too far. Once
+            // that start's play is sent nothing is played for it (it would replace the start's file); before, or with
+            // no start, the queue goes on.
+            if (next && fileEnded) {
+                fileEnded = false;
+                return planPending() && state.planned.file ? undefined : pass(true);
+            }
+            if (next && audioEl() && creditsUnheard()) {
+                return; // the book has ended, the next one on its way (bookEnded): not on into its credits' own file
+            }
+            if (audioEl() || remoteOn() || planPending()) {
+                if (chapterNavActive()) {
+                    return move();
+                }
+                var nav = pausedChapterNav(next);
+                if (nav === null) {
+                    return;
+                }
+                if (nav) {
+                    if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
+                        return nextChapter(); // waiting at its skipped end credits: the book ends, whatever is queued
+                    }
+                    var at = currentChapter().Index, goes = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
+                    return inQueueOrder(pm, next, goes).then(function (ours) {
+                        return !ours ? pass() : next ? nextChapter() : goChapter(goes, 'pressed');
+                    });
+                }
+            }
+            return pass();
+        };
+    }
+
     // Jellyfin's playbackManager, hooked once: its playback events, and next and previous (the lock screen and the
     // notification on Android, media keys and the now-playing bar everywhere) jumping chapters.
     function hookPlayer() {
@@ -3926,71 +3992,8 @@
         // Seeking to a time (the lock screen's seekto in a browser, the Android app's notification) seeks in the
         // chapter while they show the chapter.
         hookControlsSeek(pm);
-        // Only while the book's file plays or is paused (here, or on the device controlled from here), or DogEar's own
-        // start of another of its files is on its way (planPending: the player holds nothing until it plays). Otherwise,
-        // between two items, a nextTrack is jellyfin-web's own, going on through its queue (onPlaybackStopped), to the
-        // book's next file or to an item queued after the book.
-        ['nextTrack', 'previousTrack'].forEach(function (name) {
-            var orig = pm[name];
-            if (typeof orig !== 'function') {
-                return;
-            }
-            pm[name] = function () {
-                prevPress = false;
-                var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
-                var to = function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; };
-                var pass = function (atEnd) {
-                    if (!atEnd && keepMove(pm, args[0], next ? 1 : -1)) {
-                        return;
-                    }
-                    // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
-                    if (!planPending() || state.planned.file) {
-                        queueMoved = !atEnd;
-                        tellMove(pm, args[0], to, next && normId(hub.stoppedFor()));
-                    }
-                    if (atEnd) {
-                        coming = null; // the file playing ended first: jellyfin-web's own move takes the press's place
-                    } else {
-                        noteMove(pm, args[0], next ? 1 : -1, to);
-                    }
-                    return orig.apply(pm, args);
-                };
-                if (passingKept) {
-                    passingKept = false;
-                    return pass();
-                }
-                // jellyfin-web's own, at a file's end (onPlaybackStopped, `playbackmanager.js:3599` at 12.4), isn't the
-                // listener's Next: with a start of DogEar's on its way it went on a chapter from there, one too far. Once
-                // that start's play is sent nothing is played for it (it would replace the start's file); before, or with
-                // no start, the queue goes on.
-                if (next && fileEnded) {
-                    fileEnded = false;
-                    return planPending() && state.planned.file ? undefined : pass(true);
-                }
-                if (next && audioEl() && creditsUnheard()) {
-                    return; // the book has ended, the next one on its way (bookEnded): not on into its credits' own file
-                }
-                if (audioEl() || remoteOn() || planPending()) {
-                    if (chapterNavActive()) {
-                        return move();
-                    }
-                    var nav = pausedChapterNav(next);
-                    if (nav === null) {
-                        return;
-                    }
-                    if (nav) {
-                        if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
-                            return nextChapter(); // waiting at its skipped end credits: the book ends, whatever is queued
-                        }
-                        var at = currentChapter().Index, goes = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
-                        return inQueueOrder(pm, next, goes).then(function (ours) {
-                            return !ours ? pass() : next ? nextChapter() : goChapter(goes, 'pressed');
-                        });
-                    }
-                }
-                return pass();
-            };
-        });
+        hookMove(pm, 'nextTrack');
+        hookMove(pm, 'previousTrack');
         hookQueuePick(pm);
         hookListPick(pm);
     }
