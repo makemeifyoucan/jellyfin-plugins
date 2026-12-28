@@ -31,7 +31,8 @@ function loadingPlayer(player) {
 // put back on the player still has its.
 // - item; openings: its playOptions, noted now: a new press of Resume gives the item its own while this one plays (2353);
 // - stream: the one last noted at its place, none before; ticks: the place, noted there or sought to; paused;
-// - sought: the ticks of the last seek, or of the place where Jellyfin was seen to read another (stream-position);
+// - sought: the ticks of the last seek, Jellyfin's or by the browser's own controls (noteRead), or of the place where
+//   Jellyfin was seen to read another (stream-position);
 // - asked, askedAt: the ticks of a seek that asked the server for a stream of its own, still to come, and when;
 // - sent: the stream about to be sent to the item's place (stream-position);
 // - loading-place's: played, once the player has said 'playing' for the item; atZero, once a report may have taken its
@@ -46,10 +47,10 @@ function newNotes(stream) {
     return { item: stream.item, openings: [(stream.item || {}).playOptions] };
 }
 
-// Those of an item that has been at its place, in this stream or one before; else null.
+// Those of an item that is known to be paused or not, in this stream or one before; else null.
 function lastOf(player) {
     var notes = player.streamInfo ? placeNotes(player) : null;
-    return notes && notes.stream ? notes : null;
+    return notes && notes.paused !== undefined ? notes : null;
 }
 
 // read(player), by the player's own time.
@@ -68,29 +69,34 @@ function timeTicks(player) {
     return Math.floor(10000 * (Number(player.currentTime()) || 0)) + (player.streamInfo.transcodingOffsetTicks || 0);
 }
 
-// Whether the item of a player holding a stream is at its place there, so that the player's time and pause are its own:
+// The element's time of a player whose stream has the player, so that its pause is the item's own; else -1:
 // - the stream has started (a change's is marked so once its play is answered, 1815; before that the element can hold
 //   the old one still, with the new one's offset), and isn't about to be sent elsewhere, nor to give way to one a seek
 //   asked for (noteSeek);
 // - the element of one of jellyfin-web's players has something of it, no error, and no seek under way: not one a Pause
 //   made Jellyfin take for started, nor one whose file was refused, which Chromium pauses, nor one that waits for the
-//   part sought to, whose player gives the old time until then (htmlVideoPlayer/plugin.js v12.4 1987-2000);
-// - it is above 0, or at its beginning: at 0, knowing how long the item is. Not a stream that hasn't been above 0 yet
-//   and is still to go to its place: a change's, or one asked to start further on, which jellyfin-web sends there once
-//   it plays (htmlMediaHelper.js 135), long after when the browser refused to start it.
-function streamLoaded(player) {
+//   part sought to, whose player gives the old time until then (htmlVideoPlayer/plugin.js v12.4 1987-2000).
+function heldTime(player) {
     var stream = player.streamInfo, notes = placeNotes(player), el = null;
     if (!stream.started || notes.sent === stream || (notes.asked !== undefined && Date.now() - notes.askedAt < SEEK_ANSWERED)) {
-        return false;
+        return -1;
     }
     if (webPlayer(player)) {
         el = player._mediaElement || loadElement(player); // the audio player's own, spared a search of the page
         if (!el || !el.readyState || el.error || el.seeking) {
-            return false;
+            return -1;
         }
     }
-    return (el || { currentTime: player.currentTime() }).currentTime > 0 ||
-        ((notes.stream === stream || !(isReload(stream) || startOf(stream))) && !!player.duration());
+    return Number((el || { currentTime: player.currentTime() }).currentTime) || 0;
+}
+
+// Whether the item of a player holding a stream is at its place there, so that the player's time is its own, too: above
+// 0, or at its beginning: at 0, knowing how long the item is. Not a stream that hasn't been above 0 yet and is still to
+// go to its place: a change's, or one asked to start further on, which jellyfin-web sends there once it plays
+// (htmlMediaHelper.js 135), long after when the browser refused to start it.
+function streamLoaded(player) {
+    var stream = player.streamInfo, time = heldTime(player);
+    return time > 0 || (!time && (placeNotes(player).stream === stream || !(isReload(stream) || startOf(stream))) && !!player.duration());
 }
 
 // Where a stream was asked to start.
@@ -158,6 +164,9 @@ function noteRead(play, player) {
     }
     var stream = player.streamInfo, notes = placeNotes(player);
     if (!streamLoaded(player)) {
+        if (notes.paused === undefined && !isReload(stream) && !heldTime(player) && player.duration()) {
+            notes.paused = play.IsPaused; // the browser refused to start it, short of its place
+        }
         return !!(notes.stream || notes.played);
     }
     if (notes.stream !== stream) {
@@ -169,6 +178,8 @@ function noteRead(play, player) {
             notes.sent = stream;
             return true;
         }
+    } else if (play.PositionTicks < notes.ticks - SOUGHT_NEAR || play.PositionTicks > notes.ticks + POSITION_NEAR) {
+        notes.sought = play.PositionTicks; // by the browser's own controls (an iPhone's full screen, picture in picture)
     }
     notes.ticks = play.PositionTicks;
     notes.paused = play.IsPaused;

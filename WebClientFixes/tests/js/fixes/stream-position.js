@@ -273,7 +273,8 @@ test('stream-position', async check => {
     // A film converted over plain HTTP, its quality changed on a slow server, 15 s played on as it answers: from where
     // the change was asked for, as Jellyfin has it, and not converted once more.
     const t = await streamChanges('f=stream-position', { http: true });
-    await bitrate(t); t.media.advance(t.elem, 15); t.position();
+    await bitrate(t);
+    for (let i = 0; i < 15; i++) { t.media.advance(t.elem, 1); t.position(); }
     await t.reload(); await t.plays(); t.media.advance(t.elem, 1); await settle(); await wait(10);
     check('stream-position: a film 15 s on as a slow server answers its change: not sent for again, nothing counted', t.reads().join() === String(AT_826) && !appliedCount(t.w, 'stream-position'), `${t.reads()} ${appliedCount(t.w, 'stream-position')}`);
 });
@@ -284,7 +285,31 @@ test('stream-position', async check => {
     t.elem.audioTracks = [];
     await bitrate(t); await t.reload(); t.player.streamInfo.playMethod = 'DirectPlay';
     await audioTrack(t); await settle(); await t.reload();
-    check('stream-position: watching: a sound track\'s change that reads the time later: the bug told, sent to 8:26', t.reads()[1] === 0 && t.player.streamInfo.playerStartPositionTicks === AT_826 && checksOf(t) === 'stream-position:bug', `${t.reads()} ${t.player.streamInfo.playerStartPositionTicks} ${checksOf(t)}`);
+    check('stream-position: watching: a sound track\'s change that reads the time later: the bug told, sent to 8:26', t.reads()[1] === 0 && t.player.streamInfo.playerStartPositionTicks === AT_826 && checksOf(t) === 'stream-position:bug' && /a reload after setAudioStreamIndex/.test(JSON.stringify(t.posts)), `${t.reads()} ${t.player.streamInfo.playerStartPositionTicks} ${checksOf(t)}`);
+});
+test('stream-position', async check => {
+    // The browser's own controls (an iPhone's full screen, picture in picture) used after a change was asked for, which
+    // set the element's time with no word to Jellyfin.
+    const drag = to => restarted('f=stream-position', { before: t => { t.elem.currentTime = to; t.position(); } });
+    const [on, back] = await Promise.all([drag(540), drag(500)]);
+    check('stream-position: a place taken by the browser\'s own controls after a change was asked for: the new stream starts there', on.start === NINE && back.start === 5000000000, `${on.start} ${back.start}`);
+});
+test('stream-position', async check => {
+    // Watching, the fix coming on as the bug is told: a place sought to since the wrong read is the one kept, and a film
+    // opened at 5:00, changed as it first loads, goes to 5:00.
+    const [since, first] = await Promise.all([{ hls: true }, { hls: true, loading: true, start: 3000000000 }].map(o => streamChanges('f=&w=stream-position', o)));
+    await bitrate(since); await since.reload(); await audioTrack(since); toNine(since); await settle(); await since.reload();
+    await first.change(() => first.pm.setAudioStreamIndex(2, first.player)); await first.reload();
+    const starts = [since, first].map(t => t.pm.streamInfos.slice(-1)[0].playerStartPositionTicks).join();
+    check('stream-position: watching: the bug told, its stream sent to the place sought to since, or to where the film was opened', starts === `${NINE},3000000000` && since.reads()[1] === 0 && first.reads()[0] === 0 && [since, first].every(t => checksOf(t) === 'stream-position:bug'), `${starts} ${since.reads()} ${first.reads()} ${checksOf(since)} ${checksOf(first)}`);
+});
+test('stream-position', async check => {
+    // Watching, where the browser changes sound tracks itself. A converted film, whose time Jellyfin reads at once and
+    // right, then 9:00 sought: no bug. And a track it can change, nothing reloaded: a later reload isn't named after it.
+    const t = await streamChanges('f=&w=stream-position', { hls: true });
+    t.elem.audioTracks = [];
+    await audioTrack(t); hangs(t, () => toNine(t)); t.position(); await t.reload();
+    check('stream-position: watching: a sound track\'s change read right, 9:00 sought since: no bug told', !checksOf(t) && t.reads().join() === String(AT_826), `${t.reads()} ${checksOf(t)}`);
 });
 test('stream-position', async check => {
     // Watching: the bug told, and the fix on from then on: the stream Jellyfin asked for at 0:00 starts at 8:26 too.

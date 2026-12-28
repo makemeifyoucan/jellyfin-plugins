@@ -343,7 +343,7 @@ test('early-pause', async check => {
 });
 test('early-pause', async check => {
     // A paused film played as a file, its quality changed twice: the first change's play, ended by the second's stream,
-    // which jellyfin-web answers as a success (htmlMediaHelper.js 183), doesn't pause that one as it loads.
+    // which jellyfin-web answers as a success (htmlMediaHelper.js v12.4 203-207), doesn't pause that one as it loads.
     const t = await streamChanges('f=early-pause', { start: 0 });
     t.pm.pause(t.player); await settle(); t.position();
     let pauses = 0;
@@ -353,6 +353,24 @@ test('early-pause', async check => {
     const loading = pauses;
     await t.plays(); await settle();
     check('early-pause: a paused film\'s quality changed twice: the second stream left to load, then paused, counted once', !loading && pauses === 1 && appliedCount(t.w, 'early-pause') === 1, `${loading} ${pauses} ${appliedCount(t.w, 'early-pause')} ${t.player.paused()}`);
+});
+test('early-pause', async check => {
+    // A paused film's quality changed twice, the second stream Jellyfin's but not yet the element's (hls.js downloading):
+    // the first one, loaded by then, is paused. And a film opened at 5:00 that the browser refused to start, changed.
+    const t = await streamChanges('f=early-pause', { start: 0 });
+    t.pm.pause(t.player); await settle(); t.position();
+    await bitrate(t); await t.reload();
+    const stream = t.player.streamInfo;
+    t.player.streamInfo = Object.assign({}, stream); // the second one's
+    await t.plays(); await settle();
+    check('early-pause: a paused film\'s quality changed twice, the second stream still to reach the element: the first one paused', t.player.paused() && appliedCount(t.w, 'early-pause') === 1, `${t.player.paused()} ${appliedCount(t.w, 'early-pause')}`);
+    const refused = await streamChanges('f=early-pause', { start: 3000000000, loading: true });
+    refused.elem.play = () => Promise.reject(Object.assign(new Error(), { name: 'NotAllowedError' }));
+    refused.player.streamInfo.started = true; refused.elem.pause();
+    Object.defineProperties(refused.elem, { readyState: { get: () => 4 }, duration: { get: () => 600 }, currentTime: { configurable: true, get: () => 0, set() {} } });
+    refused.position();
+    await refused.change(() => refused.pm.setAudioStreamIndex(2, refused.player)); await refused.reload();
+    check('early-pause: a film opened at 5:00 that the browser refused to start: known to be paused', refused.player.streamInfo.__wcfNotes.paused === true, String(refused.player.streamInfo.__wcfNotes.paused));
 });
 test('early-pause', async check => {
     // Another plugin's wrappers of the three commands (marked, as DogEar's are), put on before the fix's or after:

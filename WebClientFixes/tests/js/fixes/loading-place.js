@@ -505,6 +505,13 @@ test('loading-place', async check => {
     check('loading-place: a Live TV channel left as its new quality loads: nothing counted or judged', !appliedCount(t.w, 'loading-place') && !checksOf(t), `${appliedCount(t.w, 'loading-place')} ${checksOf(t)}`);
 });
 test('loading-place', async check => {
+    // One left before it starts: marked failed, or the server would have it as watched.
+    const t = await loadingAt('f=loading-place', { start: 0, saved: 0 });
+    t.pm.streamInfos[1].item.Type = 'TvChannel';
+    await t.pm.stop(); await followed();
+    check('loading-place: a Live TV channel stopped as it loads: failed', /failed$/.test(t.stopped()), t.stopped());
+});
+test('loading-place', async check => {
     // A film picked twice, each pick fetching the item for itself, and the first pick's answer the last to come:
     // skipped-load keeps that play from starting. Left at 1:40, as its new quality loads.
     const t = await firstStop('f=loading-place,skipped-load', { slow: true, film: true, registered: true });

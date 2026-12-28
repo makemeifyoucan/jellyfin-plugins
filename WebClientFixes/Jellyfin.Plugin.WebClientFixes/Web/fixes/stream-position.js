@@ -29,7 +29,7 @@ function placedTime(player, own) {
     // Asked of Jellyfin, so that one whose getCurrentTicks is right is seen as such.
     var place = placeOf(player), was = readOwn(foundPm.getCurrentTicks, player) || 0;
     var wrong = Math.abs(was - place) > POSITION_NEAR;
-    player.__wcfTimeRead = wrong || (isReload(stream) && !own && place > POSITION_NEAR) ? { wrong: wrong, place: place, was: was } : null;
+    player.__wcfTimeRead = wrong || (isReload(stream) && !own && place > POSITION_NEAR) ? { wrong: wrong, place: place, was: was, sought: placeNotes(player).sought } : null;
     return repairing('stream-position') ? (place - (stream.transcodingOffsetTicks || 0)) / 10000 : own;
 }
 
@@ -85,7 +85,11 @@ function tellPosition(stream, player) {
         if (kept) {
             applied('stream-position', change.name + ': kept ' + clock(read.place) + ' (Jellyfin read ' + clock(read.was) + ')');
         } else {
-            placeNotes(player).sought = read.place; // the fix is on from here, and this stream's start wrong (startAtPlace)
+            // The fix is on from here, and this stream's start wrong (startAtPlace): the place is the one kept, or sought
+            // to since.
+            var notes = placeNotes(player);
+            notes.ticks = notes.ticks === undefined ? read.place : notes.ticks;
+            notes.sought = notes.sought === read.sought ? read.place : notes.sought;
         }
     }
 }
@@ -101,12 +105,13 @@ function hookStreamChanges(pm) {
                 // Where it is now, if it plays: the last state read can be a quarter of a second old.
                 attempt('playbackManager.' + name, noteRead, [{ PositionTicks: readOwn(timeTicks, player), IsPaused: player.paused() }, player]);
                 player.__wcfTimeRead = null;
+                var later = name === 'setAudioStreamIndex' && player.streamInfo.playMethod !== 'Transcode' && !!player.canSetAudioStreamIndex && player.canSetAudioStreamIndex();
                 var result = method.apply(this, arguments);
                 // A quality change reads the time later (it asks the server first, 1410), and so does a sound track's where
                 // the player can change it itself, but not this one (1352). Else at once, or nothing is reloaded.
-                if (name === 'setMaxStreamingBitrate' || player.__wcfTimeRead ||
-                    (name === 'setAudioStreamIndex' && player.canSetAudioStreamIndex && player.canSetAudioStreamIndex())) {
-                    player.__wcfChange = { name: name, read: player.__wcfTimeRead };
+                // One it can change reloads nothing, and the next reload is judged in its stead (an error's retry).
+                if (name === 'setMaxStreamingBitrate' || player.__wcfTimeRead || later) {
+                    player.__wcfChange = { name: later ? 'a reload after ' + name : name, read: player.__wcfTimeRead };
                 }
                 return result;
             };

@@ -54,10 +54,11 @@
 // at each stop, unless a progress report may have taken the item to 0:00 before it. Watching, the bug is only told,
 // and the fix is on from then on.
 
-// The item player was handed, of a kind the server keeps a place for (above), so not a Live TV channel; else null.
+// The item player was handed, of a kind the server keeps a place for (above), or a Live TV channel, whose stop before it
+// plays the server would count as watched; else null.
 function placedItem(player) {
     var stream = loadingPlayer(player) && player.streamInfo, item = stream && stream.item;
-    return item && !channel(item) && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
+    return item && (item.MediaType === 'Video' || item.Type === 'AudioBook') ? item : null;
 }
 
 // The saved place the item of a stream was opened at: the one the page fetched with it. 0 where it can't be trusted:
@@ -83,8 +84,8 @@ function loadingState(state, player, away, args, current) {
         return;
     }
     var stream = player.streamInfo, notes = placeNotes(player), played = notes.played;
-    if (played && !away) {
-        return; // at its place, as at nearly every read
+    if (played && (!away || channel(item))) {
+        return; // at its place, as at nearly every read, or with none to keep
     }
     var own = readOwn(timeTicks, player);
     if (!played && own > 0) {
