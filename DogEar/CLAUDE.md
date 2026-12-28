@@ -1,8 +1,8 @@
 # DogEar: notes for Claude sessions
 
-The repository's `CLAUDE.md` applies in full. This file adds DogEar's own parts. It differs from the root in
-four places: `player.js`'s line budget (*The budgets*), the timers that run on a hidden page and the C# types that share
-a file (*DogEar's code*), and two lanes in `audiobooks.js` (*Agents*). "README" is DogEar's here, unless it says the
+The repository's `CLAUDE.md` applies in full. This file adds DogEar's own parts. It differs from the root in four
+places: `player.js`'s line budget (*The budgets*), the timers that run on a hidden page and the C# types that share a
+file (*DogEar's code*), and two lanes in `audiobooks.js` (*Agents*). "README" is DogEar's here, unless it says the
 root's.
 
 ## Checking a change
@@ -30,15 +30,14 @@ DogEar/Jellyfin.Plugin.DogEar/Web | tar -x --strip-components=3 -C <folder>`, th
 `DOGEAR_WEB=<folder> node DogEar/tests/js/player.test.js` (or `audiobooks.test.js`). For the C#: the root's *Common
 commands*.
 
-### Tests on a virtual clock
+### Timing tests
 
-`tests/js/audiobooks.test.js` and `player.test.js` run on the shared virtual clock: read the header of
-`tools/virtual-clock.js` before you write a timing test. `player.test.js`'s `setup()` keeps its own clock (`t.clock`)
-for its window's `Date.now` and `performance.now`, and the timers of a second or more.
-- Wait with the suite's own helpers (`wait`, `waitFor`, `turns`, `t.clock`), for the page time the code needs: a margin
-  for a busy machine buys nothing. A check that something did *not* happen still waits past the timer that would do it.
-- Run a new timing test under the switches too: `VCLOCK_FLIP=1`, `VCLOCK_LATE=1` and `5`, `VCLOCK_JITTER=3` and
-  `VCLOCK_CPU=2` with `VCLOCK_SEED=1` to `3`. Give one that fails under any of them a margin.
+`audiobooks.test.js` and `player.test.js` run on the shared virtual clock (root *Common commands*). `player.test.js`'s
+`setup()` keeps its own clock (`t.clock`) for its window's `Date.now` and `performance.now`, and the timers of a second
+or more.
+- Wait with the suite's own helpers (`wait`, `waitFor`, `turns`, `t.clock`).
+- Run a new timing test under `VCLOCK_LATE=1` too, and the seeded switches with `VCLOCK_SEED=1` to `3`. Give one that
+  fails under any of them a margin.
 
 ## DogEar's code
 
@@ -65,26 +64,19 @@ for its window's `Date.now` and `performance.now`, and the timers of a second or
 
 **Around Jellyfin's players**
 
-`player.js` never acts on them (the root's *One plugin per conversation*). How it behaves there, with Jellyfin's lines,
-the reasons and the known limits, is in its comments, in the sections and at the functions named below. Read
-them before changing it, and keep them in step with the code. The open limits are in dogear-limit-stop-while-loading and
-dogear-limit-start-on-its-way.
-- **Another player left behind** by a song or a video (`leftBehind`, `letGoOther`), current with nothing loaded as a
-  book starts: DogEar has playbackManager drop it when the book's start never comes (`watchStop`, `leftEmpty`,
-  `startTimedOut` in `audiobooks.js`). Never one with a queue of its own; a video's only when it was emptied for a book.
-- ***a pause as a file comes***: while a book's file is on its way (`filesAsked`) and no player is current, or only one
-  left behind, a Pause or a Play of Jellyfin's is passed on naming DogEar's player; a skip or a seek (`watchSeeks`) only
-  once the file's `play()` has come; a speed never.
-- ***a stop between two items***: a Stop ends every file on its way, not only the latest. No `play()` of theirs is
-  answered: jellyfin-web would report a start, and the stopped book would show as playing. `watchStop`'s
-  comment says when the Stop is passed on naming DogEar's player.
-- ***the newest start wins***: every play asked of playbackManager has a number (`noteStart`), and a book's file isn't
-  played while a newer play is under way (`loses`, `losesLate`). What a play started isn't taken back: a book's file
-  still on its way gives way to whatever another local player starts first, older or newer (`giveWay`). Jellyfin's
-  players aren't stopped: an older song that starts once the book plays, plays beside it, unless Web Client Fixes (0.31
-  or later) refuses it (`wcf-bug-late-song-beside-book`).
-- ***a pause between two files***: what `paused()` answers while the player holds nothing. `audiobooks.js`
-  (`startMove`, `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
+`player.js` never acts on them (root *Players*). How it behaves there, with the reasons, Jellyfin's lines and the known
+limits, is in its comments. Before you change one of these, read its section, and keep the comments in step with the
+code. The open limits are in dogear-limit-stop-while-loading and dogear-limit-start-on-its-way.
+- A player left behind by a song or a video, and when DogEar has playbackManager drop it: `leftBehind` and `letGoOther`;
+  called from `watchStop` and `leftEmpty`, and by `startTimedOut` in `audiobooks.js`.
+- Which commands of Jellyfin's are passed on naming DogEar's player while a book's file is on its way: *a pause as a
+  file comes* (Pause, Play, skips), `watchSeeks` (seeks) and `watchStop` (Stop). A speed never is.
+- What a Stop ends, and why no `play()` of a stopped file is answered: *a stop between two items*.
+- Which play wins when several are under way, and what gives way to another player's start: *the newest start wins*
+  (`noteStart`, `loses`, `losesLate`, `giveWay`). An older song of Jellyfin's that starts once the book plays, plays
+  beside it, unless Web Client Fixes (0.31 or later) refuses it (`wcf-bug-late-song-beside-book`).
+- What `paused()` answers while the player holds nothing: *a pause between two files*. `audiobooks.js` (`startMove`,
+  `watchPauseBetween`) relies on it, and on the `unpause` a Play fires there.
 
 **Server**
 - Types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape stays
@@ -109,36 +101,33 @@ dogear-limit-start-on-its-way.
 
 ## Settled designs
 
-Tried the other way, or decided by the user. Don't undo one without new facts: the reasons are at the names.
+Tried the other way, or decided by the user. Don't undo one without new facts. How each works, and why, is in the
+comments at the names.
 - **The page tells which file was picked** (`BookService.NotePick`, `POST Picked`, `pressed` on `Play`): the server
   doesn't guess it from Jellyfin's queue to set the book's place. (Auto-resume does read the queue, for a move back to
   file 1: `DeviceTurns.Moved`.) Another file's first 10 s aren't the book's place, unless it was picked or the file
-  before it played to its end.
+  before it played to its end (`PlaybackMonitor.StillElsewhere`).
 - ***Play after a long pause*** (`audiobooks.js`; `player.js`'s `unpause`, `hub.playAsked`): Play on a book paused 30 s
   or more first asks the server whether its place moved elsewhere (another device, another tab of this one, a change by
-  hand), and goes there if so. One rule, `waiting()`, says whether a held Play still counts: add no flags beside it.
-  The page compares no places itself: a device that played on with no network is ahead of the server.
-- ***A stream that broke off*** (`audiobooks.js`, the section of that name; `player.js`'s `hub.lost`, `hub.askAgain`,
-  `endedOrBroke`, `failBreak`): the page asks, not the player: whether the book moved elsewhere, and only "not moved"
-  has the player report the break to jellyfin-web again. One record (`lost`) and one rule, `reconnecting()`, say
-  whether the break still counts: add no flags beside it. The record says what is shown and asked; what the stream
-  does is the player's to say (`hub.brokeOff`). When the sound stopped (`brokenOff.left`: the break, or the listener's
-  Pause for a book that stood paused) is noted once, and a place picked since doesn't move it: DogEar's own seeks
-  reach the player as the listener's do, and a question cut short misses a move elsewhere (tried and taken out,
-  2026-12-27). The book shows as playing meanwhile, with a message at the second
-  try and one at giving up (the user's decision, 2026-12-27). The player keeps from jellyfin-web what it would answer by
-  stopping the book. A file's end is such a break too (`ended`, `broke`): jellyfin-web asks once for what comes next and
-  drops the book when refused, so it hears of the end only once DogEar's server has answered. A direct play's break it
-  doesn't hear of either: the player loads the same address again (`loadAgain`), at once only at the first break or after
-  a minute played (a connection that drops again and again would have it load without end), and leaves the third ask in
-  a row to jellyfin-web's conversion. Two probes pin both sides
-  ("random runs" in `player.test.js` and `audiobooks.test.js`).
+  hand), and goes there if so. The page compares no places itself: a device that played on with no network is ahead of
+  the server.
+- ***A stream that broke off*** (`audiobooks.js`, the section of that name; `player.js`'s *a file's end, a stop, an
+  error*, `hub.lost`, `hub.askAgain`):
+  - DogEar's page asks the server, not the player: whether the book moved elsewhere. Only "not moved" has the player
+    report the break to jellyfin-web again.
+  - The record (`lost`) says what is shown and asked; what the stream does is the player's to say (`hub.brokeOff`).
+  - The book shows as playing meanwhile, with a message at the second try and one at giving up (the user's decision).
+  - The player keeps from jellyfin-web what it would answer by stopping the book: a file's end too, until DogEar's
+    server has answered (`ended`, `broke`), and a direct play's break, whose address it loads again itself
+    (`loadAgain`).
+  - When the sound stopped (`brokenOff.left`) is noted once: a place picked since doesn't move it (tried, taken out).
+  - Two probes pin both sides ("random runs" in `player.test.js` and `audiobooks.test.js`).
+- **One rule each says whether something still counts**: `waiting()` for a held Play, `reconnecting()` for a break. Add
+  no flags beside them.
 - **A device heard again after its reports stopped coming** (`PlaybackMonitor.Outdated`): where it stands is the book's
-  place when no other play changed the book since it was last heard (it is ahead of the server). After another device
-  played on, it isn't. What the device tells after that counts again (played on there, or a place picked): "last
-  heard" is its last report, taken or not. A device heard all along is never held back so: holding back every report
-  that follows another device's change broke two devices that play at once. The limits are in
-  dogear-limit-back-from-no-network.
+  place only when no other play changed the book since it was last heard. A device heard all along is never held back
+  so: holding back every report that follows another device's change broke two devices that play at once. The limits are
+  in dogear-limit-back-from-no-network.
 - **A seek or a speed from Jellyfin's controls that comes before the book's file** is let go: keeping it for later, or
   blocking the controls, was turned down (dogear-limit-start-on-its-way, case 13). A further Next or Previous is kept
   (`audiobooks.js`, *a Next or Previous while the last one's file comes*). What DogEar's own controls do then is another
