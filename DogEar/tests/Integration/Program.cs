@@ -12092,10 +12092,10 @@ Check("cover from an address: a PNG by its bytes' type, an AVIF, which Jellyfin 
 imageHosts.Type = "image/svg+xml";
 const string SvgLinked = "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [<!ENTITY ns \"http://www.w3.org/2000/svg\">]><!-- Drawn --><svg xmlns=\"&ns;\"><a href=\"https://example.org\"/></svg>";
 var svgKinds = new List<string>();
-foreach (var body in new[] { SvgLinked, "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body))); }
+foreach (var body in new[] { SvgLinked, "<svg width=\"9\" height=\"9\"/>", SvgLinked[..^6], "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body))); }
 imageHosts.Type = "image/jpeg";
-Check("cover from an address: an SVG Jellyfin can't measure, and not a page or text labelled as one",
-    svgKinds.SequenceEqual(new[] { "no reason image/svg+xml" }.Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture Jellyfin can read ", 2))), string.Join(" | ", svgKinds));
+Check("cover from an address: an SVG Jellyfin can't measure, and not one cut short, which browsers don't draw, nor a page or text labelled as one",
+    svgKinds.SequenceEqual(Enumerable.Repeat("no reason image/svg+xml", 2).Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture Jellyfin can read ", 3))), string.Join(" | ", svgKinds));
 // The temporary folder can't be used: nothing is known of the picture, so it isn't refused as none (a scan asks again).
 var tempBefore = Environment.GetEnvironmentVariable("TMPDIR");
 var notFolder = Path.Combine(tmp, "not-a-folder");

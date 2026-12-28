@@ -134,9 +134,10 @@ public sealed class CoverDownloader
     }
 
     /// <summary>
-    /// Whether the file is a picture that can be shown: one Jellyfin can measure (`SkiaEncoder.cs` v12.4 line 179, which reads
-    /// its first part alone, so a picture cut short is one still), or one it can't and sends to browsers as it is: an AVIF, or
-    /// an SVG with a link in it or a style Skia can't read (lines 189-212).
+    /// Whether the file is a picture that can be shown: an AVIF or an SVG by what is in it, as Jellyfin can't measure the
+    /// first, nor an SVG with a link in it or a style Skia can't read (`SkiaEncoder.cs` v12.4 lines 189-212), and sends them
+    /// to browsers as they are. Any other when Jellyfin can measure it (line 179), which reads its first part alone, so a
+    /// picture cut short is one still.
     /// </summary>
     /// <exception cref="IOException">The file couldn't be read, which doesn't say what it is; so for an <see cref="UnauthorizedAccessException"/>.</exception>
     public bool IsPicture(string file)
@@ -147,12 +148,14 @@ public sealed class CoverDownloader
             return true;
         }
 
+        if (Path.GetExtension(file.AsSpan()).Equals(".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsSvg(file);
+        }
+
         try
         {
-            if (_images.GetImageDimensions(file) is { Width: > 0, Height: > 0 })
-            {
-                return true;
-            }
+            return _images.GetImageDimensions(file) is { Width: > 0, Height: > 0 };
         }
         catch (NotImplementedException)
         {
@@ -160,10 +163,8 @@ public sealed class CoverDownloader
         }
         catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException))
         {
-            // Skia couldn't make anything of it
+            return false; // Skia couldn't make anything of it
         }
-
-        return IsSvg(file);
     }
 
     /// <summary>The file's first bytes, enough to tell what kind of image it is.</summary>
@@ -174,19 +175,21 @@ public sealed class CoverDownloader
         return head.AsSpan(0, input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false));
     }
 
-    // Read up to its first element, with the limits Jellyfin's own reading of one has (`SvgSecurityValidator.cs` v12.4 line 27).
+    // Read to its end, as browsers draw none that isn't whole, with the limits Jellyfin's own reading of one has
+    // (`SvgSecurityValidator.cs` v12.4 line 27).
     private static bool IsSvg(string file)
     {
-        if (!Path.GetExtension(file.AsSpan()).Equals(".svg", StringComparison.OrdinalIgnoreCase))
-        {
-            return false; // sent to browsers as another type
-        }
-
         try
         {
             using var input = File.OpenRead(file);
             using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse, XmlResolver = null, MaxCharactersFromEntities = 1024 * 1024 });
-            return reader.IsStartElement("svg", "http://www.w3.org/2000/svg");
+            var isSvg = reader.MoveToContent() == XmlNodeType.Element && reader.LocalName == "svg";
+            while (reader.Read())
+            {
+                // an error in it throws
+            }
+
+            return isSvg;
         }
         catch (XmlException)
         {
