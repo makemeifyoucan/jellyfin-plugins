@@ -211,6 +211,11 @@ public sealed partial class PlaybackMonitor
         return places[Math.Max(own, 0)];
     }
 
+    // Whether a start in this session goes on with the book: it was playing or paused there until just now, and its queue
+    // moved on or the listener picked another place in it. Under _lateStop.
+    private bool GoesOn(Book book, User user, string sessionId) => book.Files.Any(f =>
+        _lastPlaces.TryGetValue((user.Id, sessionId, f.Id), out var places) && DateTime.UtcNow - places[0].Heard < UnheardAfter);
+
     // Keeps the place a play gave as its page's last (_lastPlaces), the latest heard. Under _lateStop.
     private void NotePlace((Guid User, string Session, Guid Item) key, LastPlace place)
     {

@@ -9161,7 +9161,25 @@ var slip = index.FindByAnyId(slipFile.Id)!;
 svc.MarkFinished(slip, user);
 svc.MarkUnplayed(slip, user);
 Check("finishes: Mark played undone by Mark unplayed counts none", listening.TimesFinished(user.Id, slip.Id) == 0 && svc.ToDetail(slip, user).Book.TimesFinished == 0);
+// Marked by a slip as it plays: the play goes on, and is heard on, without a start (dogear-bug-server-review-0-10-1-low, point 3).
+var slipPhone = new SessionInfo(sessions, NullLogger.Instance) { Id = "slip-phone", DeviceId = "slip-phone" };
+Started(slipFile, slipPhone, "slip1");
+Raise("PlaybackProgress", Prog(slipFile, 30, playSessionId: "slip1", on: slipPhone));
 svc.MarkFinished(slip, user);
+listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow);
+svc.MarkUnplayed(slip, user);
+Check("finishes: ...so is one of a book that played, heard on since", listening.TimesFinished(user.Id, slip.Id) == 0 && svc.ToDetail(slip, user).Book.TimesFinished == 0, listening.TimesFinished(user.Id, slip.Id).ToString());
+Raise("PlaybackProgress", Prog(slipFile, 31, playSessionId: "slip1", on: slipPhone));
+svc.MarkFinished(slip, user);
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(slipFile, 32, playSessionId: "slip1", on: slipPhone));
+Check("finishes: Mark played on a book that plays on, which puts its place back, counts none", listening.TimesFinished(user.Id, slip.Id) == 0 && ResumeOf(slip) is { IsFinished: false, IsInProgress: true } && svc.ToDetail(slip, user).Book.TimesFinished == 0,
+    $"{listening.TimesFinished(user.Id, slip.Id)} {ResumeOf(slip).IsFinished}");
+svc.MarkFinished(slip, user);
+Started(slipFile, playId: "slip2"); // on another device: a play of its own
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(slipFile, 33, playSessionId: "slip2"));
+Check("finishes: ...played anew after it, the finish stays", listening.TimesFinished(user.Id, slip.Id) == 1 && ResumeOf(slip).IsInProgress, listening.TimesFinished(user.Id, slip.Id).ToString());
 listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow);
 svc.MarkUnplayed(slip, user);
 Check("finishes: ...a finish some of it was heard after stays", listening.TimesFinished(user.Id, slip.Id) == 1 && svc.ToDetail(slip, user).Book.TimesFinished == 1);
@@ -9173,6 +9191,22 @@ listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-151), DateTime.UtcNo
 svc.MarkFinished(slip, user, byHand: false); // the player reached the skipped end credits
 svc.MarkUnplayed(slip, user);
 Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
+// A second listen, marked by a slip past its middle: the finish of the first stays, and what was heard of the second still
+// counts towards its own.
+Started(olderFile, slipPhone, "older3");
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(olderFile, 5, playSessionId: "older3", on: slipPhone));
+listening.Add(user.Id, older.Id, DateTime.UtcNow.AddMinutes(-201), DateTime.UtcNow); // more than half of its 400 minutes
+var secondHeard = listening.ListenedSinceFinished(user.Id, older.Id);
+svc.MarkFinished(older, user);
+var olderMarked = listening.TimesFinished(user.Id, older.Id);
+await Task.Delay(20);
+listening.Add(user.Id, older.Id, DateTime.UtcNow.AddMinutes(-3), DateTime.UtcNow);
+Raise("PlaybackProgress", Prog(olderFile, 210, playSessionId: "older3", on: slipPhone));
+Check("finishes: ...marked by a slip in a second listen, which goes on: the first one's stays, and all that was heard counts on",
+    olderMarked == 3 && listening.TimesFinished(user.Id, older.Id) == 2 && listening.ListenedSinceFinished(user.Id, older.Id) >= secondHeard + 180, $"{olderMarked} {listening.TimesFinished(user.Id, older.Id)} {secondHeard} {listening.ListenedSinceFinished(user.Id, older.Id)}");
+Raise("PlaybackStopped", Stop(olderFile, 400, completed: true, on: slipPhone, playSessionId: "older3"));
+Check("finishes: ...and its end counts then", listening.TimesFinished(user.Id, older.Id) == 3, listening.TimesFinished(user.Id, older.Id).ToString());
 // "Listened up to here" right after a Mark played by mistake: the way to undo it and keep the place
 var exitFiles = Enumerable.Range(1, 3).Select(n => { var x = Ab($"{Root}/Martha Wells/Exit Strategy/0{n} Part {n}.mp3", 100, name: "Part " + n); x.Size = 99_100_000 + n; return x; }).ToList();
 folders.Add(new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Martha Wells/Exit Strategy", Name = "Exit Strategy" });
@@ -9202,6 +9236,31 @@ svc.SetPosition(exit, user, TimeSpan.FromMinutes(160).Ticks);
 Check("\"listened up to\" the same place again after part 1 was heard: back at that place, not at the start of its file",
     ResumeOf(exit) is { FileIndex: 1, PositionTicks: var exitAgain } && exitAgain == TimeSpan.FromMinutes(60).Ticks,
     $"{ResumeOf(exit).FileIndex} {ResumeOf(exit).PositionTicks / TimeSpan.TicksPerMinute}");
+// Marked by a slip just before a file ends: the queue goes on to the next one, whose start is no new play. A start over is.
+foreach (var over in new[] { false, true })
+{
+    svc.ResetProgress(exit, user);
+    var exitTimes = listening.TimesFinished(user.Id, exit.Id);
+    Started(exitFiles[0], slipPhone, "exit1" + over);
+    Raise("PlaybackProgress", Prog(exitFiles[0], 99.8, playSessionId: "exit1" + over, on: slipPhone));
+    listening.Add(user.Id, exit.Id, DateTime.UtcNow.AddMinutes(-160), DateTime.UtcNow); // over half of it: each counts
+    svc.MarkFinished(exit, user);
+    var exitMarked = listening.TimesFinished(user.Id, exit.Id);
+    Raise("PlaybackStopped", Stop(exitFiles[0], 100, playSessionId: "exit1" + over, on: slipPhone));
+    if (over)
+    {
+        svc.AwaitStartOver(exit, user, slipPhone.DeviceId);
+    }
+
+    Started(exitFiles[over ? 0 : 1], slipPhone, "exit2" + over);
+    await Task.Delay(20);
+    Raise("PlaybackProgress", Prog(exitFiles[over ? 0 : 1], 1, playSessionId: "exit2" + over, on: slipPhone));
+    listening.Add(user.Id, exit.Id, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow);
+    svc.MarkUnplayed(exit, user);
+    Check(over ? "finishes: a book marked played, then played from its beginning: its finish stays" : "finishes: a book marked played by a slip as its queue moves on to its next file: its finish is taken back",
+        exitMarked == exitTimes + 1 && listening.TimesFinished(user.Id, exit.Id) == exitTimes + (over ? 1 : 0), $"{exitTimes} {exitMarked} {listening.TimesFinished(user.Id, exit.Id)}");
+}
+
 svc.MarkFinished(older, user);
 Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && Home(50, true).ContinueListening.All(b => b.TimesFinished == 0));
 
@@ -9234,7 +9293,7 @@ allItems.Remove(olderFile); allItems.Add(olderRenamed);
 index.Invalidate();
 await renames.MigrateAsync();
 var olderNow = index.FindByAnyId(olderRenamed.Id)!;
-Check("rename: listening history follows", olderNow.Id != older.Id && listening.TimesFinished(user.Id, olderNow.Id) == 2 && listening.TimesFinished(user.Id, older.Id) == 0 && HeardOf(olderNow.Id) == olderHeard && HeardOf(older.Id) == 0,
+Check("rename: listening history follows", olderNow.Id != older.Id && listening.TimesFinished(user.Id, olderNow.Id) == 3 && listening.TimesFinished(user.Id, older.Id) == 0 && HeardOf(olderNow.Id) == olderHeard && HeardOf(older.Id) == 0,
     $"{listening.TimesFinished(user.Id, olderNow.Id)} {HeardOf(olderNow.Id)}/{olderHeard}");
 
 // ---------- New in your series: a book released since the series was first looked at, once, for those reading it

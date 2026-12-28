@@ -69,9 +69,11 @@ public sealed partial class BookService
             return;
         }
 
+        // Not a new listen when the book was marked played by a slip as it played: the same one goes on, and that finish is
+        // taken back (audiobookshelf clears its finish then too: MediaProgress.js, applyProgressUpdate).
         // Finished before finishes were recorded (a one-file book too): that listen counts, so this one makes it twice
         // when it ends.
-        if (_listening.TimesFinished(user.Id, book.Id) == 0)
+        if (!_listening.UndoFinishPlayedOn(user.Id, book.Id, MarkUndoWindow) && _listening.TimesFinished(user.Id, book.Id) == 0)
         {
             _listening.Finish(user.Id, book.Id, resume.LastActivityUtc ?? DateTime.UtcNow, book.KeyAt(0));
         }
@@ -145,8 +147,8 @@ public sealed partial class BookService
     public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _) && _store.Get(userId, fileId) is { F: true };
 
     /// <summary>
-    /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since), that finish is taken
-    /// back too: it was a slip, not a listen.
+    /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since, but in the play that was
+    /// going on), that finish is taken back too: it was a slip, not a listen.
     /// </summary>
     /// <returns>Whether all of it was cleared (<see cref="ResetProgress"/>).</returns>
     public bool MarkUnplayed(Book book, User user)

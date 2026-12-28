@@ -22,7 +22,7 @@ public sealed class ListeningLog : IDisposable
     private readonly Storage.BatchedSave _save;
     private ListeningData _data;
     private readonly Dictionary<(Guid User, Guid Book), double> _carry = new(); // parts of a second, counted with the next report
-    private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore)> _undoable = new(); // see UndoFinish
+    private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore, bool PlayedAnew)> _undoable = new(); // see UndoFinish; PlayedAnew: Started since
     private string? _prunedBefore;
 
     public ListeningLog(IApplicationPaths paths, ILogger<ListeningLog> logger)
@@ -123,7 +123,7 @@ public sealed class ListeningLog : IDisposable
             user.SinceFinished.Remove(bookId, out var heardBefore);
             if (undoable)
             {
-                _undoable[(userId, bookId)] = (atUtc, heardBefore);
+                _undoable[(userId, bookId)] = (atUtc, heardBefore, false);
             }
             else
             {
@@ -135,15 +135,16 @@ public sealed class ListeningLog : IDisposable
     }
 
     /// <summary>
-    /// Takes back a finish marked by hand within <paramref name="within"/>, when nothing of the book was heard since: Mark
-    /// played undone by Mark unplayed. What was heard before it counts towards the next finish again. Whether it did.
+    /// Takes back a finish marked by hand within <paramref name="within"/>, when nothing of the book was heard since in
+    /// another play (<see cref="Started"/>): Mark played undone by Mark unplayed. What was heard before it, and since in the
+    /// play that was going on, counts towards the next finish again. Whether it did.
     /// </summary>
     public bool UndoFinish(Guid userId, Guid bookId, TimeSpan within)
     {
         lock (_lock)
         {
             if (!_undoable.Remove((userId, bookId), out var mark) || DateTime.UtcNow - mark.At > within
-                || !_data.Users.TryGetValue(userId, out var user) || user.SinceFinished.GetValueOrDefault(bookId) > 0
+                || !_data.Users.TryGetValue(userId, out var user) || (mark.PlayedAnew && user.SinceFinished.GetValueOrDefault(bookId) > 0)
                 || !user.Finished.TryGetValue(bookId, out var list) || !list.Remove(mark.At))
             {
                 return false;
@@ -156,11 +157,35 @@ public sealed class ListeningLog : IDisposable
             }
             else
             {
-                user.SinceFinished[bookId] = mark.HeardBefore;
+                user.SinceFinished[bookId] = mark.HeardBefore + user.SinceFinished.GetValueOrDefault(bookId);
             }
 
             MarkDirty();
             return true;
+        }
+    }
+
+    /// <summary>
+    /// As <see cref="UndoFinish"/>, for the play that was going on at the mark and goes on, short of the book's end: the mark
+    /// was a slip then. A finish the book was played anew after stays.
+    /// </summary>
+    public bool UndoFinishPlayedOn(Guid userId, Guid bookId, TimeSpan within)
+    {
+        lock (_lock)
+        {
+            return _undoable.TryGetValue((userId, bookId), out var mark) && !mark.PlayedAnew && UndoFinish(userId, bookId, within);
+        }
+    }
+
+    /// <summary>A new play of the book started: what is heard from here on isn't the play a finish was marked by hand during.</summary>
+    public void Started(Guid userId, Guid bookId)
+    {
+        lock (_lock)
+        {
+            if (_undoable.TryGetValue((userId, bookId), out var mark))
+            {
+                _undoable[(userId, bookId)] = mark with { PlayedAnew = true };
+            }
         }
     }
 
