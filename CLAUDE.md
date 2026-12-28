@@ -232,8 +232,9 @@ changes):
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then its review by rounds
-  (`docs/reviews.md`). No release without a review of all it ships.
-- Every batch, when its review has ended: one question to the user, "Push and merge?" (`docs/reviews.md` *The question
+  (`docs/reviews.md`). No release without a review of its own of all it ships, whatever its batches'
+  reviews read.
+- Every batch, when its review has ended (or it needs none): one question to the user, "Push and merge?" (`docs/reviews.md` *The question
   at the end*). Push nothing before the yes. A release follows *Releasing* instead.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the

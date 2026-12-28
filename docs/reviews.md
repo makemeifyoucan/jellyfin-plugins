@@ -27,12 +27,12 @@ For code, tests, tools and docs alike:
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
   that, test it, and go on.
-- **The stop:** when that round finds something serious, such as a lost place or lost edits, fix it, then ask the
-  user what follows: one more round on those fixes, or on to the question below. Do nothing else first, in a release too.
+- **The stop:** when that round finds something serious, such as a lost place or lost edits, fix all it found
+  as after any round, then ask the user: one more round on those fixes, or go on without one? A release stops here too.
 - **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
   fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
   round, then a final round; once an extra round has run, only the second extra round. After that one, what it changes
-  gets no round: tell the user what it changed, and any bug it fixed. What `/simplify` finds is not a finding, but a bug
+  gets no round unless the user asks for one: tell the user what it changed, and any bug it fixed. What `/simplify` finds is not a finding, but a bug
   it finds is still a fix.
 - **Added work:** work added during the review starts it again from round 1; work added after it ended gets a review of
   its own. The review's fixes and their `/simplify` are not added work; a new behaviour the review leads to is.
@@ -43,12 +43,13 @@ For code, tests, tools and docs alike:
 
 ## The question at the end
 
-When a review has ended (or the user sent it on after the stop) and the build passes, one question for all its work:
-"Push and merge?". Never one each for the push and the merge.
+When a batch's or a whole plugin's review has ended (or the user said to go on after the stop) and the build passes, one
+question for all its work: "Push and merge?". Never one each for the push and the merge.
 - It says what the rounds found, which changes no round has read (or that there are none), and whether an area was
   replaced with something simpler (step 5).
 - A yes covers the push, the pull request and the merge of that work. Without a yes, push nothing.
-- After a yes, ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns up.
+- After a yes, ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns
+  up.
 - For what a release will ship, the changes no round has read also go in the `release` item: the release's review still
   reads everything.
 - A release keeps its own steps (`CLAUDE.md` *Releasing*), without this question: the message with the zip says what the
