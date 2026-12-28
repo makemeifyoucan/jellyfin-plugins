@@ -447,14 +447,10 @@
                 throw new Error('asked for by a user signed out since');
             }
             var last = newest();
-            // Not among what a page keeps of them (loadScreen compares two answers' text).
-            Object.defineProperty(d, 'served', { value: { settings: d.Settings, asked: asked } });
-            settingsArrived(d);
-            d.Settings = withPicks(d);
+            settingsArrived(d, asked);
             if (last) {
                 cache[bookId] = { t: Date.now(), detail: d };
                 detailArrived(bookId, d);
-                sleepPrefsArrived(d);
             }
             if (!later()) {
                 out.got = { k: k, d: d };
@@ -529,38 +525,57 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
-    // What is known of each setting, the book's own (Speed, Boost) by book too: {served: the server's last value, asked:
-    // when that was asked for, pick: the last one made here}. A pick: {name, value, made, at: when the server took it
-    // (Infinity: not yet; 0: refused), failed: no answer, was: what the server can have without it}. Times are turns, a
-    // count of these events, which a clock set back doesn't disturb. This user's (forgetUser).
+    // What is known of each setting, the book's own (Speed, Boost) by book: {served: the server's last value, asked: when
+    // that was asked for, pick: the last one made here}. A pick: {name, value, made, at: when the server took it (Infinity:
+    // not yet; 0: refused), failed: no answer, was: what the server can have without it}. Times are turns, a count of
+    // these events, which a clock set back doesn't disturb. This user's (forgetUser).
     var settingsKnown = {}, settingsTurn = 0;
     var SETTINGS = ['Speed', 'DefaultSpeed', 'Boost', 'SleepTimer', 'BedtimeHour'];
 
     function settingKnown(d, name) {
         var key = name === 'Speed' || name === 'Boost' ? d.Book.Id + name : name;
-        return (settingsKnown[key] = settingsKnown[key] || { served: undefined, asked: 0, pick: null });
+        return (settingsKnown[key] = settingsKnown[key] || { served: null, asked: 0, pick: null });
     }
 
     // As the server keeps it: none is null, a boost off is none, and so is a bedtime of -1.
-    function settingKept(name, value) {
-        return value == null || value === false || (name === 'BedtimeHour' && value < 0) ? null : value;
+    function settingKept(value) {
+        return value == null || value === false || value < 0 ? null : value;
     }
 
+    // A setting as it is now: the last pick while the server's last answer can't hold it, else that answer's. d: the
+    // book, for its own ones.
+    function settingNow(d, name) {
+        var k = settingKnown(d, name);
+        return k.pick && k.pick.at > k.asked ? settingKept(k.pick.value) : k.served;
+    }
+
+    function settingsNow(d) {
+        var out = {};
+        SETTINGS.forEach(function (name) {
+            out[name] = settingNow(d, name);
+        });
+        return out;
+    }
+
+    // Changed here: shown at once, and sent.
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
-        sendPicks(d, Object.keys(changes).map(function (name) {
-            var k = settingKnown(d, name), before = k.pick, was = [k.served];
-            if (before && !(before.at < k.asked)) {
-                was = was.concat(before.was, settingKept(name, before.value)); // on its way, or taken since that answer
-            }
-            return (k.pick = { name: name, value: changes[name], made: ++settingsTurn, at: Infinity, failed: false, was: was });
-        }));
+        sendPicks(d, Object.keys(changes).map(function (name) { return settingPicked(d, name, changes[name]); }));
+    }
+
+    function settingPicked(d, name, value) {
+        var k = settingKnown(d, name), before = k.pick, was = [k.served];
+        if (before && !(before.at < k.asked)) {
+            was = was.concat(before.was, settingKept(before.value)); // on its way, or taken since that answer
+        }
+        return (k.pick = { name: name, value: value, made: ++settingsTurn, at: settingsTurn, failed: false, was: was });
     }
 
     function sendPicks(d, made) {
         var changes = {};
         made.forEach(function (pick) {
             changes[pick.name] = pick.value;
+            pick.at = Infinity;
             pick.failed = false;
         });
         api.post('Books/' + d.Book.Id + '/Settings', null, changes).then(function () {
@@ -568,24 +583,28 @@
         }, function (err) {
             var refused = !!err && err.status >= 400 && err.status < 500;
             made.forEach(function (pick) {
-                pick.failed = !refused;
-                pick.at = refused ? 0 : Infinity;
+                if (refused) {
+                    pick.at = 0;
+                } else {
+                    pick.failed = true;
+                }
             });
             diag('settings not saved', changes);
         });
     }
 
-    // A book's details have come. A pick whose save failed goes to the server again, which answers now, unless another
-    // device has changed that setting since: the server has a value it can't have without that.
-    function settingsArrived(d) {
+    // A book's details have come, with the settings as the server has them. A pick whose save failed goes to the server
+    // again, which answers now, unless another device has changed that setting since: the server has a value it can't have
+    // without that.
+    function settingsArrived(d, asked) {
         var again = [];
         SETTINGS.forEach(function (name) {
-            var k = settingKnown(d, name), pick = k.pick, asked = d.served.asked;
-            if (!d.served.settings || asked < k.asked) {
-                return;
+            var k = settingKnown(d, name), pick = k.pick;
+            if (!d.Settings || asked < k.asked) {
+                return; // a later answer came first
             }
             k.asked = asked;
-            k.served = settingKept(name, d.served.settings[name]);
+            k.served = settingKept(d.Settings[name]);
             if (pick && pick.failed && asked > pick.made) {
                 if (pick.was.indexOf(k.served) < 0) {
                     k.pick = null;
@@ -597,19 +616,7 @@
         if (again.length) {
             sendPicks(d, again);
         }
-    }
-
-    // The settings of a book's details as the server gave them (served: loadDetail), with the picks they can't hold over
-    // them: those the server took after they were asked for, or hasn't yet.
-    function withPicks(d) {
-        var out = Object.assign({}, d.served.settings);
-        SETTINGS.forEach(function (name) {
-            var pick = settingKnown(d, name).pick;
-            if (pick && pick.at > d.served.asked) {
-                out[name] = pick.value;
-            }
-        });
-        return out;
+        d.Settings = settingsNow(d);
     }
 
     // ------------------------------------------------------------------ following the player
@@ -875,11 +882,12 @@
     // The file that plays, as look sees it: another one than before is found in its book, or its book is looked up
     // (false: nothing more is known of it at this look).
     function fileFound(id) {
-        // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail).
-        var failed = state.resolveFailed;
-        if (failed && (failed.id !== id || !notYet(failed.at + 5000) || failed.detail)) {
+        // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail), while the file
+        // plays on: after a Stop, or another user's sign-in, that answer is an old one.
+        var failed = state.resolveFailed, again = !!failed && failed.id === id && state.itemId === id;
+        if (failed && (!again || !notYet(failed.at + 5000) || failed.detail)) {
             state.resolveFailed = null;
-            if (failed.id === id && state.itemId === id && !state.detail) {
+            if (again && !state.detail) {
                 state.itemId = null; // resolved again just below
             }
         }
@@ -892,7 +900,7 @@
         playedOut = null;
         state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
         if (fileIndexOf(id) < 0) {
-            resolveNewFile(id, failed && failed.id === id && failed.detail, true);
+            resolveNewFile(id, again && failed.detail, true);
             return false;
         }
         if (fileIndexOf(was) < 0) {
@@ -1656,7 +1664,6 @@
         var goesOn = !!state.goingOn && nextComing(state.goingOn); // from this stop, or its credits played out unheard
         state.endedBook = null;
         state.itemId = null;
-        state.resolveFailed = null; // its details would be old ones at the file's next start
         seekLandedInPlan = false; // a jump to test once a start plays: none will, here
         if (goesOn) {
             state.goingOn.stopped = true;
@@ -2378,7 +2385,7 @@
             if (!d) {
                 return true; // sent all the same: the book is shown once it plays (look)
             }
-            d.Settings = withPicks(d); // a speed picked since they came included (setRate, with no file yet)
+            d.Settings = settingsNow(d); // a speed picked since they came included (setRate, with no file yet)
             showDetail(d);
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
@@ -3671,27 +3678,15 @@
     // back isn't over: dropped by mistake, the timer would let the book play all night.
     var SLEEP_BREAK_MS = 15 * 60000;
 
-    // The user's last timer (minutes, or 'chapter') and bedtime hour, kept on the server with the book settings: the
-    // same on every device, offered first in the timer's menu.
-    var sleepPrefs = { loaded: false, timer: null, bedtime: null };
-
-    // From the first book detail that has them, should none have arrived yet (sleepPrefsArrived); changed here too.
-    function sleepPrefsFrom(d) {
-        if (!sleepPrefs.loaded) {
-            sleepPrefsArrived(d);
-        }
-        return sleepPrefs;
+    // The user's last timer (minutes, or 'chapter'), offered first in the timer's menu, and bedtime hour, the same on every
+    // device: a bedtime set or turned off on another one reaches a page left open for days (a TV, the desktop app) with the
+    // next details of any book (settingsArrived).
+    function lastSleep() {
+        return settingNow(null, 'SleepTimer');
     }
 
-    // They are taken from each book's details as they arrive fresh from the server (loadDetail), so a bedtime set or turned
-    // off on another device reaches a page left open for days (a TV, the desktop app); with what was picked here since
-    // (withPicks). The same object until another user signs in (forgetUser): the bedtime menu keeps it while it is open.
-    function sleepPrefsArrived(d) {
-        if (d && d.served.settings) {
-            sleepPrefs.loaded = true;
-            sleepPrefs.timer = d.Settings.SleepTimer || null;
-            sleepPrefs.bedtime = d.Settings.BedtimeHour >= 0 ? d.Settings.BedtimeHour : null;
-        }
+    function bedtimeHour() {
+        return settingNow(null, 'BedtimeHour');
     }
 
     function sleepChoiceName(choice) {
@@ -3719,8 +3714,9 @@
         toast(option === 'off' ? 'Sleep timer off'
             : (bedtime ? 'Bedtime: p' : 'P') + (option === 'chapter' ? 'ausing at the end of this chapter' : 'ausing in ' + option + ' minutes'));
         if (option !== 'off' && !bedtime && state.detail) {
-            sleepPrefsFrom(state.detail).timer = option;
-            if (!there) {
+            if (there) {
+                settingPicked(state.detail, 'SleepTimer', option); // saved by the device it runs on
+            } else {
                 saveSettings(state.detail, { SleepTimer: option });
             }
         }
@@ -3867,9 +3863,8 @@
     }
 
     function bedtimeSleep() {
-        var prefs = sleepPrefsFrom(state.detail);
-        if (!sleep && prefs.bedtime != null && prefs.timer && state.detail && inBedtime(prefs.bedtime)) {
-            setSleep(prefs.timer, 'bedtime');
+        if (!sleep && state.detail && lastSleep() && bedtimeHour() != null && inBedtime(bedtimeHour())) {
+            setSleep(lastSleep(), 'bedtime');
         }
     }
 
@@ -7129,8 +7124,8 @@
         if (detailIs(id)) {
             loadDetail(id, true).then(function (fresh) {
                 if (detailIs(id)) {
-                    // This device's speed and boost stay: saveSettings changes them before the server has them, and an
-                    // answer that left before a change was stored would put the old ones back.
+                    // This device's speed and boost stay while the book plays on here: another device's are taken at a
+                    // Play (playBook).
                     fresh.Settings = state.detail.Settings;
                     showAgain(fresh);
                     render();
@@ -8768,7 +8763,7 @@
     }
 
     function sleepMenu(anchor) {
-        var prefs = sleepPrefsFrom(state.detail), last = prefs.timer;
+        var last = lastSleep();
         var choices = ['5', '10', '15', '30', '45', '60', '90', 'chapter'];
         // The last choice first.
         var items = choices.filter(function (c) { return c !== last; }).map(function (c) { return { id: c, name: sleepChoiceName(c) }; });
@@ -8779,7 +8774,7 @@
         if (sl) {
             items.unshift({ id: 'off', name: L('Off', 'Off'), asideText: sleepLabel(sl) });
         }
-        items.push({ divider: true }, { id: 'bedtime', name: 'Bedtime', icon: 'bedtime', asideText: prefs.bedtime == null ? L('Off', 'Off') : 'From ' + hourText(prefs.bedtime) });
+        items.push({ divider: true }, { id: 'bedtime', name: 'Bedtime', icon: 'bedtime', asideText: bedtimeHour() == null ? L('Off', 'Off') : 'From ' + hourText(bedtimeHour()) });
         return actionSheet({ anchor: anchor, title: 'Sleep timer', items: items }).then(function (v) {
             if (v === 'bedtime') {
                 return bedtimeMenu(anchor);
@@ -8797,18 +8792,17 @@
 
     // From which hour starting a book also starts the last timer (until 6:00).
     function bedtimeMenu(anchor) {
-        var prefs = sleepPrefsFrom(state.detail);
-        var items = [{ id: 'off', name: L('Off', 'Off'), selected: prefs.bedtime == null }].concat([20, 21, 22, 23, 0, 1].map(function (h) {
-            return { id: String(h), name: 'From ' + hourText(h), selected: prefs.bedtime === h };
+        var set = bedtimeHour();
+        var items = [{ id: 'off', name: L('Off', 'Off'), selected: set == null }].concat([20, 21, 22, 23, 0, 1].map(function (h) {
+            return { id: String(h), name: 'From ' + hourText(h), selected: set === h };
         }));
         return actionSheet({ anchor: anchor, title: 'Start the timer at bedtime', items: items }).then(function (v) {
             if (!v || !state.detail) {
                 return;
             }
             var hour = v === 'off' ? null : parseInt(v, 10);
-            prefs.bedtime = hour;
             saveSettings(state.detail, { BedtimeHour: hour == null ? -1 : hour });
-            toast(hour == null ? 'Bedtime timer off' : 'From ' + hourText(hour) + ', starting a book starts ' + (prefs.timer ? 'the ' + sleepChoiceName(prefs.timer).toLowerCase() + ' timer' : 'the timer you pick next'));
+            toast(hour == null ? 'Bedtime timer off' : 'From ' + hourText(hour) + ', starting a book starts ' + (lastSleep() ? 'the ' + sleepChoiceName(lastSleep()).toLowerCase() + ' timer' : 'the timer you pick next'));
         });
     }
 
@@ -9945,7 +9939,6 @@
     function forgetUser() {
         clearTimeout(configRetry.timer);
         configRetry = { ms: 1000, timer: null };
-        sleepPrefs = { loaded: false, timer: null, bedtime: null };
         resolveCache = {};
         resolvePending = {};
         state.pickedBook = null; // their own pick
@@ -9981,7 +9974,6 @@
         state.itemId = null;
         state.resolving = null;
         settingsKnown = {};
-        state.resolveFailed = null;
         render();
         tickSoon();
         earlyHome = null;

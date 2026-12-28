@@ -174,7 +174,10 @@ public sealed partial class BookService
     /// clear all of Jellyfin's copies (<see cref="ResetProgress"/>), which has no record left: it can be tried again.
     /// </summary>
     public bool StartedAgain(Book book, User user)
-        => !GetResume(book, user).IsFinished && book.Files.Any(f => _store.Get(user.Id, f.Id) is not null);
+    {
+        var inputs = FileInputs(book, user);
+        return !ResumeCalculator.Calculate(inputs).IsFinished && inputs.Exists(i => i.TrackedPositionTicks is not null);
+    }
 
     /// <summary>Clears the book's progress.</summary>
     /// <returns>

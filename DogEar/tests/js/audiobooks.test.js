@@ -14786,22 +14786,23 @@ run(async () => {
             check('a sleep timer set, another user signed in, their book not known for want of a signal: it pauses the book at its end', before && a.paused, { before, paused: a.paused });
             t.w.close();
         }
-        {
-            // A book whose details failed as it played, stopped, its page opened: at its next start its details are new ones.
+        for (const early of [false, true]) {
+            // A book whose details failed as it played, stopped (or stopped just before they failed), its page opened: at its
+            // next start its details are new ones.
             const t = await signal({ 'Audiobooks/Books/book1': FIRST() }), file = 'aaaa1111aaaa1111aaaa1111aaaa1111';
-            t.fail = B1;
+            const end = interceptGet(t, /\/Books\/book1$/, () => wait(early ? 2000 : 0).then(OFFLINE));
             await addAudio(t.w, file, 60);
             await wait(1300);
             t.pm.stop();
-            await wait(100);
-            t.fail = null;
+            await wait(early ? 2000 : 100);
+            end();
             await t.go(BOOK1);
             const shown = /first user/.test(t.text());
             t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 1.25 } });
             await wait(16000);
             const a = await addAudio(t.w, file, 60);
             await wait(1300);
-            check('a book whose details failed as it played, stopped, then its page seen: played later at the speed another device set since', shown && a.playbackRate === 1.25, { shown, rate: a.playbackRate });
+            check(`a book whose details failed as it played, ${early ? 'stopped just before' : 'then stopped'}, its page seen since: played later at the speed another device set since`, shown && a.playbackRate === 1.25, { shown, rate: a.playbackRate });
             t.w.close();
         }
         {
@@ -17763,6 +17764,20 @@ run(async () => {
         };
         const failed = await next('later=1', null), elsewhere = await next('elsewhere=1', 23);
         check('a bedtime picked with no signal: later details leave it, another device\'s change is followed', /From 21:00/.test(failed) && /From 23:00/.test(elsewhere), { failed, elsewhere });
+        // Two books' details crossing: the first asked for, from before another device's change, comes last.
+        t.routes['Audiobooks/Locate/fedc0000000000000000000000000002'] = { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' };
+        t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { SleepTimer: '60', BedtimeHour: 0 } });
+        const old = Object.assign({}, single, { Settings: { SleepTimer: '60', BedtimeHour: 23 } });
+        const first = interceptGet(t, /\/Books\/book1$/, () => wait(3000).then(() => old));
+        await wait(16000);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1&cross=1';
+        await wait(500);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000002&serverId=srv1&cross=1';
+        await wait(5000);
+        first();
+        await openQueue(t.w);
+        const crossed = await bedtime();
+        check('... nor an answer asked for before the last one, coming after it', /From 0:00/.test(crossed), crossed);
         // The clock set back an hour after a bedtime saved here.
         await setSleep(t.doc, 'bedtime');
         await pick(t.doc, '21');
@@ -17772,7 +17787,6 @@ run(async () => {
         check('... the clock set back since a bedtime saved here too', /From 22:00/.test(setBack), setBack);
         // One that another device had set before, known here from another book's details only, isn't taken for a later change.
         t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { SleepTimer: '60', BedtimeHour: 20 } });
-        t.routes['Audiobooks/Locate/fedc0000000000000000000000000002'] = { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' };
         t.w.location.hash = '#/details?id=fedc0000000000000000000000000002&serverId=srv1';
         await wait(1500);
         await openQueue(t.w);
