@@ -188,7 +188,7 @@ public sealed partial class BookIndex : IDisposable
     public IReadOnlyList<Book> GetListedBooks(Guid? libraryId = null) => BooksIn(Listed(GetSnapshot()), libraryId);
 
     private static IReadOnlyList<Book> BooksIn(Snapshot snap, Guid? libraryId) =>
-        libraryId is null ? snap.Books : snap.Books.Where(b => b.LibraryId.Equals(libraryId.Value)).ToList();
+        libraryId is null ? snap.Books : snap.Books.Where(b => b.LibraryIds.Contains(libraryId.Value)).ToList();
 
     /// <summary>
     /// The path-independent key of a file in the index, if known.

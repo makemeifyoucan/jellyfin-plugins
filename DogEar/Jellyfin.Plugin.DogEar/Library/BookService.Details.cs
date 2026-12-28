@@ -22,15 +22,23 @@ public sealed partial class BookService
     // lookup that failed (the database busy during a scan) isn't kept: the next request asks again.
     private readonly ConcurrentDictionary<Guid, (DateTime Saved, IReadOnlyList<PersonInfo> People)> _people = new();
 
-    public BookSummaryDto ToSummary(Book book, User? user) => ToSummary(book, user, user is null ? null : GetResume(book, user));
+    /// <summary>
+    /// The library a book is shown under: the first of those it is in that the user can open. <paramref name="libraries"/>:
+    /// the user's library ids (<see cref="GetUserLibraryIds"/>), when the caller has them already.
+    /// </summary>
+    public Guid LibraryFor(Book book, User? user, HashSet<Guid>? libraries = null) =>
+        book.LibraryIds.Count == 1 || user is null ? book.LibraryId : book.LibraryIds.FirstOrDefault((libraries ?? GetUserLibraryIds(user)).Contains, book.LibraryId);
 
-    /// <summary>A book's card, with progress already worked out by the caller.</summary>
-    public BookSummaryDto ToSummary(Book book, User? user, ResumePoint? resume)
+    /// <summary>A book's card. <paramref name="libraries"/>: as for <see cref="LibraryFor"/>.</summary>
+    public BookSummaryDto ToSummary(Book book, User? user, HashSet<Guid>? libraries = null) => ToSummary(book, user, user is null ? null : GetResume(book, user), libraries);
+
+    /// <summary>A book's card, with progress already worked out by the caller. <paramref name="libraries"/>: as for <see cref="LibraryFor"/>.</summary>
+    public BookSummaryDto ToSummary(Book book, User? user, ResumePoint? resume, HashSet<Guid>? libraries = null)
     {
         var dto = new BookSummaryDto
         {
             Id = book.Id,
-            LibraryId = book.LibraryId,
+            LibraryId = LibraryFor(book, user, libraries),
             Title = book.Title,
             Author = book.Author,
             Series = book.Series,
@@ -108,7 +116,7 @@ public sealed partial class BookService
     public BookDetailDto ToDetail(Book book, User user, HashSet<Guid>? libraries = null)
     {
         var rp = GetResume(book, user);
-        var detail = new BookDetailDto { Book = ToSummary(book, user, rp) };
+        var detail = new BookDetailDto { Book = ToSummary(book, user, rp, libraries) };
         var rep = book.Representative;
 
         detail.Overview = OverviewOf(book);

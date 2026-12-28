@@ -13,13 +13,22 @@ public sealed class Book
 {
     // Files never change for a Book (a library change builds new Book objects), so the sum is taken once.
     private long _duration = -1;
+    private readonly IReadOnlyList<Guid>? _libraryIds;
 
     public required string Key { get; init; }
 
     /// <summary>Gets the id clients use for this book: the AudioBook item for single-file books, otherwise the book folder.</summary>
     public required Guid Id { get; init; }
 
+    /// <summary>Gets the first library the book was found in.</summary>
     public required Guid LibraryId { get; init; }
+
+    /// <summary>Gets every library the book is in: more than one when they have a folder in common.</summary>
+    public IReadOnlyList<Guid> LibraryIds
+    {
+        get => _libraryIds ?? new[] { LibraryId };
+        init => _libraryIds = value;
+    }
 
     public required BaseItem Representative { get; init; }
 

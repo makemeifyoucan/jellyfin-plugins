@@ -12612,6 +12612,7 @@ Check("settings page's status: admins only; names the settings file that can't b
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 Arrivals.UnitTests(Check);
+await SharedFolderTests.Run(Check);
 await LateStopTests.Run(Check);
 LongIdTests.Run(Check);
 await TwoCopies.Run(Check);
