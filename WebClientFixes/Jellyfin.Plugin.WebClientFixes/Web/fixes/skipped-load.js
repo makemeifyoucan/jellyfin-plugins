@@ -1,3 +1,12 @@
+/*
+ * The fix skipped-load, in parts:
+ *   skipped-load: what it fixes, its rules, and its state
+ *   a load, and the end of one (rules 2 to 5)
+ *   theme media (rule 6)
+ *   the item picked last (rules 7 and 8)
+ *   a stream handed to a player (rules 3 to 7, and 9)
+ *   the hooks
+ */
 // ================================================================== fix: skipped-load: not reported
 //
 // Every web player: a song or video picked, and something else picked while it still loads: the first one plays all
@@ -95,6 +104,8 @@ var picksUnderWay = []; // when each play not of theme media was asked for, unti
 var stoppedFor = null; // the number of the last play playbackManager stopped another plugin's player for (playChosen)
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
 var OPEN_LOADS_AT_MOST = 6; // a load whose play never answers is forgotten after that many more
+
+// ------------------------------------------------------------------ skipped-load: a load, and the end of one
 
 // Whether a load is ended by a stream one of Jellyfin's players goes on to: theme media ends theme media alone.
 function endedBy(stream, load) {
@@ -204,6 +215,8 @@ function holdPlace(player, stream) {
     });
 }
 
+// ------------------------------------------------------------------ skipped-load: theme media
+
 // Rule 6: whether something of the user's is under way.
 function pickUnderWay() {
     var now = Date.now();
@@ -239,6 +252,8 @@ function playThePick(options, run) {
 function tellRefused() {
     applied('skipped-load', 'kept a theme song or video from playing beside what was picked');
 }
+
+// ------------------------------------------------------------------ skipped-load: the item picked last
 
 // Rule 7, as playbackManager is about to choose a player for play n, of item: whether it goes no further.
 function playAsked(n, item) {
@@ -318,6 +333,8 @@ function playChosen(n, item) {
         pressFailed(press); // lost (3617)
     }
 }
+
+// ------------------------------------------------------------------ skipped-load: a stream handed to a player
 
 function tellOlder() {
     applied('skipped-load', 'kept an item from playing: another was picked after it');
@@ -428,6 +445,8 @@ function skipHead(input, init, result) {
         return over;
     });
 }
+
+// ------------------------------------------------------------------ skipped-load: the hooks
 
 function hookSkippedLoads(pm) {
     onPlaybackEvent(pm, 'playbackstop', function (e, info) {
