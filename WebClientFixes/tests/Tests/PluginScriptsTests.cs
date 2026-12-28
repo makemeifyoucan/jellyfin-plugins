@@ -270,6 +270,7 @@ static class PluginScriptsTests
                     endpoints.MapControllers();
                     endpoints.MapGet("/overlap/ping", () => "Jellyfin's");
                     endpoints.MapGet("/overlap/looks.css", () => "Jellyfin's");
+                    endpoints.MapGet("/overlap/{id:guid}", () => "Jellyfin's"); // ruled out for a file's name, but still a candidate
                 });
             });
             await server._app.StartAsync();

@@ -68,6 +68,7 @@ async function setup(fixes, opts = {}) {
     const tag = w.document.createElement('script');
     // fixes: the ids to repair (f=), or the query after the version, as in 'f=&c=stale-player&w=wake-audio' (the URL
     // form pages before 0.14 used); opts.data: data attributes as the plugin writes them now, e.g. { f: 'wake-audio' }
+    // (with a v the address has no ?v=, as on a page sent while Jellyfin starts)
     if (opts.data) {
         tag.setAttribute('src', '../WebClientFixes/fixes.js' + ('v' in opts.data ? '' : '?v=0.14.0.0'));
         Object.keys(opts.data).forEach(k => tag.setAttribute('data-' + k, opts.data[k]));

@@ -553,8 +553,8 @@ hashes), and every change of mode is a line in the server log, such as
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
 jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
 data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any; a page sent while Jellyfin starts has
-`data-v="<version>"` instead of `?v=`, for the reason under *While Jellyfin starts*, below). The URL carries
-only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
+`data-v="<version>"` instead of `?v=`, for the reason under *While Jellyfin starts*, below). Otherwise the URL
+carries only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
 build embeds it without its opening comment, `//` comments, blank lines and indentation (as it does every script a plugin
 embeds: `tools/strip-scripts.targets`; over half of `fixes.js` goes; every other line break stays, so the script runs as
 written); the server reads and compresses it once, at start-up, and sends it as the device's `Accept-Encoding` asks:
