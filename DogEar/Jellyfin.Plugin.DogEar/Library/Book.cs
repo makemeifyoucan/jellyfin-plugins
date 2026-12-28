@@ -108,6 +108,8 @@ public sealed class Book
         return ordered.Skip(at + 1).FirstOrDefault(x => (number is null || book(x).SeriesIndex != number) && !finished(x));
     }
 
+    public bool IsLastFile(Guid fileId) => IndexOf(fileId) == Files.Count - 1;
+
     public int IndexOf(Guid fileId)
     {
         for (var i = 0; i < Files.Count; i++)

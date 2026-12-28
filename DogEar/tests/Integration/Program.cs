@@ -9175,7 +9175,7 @@ Check("finishes: Mark played on a book that plays on, which puts its place back,
 svc.MarkFinished(slip, user);
 Started(slipFile, playId: "slip2"); // on another device: a play of its own
 await Task.Delay(20);
-Raise("PlaybackProgress", Prog(slipFile, 33, playSessionId: "slip2"));
+Raise("PlaybackProgress", Prog(slipFile, 3, playSessionId: "slip2"));
 Check("finishes: ...played anew after it, the finish stays", listening.TimesFinished(user.Id, slip.Id) == 1 && ResumeOf(slip).IsInProgress, listening.TimesFinished(user.Id, slip.Id).ToString());
 listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow);
 svc.MarkUnplayed(slip, user);
@@ -9198,9 +9198,7 @@ var markedBooks = 0;
     allItems.Add(file);
     index.Invalidate();
     var book = index.FindByAnyId(file.Id)!;
-    PlaybackMonitor.ListeningClock = () => DateTime.UtcNow.AddMinutes(-1); // its Stop is past the time a late one of an earlier play may take
     Started(file, slipPhone, playId);
-    PlaybackMonitor.ListeningClock = listeningClock;
     Raise("PlaybackProgress", Prog(file, minutes, playSessionId: playId, on: slipPhone));
     svc.MarkFinished(book, user);
     Thread.Sleep(20);

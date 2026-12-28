@@ -86,11 +86,10 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                     if (stop is null || !play.IsOf(stop))
                     {
                         play.RememberStart(eventArgs);
-                    }
-
-                    if (stop is not null)
-                    {
-                        PutBack(session, play, stop);
+                        if (stop is not null)
+                        {
+                            PutBack(session, play, stop);
+                        }
                     }
                 }
                 else

@@ -211,23 +211,6 @@ public sealed partial class PlaybackMonitor
         return places[Math.Max(own, 0)];
     }
 
-    // Whether a start in this session goes on with the book: it was playing or paused there until just now, at or before the
-    // place this one starts at, as when its queue moves on. One started further back is played again: a finished book
-    // starts at its beginning. Under _lateStop.
-    private bool GoesOn(Book book, User user, string sessionId, Guid fileId, long ticks)
-    {
-        var (at, heard) = (-1, default(LastPlace));
-        for (var i = 0; i < book.Files.Count; i++)
-        {
-            if (_lastPlaces.TryGetValue((user.Id, sessionId, book.Files[i].Id), out var places) && places[0].Heard > heard.Heard)
-            {
-                (at, heard) = (i, places[0]);
-            }
-        }
-
-        return at >= 0 && DateTime.UtcNow - heard.Heard < UnheardAfter && (book.IndexOf(fileId), ticks).CompareTo((at, heard.Ticks ?? 0)) >= 0;
-    }
-
     // Keeps the place a play gave as its page's last (_lastPlaces), the latest heard. Under _lateStop.
     private void NotePlace((Guid User, string Session, Guid Item) key, LastPlace place)
     {
@@ -401,7 +384,7 @@ public sealed partial class PlaybackMonitor
         // book's next file starts right after, it counts as finished then (OnPlaybackStart).
         return e.PlaybackPositionTicks is null
             || NearEnd(ticks, runtime)
-            || (runtime > 0 && e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id));
+            || (runtime > 0 && e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && (book ??= _books.Index.FindByAnyId(e.Item.Id))?.IsLastFile(e.Item.Id) == true);
     }
 
     // Whether a report is its stopped play's, sent before its Stop and handled after it: of the Stop's play session id
@@ -467,8 +450,6 @@ public sealed partial class PlaybackMonitor
 
         return true;
     }
-
-    private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
     // StartedAt: by ListeningClock; StartedUtc: as the store dates places.
     private readonly record struct Play(DateTime StartedAt, DateTime StartedUtc, bool CarriedId, Stop? Stopped);

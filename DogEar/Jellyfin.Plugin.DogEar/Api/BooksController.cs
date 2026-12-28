@@ -57,14 +57,19 @@ public sealed class BooksController : DogEarControllerBase
 
         // A series view asks for one series: filter by it before the per-book visibility check.
         var libraries = Books.GetUserLibraryIds(user);
-        if (libraryId is { } asked && !libraries.Contains(asked))
+        if (libraryId is { } asked)
         {
-            return Ok(Array.Empty<BookSummaryDto>()); // a book in it can be in one of theirs too
+            if (!libraries.Contains(asked))
+            {
+                return Ok(Array.Empty<BookSummaryDto>()); // a book in it can be in one of theirs too
+            }
+
+            libraries = [asked];
         }
 
         IEnumerable<Book> books = string.IsNullOrWhiteSpace(series)
             ? Books.GetVisibleBooks(user, libraryId, libraries)
-            : Books.GetSeriesBooks(user, series, string.IsNullOrWhiteSpace(author) ? null : author, libraries).Where(b => libraryId is not { } id || b.LibraryIds.Contains(id));
+            : Books.GetSeriesBooks(user, series, string.IsNullOrWhiteSpace(author) ? null : author, libraries);
         if (!string.IsNullOrWhiteSpace(author) && string.IsNullOrWhiteSpace(series))
         {
             books = books.Where(b => string.Equals(b.Author, author, StringComparison.OrdinalIgnoreCase));
@@ -102,7 +107,6 @@ public sealed class BooksController : DogEarControllerBase
             }
 
             var dto = Books.ToSummary(b, user, resume, libraries);
-            dto.LibraryId = libraryId ?? dto.LibraryId; // the one asked for, of those it is in
             if (people)
             {
                 dto.Narrators = Books.NarratorsOf(b);

@@ -217,11 +217,6 @@ public sealed partial class PlaybackMonitor : IHostedService
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
                 var over = _books.StartedPlaying(book, u, e.Session.DeviceId);
-                if (over || !GoesOn(book, u, e.Session.Id, item.Id, startedAt))
-                {
-                    _books.Listening.Started(u.Id, book.Id);
-                }
-
                 if (over)
                 {
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
@@ -315,19 +310,12 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         var marked = MarkedByReport(e, user, pos, runtime);
         var last = LastPlaceOf(e, user);
-        var startUnseen = session is not null && (!_plays.TryGet((user.Id, session.Id, itemId), out var play) || play.Stopped is not null);
         if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, playId) || CountedOnForOther(e, pos, last)))
         {
             // A report of a play that stopped, sent before its Stop and handled after it (_plays), or one whose event
             // holds another play's place: neither is this play's.
             _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
             return;
-        }
-
-        if (startUnseen && (book ??= _books.Index.FindByAnyId(itemId)) is { } started && !GoesOn(started, user, session!.Id, itemId, pos)) // ! : startUnseen
-        {
-            // A play's first report, handled before its start (see _playIds).
-            _books.Listening.Started(user.Id, started.Id);
         }
 
         CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
@@ -479,7 +467,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId, page: PageOf(e.PlaySessionId));
         if (playsOn && !finished && book is not null)
         {
-            _books.PlaysOn(book, user);
+            _books.PlaysOn(book, user, e.Item.Id, ticks);
         }
     }
 
