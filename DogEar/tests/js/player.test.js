@@ -415,6 +415,12 @@ run(async () => {
             { loads: t.loads, errors: t.errors });
         t.close();
     }
+    {
+        const t = await startLikeJellyfin(['DogEarPlayer', 'OtherPlugin'], { eventsLate: 65000 });
+        check('on the list, jellyfin-web\'s script 65 s late: pluginManager handed to DogEar once', t.rec.plugins.length === 1 && t.rec.plugins[0] === t.pluginManager && t.errors.length === 0,
+            { handed: t.rec.plugins.length, errors: t.errors });
+        t.close();
+    }
     for (const how of ['', 'eventsFirst', 'wrapFirst']) {
         const t = await startLikeJellyfin(['OtherPlugin'], { [how]: true });
         const name = 'left out' + ({ eventsFirst: ' (window.Events there before player.js)', wrapFirst: ' (another plugin\'s wrapper on Events.trigger first)' }[how] || '');

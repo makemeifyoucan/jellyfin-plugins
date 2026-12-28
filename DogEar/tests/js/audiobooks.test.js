@@ -12832,10 +12832,11 @@ run(async () => {
         // A page away from the server's network, with jellyfin-web's appSettings (appSettings.js 12.4 lines 56-89) on
         // DogEar's hands, saved as given. t.asks logs what a play asks of them: 'test' or 'no test', then the limit read.
         // The fake playbackManager reads the settings by their keys (an open item: all-task-fake-app-settings), so its
-        // keys go through the two functions here. bitrates: those of book2's files (null: an item with none).
-        const page = async (bitrates, saved) => {
+        // keys go through the two functions here. bitrates: those of book2's files (null: one not known). The server's
+        // network (jellyfin-apiclient's getEndpointInfo) is known, or asked for by each who asks until o.network answers.
+        const page = async (bitrates, saved, o = {}) => {
             const asks = [];
-            let settings = null, plugins = null;
+            let settings = null, plugins = null, api = null, known = o.network ? null : { IsInNetwork: false };
             const keys = {
                 get(key) {
                     const type = key.split('-')[1];
@@ -12852,10 +12853,15 @@ run(async () => {
             };
             const t = await setup('#/details?id=' + BOOK2_PAGE, Object.assign({
                 __own: true,
-                __items: Object.fromEntries(MULTI_IDS.map((id, i) => [id, { RunTimeTicks: 5 * MIN, MediaSources: bitrates[i] && [{ Id: id, Bitrate: bitrates[i] }] }])),
+                __items: Object.fromEntries(MULTI_IDS.map((id, i) => [id, { RunTimeTicks: 5 * MIN, MediaSources: [{ Id: id, Bitrate: bitrates[i] }] }])),
                 __before: d => { plugins = makePluginManager(d.defaultView); },
                 __pm: { appSettings: keys, inNetwork: false, bandwidth: 4000000, get pluginManager() { return plugins; } },
                 __made: (pm, deps) => {
+                    api = Object.assign(deps.ServerConnections.getApiClient('srv1'), {
+                        getEndpointInfo: async () => known || (known = await o.network()),
+                        getCurrentUserId: () => 'user1',
+                        getItem: async (user, id) => { asks.push('item'); return t.itemFor(id); }
+                    });
                     settings = Object.assign(deps.appSettings, {
                         enableAutomaticBitrateDetection(inNetwork, type, value) {
                             if (value !== undefined) { saved.auto = value; }
@@ -12871,7 +12877,7 @@ run(async () => {
             // as player.js hands it over once jellyfin-web registers its first plugin (player.test.js)
             t.hub.plugins({ loadPlugin: module => module.then(m => plugins.register(new m.default())) });
             await turns();
-            return Object.assign(t, { asks, plugins });
+            return Object.assign(t, { asks, plugins, api, settings });
         };
         // NONE's limit isn't 0: jellyfin-web would read the settings' for the file's next streams (seen live; the fake
         // puts its own 1500000 for a 0)
@@ -12900,6 +12906,54 @@ run(async () => {
             check('the connection test: ' + what, got.join(' | ') === steps.map(s => s[1].join()).join(' | '), got.join(' | '));
             const tested = got.includes('test');
             check('... the settings saved are the listener\'s, or a test\'s answer', tested ? saved.max === 4000000 && saved.auto === undefined : JSON.stringify(saved) === was, JSON.stringify(saved));
+            t.w.close();
+        }
+        // From one of Jellyfin's lists (a playlist: shortcuts.js 12.4 playAllFromHere) the items come without their
+        // sources: asked for. A song's aren't.
+        {
+            const t = await page(LIGHT, {}), bare = id => Object.assign(t.itemFor(id), { MediaSources: undefined });
+            await t.pm.play({ items: [...MULTI_IDS.slice(0, 2), SONG].map(bare) });
+            await wait(1500);
+            const got = [t.asks.splice(0).join()];
+            for (let i = 0; i < 2; i++) {
+                await t.pm.nextTrack();
+                await wait(1500);
+                got.push(t.asks.splice(0).join());
+            }
+            check('the connection test: files played from a list without their sources: none, and the test for a song after them',
+                got.join(' | ') === 'item,no test,limit 150000000 | item,no test,limit 150000000 | test', got.join(' | '));
+            t.w.close();
+        }
+        // Two plays at once on a page that doesn't know the server's network yet: each asks for it, and reads its own
+        // note. As playInternal does (12.4 lines 2400-2407 and 2606-2633), which the fake has without that request.
+        for (const [what, ids, want] of [
+            ['two taps on a light file: neither has the test', [0, 0], ['no test 150000000', 'no test 150000000']],
+            ['a song, then a light file: the test is the song\'s', [SONG, 0], ['test', 'no test 150000000']],
+            ['a light file, then a song: the test is the song\'s', [0, SONG], ['no test 150000000', 'test']],
+            ['a light file, then a heavy one: the test is the heavy one\'s', [0, 1], ['no test 150000000', 'test']]
+        ]) {
+            for (const order of ['', ', the second answered first']) {
+                const answers = [], t = await page([64000, 900000, 64000], {}, { network: () => new Promise(resolve => answers.push(() => resolve({ IsInNetwork: false }))) });
+                const plays = ids.map(id => {
+                    const item = t.itemFor(id === SONG ? SONG : MULTI_IDS[id]);
+                    return t.plugins.ofType('preplayintercept')[0].intercept({ item }).then(() => t.api.getEndpointInfo())
+                        .then(() => (t.settings.enableAutomaticBitrateDetection(false, 'Audio') ? 'test' : 'no test ' + t.settings.maxStreamingBitrate(false, 'Audio')));
+                });
+                await turns();
+                while (answers.length) {
+                    answers[order ? 'pop' : 'shift']()();
+                    await turns();
+                }
+                const got = await Promise.all(plays);
+                check('the connection test: ' + what + order, got.join() === want.join(), got.join());
+                t.w.close();
+            }
+        }
+        // The server away: DogEar learns nothing, and the play goes on as Jellyfin's.
+        {
+            const t = await page(LIGHT, {}, { network: () => Promise.reject(new Error('away')) });
+            const passed = await t.plugins.ofType('preplayintercept')[0].intercept({ item: t.itemFor(MULTI_IDS[0]) }).then(() => true, () => false);
+            check('the connection test: the server away: the play isn\'t refused, and has the test', passed && t.settings.enableAutomaticBitrateDetection(false, 'Audio') === true);
             t.w.close();
         }
         // A play DogEar can't judge (another plugin's wrapper of getCurrentPlayer throwing) goes on, with the test.

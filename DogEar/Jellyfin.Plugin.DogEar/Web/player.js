@@ -2827,6 +2827,8 @@
             return m ? m.at : 0;
         };
 
+        // jellyfin-web registers the player next, with its pluginManager, which DogEar gets.
+        watchRegistrations(events, function (pluginManager) { tellDogEar('plugins', pluginManager); });
         tellDogEar('ready', self);
     }
 
@@ -2835,6 +2837,7 @@
     var PLUGIN_NAME = 'DogEarPlayer';
     window[PLUGIN_NAME] = function () {
         hub.asked = true; // jellyfin-web has asked for the player: it's on the list
+        offTrigger('registered'); // the watch on plugin registrations off (see "when jellyfin-web leaves it out")
         return Promise.resolve(DogEarPlayer);
     };
 
@@ -2847,7 +2850,7 @@
     // runs, before it loads its plugins (index.jsx 12.4 init). It asks for every name on its list at once, a plugin on
     // window (this one) a turn later (pluginManager.loadPlugin), before any is registered: a player not asked for once a
     // plugin is registered isn't on the list. It is then loaded the way jellyfin-web loads its own, by name, with the
-    // same parts. hub.added says why, for DogEar's diagnostics. On the list or not, DogEar gets pluginManager (hub.plugins).
+    // same parts. hub.added says why, for DogEar's diagnostics.
     var LOOK_FOR_MS = 60000; // how long window.Events is looked for
     lookForEvents();
 
@@ -2863,7 +2866,7 @@
                 stop(); // on the list after all
             } else if (ev && typeof ev.trigger === 'function') {
                 stop();
-                watchRegistrations(ev);
+                watchRegistrations(ev, addTo);
             }
         };
         document.addEventListener('load', look, true);
@@ -2871,22 +2874,19 @@
         look();
     }
 
-    // Until the first plugin is registered: a job of the script's one wrapper of Events.trigger (onTrigger), switched off
-    // then, the wrapper left for the player's guard on 'playbackstop' events.
-    function watchRegistrations(ev) {
+    // Until the player is asked for, or the first plugin is registered: a job of the script's one wrapper of
+    // Events.trigger (onTrigger), switched off then, the wrapper left for the player's guard on 'playbackstop' events.
+    function watchRegistrations(ev, then) {
         onTrigger(ev, 'registered', function (obj, args, pass) {
             if (obj && typeof obj.loadPlugin === 'function') {
                 offTrigger('registered');
-                setTimeout(addTo, 0, obj);
+                setTimeout(then, 0, obj);
             }
             return pass();
         });
     }
 
     function addTo(pluginManager) {
-        if (hub.plugins) {
-            hub.plugins(pluginManager);
-        }
         if (hub.asked || hub.player) {
             return;
         }

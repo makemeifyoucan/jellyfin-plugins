@@ -2389,11 +2389,21 @@
     var NO_LIMIT = 150000000;
     var untested = ''; // 'test': the play on its way needs no test; 'limit': it had none, and reads its limit next
 
-    // Whether an item is a file for DogEar's player here that no answer of the test could have converted.
-    function isLight(item) {
-        var sources = item.MediaSources || [];
-        return playingHere() && !!hub.player && hub.player.canPlayItem(item) && sources.length > 0 && sources.every(function (s) {
-            return s.Bitrate > 0 && s.Bitrate <= LIGHT_BITRATE; // the server's own number, which it compares with the limit
+    // Whether an item is a file for DogEar's player here that no answer of the test could have converted: false, or a
+    // promise of it. An item from one of Jellyfin's lists (a playlist's) comes without its sources: asked for then.
+    // The promise comes once jellyfin-web knows the server's network, which it asks for just before the test and keeps
+    // (getEndpointInfo): from here to its two settings read it waits for nothing more, so another play at the same time
+    // can't come between and read this one's note.
+    function lightFile(item) {
+        if (!playingHere() || !hub.player || !hub.player.canPlayItem(item)) {
+            return false;
+        }
+        var server = jellyfin('ServerConnections').getApiClient(item.ServerId);
+        return Promise.all([item.MediaSources ? item : server.getItem(server.getCurrentUserId(), item.Id), server.getEndpointInfo()]).then(function (got) {
+            var sources = got[0].MediaSources || [];
+            return sources.length > 0 && sources.every(function (s) {
+                return s.Bitrate > 0 && s.Bitrate <= LIGHT_BITRATE; // the server's own number, which it compares with the limit
+            });
         });
     }
 
@@ -2405,8 +2415,10 @@
         this.id = 'dogearstartwatch';
         this.priority = 100;
         this.intercept = function (options) {
-            untested = safely('connection test', function () { return isLight(options.item); }) ? 'test' : '';
-            return Promise.resolve();
+            untested = ''; // a play before it that was refused never read its note
+            return Promise.resolve(safely('connection test', function () { return lightFile(options.item); })).then(function (light) {
+                untested = light ? 'test' : '';
+            }, function () { /* no answer from the server: the play goes on, with the test */ });
         };
     }
 
