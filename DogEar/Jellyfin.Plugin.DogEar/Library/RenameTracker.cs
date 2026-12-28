@@ -440,7 +440,7 @@ public sealed class RenameTracker : IHostedService
         foreach (var (user, item, pos) in stored.Where(p => !files.ContainsKey(p.Item)))
         {
             var key = pos.Key!; // ! : picked
-            if ((_went.File(item) ?? keyed.FindGone(key)) is not Guid target || !Gone(item))
+            if (_went.WaitingFile(item) || (_went.File(item) ?? keyed.FindGone(key)) is not Guid target || !Gone(item))
             {
                 continue;
             }
@@ -499,7 +499,7 @@ public sealed class RenameTracker : IHostedService
     private int MoveBookmarks(Dictionary<Guid, Book> books, Dictionary<Guid, (Book Book, int Index)> files, FilesByKey keyed)
     {
         var moved = 0;
-        foreach (var (userId, bookId, list) in _store.AllBookmarks(id => HasGone(id, books)))
+        foreach (var (userId, bookId, list) in _store.AllBookmarks(id => HasGone(id, books)).OrderBy(b => _went.Turn(b.Book)))
         {
             var went = _went.To(bookId);
             if (_went.Waiting(bookId) || list.Exists(bm => bm.Key is { } its && keyed.Waits(its)))
@@ -584,7 +584,7 @@ public sealed class RenameTracker : IHostedService
                     return 1;
                 }))));
         var moved = 0;
-        foreach (var (bookId, firstFile, move) in entries)
+        foreach (var (bookId, firstFile, move) in entries.OrderBy(e => _went.Turn(e.Book)))
         {
             if (NowOf(bookId, firstFile, files, keyed) is { } to)
             {
@@ -625,7 +625,9 @@ public sealed class RenameTracker : IHostedService
         try
         {
             var users = _users.GetUsers().ToList();
-            foreach (var (from, (to, given)) in _favorites)
+            // Whose they are is asked first: a book can be where another was, whose marks it would seem to have.
+            var owed = _favorites.Select(f => (From: f.Key, f.Value.To, f.Value.Given, Users: users.Where(u => !f.Value.Given.ContainsKey(u.Id) && _books.IsFavorite(u, f.Key)).ToList())).ToList();
+            foreach (var (from, to, given, whose) in owed)
             {
                 if (!books.TryGetValue(to, out var book))
                 {
@@ -633,7 +635,7 @@ public sealed class RenameTracker : IHostedService
                 }
 
                 var left = false;
-                foreach (var user in users.Where(u => !given.ContainsKey(u.Id) && _books.IsFavorite(u, from)))
+                foreach (var user in whose)
                 {
                     if (WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, user.Id, book.Representative))
                     {

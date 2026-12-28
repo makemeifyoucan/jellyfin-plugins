@@ -86,6 +86,7 @@ static class RenamedBookTests
             s.Put("Unread", [new("unread.m4b", 9_000_002, null)]);
         }, "Book", had => had + ", chapters book,extra");
         await CopiesAsync(check);
+        await ChainsAsync(check);
         await UnreadAsync(check);
         await NotTheBookAsync(check);
         await FavoritesAsync(check);
@@ -154,6 +155,46 @@ static class RenamedBookTests
         }
     }
 
+    // Books given each other's names, their files' names their own: where one was, another is now.
+    private static async Task ChainsAsync(Action<string, bool, string?> check)
+    {
+        Track[] Of(string name, long size) => Three.Select(f => f with { Name = name + " " + f.Name, Size = f.Size + size, Minutes = f.Minutes + (size / 1000) }).ToArray();
+
+        // In either order of their paths, which is the order they are remembered in.
+        foreach (var names in new[] { new[] { "A", "B", "C" }, ["C", "B", "A"], ["B", "A", "C"] })
+        {
+            using var s = new Shelf();
+            s.Put(names[0], Of("one", 0));
+            s.Put(names[1], Of("two", 5000));
+            await s.Pass();
+            var had = (await s.Give(names[0]), await s.Give(names[1], favorite: false));
+            await s.Pass();
+            var (one, two) = (s.Take(names[0]), s.Take(names[1]));
+            s.Put(names[2], two.Select(f => f.Tagged()));
+            s.Put(names[1], one.Select(f => f.Tagged()));
+            await s.Pass();
+            var now = (s.Say(names[1]), s.Say(names[2]));
+            check($"renamed books: {names[1]} to {names[2]} and {names[0]} to {names[1]} at once: each record follows its book", now == had, $"{now}, not {had}");
+        }
+
+        using (var s = new Shelf())
+        {
+            s.Put("A", Of("one", 0));
+            s.Put("B", Of("two", 5000));
+            await s.Pass();
+            await s.Give("A");
+            await s.Give("B");
+            await s.Pass();
+            var (one, two) = (s.Take("A"), s.Take("B"));
+            s.Put("A", two);
+            s.Put("B", one);
+            await s.Pass();
+            var (a, b) = (s.Say("A"), s.Say("B"));
+            check("renamed books: two that swap their names: nothing of either is lost, and the places are right",
+                new[] { a, b }.All(x => x.Contains("edited, favourite, 1.5x, place 2 at 4, bookmark 2 at 2,", StringComparison.Ordinal)), $"{a} | {b}");
+        }
+    }
+
     // Jellyfin lists a new book before it reads its files: it has no lengths then.
     private static async Task UnreadAsync(Action<string, bool, string?> check)
     {
@@ -169,6 +210,22 @@ static class RenamedBookTests
             s.Read("Now", now);
             await s.Pass();
             check($"renamed book: {what}, not read by Jellyfin yet: its record waits, and follows it whole", waits.StartsWith("Now,", StringComparison.Ordinal) && s.Say("Now") == had, $"{waits} | {s.Say("Now")}");
+        }
+
+        // A copy of it, whose files have the keys it had.
+        using (var s = new Shelf())
+        {
+            s.Put("Copy", Three);
+            var had = await s.Start(Three);
+            var copy = s.Say("Copy");
+            var now = s.Take("Book").Select(f => f.Tagged()).ToArray();
+            s.Put("Now", now.Select(f => f with { Minutes = null }));
+            await s.Pass();
+            var waits = s.Say("Copy");
+            s.Read("Now", now);
+            await s.Pass();
+            check("renamed book: not read by Jellyfin yet, a copy of it there: its place waits too, and doesn't go to the copy",
+                waits == copy && s.Say("Copy") == copy && s.Say("Now") == had, $"{waits} | {s.Say("Copy")} | {s.Say("Now")}");
         }
 
         // Nothing else changes in the library, and nobody opens DogEar.
@@ -443,12 +500,12 @@ static class RenamedBookTests
         }
 
         // All that can be kept for a book, in its second file when it has one.
-        public async Task<string> Give(string name)
+        public async Task<string> Give(string name, bool favorite = true)
         {
             Index.Invalidate();
             var book = Of(name)!; // ! : put there
             var at = Math.Min(1, book.Files.Count - 1);
-            SetFavorite(name, true);
+            SetFavorite(name, favorite);
             await Books.EditAsync(book, new EditRequest { Title = name + " edited", Author = "An Author", Overview = "Kept" }, default);
             _store.SaveSettings(_user.Id, book.Id, 1.5, null, null, book.KeyAt(0));
             Books.SetPosition(book, _user, book.StartOf(at) + (4 * Minute));

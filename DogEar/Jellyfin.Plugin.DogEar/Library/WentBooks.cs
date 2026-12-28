@@ -33,6 +33,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     private readonly Dictionary<Guid, Book> _to = new();
     private readonly Dictionary<Guid, Last> _from = new(); // by the book it is now
     private readonly Dictionary<Guid, Guid> _files = new();
+    private readonly List<(Guid Id, string Path, Book To)> _moves = new();
     private readonly HashSet<Guid> _waiting = new(); // the books that wait to be told
     private readonly HashSet<Guid> _mayBe = new(); // the new ones they may be, not read yet
     private IReadOnlyDictionary<Guid, Book> _books = new Dictionary<Guid, Book>();
@@ -41,8 +42,11 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     /// <summary>Gets a value indicating whether a book waits for Jellyfin to read the files of one it may be now.</summary>
     public bool Waits => _waiting.Count > 0;
 
-    /// <summary>The books that are another now: their old id, their old path, and the book.</summary>
-    public IEnumerable<(Guid Id, string Path, Book To)> Moves => _to.Where(t => t.Key != t.Value.Id).Select(t => (t.Key, _last[t.Key].Path, t.Value));
+    /// <summary>
+    /// The books that are another now: their old id, their old path, and the book. One that is now where another was comes
+    /// after that one: what is stored for them can't be there at once.
+    /// </summary>
+    public IReadOnlyList<(Guid Id, string Path, Book To)> Moves => _moves;
 
     /// <summary>The books seen earlier that aren't in the library, with their first file then, until it is told what became of them.</summary>
     public IEnumerable<(Guid Id, FileKey? First)> Gone => _last.Where(b => !_books.ContainsKey(b.Key) && !_to.ContainsKey(b.Key)).Select(b => (b.Key, b.Value.Files[0].Key));
@@ -61,6 +65,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         _to.Clear();
         _from.Clear();
         _files.Clear();
+        _moves.Clear();
         _waiting.Clear();
         _mayBe.Clear();
         var left = new List<Last>();
@@ -100,6 +105,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
                 _mayBe.Add(b.Id);
             }
         }
+
+        PutInOrder();
     }
 
     // Takes each book that is gone for the one that fits, when only one does and it fits no other as well.
@@ -130,10 +137,42 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         }
     }
 
+    // The books that move, as Moves has them. One that goes where a book was that waits, waits with it. Those that go round,
+    // as two that swap their names do, aren't told: their files' own keys are gone by.
+    private void PutInOrder()
+    {
+        var left = _to.Where(t => t.Key != t.Value.Id).ToDictionary(t => t.Key, t => t.Value);
+        while (left.Count > 0)
+        {
+            var next = left.Where(m => !left.ContainsKey(m.Value.Id)).ToList();
+            foreach (var (id, to) in next.Count > 0 ? next : left.ToList())
+            {
+                left.Remove(id);
+                if (next.Count > 0 && !_waiting.Contains(to.Id))
+                {
+                    _moves.Add((id, _last[id].Path, to));
+                    continue;
+                }
+
+                _to.Remove(id);
+                _from.Remove(to.Id);
+                _last[id].Files.ForEach(f => _files.Remove(f.Id));
+                if (next.Count > 0)
+                {
+                    _waiting.Add(id);
+                    _mayBe.Add(to.Id);
+                }
+            }
+        }
+    }
+
     // ---------- what the pass asks
 
     /// <summary>The book an old id is now; null when it isn't told, or it is the same still.</summary>
     public Book? To(Guid id) => _to.TryGetValue(id, out var to) && to.Id != id ? to : null;
+
+    /// <summary>When what is stored for a book that is gone moves among the others (<see cref="Moves"/>); last when it isn't told.</summary>
+    public int Turn(Guid id) => _to.ContainsKey(id) ? _moves.FindIndex(m => m.Id == id) : int.MaxValue;
 
     /// <summary>The item a file has now whose old one is gone; null when it isn't told.</summary>
     public Guid? File(Guid old) => _files.TryGetValue(old, out var file) ? file : null;
@@ -158,6 +197,9 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
 
     /// <summary>The same by the path it had.</summary>
     public bool WaitingAt(string path) => _waiting.Any(id => _last.GetValueOrDefault(id)?.Path == path);
+
+    /// <summary>The same by the item of a file it had.</summary>
+    public bool WaitingFile(Guid file) => _waiting.Any(id => _last.GetValueOrDefault(id)?.Files.Exists(f => f.Id == file) == true);
 
     /// <summary>The chapters set on the book this one was, on its files as they are now; null when they weren't its files.</summary>
     public ChapterEdit? Chapters(Book book, ChapterEdit edit)
