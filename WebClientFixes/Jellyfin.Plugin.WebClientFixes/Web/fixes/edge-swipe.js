@@ -23,7 +23,8 @@ function letMenuGo() {
     var held = menu && sideMenuShut(menu);
     // A plain touchend opens or closes the menu when the touch was fast or came past half of it (handleBodyTouchEnd). A
     // move to no place leaves MUI no speed to go by. Only after a real move: jellyfin-web's lyrics stop following the
-    // song at any (lyrics.js v12.4, 236 to 238 and 251).
+    // song at any (lyrics.js v12.4, 236 to 238 and 251). (A menu that shut meanwhile shows its edge once more, fading out:
+    // the touchend alone could open it.)
     if (menuTouch === 2) {
         touchNowhere('touchmove');
     }
@@ -40,11 +41,11 @@ FIXES['edge-swipe'] = function () {
     var moved = function () { menuTouch = menuTouch && 2; };
     // On window, after MUI's own listener on the document, which marks a touch it follows.
     window.addEventListener('touchstart', function (e) {
-        if (e.touches.length > 1) {
-            return; // a second finger: MUI goes on following the first
+        if (e.touches.length === e.changedTouches.length) {
+            menuTouch = 0; // none was down before
         }
-        menuTouch = e.defaultMuiPrevented ? 1 : 0;
-        if (menuTouch) {
+        if (e.defaultMuiPrevented && !menuTouch) { // MUI marks a second finger too, and goes on following the first
+            menuTouch = 1;
             document.addEventListener('touchmove', moved, { capture: true, passive: true, once: true });
         }
     }, { passive: true });

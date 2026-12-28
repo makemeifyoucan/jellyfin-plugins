@@ -6,7 +6,7 @@ const { appliedCount, fixStyles, setup, test, wait } = require('../shared');
 // handlers on the document, but for scrolling inside the menu, mostly vertical touches and an open
 // menu's wait for the finger to reach it (paperHit); velocity in px/ms. ModalManager.js marks the
 // menu aria-hidden as it shuts. The page is 400 px wide, the menu 240. onClose and onOpen are one toggle (AppLayout.tsx
-// v12.4). s.down/move/up(x): a finger; s.second(): another beside it; s.taken(): the phone takes the touch over
+// v12.4). s.down/move/up(x): a finger; s.second(): another beside it; s.both(x): two at once; s.taken(): the phone takes the touch over
 // (touchcancel); s.tap(): a tap at 330 px, answering what its click hit ('page', or 'menu' for the backdrop), which a
 // browser looks up once the touch has ended. s.menu(): 'open', 'shut' (hidden), 'held' (shown, not open) or 'fading', and
 // how far out it is moved when not at its place. s.moves: the touchmoves a listener of the page's own heard. A swipe
@@ -28,9 +28,11 @@ async function drawer(fixes) {
                     root.classList.remove('MuiModal-hidden');
                 } else if (!root.classList.contains('MuiModal-hidden')) {
                     at = 240; // MUI's Slide takes it off the page
+                    swiped = false;
                     hiding = win.setTimeout(() => {
                         root.classList.add('MuiModal-hidden');
                         lingers = swiped;
+                        swiped = false;
                         win.setTimeout(() => { lingers = false; }, 225);
                     }, 195);
                 }
@@ -47,16 +49,24 @@ async function drawer(fixes) {
                 const ratio = translate(x) / 240;
                 if (open ? speed > 0.45 || ratio > 0.52 : speed < -0.45 || 1 - ratio > 0.52) { toggle(); } else { place(open ? 0 : 240); swiped = true; }
             };
+            const follow = () => { // startMaybeSwiping
+                if (maybe) { return; }
+                maybe = following = true;
+                render();
+                if (!open) { place(220); }
+                speed = 0;
+                last = null;
+            };
             doc.addEventListener('touchstart', e => {
                 const x = e.touches[0].pageX;
                 if (!open && (x > 20 || e.target !== doc.body)) { return; }
                 e.defaultMuiPrevented = true;
                 start = x;
-                if (!maybe) { maybe = true; render(); if (!open) { place(220); } speed = 0; last = null; following = true; }
+                follow();
             });
             doc.addEventListener('touchmove', e => {
                 if (!following) { return; }
-                if (!maybe) { maybe = true; render(); }
+                follow();
                 const x = e.touches[0].pageX;
                 if (swiping === null && Math.abs(x - start) > 3) { swiping = true; start = open ? x : x - 20; }
                 if (!swiping) { return; }
@@ -76,15 +86,16 @@ async function drawer(fixes) {
     const ruled = () => doc.documentElement.classList.contains('wcf-edge-swipe') && fixStyles(doc).join().includes('.wcf-edge-swipe .MuiDrawer-root.MuiModal-root[aria-hidden="true"] { pointer-events: none; }');
     const covered = () => (!hidden() || lingers) && !(ruled() && root.getAttribute('aria-hidden') === 'true');
     let target;
-    const send = (type, x, fingers = 1) => {
+    const send = (type, x, fingers = 1, changed = 1) => {
         const e = new w.Event(type, { bubbles: true });
         e.touches = type === 'touchend' ? [] : Array(fingers).fill({ pageX: x, clientY: 300 });
-        e.changedTouches = [{ pageX: x, clientY: 300 }];
+        e.changedTouches = Array(changed).fill({ pageX: x, clientY: 300 });
         target.dispatchEvent(e);
     };
     s.moves = 0;
     doc.addEventListener('touchmove', () => { s.moves++; });
     s.down = x => { target = covered() ? root.firstChild : doc.body; send('touchstart', x); };
+    s.both = x => { target = doc.body; send('touchstart', x, 2, 2); };
     s.move = x => send('touchmove', x);
     s.second = () => { target = doc.body; send('touchstart', 330, 2); };
     s.up = x => send('touchend', x);
@@ -133,6 +144,11 @@ test('edge-swipe', async check => {
     two.second();
     two.taken();
     check('edge-swipe: a second finger down before the phone takes over: the menu lets go, shut', two.menu() === 'fading', two.menu());
+    const both = await drawer(['edge-swipe']);
+    both.both(5);
+    for (const x of [40, 90, 120]) { await wait(16); both.move(x); }
+    both.taken();
+    check('edge-swipe: two fingers down at once: the menu lets go, shut', both.menu() === 'fading', both.menu());
     const s = await drawer(['edge-swipe']);
     for (const [name, xs] of Object.entries({ 'a fast pull': [200, 150, 90, 40], 'a pull past half of it': [230, 180, 120, 60] })) {
         s.toggle();
@@ -150,8 +166,8 @@ test('edge-swipe', async check => {
     const beside = s.tap();
     check('edge-swipe: a tap at the edge, then one on the page while the menu fades out: the page has it', beside === 'page' && s.menu() === 'fading', beside + ' ' + s.menu());
     s.toggle();
+    s.down(200);
     s.toggle();
-    s.down(330);
     s.taken();
     check('edge-swipe: a touch taken over while the menu fades out: not counted', s.menu() === 'fading' && !s.count(), s.count());
     await wait(300);
