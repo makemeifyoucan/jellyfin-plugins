@@ -5060,8 +5060,8 @@ run(async () => {
     {
         // Paused in the multi-file book's second file at 100 s; `away` ms later the page's requests are answered by
         // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
-        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0, pmDelay, credits } = {}) => {
-            const t = await setup('#/home', Object.assign({}, credits && SPLIT_ROUTES, credits && { 'Audiobooks/Books/book6': book6, __cfg: CFG16 }, pmDelay && { __pm: { delay: pmDelay } }, { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) }));
+        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0, pmDelay, credits, audio } = {}) => {
+            const t = await setup('#/home', Object.assign({}, audio && { __audio: true, __cfg: CFG16 }, credits && SPLIT_ROUTES, credits && { 'Audiobooks/Books/book6': book6, __cfg: CFG16 }, pmDelay && { __pm: { delay: pmDelay } }, { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) }));
             const { w } = fakeElsewhere(t, answer);
             const file = (credits ? SPLIT_IDS : MULTI_IDS)[1], a = await addAudio(w, file, 100, { method });
             await wait(1300);
@@ -5131,6 +5131,57 @@ run(async () => {
             check('play after a long pause: went on elsewhere into another file', playingItem(t) === MULTI_IDS[2] && !t.player.paused(), t.at());
             playTo(t.w, t.a, t.a.currentTime + 0.2);
             check('play after a long pause: ...with no button back to the old place (the toast names it)', !t.doc.querySelector('.abp-back-to'));
+            t.w.close();
+        }
+        // The speed and the voice boost as the other device left them (dogear-bug-speed-other-device-not-followed): the file
+        // stays the same, and the book's details, asked for with the start, can come while the old stream plays, once the
+        // player has let it go for the new one, or once that one plays.
+        const settingsPosted = calls => calls.filter(c => c.type === 'POST' && /\/Settings$/.test(c.path) && 'Speed' in c.body).map(c => JSON.stringify(c.body)).join();
+        const elsewhere = async (settings, { method, gap, slow = 0, meanwhile, boost } = {}) => {
+            const t = await paused(YES, { method, audio: true });
+            if (boost) {
+                await openQueue(t.w);
+                t.doc.querySelector('.abp-player [data-act="boost"]').click();
+                await wait(100);
+            }
+            const was = { rate: t.a.playbackRate, boost: t.hub.boostOn() }, getJSON = t.w.ApiClient.getJSON;
+            t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: settings });
+            t.w.ApiClient.getJSON = url => getJSON(url).then(async d => {
+                if (/Books\/book2$/.test(url)) {
+                    await wait(slow);
+                    t.between = !t.hub.item();
+                }
+                return d;
+            });
+            if (gap) { // the new stream's play() held: the player holds nothing meanwhile
+                const play = t.player.play;
+                t.player.play = function () { return wait(1000).then(() => play.apply(this, arguments)); };
+            }
+            t.pm.unpause();
+            await wait(300);
+            if (meanwhile) {
+                meanwhile(t);
+            }
+            await wait(3500);
+            return Object.assign(t, { was, now: { rate: t.a.playbackRate, boost: t.hub.boostOn(), playing: !t.player.paused(), at: t.at() } });
+        };
+        for (const [what, opts] of [['played directly', {}], ['converted', { method: 'Transcode' }], ['its details late', { slow: 2000 }],
+            ['its details between the two streams', { gap: true, slow: 400 }]]) {
+            const t = await elsewhere({ Speed: 1.5 }, opts);
+            check(`a paused book whose speed another device changed, ${what}: Play goes on at the new one`, t.was.rate === 1 && t.now.rate === 1.5
+                && t.now.playing && t.now.at >= 200 && t.between === !!opts.gap, { was: t.was, now: t.now, between: t.between });
+            check(`...${what}: not saved again from here`, settingsPosted(t.calls) === '', settingsPosted(t.calls));
+            t.w.close();
+        }
+        for (const gap of [false, true]) {
+            const t = await elsewhere({ Boost: false }, { boost: true, gap, slow: gap ? 400 : 0 });
+            check('a paused book whose voice boost another device turned off' + (gap ? ', its details between the two streams' : '') + ': Play goes on without it',
+                t.was.boost && !t.now.boost && t.now.playing && t.between === gap, { was: t.was, now: t.now, between: t.between });
+            t.w.close();
+        }
+        {
+            const t = await elsewhere({ Speed: 1.5 }, { slow: 1000, meanwhile: t => t.pm.setPlaybackRate(1.25) });
+            check('a speed picked here while such a Play is on its way stays', t.now.rate === 1.25 && t.now.playing, t.now);
             t.w.close();
         }
         for (const [name, answer] of [['nothing elsewhere', NO], ['no answer in time', () => null], ['an answer that isn\'t DogEar\'s', () => '<html>']]) {

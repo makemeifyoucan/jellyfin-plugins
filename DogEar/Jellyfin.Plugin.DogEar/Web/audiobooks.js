@@ -2313,6 +2313,9 @@
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
             planned.placed = true;
+            // Changed on another device since: a file that stays the same is nothing new to follow (look).
+            applySavedRate();
+            applySavedBoost();
             state.pickedBook = null;
             // Only a chapter picked sets or clears a pick of credits: a skip within them since keeps it (creditsPick drops
             // it once the place leaves them).
@@ -3472,8 +3475,8 @@
     // Per book, like speed, and the same on every device (see saveSettings). Never builds the sound path on its own
     // (see above): a book whose boost was turned on elsewhere plays plain here until it is turned on here.
     function applySavedBoost() {
-        if (fileIndexOf(playingId()) >= 0 && boostSupported()) {
-            setBoost(savedBoost(state.detail), false);
+        if (bookInPlayer() && boostSupported()) {
+            hub.boost(savedBoost(state.detail), false);
         }
     }
 
@@ -3528,10 +3531,16 @@
         return s.Speed > 0 ? s.Speed : s.DefaultSpeed > 0 ? s.DefaultSpeed : 0;
     }
 
+    // Whether the player's file is the book's (a new item loads before the player knows whether it is one), or it holds none
+    // and plays here: between two streams it keeps a speed and a boost for the file that comes.
+    function bookInPlayer() {
+        var id = playingId();
+        return id ? fileIndexOf(id) >= 0 : !!state.detail && playingHere();
+    }
+
     // The book's speed on each of its files (the player keeps a speed from file to file); 1 for a book with none.
     function applySavedRate() {
-        // Only on the book's own file: a new item loads before the player knows whether it is one.
-        if (!audioEl() || fileIndexOf(playingId()) < 0) {
+        if (!bookInPlayer()) {
             return;
         }
         var saved = savedSpeed(state.detail) || 1;
