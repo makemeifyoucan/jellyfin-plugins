@@ -611,18 +611,32 @@ test('skipped-load', async check => {
     await other.pick(book); await until(() => other.now() === 'songbook1', 9000); await followed(); await wait(500);
     await other.info(); await wait(1500);
     check('skipped-load: a newer pick played by another plugin\'s player: the older song fetched meanwhile isn\'t played beside it', other.sounding() === 'songbook1' && other.now() === 'songbook1' && other.counted() === 1 && !other.failed(), other.detail());
-    // A song playing, a film picked and handed to the video player, then something else as the film's file loads: as
-    // without the fix, that pick is lost (Jellyfin's) and the film plays alone. The audio player, current with no
-    // stream, isn't let go of for it: the film's load couldn't always be ended (a pick for another plugin's player).
+    // A song playing, a film picked and handed to the video player, then something else as the film's file loads: it
+    // plays alone (rule 8). Without the fix it is lost (Jellyfin's, 3617), and the film plays.
     const loading = async (fixes, item) => {
         const t = await skips(fixes, BOOKS);
         await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
-        await t.pickHeld('file', film1); await t.ask(item); await wait(1500);
+        await t.pickHeld('file', film1); t.media.defaultDuration = 180; await t.ask(item); await wait(1500);
+        t.gone = !t.w.document.querySelector('video') && !t.w.document.body.classList.contains('hide-scroll');
         await t.file('film1'); await wait(1500);
         return t;
     };
     const loads = await Promise.all([loading('f=skipped-load', song2), loading('f=', song2), loading('f=skipped-load', book), loading('f=', book)]);
-    check('skipped-load: a song, or another plugin\'s book, picked as a film picked over a playing song loads its file: the film plays alone, as without the fix', loads.every(t => t.sounding() === 'film1' && t.now() === 'film1' && !t.failed()), loads.map(t => t.detail()).join(' | '));
+    check('skipped-load: a song, or another plugin\'s book, picked as a film picked over a playing song loads its file: it plays alone, the film dropped, its box out of the page', [loads[0], loads[2]].every((t, i) => t.gone && t.sounding() === ['song2', 'songbook1'][i] && t.now() === t.sounding() && t.counted() === 1 && !t.failed()), loads.map(t => t.detail()).join(' | '));
+    check('skipped-load: ...off: the pick is lost, and the film plays', [loads[1], loads[3]].every(t => t.sounding() === 'film1' && t.now() === 'film1'), loads.map(t => t.detail()).join(' | '));
+    // A film playing, another picked and being fetched, then a song: Jellyfin stops nothing for the song (rule 8), so the
+    // video player is torn down there (seen live on 12.4: its box and hide-scroll stayed). Not for a third film.
+    const boxes = await Promise.all([song2, filmItem('film3')].map(async item => {
+        const t = await skips('f=skipped-load');
+        await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
+        await t.pickHeld('info', film2); await wait(3000); t.pm.unhold('playbackInfo');
+        t.destroyed = 0; const destroy = t.video.destroy; t.video.destroy = function () { t.destroyed++; return destroy.apply(this, arguments); };
+        await t.pick(item); await until(() => t.now() === item.Id, 9000); await followed();
+        t.box = !!t.w.document.querySelector('.videoPlayerContainer');
+        return t;
+    }));
+    check('skipped-load: a song picked as a second film is fetched: the video player\'s box doesn\'t stay in the page', !boxes[0].box && boxes[0].destroyed === 1 && boxes[0].sounding() === 'song2' && !boxes[0].failed(), boxes[0].detail());
+    check('skipped-load: ...a third film goes on in it', boxes[1].box && !boxes[1].destroyed && boxes[1].sounding() === 'film3' && !boxes[1].failed(), boxes[1].detail());
     // A song playing, a channel picked, then another song as the channel's stream is opened (live), or its stream is one
     // the server didn't open: as without the fix, the song is lost (Jellyfin's) and the channel plays alone, where a
     // Stop ends it. The player isn't let go of for the song: the channel's stream couldn't be withheld.
@@ -651,21 +665,24 @@ test('skipped-load', async check => {
     const [stale, staleSong, stalePlain] = await Promise.all([late(station, song2, true), late(song1, station, true), late(station, song2, false)]);
     check('skipped-load: a channel picked before a song and answered late isn\'t played over the song', stale.sounding() === 'song2' && stale.now() === 'song2' && stale.counted() === 1 && stalePlain.sounding() === 'song2' && !stale.failed(), stale.detail() + ' | not opened ' + stalePlain.detail());
     check('skipped-load: ...and a song picked before a channel and answered late isn\'t played over the channel', staleSong.sounding() === 'film1' && staleSong.now() === 'film1' && staleSong.counted() === 1 && !staleSong.failed(), staleSong.detail());
-    // A pick lost (as before) while the one before it loads or is fetched is forgotten: a still older pick, held up,
-    // is refused all the same once that one plays. A film; a channel, its stream opened by the server or not.
+    // A pick lost (as before) while a channel is fetched is forgotten: a still older pick, held up, is refused all the
+    // same once the channel plays, its stream opened by the server or not. One made while a film loads plays, and that
+    // older one is refused too.
     const forgotten = async (item, what, live) => {
         const t = await skips('f=skipped-load', { live });
         await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
         t.pm.hold('precheck'); await t.ask(songItem('song3')); t.pm.unhold('precheck');
         await t.pickHeld(what, item); await wait(3000); t.pm.unhold('playbackInfo');
+        if (what === 'file') { t.media.defaultDuration = 180; }
         await t.ask(song2);
         if (what === 'file') { await t.file('film1'); } else { await t.info(); }
-        await until(() => t.now() === 'film1', 9000); await followed();
+        await until(() => t.now() === (what === 'file' ? 'song2' : 'film1'), 9000); await followed();
         t.pm.release('precheck'); await followed(); await wait(1500);
         return t;
     };
     const kept = await Promise.all([forgotten(film1, 'file'), forgotten(station, 'info', true), forgotten(station, 'info', false)]);
-    check('skipped-load: a pick lost while a film loads, or a channel is fetched, doesn\'t let a still older pick play over it', kept.every(t => t.sounding() === 'film1' && t.now() === 'film1' && t.counted() === 1 && !t.failed()), kept.map(t => t.detail()).join(' | '));
+    check('skipped-load: a pick made while a film loads plays, and a still older one, held up, doesn\'t play over it', kept[0].sounding() === 'song2' && kept[0].now() === 'song2' && kept[0].counted() === 2 && !kept[0].failed(), kept[0].detail());
+    check('skipped-load: a pick lost while a channel is fetched doesn\'t let a still older pick play over it', kept.slice(1).every(t => t.sounding() === 'film1' && t.now() === 'film1' && t.counted() === 1 && !t.failed()), kept.map(t => t.detail()).join(' | '));
     // Android app: a film picked for the app's player, its list held up, then a song: the film isn't opened over it.
     const app = await skips('f=skipped-load', APP);
     await app.pickHeld('info', film1); app.pm.unhold('playbackInfo');
@@ -929,8 +946,7 @@ test('skipped-load', async check => {
 });
 test('skipped-load', async check => {
     // The final round after round 8. DogEar's player not there, a marked book plays in Jellyfin's audio player, and is
-    // a play like any other: the last of two picked plays, alone, and a Stop ends it. But for a pick made as the book,
-    // picked over a film, loads in its player, which is lost as after a song (rule 8). first, held at what, then next.
+    // a play like any other: the last of two picked plays, alone, and a Stop ends it. first, held at what, then next.
     const run = async (first, what, next, plays, over) => {
         const t = await skips('f=skipped-load'), more = item => (item === book ? MARK : {});
         if (over) { await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed(); }
@@ -944,8 +960,8 @@ test('skipped-load', async check => {
         await t.pm.stop(); await wait(1500);
         return t;
     };
-    const cases = [[book, 'precheck', song3], [book, 'info', song3], [book, 'info', film2], [film2, 'precheck', book], [film2, 'info', book], [film2, 'file', book]];
-    for (const t of await Promise.all(cases.flatMap(c => [run(...c, c[2].Id), run(...c, c[2].Id, true)]).concat([song3, film2].map(next => run(book, 'file', next, 'songbook1', true))))) {
+    const cases = [[book, 'precheck', song3], [book, 'info', song3], [book, 'info', film2], [film2, 'precheck', book], [film2, 'info', book], [film2, 'file', book], [book, 'file', song3], [book, 'file', film2]];
+    for (const t of await Promise.all(cases.flatMap(c => [run(...c, c[2].Id), run(...c, c[2].Id, true)]))) {
         check('skipped-load: a marked book in Jellyfin\'s audio player counts as any other play', t.right && !t.sounding() && !t.failed(), t.said + ' | after a Stop ' + t.detail());
     }
 });

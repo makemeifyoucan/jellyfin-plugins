@@ -310,6 +310,17 @@ function tearDown(player) {
     player.destroy();
 }
 
+// A load (stream, which player was handed and hasn't started) ended by a fix, as playbackManager's stop would, with no
+// 'stopped'. Begun all the same (its element made only after this), a film doesn't ask for its page: the player reads
+// that of the stream as it begins to play (htmlVideoPlayer/plugin.js v12.4 1126-1133).
+function endLoad(player, stream) {
+    stream.fullscreen = false;
+    if (player.streamInfo === stream) {
+        player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
+    }
+    attempt('a player\'s play', tearDown, [player]);
+}
+
 // A <video> out of the page, of a load a stop ended.
 // 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
 //    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
