@@ -80,10 +80,15 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
                 }
                 else if (session.NowPlayingItem is null)
                 {
-                    // Cleared since Jellyfin showed it for this Start, by a late Stop. That Stop's event puts it back, or,
-                    // when it came first (later than the Start did), this one does.
-                    play.RememberStart(eventArgs);
-                    if (_lastStops.TryGetValue(session, out var stop) && stop.AtUtc >= session.LastPlaybackCheckIn && !play.IsOf(stop))
+                    // Cleared since Jellyfin showed it for this Start: by a late Stop, whose event puts it back, or, when it
+                    // came first (later than the Start did), this one does; or by the item's own, and then it stays so.
+                    var stop = _lastStops.TryGetValue(session, out var last) && last.AtUtc >= session.LastPlaybackCheckIn ? last : null;
+                    if (stop is null || !play.IsOf(stop))
+                    {
+                        play.RememberStart(eventArgs);
+                    }
+
+                    if (stop is not null)
                     {
                         PutBack(session, play, stop);
                     }

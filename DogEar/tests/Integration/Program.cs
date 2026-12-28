@@ -9188,6 +9188,61 @@ listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-151), DateTime.UtcNo
 svc.MarkFinished(slip, user, byHand: false); // the player reached the skipped end credits
 svc.MarkUnplayed(slip, user);
 Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
+// Marked played, each in a book of its own; at 296 of its 300 minutes unless said.
+var markedBooks = 0;
+(AudioBook File, Book Book) MarkedAt(double minutes, string playId)
+{
+    var title = $"Marked {++markedBooks}";
+    var file = Ab($"{Root}/Martha Wells/{title}/{title}.m4b", 300, mixed: false, name: title);
+    file.Size = 99_200_000 + markedBooks;
+    allItems.Add(file);
+    index.Invalidate();
+    var book = index.FindByAnyId(file.Id)!;
+    PlaybackMonitor.ListeningClock = () => DateTime.UtcNow.AddMinutes(-1); // its Stop is past the time a late one of an earlier play may take
+    Started(file, slipPhone, playId);
+    PlaybackMonitor.ListeningClock = listeningClock;
+    Raise("PlaybackProgress", Prog(file, minutes, playSessionId: playId, on: slipPhone));
+    svc.MarkFinished(book, user);
+    Thread.Sleep(20);
+    return (file, book);
+}
+
+var stillPaused = MarkedAt(200, "paused1");
+Raise("PlaybackProgress", Prog(stillPaused.File, 200, paused: true, playSessionId: "paused1", on: slipPhone));
+Check("finishes: ...marked played on a book left paused, the finish stays while it is", listening.TimesFinished(user.Id, stillPaused.Book.Id) == 1 && ResumeOf(stillPaused.Book).IsInProgress, $"{listening.TimesFinished(user.Id, stillPaused.Book.Id)} {ResumeOf(stillPaused.Book).IsInProgress}");
+Raise("PlaybackProgress", Prog(stillPaused.File, 201, playSessionId: "paused1", on: slipPhone));
+Check("finishes: ......and is taken back once it plays on", listening.TimesFinished(user.Id, stillPaused.Book.Id) == 0, listening.TimesFinished(user.Id, stillPaused.Book.Id).ToString());
+
+var stoppedOn = MarkedAt(200, "stopped1");
+Raise("PlaybackStopped", Stop(stoppedOn.File, 201, playSessionId: "stopped1", on: slipPhone));
+Check("finishes: ...or stops further on", listening.TimesFinished(user.Id, stoppedOn.Book.Id) == 0 && ResumeOf(stoppedOn.Book).IsInProgress, listening.TimesFinished(user.Id, stoppedOn.Book.Id).ToString());
+
+var replayed = MarkedAt(296, "again1");
+Raise("PlaybackStopped", Stop(replayed.File, 296, playSessionId: "again1", on: slipPhone));
+Started(replayed.File, slipPhone, "again2");
+Raise("PlaybackProgress", Prog(replayed.File, 1, playSessionId: "again2", on: slipPhone));
+Check("finishes: ...marked at the end credits, then played again at once: the finish stays", listening.TimesFinished(user.Id, replayed.Book.Id) == 1 && ResumeOf(replayed.Book).IsInProgress, listening.TimesFinished(user.Id, replayed.Book.Id).ToString());
+
+var playedOut = MarkedAt(299.5, "out1");
+Raise("PlaybackStopped", Stop(playedOut.File, 300, completed: true, playSessionId: "out1", on: slipPhone));
+svc.MarkUnplayed(playedOut.Book, user);
+Check("finishes: ...marked just before its end, then played to it: the finish stays after Mark unplayed", listening.TimesFinished(user.Id, playedOut.Book.Id) == 1, listening.TimesFinished(user.Id, playedOut.Book.Id).ToString());
+
+var creditsOut = MarkedAt(296, "out2");
+svc.MarkFinished(creditsOut.Book, user, byHand: false); // the player reached the skipped end credits
+svc.MarkUnplayed(creditsOut.Book, user);
+Check("finishes: ......or to its skipped end credits", listening.TimesFinished(user.Id, creditsOut.Book.Id) == 1, listening.TimesFinished(user.Id, creditsOut.Book.Id).ToString());
+
+// A play's first report can be handled before its Start, which is raised on the thread pool (SessionManager.cs v12.4 lines 826-834, 961).
+var elsewhereAnew = MarkedAt(296, "early1");
+Raise("PlaybackProgress", Prog(elsewhereAnew.File, 100, playSessionId: "early2"));
+Started(elsewhereAnew.File, playId: "early2");
+Check("finishes: ...played anew on another device, whose report is handled before its Start: the finish stays", listening.TimesFinished(user.Id, elsewhereAnew.Book.Id) == 1, listening.TimesFinished(user.Id, elsewhereAnew.Book.Id).ToString());
+var hereAnew = MarkedAt(296, "early3");
+Raise("PlaybackStopped", Stop(hereAnew.File, 296, playSessionId: "early3", on: slipPhone));
+Raise("PlaybackProgress", Prog(hereAnew.File, 1, playSessionId: "early4", on: slipPhone));
+Check("finishes: ......or on the same one", listening.TimesFinished(user.Id, hereAnew.Book.Id) == 1, listening.TimesFinished(user.Id, hereAnew.Book.Id).ToString());
+
 // A second listen, marked by a slip past its middle: the finish of the first stays, and what was heard of the second still
 // counts towards its own.
 Started(olderFile, slipPhone, "older3");

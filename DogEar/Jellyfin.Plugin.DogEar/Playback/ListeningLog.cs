@@ -189,6 +189,15 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
+    /// <summary>The book played to its end: a finish marked by hand shortly before is a listen's now, and stays.</summary>
+    public void PlayedToEnd(Guid userId, Guid bookId)
+    {
+        lock (_lock)
+        {
+            _undoable.Remove((userId, bookId));
+        }
+    }
+
     /// <summary>How much of the book was heard since it last turned finished, in seconds of the book (0: never finished).</summary>
     public double ListenedSinceFinished(Guid userId, Guid bookId)
     {

@@ -217,7 +217,7 @@ public sealed partial class PlaybackMonitor : IHostedService
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
                 var over = _books.StartedPlaying(book, u, e.Session.DeviceId);
-                if (over || !GoesOn(book, u, e.Session.Id))
+                if (over || !GoesOn(book, u, e.Session.Id, item.Id, startedAt))
                 {
                     _books.Listening.Started(u.Id, book.Id);
                 }
@@ -315,12 +315,19 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         var marked = MarkedByReport(e, user, pos, runtime);
         var last = LastPlaceOf(e, user);
+        var startUnseen = session is not null && (!_plays.TryGet((user.Id, session.Id, itemId), out var play) || play.Stopped is not null);
         if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, playId) || CountedOnForOther(e, pos, last)))
         {
             // A report of a play that stopped, sent before its Stop and handled after it (_plays), or one whose event
             // holds another play's place: neither is this play's.
             _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
             return;
+        }
+
+        if (startUnseen && (book ??= _books.Index.FindByAnyId(itemId)) is { } started && !GoesOn(started, user, session!.Id, itemId, pos)) // ! : startUnseen
+        {
+            // A play's first report, handled before its start (see _playIds).
+            _books.Listening.Started(user.Id, started.Id);
         }
 
         CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
@@ -365,7 +372,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return; // a report from before the book was marked finished
         }
 
-        SetProgress(user, e, ref book, pos, finished);
+        SetProgress(user, e, ref book, pos, finished, playsOn: !e.IsPaused);
         if (session is not null)
         {
             NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing));
@@ -460,15 +467,20 @@ public sealed partial class PlaybackMonitor : IHostedService
     private static string SessionOf(PlaybackProgressEventArgs e, string? playId) =>
         string.IsNullOrEmpty(playId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : playId;
 
-    // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
-    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)
+    // A file's progress, with the book (looked up only when it is needed) for recording a finish, or taking back one marked
+    // by a slip. playsOn: it was heard up to here since it last gave a place, not left paused there.
+    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished, bool playsOn)
     {
-        if (finished)
+        if (finished || playsOn)
         {
             book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
         _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId, page: PageOf(e.PlaySessionId));
+        if (playsOn && !finished && book is not null)
+        {
+            _books.PlaysOn(book, user);
+        }
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);

@@ -45,7 +45,18 @@ public sealed partial class BookService
         {
             NoteFinished(turnedFinished, user, wasFinished);
         }
+
+        if (finished && book is not null && book.IndexOf(fileId) == book.Files.Count - 1)
+        {
+            _listening.PlayedToEnd(user.Id, book.Id);
+        }
     }
+
+    /// <summary>
+    /// The book plays on, short of its end. When it was marked played as it played, and this is that play, the mark was a
+    /// slip: its finish is taken back (audiobookshelf clears its finish then too: MediaProgress.js, applyProgressUpdate).
+    /// </summary>
+    public void PlaysOn(Book book, User user) => _listening.UndoFinishPlayedOn(user.Id, book.Id, MarkUndoWindow);
 
     /// <summary>
     /// A position short of the end is about to be recorded in a file that wasn't in progress. If the book is
@@ -69,13 +80,9 @@ public sealed partial class BookService
             return;
         }
 
-        // Not a new listen when the book was marked played by a slip as it played: the same one goes on, and that finish is
-        // taken back (audiobookshelf clears its finish then too: MediaProgress.js, applyProgressUpdate).
-        var sameListen = _listening.UndoFinishPlayedOn(user.Id, book.Id, MarkUndoWindow);
-
         // Finished before finishes were recorded (a one-file book too): that listen counts, so this one makes it twice
         // when it ends.
-        if (!sameListen && _listening.TimesFinished(user.Id, book.Id) == 0)
+        if (_listening.TimesFinished(user.Id, book.Id) == 0)
         {
             _listening.Finish(user.Id, book.Id, resume.LastActivityUtc ?? DateTime.UtcNow, book.KeyAt(0));
         }
@@ -126,6 +133,10 @@ public sealed partial class BookService
         }
 
         NoteFinished(book, user, wasFinished, byHand);
+        if (!byHand)
+        {
+            _listening.PlayedToEnd(user.Id, book.Id);
+        }
     }
 
     /// <summary>Gets or sets how long after Mark played Jellyfin's reports can't reopen the book (see <see cref="JustFinished"/>).</summary>

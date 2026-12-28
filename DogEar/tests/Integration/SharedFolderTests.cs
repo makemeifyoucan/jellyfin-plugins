@@ -105,7 +105,7 @@ static class SharedFolderTests
         // ---------------- listed once, in each library
         const string Both = "The Own Book in Own, The Shared Book in All";
         check("shared folder: its book is listed once", List() == Both, List());
-        check("shared folder: ...in each of the two libraries", List(all.Id) == "The Shared Book in All" && List(kids.Id) == "The Shared Book in All" && List(ownLibrary.Id) == "The Own Book in Own", $"{List(all.Id)} | {List(kids.Id)} | {List(ownLibrary.Id)}");
+        check("shared folder: ...in each of the two libraries", List(all.Id) == "The Shared Book in All" && List(kids.Id) == "The Shared Book in Kids" && List(ownLibrary.Id) == "The Own Book in Own", $"{List(all.Id)} | {List(kids.Id)} | {List(ownLibrary.Id)}");
         check("shared folder: ...and once on the home page", Cards(Body(api.GetHome(null))?.RecentlyAdded.OrderBy(b => b.Title)) == Both, Cards(Body(api.GetHome(null))?.RecentlyAdded));
 
         // ---------------- a user who can open one of the two alone
@@ -114,6 +114,7 @@ static class SharedFolderTests
         {
             views.Open.Remove(closed);
             check($"shared folder: a user of \"{open.Name}\" alone sees its book there", List() == $"The Own Book in Own, The Shared Book in {open.Name}" && List(open.Id) == $"The Shared Book in {open.Name}", $"{List()} | {List(open.Id)}");
+            check($"shared folder: ...and nothing of \"{closed.Name}\", which is closed to them", List(closed.Id).Length == 0, List(closed.Id));
             check("shared folder: ...opens it", Body(api.GetBook(book.Id))?.Book is { } page && page.Id == book.Id && page.LibraryId == open.Id, api.GetBook(book.Id).Result?.ToString());
             check("shared folder: ...and finds it from its item", Body(api.Locate(book.Files[1].Id)) is { } located && located.BookId == book.Id && located.LibraryId == open.Id, api.Locate(book.Files[1].Id).Result?.ToString());
             views.Open.Add(closed);
@@ -128,7 +129,11 @@ static class SharedFolderTests
 
         // ---------------- an edit of its series: a series' list goes by the library too
         await books.EditAsync(book, new EditRequest { Title = book.Title, Author = book.Author, Series = "Saga" }, default);
-        check("shared folder: its series lists it in the second library too", List(kids.Id, "Saga") == "The Shared Book in All" && List(ownLibrary.Id, "Saga").Length == 0, $"{List(kids.Id, "Saga")} | {List(ownLibrary.Id, "Saga")}");
+        check("shared folder: its series lists it in the second library too", List(kids.Id, "Saga") == "The Shared Book in Kids" && List(ownLibrary.Id, "Saga").Length == 0, $"{List(kids.Id, "Saga")} | {List(ownLibrary.Id, "Saga")}");
+
+        views.Open.Remove(all);
+        check("shared folder: ...and not in one closed to the user", List(all.Id, "Saga").Length == 0 && List(kids.Id, "Saga") == "The Shared Book in Kids", List(all.Id, "Saga"));
+        views.Open.Insert(1, all);
 
         // ---------------- kept while Jellyfin lists new files for it
         var during = string.Empty;
@@ -138,7 +143,7 @@ static class SharedFolderTests
             during = $"{List(all.Id)} | {List(kids.Id)} | {List()}";
             return Task.CompletedTask;
         });
-        check("shared folder: a book kept while its files change stays in both, once", during == "The Shared Book in All | The Shared Book in All | " + Both, during);
+        check("shared folder: a book kept while its files change stays in both, once", during == "The Shared Book in All | The Shared Book in Kids | " + Both, during);
 
         // ---------------- its author's folder renamed: Jellyfin makes every item anew
         var tracker = new RenameTracker(index, books, store, overrides, library, users, userData, NullLogger<RenameTracker>.Instance);
