@@ -71,9 +71,9 @@ over 2,000 lines gets its own run, and the round is every lane's run; a fix roun
 - Confirm each error and gap as step 2 of a batch's review says, and fix it yourself, nits included. Name any that
   proved wrong.
 - A limit is a case that the reviewed code should handle and doesn't, or handles badly. It counts as a bug, never as a
-  nit for being rare, also when it is older than the batch or already written down (a comment, an item, a
-  `rejected` ledger entry). Fix it in the same batch: never end a review by recording it instead. When its fix is a redesign or a feature of its own (a new
-  setting, button or page), ask the user, and don't just file it.
+  nit for being rare, also when it is older than the batch or already written down (a comment, an item, a `rejected`
+  ledger entry). Fix it in the same batch: never end a review by recording it instead. When its fix is a redesign or a
+  feature of its own (a new setting, button or page), ask the user, and don't just file it.
 - A limit stays only for one of these reasons, checked as a claim is (`CLAUDE.md` *Check claims*): nothing tells the
   cases apart; it lies in Jellyfin or the device where the plugin can't reach (needing a device to test it is no
   reason); a fix that was tried did more harm; or the user chose to keep it. Write the reason in its `known` item in

@@ -145,8 +145,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 - **Feature:** a plan in an item (problem, examples (below), Jellyfin code it relies on, commits, tests, live checks,
   effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
 - **Review fixes:** one commit per round (but see step 5 in `docs/reviews.md`). The message names each behaviour
-  change's failing test, or the probe that showed it. A new behaviour the review leads to, other than a
-  limit's fix, gets a commit of its own.
+  change's failing test, or the probe that showed it. A new behaviour the review leads to, other than a limit's
+  fix, gets a commit of its own.
 - **Release:** version and changelog, then the manifest (README *Releasing*).
 
 A test that passes on the old code (pinning a path) goes first, in its own commit; a fix's test goes in the fix. The
@@ -173,7 +173,8 @@ changes):
   project, the coordinator) what and why, and go on with what you can reach.
 
 **A fix:**
-1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed.
+1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed, or a review found
+   it as a limit (`docs/reviews.md` *Findings*).
 2. **See the bug** first: in Jellyfin's code (file and line, in the fix's comment) and live on the current stable
    Jellyfin, with your plugin alone and with no plugin installed (`JELLYFIN_LIVE_PLUGINS=none`). Then:
    - A bug only your own player or pages meet: Jellyfin's code shows it, instead of the no-plugin run.
