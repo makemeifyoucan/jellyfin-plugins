@@ -674,9 +674,10 @@ static class Services
         check("alerts: following the tasks' runs never stops one", stoppedBy is null, stoppedBy);
         var others = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, tasks: Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? new[] { unreadable, scan } : null));
         string checkedOthers;
+        var saysUnread = false;
         try
         {
-            await others.CheckAsync(false);
+            saysUnread = (await others.CheckAsync(false)).UnreadTasks.Count == 1;
             checkedOthers = string.Join(" | ", (others.Alerts ?? new()).Select(a => a.Key));
         }
         catch (IOException ex)
@@ -685,7 +686,7 @@ static class Services
         }
 
         others.Dispose();
-        check("alerts: a task whose last result can't be read is left out, the rest checked", checkedOthers.Contains("task:Scan:", StringComparison.Ordinal) && checkedOthers.Contains("plugin:Broken", StringComparison.Ordinal), checkedOthers);
+        check("alerts: a task whose last result can't be read is said, the rest checked", saysUnread && checkedOthers.Contains("task:Scan:", StringComparison.Ordinal) && checkedOthers.Contains("plugin:Broken", StringComparison.Ordinal), checkedOthers);
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
         File.Delete(failingFile);
@@ -1141,6 +1142,9 @@ static class Services
         var kept = !slept.Cancel(missedPlan) && slept.Plan is not null && !missed.Contains(slept.Plan.Id, StringComparison.Ordinal);
         check("restart: a plan whose time passed hours ago is told as missed, until another takes its place, which dismissing leaves",
             missed.Contains("\"Missed\":true", StringComparison.Ordinal) && replaced.Contains("\"Missed\":false", StringComparison.Ordinal) && kept, $"{missed} / {replaced} / kept: {kept}");
+        Miss();
+        var inItsPlace = slept.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"), string.Empty);
+        check("restart: a missed plan the asker wasn't shown holds up no new one", inItsPlace && slept.Plan is { Missed: false }, null);
         Miss();
         var dismissed = slept.Cancel(slept.Plan?.Id) && slept.Plan is null;
         Miss();

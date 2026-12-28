@@ -2033,7 +2033,7 @@
         });
         d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
         var go = d.part.go;
-        go.disabled = !d.mode || d.busy || !!d.looking;
+        go.disabled = !d.mode || d.busy || !!d.looking || !d.shown;
         d.part.cancel.disabled = !!d.busy;
         go.textContent = !d.mode ? 'Pick when'
             : d.mode === 'now' ? (watching ? 'Restart now, interrupting ' + plural(watching, 'stream', 'streams') : 'Restart now')
@@ -2070,13 +2070,16 @@
             }
             d.mode = d.mode || 'now';
             updateDialog(d);
+            giveFocus(d.part.go, d.focused);
         }, function (e) {
             if (stale()) {
                 return;
             }
+            d.shown = d.shown || { any: true };
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
             d.mode = d.mode || 'now';
             updateDialog(d);
+            giveFocus(d.part.go, d.focused);
         });
     }
 
@@ -2103,9 +2106,10 @@
             held: held,
             kind: kind,
             mode: preset || null,
-            // The start and the plan a restart is asked of; at first what the page knows, should the dialog's own look fail.
-            // null once the server refused it as old, until it is read again.
-            shown: status || { BootId: bootNow },
+            // The start and the plan a restart is asked of; at first what the page knows, should the dialog's own look fail
+            // (bootNow: a quick check may have told of a newer start than the status). Refused as old, it is null, and
+            // nothing can be sent, until the server is read again; any: it couldn't be, and what it runs isn't compared.
+            shown: { BootId: bootNow, Plan: status && status.Plan },
             returnFocus: document.activeElement,
             onKey: function (e) {
                 onDialogKey(d, e);
@@ -2269,8 +2273,10 @@
     }
 
     function pickMode(d, mode) {
+        if (mode !== d.mode) {
+            d.looking = null; // a Now not sent yet (sendHeld) isn't any more
+        }
         d.mode = mode;
-        d.looking = null; // a Now not sent yet (sendHeld) isn't any more
         updateDialog(d);
     }
 
@@ -2280,7 +2286,7 @@
     // button; otherwise the plugin's endpoint, which notes who asked.
     function sendDialog(d) {
         var shutdown = d.kind === 'shutdown';
-        if (!(d.mode || shutdown) || d.busy || d.looking) {
+        if (d.part.go.disabled) {
             return;
         }
         var at = d.at; // before updateDialog, which moves a time just passed to tomorrow
@@ -2301,7 +2307,7 @@
             return;
         }
         var body = { Mode: d.mode };
-        if (d.shown) { // no other start is restarted, and no other plan replaced
+        if (!d.shown.any) { // no other start is restarted, and no other plan replaced
             body.BootId = d.shown.BootId || undefined;
             body.Replaces = d.shown.Plan ? d.shown.Plan.Id : '';
         }
@@ -2346,13 +2352,13 @@
     // choice picked.
     function sendHeld(d) {
         var mine = d.looking = {};
+        var boot = d.shown.BootId; // as it was pressed: the dialog's own look may bring a newer one meanwhile
         updateDialog(d);
         look().then(function (answer) {
             if (dialog !== d || d.looking !== mine) {
                 return;
             }
             d.looking = null;
-            var boot = d.shown && d.shown.BootId;
             if (answer && answer.without) {
                 pluginGone(d, 'Restart');
             } else if (boot && answer && answer.bootId && answer.bootId !== boot) {

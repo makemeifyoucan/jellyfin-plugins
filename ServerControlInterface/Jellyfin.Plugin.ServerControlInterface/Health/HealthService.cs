@@ -273,7 +273,12 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         foreach (var t in r.FailedTasks)
         {
-            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"task:{t.Name}:{t.FailingSinceUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
+            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"{TaskKey(t.Name)}{t.FailingSinceUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
+        }
+
+        foreach (var name in r.UnreadTasks)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Tasks", Text = $"Couldn't read whether the scheduled task \"{name}\" failed the last time it ran. The server's log says why." };
         }
 
         if (string.IsNullOrEmpty(r.FfmpegPath))
@@ -324,12 +329,13 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>
     /// The alerts to tell: the findings with a key, worst first, and from the last check's alerts those of a part this one
     /// couldn't check (the storage, when a drive or share didn't answer or the check failed; the plugins, when their list
-    /// couldn't be read), said to be from an earlier check. A device would otherwise take them as gone. Pure, for tests.
+    /// couldn't be read; the tasks whose last result couldn't), said to be from an earlier check. A device would otherwise take them as gone. Pure, for tests.
     /// </summary>
-    public static List<AlertLine> Publish(IEnumerable<Finding> findings, List<AlertLine>? last, bool storageUnchecked, bool pluginsUnchecked)
+    public static List<AlertLine> Publish(IEnumerable<Finding> findings, List<AlertLine>? last, bool storageUnchecked, bool pluginsUnchecked, IReadOnlyList<string> tasksUnchecked)
     {
         bool Unchecked(AlertLine a) => (storageUnchecked && (a.Key.StartsWith(DiskKey, StringComparison.Ordinal) || a.Key.StartsWith(MissingKey, StringComparison.Ordinal)))
-            || (pluginsUnchecked && a.Key.StartsWith(PluginKey, StringComparison.Ordinal));
+            || (pluginsUnchecked && a.Key.StartsWith(PluginKey, StringComparison.Ordinal))
+            || tasksUnchecked.Any(name => a.Key.StartsWith(TaskKey(name), StringComparison.Ordinal));
         return findings.Where(f => f.Key is not null).Select(f => new AlertLine { Key = f.Key!, Problem = f.Level == Level.Error, Text = f.Text })
             .Concat((last ?? new List<AlertLine>()).Where(Unchecked)
                 .Select(a => new AlertLine { Key = a.Key, Problem = a.Problem, Text = a.Text.EndsWith(Earlier, StringComparison.Ordinal) ? a.Text : a.Text + Earlier }))
@@ -342,8 +348,10 @@ public sealed class HealthService : IHostedService, IDisposable
         var now = DateTime.UtcNow;
         var unclean = _restart.History.Entries.Where(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)).Select(e => e.ReadyUtc).ToList();
         var maintenance = _maintenance.Line();
+        var unread = new List<string>();
         var report = new HealthReport
         {
+            UnreadTasks = unread, // filled as the tasks are read, below
             CheckedUtc = now,
             FfmpegPath = _encoder.EncoderPath,
             FfmpegVersion = _encoder.EncoderVersion?.ToString(),
@@ -354,7 +362,7 @@ public sealed class HealthService : IHostedService, IDisposable
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
-            FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t))))
+            FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t, unread))))
         };
 
         // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
@@ -416,7 +424,7 @@ public sealed class HealthService : IHostedService, IDisposable
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
         // With the alerts off, nothing is kept to send at once when they are turned on again. Turned off and on within
         // one tick (WatchAsync clears them too), the last check's are still sent until the next.
-        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null) : null;
+        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, plugins is null, unread) : null;
 
         return report;
     }
@@ -428,9 +436,12 @@ public sealed class HealthService : IHostedService, IDisposable
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
     private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e) => Follow(e.Task, e.Result, ended: true);
 
-    // The task's last result, or null when it never ran, or when it can't be read: Jellyfin's getter then throws
-    // (ScheduledTaskWorker.cs:77-110), which would stop the task about to run, and every other check.
-    private TaskResult? LastRun(IScheduledTaskWorker task)
+    // A task's alert goes on with when it began to fail.
+    private static string TaskKey(string name) => $"task:{name}:";
+
+    // The task's last result, or null when it never ran, or when it can't be read (its name then goes in unread): Jellyfin's
+    // getter throws (ScheduledTaskWorker.cs:77-110), which would stop the task about to run, and every other check.
+    private TaskResult? LastRun(IScheduledTaskWorker task, List<string>? unread = null)
     {
         try
         {
@@ -440,6 +451,7 @@ public sealed class HealthService : IHostedService, IDisposable
         {
             // Without its stack trace: the alerts look every five minutes.
             _logger.LogWarning("Server Control Interface: couldn't read the last result of the scheduled task {Task}: {Error}", task.Name, ex.Message);
+            unread?.Add(task.Name);
             return null;
         }
     }

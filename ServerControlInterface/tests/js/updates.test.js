@@ -264,7 +264,7 @@ run(async () => {
         doc.querySelector('#sciRestart').click();
         shown.release();
         await wait(20);
-        check('Jellyfin restarted since the page was drawn (412): it isn\'t again, said', shown.posts.every(p => JSON.parse(p.data).BootId === 'boot-1') && /already restarted/.test(shown.alerts[2]), JSON.stringify(shown.posts[0]) + shown.alerts[2]);
+        check('Jellyfin restarted since the page was drawn (412): it isn\'t again, said', shown.posts.every(p => JSON.parse(p.data).BootId === 'boot-1') && /already restarted/.test(shown.alerts[2]) && text('sciResult') === '', text('sciResult') + JSON.stringify(shown.posts[0]) + shown.alerts[2]);
         close();
     }
     {

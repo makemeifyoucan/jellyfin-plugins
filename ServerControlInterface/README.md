@@ -38,11 +38,11 @@ recordings are running, and which plugins are waiting for the restart. Then you 
 | **At a set time** | Restarts at that time today, or tomorrow if it has passed. Viewers are warned 5 minutes before, and again a minute before. |
 
 The dialog opens with **Now** chosen, whether or not someone is watching: most streams go on by themselves after a
-restart (*Playback during a restart*). When Jellyfin has restarted since the dialog opened, or another administrator has
-scheduled a restart, nothing is done until you have seen that and ask again.
+restart (*Playback during a restart*). When Jellyfin has restarted since the dialog opened, nothing is done until you have
+seen that and ask again. A restart another administrator scheduled meanwhile isn't replaced unseen either, but **Now**
+restarts whatever is scheduled.
 
-A scheduled restart is kept by the server, so you can close the page. While one
-is waiting, the dashboard shows it in the corner with **Cancel restart** and **Restart now…**, and the plugin's settings
+A scheduled restart is kept by the server, so you can close the page. While one is waiting, the dashboard shows it in the corner with **Cancel restart** and **Restart now…**, and the plugin's settings
 page lists it too. It is kept in memory: a restart for any other reason, a crash included, clears it. One the server
 couldn't do within 2 minutes of its time (the computer asleep, say) is not done late: the corner card and the settings
 page say that it was missed, until an administrator presses **Dismiss**, schedules another restart, or Jellyfin

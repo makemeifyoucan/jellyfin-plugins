@@ -205,14 +205,14 @@ public sealed class RestartService : IHostedService, IDisposable
 
     /// <summary>
     /// Puts the plan in place of any other; false, with no plan, once Jellyfin restarts or stops. With <paramref
-    /// name="replaces"/> (a plan's id, or empty for none), only in place of that one: another there stays, and it answers
-    /// false.
+    /// name="replaces"/> (a plan's id, or empty for none), only in place of that one, or of one that was missed (it restarts
+    /// nothing any more): another there stays, and it answers false.
     /// </summary>
     public bool Schedule(RestartPlan plan, string? replaces = null)
     {
         lock (_lock)
         {
-            if (_restarting || (replaces is not null && _plan is not null && _plan.Id != replaces))
+            if (_restarting || (replaces is not null && _plan is { Missed: false } && _plan.Id != replaces))
             {
                 return false; // restarting: its first check would warn of a restart while the server restarts
             }

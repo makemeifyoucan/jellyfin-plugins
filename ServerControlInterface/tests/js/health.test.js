@@ -102,6 +102,14 @@ run(async () => {
         check('fine: no missing folders, acceleration in the Sessions page\'s words', !/Not there/.test(doc.querySelector('#sciStorage').textContent) &&
             /Hardware acceleration.*Intel Quick Sync/.test(doc.querySelector('#sciServer').textContent) && !/qsv/.test(doc.querySelector('#sciServer').textContent) &&
             /Under 1m/.test(doc.querySelector('#sciServer').textContent), doc.querySelector('#sciServer').textContent);
+        const unread = await open([Object.assign({}, sick, { FailedTasks: [], UnreadTasks: ['Scan <b>'] }), Object.assign({}, sick, { UnreadTasks: ['Clean'] })]);
+        const tasks = () => unread.doc.querySelector('#sciTasks').textContent;
+        const alone = tasks();
+        unread.doc.querySelector('#sciCheck').click();
+        await wait(20);
+        check('tasks: one whose last result couldn\'t be read is said, not taken as fine', /Scan <b>: its last result couldn't be read/.test(alone) && !/None failed/.test(alone) &&
+            /Clean: its last result/.test(tasks()) && /Scan Media Library/.test(tasks()), alone + ' / ' + tasks());
+        unread.close();
         check('design: colours only from Jellyfin\'s theme', !/style="[^"]*color/.test(html) &&
             (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
         check('design: one style block scoped under the page id', (html.match(/<style>/g) || []).length === 1 &&

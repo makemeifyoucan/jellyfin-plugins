@@ -29,6 +29,9 @@ public sealed class HealthReport
 
     public List<TaskFailure> FailedTasks { get; set; } = new();
 
+    /// <summary>Gets or sets the scheduled tasks whose last result couldn't be read: failed or not isn't known.</summary>
+    public List<string> UnreadTasks { get; set; } = new();
+
     /// <summary>Gets or sets a value indicating whether the log wasn't read in time (its drive or share is slow, or doesn't answer).</summary>
     public bool LogTimedOut { get; set; }
 

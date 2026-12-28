@@ -3423,12 +3423,18 @@ run(async () => {
         server.boot = 'boot-2';
         server.waiting = [];
         const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
+        server.statusDelay = 100;
         t.click(go());
+        // Pressed twice: the second press is before what it says now is there, so it isn't an answer to that.
+        await until(() => t.dialog() && /nothing was done/.test(t.dialog().textContent), 500);
+        const twice = !!go() && go().disabled;
+        if (go()) { t.click(go()); }
         await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent), 500);
         const words = t.dialog() ? t.dialog().textContent : 'no dialog';
         check('dialog: ' + (held ? 'another\'s request held, ' : '') + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
-            /has restarted, or another restart was scheduled, since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
-        t.click(go());
+            twice && /has restarted, or another restart was scheduled, since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
+        server.statusDelay = 0;
+        if (go()) { t.click(go()); }
         await until(() => !t.dialog() && (!held || answered), 500);
         check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
         await shut(t);
@@ -3456,7 +3462,7 @@ run(async () => {
     {
         // The page only asks which start it is, nothing sent yet: Cancel and Escape still close the dialog, and another
         // choice picked meanwhile is what counts.
-        for (const what of ['cancel', 'Escape', 'idle']) {
+        for (const what of ['cancel', 'Escape', 'idle', 'now']) {
             const server = makeServer();
             const t = await open({ server });
             let answered = null;
@@ -3467,14 +3473,50 @@ run(async () => {
             if (what === 'Escape') {
                 t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             } else {
-                t.click(t.dialog().querySelector(what === 'cancel' ? '[data-act="cancel"]' : '[data-mode="idle"]'));
+                t.click(t.dialog().querySelector(what === 'cancel' ? '[data-act="cancel"]' : '[data-mode="' + what + '"]'));
             }
             await wait(400);
             const go = t.dialog() && t.dialog().querySelector('[data-act="go"]');
-            check('dialog: another\'s request held, Now pressed, then ' + what + ' before it was sent: it isn\'t', !server.restartRequests &&
+            check('dialog: another\'s request held, Now pressed, then ' + what + ' before it was sent: ' + (what === 'now' ? 'it is, once' : 'it isn\'t'), what === 'now' ? server.restartRequests === 1 && !t.dialog() && answered === 204 : !server.restartRequests &&
                 (what === 'idle' ? !!go && !go.disabled && /When nobody is watching/i.test(go.textContent) && answered === null : !t.dialog() && answered === 'AbortError'), answered + ' / ' + (go && go.outerHTML));
+            server.pingDelay = 0;
+            await wait(300); // the card's last delayed look
             await shut(t);
         }
+    }
+    {
+        // Pressed before the dialog's own look answered, which is of a newer start than the page knew: not sent to that one.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        await t.w.ServerControlInterface.refresh();
+        let answered = null;
+        server.boot = 'boot-2';
+        server.statusDelay = 100;
+        server.pingDelay = 200;
+        t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+        await until(() => t.dialog(), 500);
+        t.click(t.dialog().querySelector('[data-mode="now"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => answered || /nothing was done/.test(t.dialog().textContent), 1000);
+        check('dialog: another\'s request held, pressed before it says what the server runs now, a newer start: nothing done', !server.restartRequests && !answered && !!t.dialog(), server.restartRequests + ' ' + answered);
+        await shut(t);
+    }
+    {
+        // The page heard of a restart from a quick check, which brings no status: its dialog is of that start, though its own
+        // look fails.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        await t.w.ServerControlInterface.refresh();
+        server.boot = 'boot-2';
+        server.statusStatus = 503;
+        new t.w.WebSocket('ws://srv/socket?api_key=tok').dispatchEvent(new t.w.Event('close'));
+        await wait(8000);
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /Couldn't ask the server/.test(t.dialog().textContent), 500);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog() || /nothing was done/.test(t.dialog().textContent), 500);
+        check('dialog: a restart the page heard of before it opened isn\'t one since', server.restartRequests === 1 && !t.dialog(), t.dialog() && t.dialog().textContent);
+        await shut(t);
     }
     {
         // Its own look failed (Jellyfin going down as it opened): the start the page knew is still the one asked for.
