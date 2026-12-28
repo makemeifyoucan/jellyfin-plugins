@@ -2241,6 +2241,26 @@
         }
     }
 
+    // The server's answer to a start (planned: its record) is an error, or none: told.
+    function planRefused(planned, plan) {
+        planned.at = 0; // nothing to wait for: where the player is counts again
+        tickSoon();
+        if (plan && plan.Error) {
+            toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.'
+                : plan.Error === 'chapters-changed' ? 'The book\'s chapters have changed. Please pick one again.'
+                : plan.Error === 'chapters-unread' ? 'The chapters couldn\'t be read. Please try again.'
+                    : 'Could not start playback: ' + plan.Error);
+            diag('play error', plan.Error);
+            sendDiagnostics('play error: ' + plan.Error);
+            if (plan.Error === 'chapters-changed') {
+                unshowPicked(planned); // that chapter is gone
+                bookChanged(plan.BookId);
+            }
+        } else {
+            toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
+        }
+    }
+
     // The server's answer to a start playBook asked for (start: its record planned, opts, the local player pm or none,
     // send, the book's details on their way, pressedAt, overtaken): played here, or the error told. Its promise tells
     // whether the start was sent, as playBook's does (bookEnded).
@@ -2250,22 +2270,7 @@
             return false; // a newer start was asked for meanwhile, or a Stop or the book's end overtook it
         }
         if (!plan || plan.Error || !plan.ItemIds) {
-            planned.at = 0; // nothing to wait for: where the player is counts again
-            tickSoon();
-            if (plan && plan.Error) {
-                toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.'
-                    : plan.Error === 'chapters-changed' ? 'The book\'s chapters have changed. Please pick one again.'
-                    : plan.Error === 'chapters-unread' ? 'The chapters couldn\'t be read. Please try again.'
-                        : 'Could not start playback: ' + plan.Error);
-                diag('play error', plan.Error);
-                sendDiagnostics('play error: ' + plan.Error);
-                if (plan.Error === 'chapters-changed') {
-                    unshowPicked(planned); // that chapter is gone
-                    bookChanged(plan.BookId);
-                }
-            } else {
-                toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
-            }
+            planRefused(planned, plan);
             return false;
         }
         planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
