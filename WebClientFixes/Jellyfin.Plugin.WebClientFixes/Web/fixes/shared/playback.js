@@ -3,6 +3,8 @@
  *   shared: playback: playbackManager, its players, media elements
  *   playback: playbackManager and its events
  *   playback: Jellyfin's players and media elements
+ *   playback: a stream the server opened, a channel's
+ *   playback: what a player holds, and what was asked for
  *   playback: hooks into plays and events
  */
 // ================================================================== shared: playback: playbackManager, its players, media elements
@@ -211,15 +213,166 @@ function isReload(streamInfo) {
     return !!streamInfo && streamInfo.resetSubtitleOffset === false;
 }
 
+// ------------------------------------------------------------------ playback: a stream the server opened, a channel's
+
 // Whether a stream is one the server opened for this play before the player's play (a Live TV channel:
-// playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report, its transcode's end or the
-// session's (SessionManager.cs v12.4 lines 317 and 1153): a play refused or withheld reports nothing, and leaves it
-// open, its tuner held (seen live on 12.4: a channel picked while a song played, Stop before it started; the
-// tuner's connection stayed open until the server stopped). So an item with one is left to play, as Jellyfin has
-// it, a Stop before it lost: first or not, refused or under way (next-stop: heldPlay, nextPlay).
+// playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report naming it, its transcode's end
+// or the session's (SessionManager.cs v12.4 lines 317 and 1153, TranscodeManager.cs 245): a play refused or withheld
+// reports nothing, and would leave it open, its tuner held (seen live on 12.4). closeLive closes it.
 function liveStream(streamInfo) {
     return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
 }
+
+// The stream the server opened for streamInfo ({ id, closed: whether something has closed it, started: whether a stream
+// of it has }): one for a play's stream, a copy that holds its place (holdPlace), and those the player is given as it is
+// loaded again (noteStreams).
+function opening(streamInfo) {
+    streamInfo.__wcfLive = streamInfo.__wcfLive || { id: streamInfo.liveStreamId, closed: false, started: false };
+    return streamInfo.__wcfLive;
+}
+
+// Closes the stream the server opened for a play a fix has refused, withheld or ended, as Jellyfin MPV Shim
+// (media.py, _close_stream) and Jellyfin for Kodi (player.py) do with theirs, and ends its transcode, if one began: that
+// request leaves the stream open (TranscodeManager.cs v12.4 194-247). Not a stop report: one moves the session, and
+// doesn't close a stream of an id another session has started when this one hasn't (SessionManager.cs 325-360, 797).
+// Once for each stream opened, and not by its id: the server counts a stream's viewers (MediaSourceManager.cs
+// 1007), and two of one M3U channel have the same id, so a second close would end the other's. And never one Jellyfin's
+// own stop report names (reported). One that fails isn't tried again: whether the server had closed it, its answer lost,
+// can't be told. The page may be closing, or close before an answer comes: neither request waits for the other, and both
+// outlive it (fetch's keepalive). jellyfin-apiclient's don't: seen live on 12.4, a close that never reached the server,
+// and an M3U tuner left open. Chromium before 84 refuses a request with keepalive to another origin whose leave
+// it must ask first (fetch_manager.cc, 72 to 83), as these two are; its error doesn't say so. There they go without.
+function closeLive(streamInfo) {
+    if (!liveStream(streamInfo) || opening(streamInfo).closed) {
+        return;
+    }
+    opening(streamInfo).closed = true;
+    Promise.resolve().then(function () {
+        var api = window.ApiClient, session = streamInfo.playSessionId, headers = {}, chromium = /Chrome\/(\d+)/.exec(navigator.userAgent);
+        var send = function (method, path, query) {
+            var url = api.getUrl(path, query), outlives = !chromium || chromium[1] >= 84 || new URL(url, location.href).origin === location.origin;
+            window.fetch(url, { method: method, headers: headers, keepalive: outlives }).catch(noop);
+        };
+        api.setRequestHeaders(headers);
+        if (session) {
+            send('DELETE', 'Videos/ActiveEncodings', { deviceId: api.deviceId(), PlaySessionId: session });
+        }
+        send('POST', 'LiveStreams/Close', { liveStreamId: streamInfo.liveStreamId });
+    }).catch(noop);
+}
+
+var closedLoading = false; // whether a channel was closed as the page went (closeLoading)
+
+// As the page goes: a channel still loading. jellyfin-web reports a stop then only for the current player, and only
+// where it plays (its onAppClose, 3809-3817): not for a channel picked over nothing, or over a song. One it has
+// reported started is its own to report. One the server is still opening has no player yet, and can't be told from here.
+function closeLoading(e) {
+    if (sentByView(e) || !foundPm || !closesLive()) {
+        return;
+    }
+    foundPm.getPlayers().forEach(function (player) {
+        var stream = player && player.streamInfo;
+        if (jellyfinPlayer(player) && liveStream(stream) && !liveStarted(stream)) {
+            closeLive(stream);
+            closedLoading = true;
+        }
+    });
+}
+
+// The page come back to, as the browser had kept it, that channel loading on with no stream: loaded anew, as where the
+// browser keeps none. Not while something else plays there, which that would end.
+function reopenPage(e) {
+    if (!e.persisted || !closedLoading) {
+        return;
+    }
+    closedLoading = false;
+    var player = currentPlayer(foundPm), stream = player && player.streamInfo;
+    if (!(stream && stream.started)) {
+        location.reload();
+    }
+}
+
+function closesLive() {
+    return repairing('skipped-load') || repairing('next-stop');
+}
+
+// Whether playbackManager has reported a channel's stream as started, which maps this session to it on the server.
+function liveStarted(stream) {
+    return !!stream.started || opening(stream).started;
+}
+
+// playbackManager's reads of a player's state (getPlayerState), for its reports: each fn(state, player, named, current)
+// may change what was read. named: the read names its item (the start report's). current: the current player.
+var playerStateFns = null;
+
+function onPlayerState(fn) {
+    if (!playerStateFns) {
+        playerStateFns = [];
+        withPlaybackManager(function (pm) {
+            afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
+                var current = currentPlayer(pm), player = args[0] || current;
+                for (var i = 0; i < playerStateFns.length; i++) {
+                    playerStateFns[i](state, player, !!args[1], current);
+                }
+            }, 'playbackManager.getPlayerState');
+        });
+    }
+    playerStateFns.push(fn);
+}
+
+// A report of Jellyfin's names a channel's stream only while the closing of it is the server's: not before its start is
+// reported (that very report does), as a stop then may or may not close it (closeLive), and not once it is closed (a load
+// ended by a pick can start late), as it would be closed again. Left out of a stop's, it is the fix's to close (reported):
+// noted on the state, as by the playbackstop it may have started, or given way to a copy that holds its place.
+function unnameLive(state, player, named) {
+    var stream = player && player.streamInfo;
+    if (!liveStream(stream) || !state || !state.PlayState || !jellyfinPlayer(player) || !closesLive()) {
+        return;
+    }
+    if (opening(stream).closed || !(named || liveStarted(stream))) {
+        state.PlayState.LiveStreamId = null;
+        state.__wcfUnnamed = stream;
+    }
+}
+
+// At a playbackstop: a stream left out of its report (unnameLive) is the fix's to close; the one that names (2221), the
+// player's or, for something else picked, the one it had (3627), the server's.
+function reported(info) {
+    var player = info && info.player, stream = player && (player.streamInfo || player.__wcfHad), state = info && info.state;
+    var play = state && state.PlayState;
+    if (state && state.__wcfUnnamed) {
+        closeLive(state.__wcfUnnamed);
+    } else if (liveStream(stream) && play && play.LiveStreamId === stream.liveStreamId && liveStarted(stream)) { // else named as the fixes only watch
+        opening(stream).closed = true;
+    }
+}
+
+var ON_PLACE = -1; // lastMediaInfoQuery of a copy that holds a stream's place (holdPlace): none, to Jellyfin (3789)
+
+// Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
+// just before its play (1806, 2768), and none just before a playbackstop naming a next item (3627). A channel loaded
+// again (a new quality) has the stream the server opened for it at first (1720; MediaInfoHelper.cs v12.4 138-145), but
+// where that was asked for on a copy that holds its place, which has none to name: another, though of the same id for an
+// M3U channel's. That copy's lastMediaInfoQuery tells, which the new stream is given (1721, 1765).
+function noteStreams(player) {
+    var stream = player.streamInfo;
+    Object.defineProperty(player, 'streamInfo', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return stream; },
+        set: function (next) {
+            if (isReload(next) && liveStream(next) && next.lastMediaInfoQuery !== ON_PLACE &&
+                stream && opening(stream).id === next.liveStreamId) {
+                opening(stream).started = liveStarted(stream);
+                next.__wcfLive = opening(stream);
+            }
+            player.__wcfHad = stream;
+            stream = next;
+        }
+    });
+}
+
+// ------------------------------------------------------------------ playback: what a player holds, and what was asked for
 
 // Whether an item is a Live TV channel (playbackmanager.js v12.4 2680), whose stream the server may have opened.
 function channel(item) {
@@ -315,6 +468,44 @@ function tearDown(player) {
     player.destroy();
 }
 
+// A fix's load ({ player, stream, el }: a stream its player was handed and hasn't started) ended, as playbackManager's
+// stop would, with no 'stopped'. Begun all the same (its element made only after this), a film doesn't ask for its page:
+// the player reads that of the stream as it begins to play (htmlVideoPlayer/plugin.js v12.4 1126-1133). Loaded again
+// since (a new quality), it is that stream the player has. Handed something else since, the player is that one's.
+function tearLoad(load) {
+    var player = load.player, held = player.streamInfo, again = isReload(held) && held.item === load.stream.item, stream = again ? held : load.stream;
+    stream.fullscreen = false;
+    if (!held || held === stream) {
+        player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
+        attempt('a player\'s play', tearDown, [player]);
+    }
+    silenceOrphan(load); // it would load on
+    closeLive(stream);
+}
+
+// Rule 8 of skipped-load: the player playbackManager had current with no stream, let go of for item, until something
+// starts, or Jellyfin is told it stopped (stopLetGo).
+var letGoPlayer = null;
+
+function letPlayerGo(player, item) {
+    foundPm._currentPlayer = null;
+    letGoPlayer = player;
+    if (item && !player.canPlayMediaType(item.MediaType)) {
+        attempt('a player\'s play', tearDown, [player]); // as Jellyfin's own stop for another player's item (3626-3631)
+    }
+}
+
+// Its item was stopped for the picks, and nothing plays now: the queue and the now-playing bar are still that one's, until
+// Jellyfin hears the player's 'stopped'.
+function stopLetGo() {
+    var player = letGoPlayer;
+    letGoPlayer = null;
+    if (player && !player.streamInfo) {
+        foundPm._currentPlayer = player;
+        tellStopped(foundPm, player);
+    }
+}
+
 // A <video> out of the page, of a load a stop ended.
 // 1. Never heard again, and nothing of it answered on the player's next item: paused, muted, its autoplay off, and
 //    the player's error listener off it (playWithPromise puts it on once the element plays, htmlMediaHelper.js
@@ -349,10 +540,10 @@ function loadElement(player) {
 
 // The element of an ended load (load, if there is one), given its source after the stop took it out
 // of the page (the play was waiting for it): out of the player's reach, and it would play there.
-function silenceOrphan(player, load) {
+function silenceOrphan(load) {
     var el = load && load.el;
     if (el && !el.isConnected && hasSource(el)) {
-        silence(el, player);
+        silence(el, load.player);
     }
 }
 

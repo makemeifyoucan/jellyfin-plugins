@@ -24,14 +24,18 @@ const { setup } = require('./page');
 // handed to a player so far. Every media element lasts 180 s, as a songItem.
 const songItem = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
 const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
+// A new quality, as a remote control asks for it: the current player loads what it has again.
+const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 async function jellyfinPlayback(fixes, opts = {}) {
-    let media = null;
+    let media = null, pm = null;
+    const users = []; // those who wait for the user with playbackManager, at its gate: answered first
     const s = await setup(fixes, { audio: false, hash: opts.hash, ua: opts.ua, before: win => {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
         if (opts.app) { win.NativeInterface = {}; }
         if (!opts.eventsLate) { eventsOf(win); }
+        if (win.ApiClient) { win.ApiClient.getCurrentUser = () => new win.Promise(resolve => { if (pm.userHeld) { users.push(resolve); } else { win.setTimeout(resolve, 0); } }); }
         if (opts.before) { opts.before(win); }
     } });
     const w = s.w, deps = makeDeps(w, null, { profile: opts.profile || DIRECT_PLAY });
@@ -52,7 +56,12 @@ async function jellyfinPlayback(fixes, opts = {}) {
     // opts.registered: pluginManager registers the players once the fixes are there, as jellyfin-web registers a plugin
     // loaded after them; else playbackManager has them from the start.
     const pluginManager = makePluginManager(w);
-    const pm = makePlaybackManager(w, null, Object.assign({ players: opts.registered ? [] : players, pluginManager, errorDelay: 0 }, opts.pm));
+    pm = makePlaybackManager(w, null, Object.assign({ players: opts.registered ? [] : players, pluginManager, errorDelay: 0 }, opts.pm));
+    const { hold, unhold, release } = pm;
+    pm.userHeld = !!opts.pm && (opts.pm.hold || []).indexOf('user') >= 0;
+    pm.hold = name => { pm.userHeld = pm.userHeld || name === 'user'; return hold.call(pm, name); };
+    pm.unhold = name => { pm.userHeld = pm.userHeld && name !== 'user'; return unhold.call(pm, name); };
+    pm.release = (name, ...more) => { if (name === 'user') { users.splice(0).forEach(answer => answer()); } return release.call(pm, name, ...more); };
     deps.playbackManager = pm;
     const hand = () => { w.NavigationHelper = { playbackManager: pm }; };
     if (opts.registered) { players.forEach(player => pluginManager.register(player)); }
@@ -87,4 +96,60 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 }
 
-module.exports = { songItem, filmItem, DIRECT_PLAY, jellyfinPlayback };
+// Each stream players are handed from here on is a Live TV channel's, one the server has opened for it (its media source's
+// LiveStreamId, 12.4 2221 and 2858): 'live1', 'live2'..., or 'live' for all (shared: an M3U channel's viewers). Called once
+// the fixes have wrapped the players' play. A stream loaded again (changeStream) keeps the one it had as that was asked
+// for (1720). Returns ends(): what ended each at the server, in order: 'report 1' (a stop report naming the first), or
+// 'encoding 1' and 'close 1' (its play session's transcode, and LiveStreams/Close, each by a request that outlives the
+// page). With shared, a report or a close says 0.
+function liveChannels(t, players, { shared } = {}) {
+    const { w, pm } = t, ends = [], state = pm.getPlayerState, fetched = w.fetch;
+    const number = id => Number(id.slice(4)), change = pm.setMaxStreamingBitrate;
+    let opened = 0, asked = null;
+    const live = (s, id) => {
+        opened++;
+        s.liveStreamId = id || (shared ? 'live' : 'live' + opened);
+        s.mediaSource = Object.assign({}, s.mediaSource, { LiveStreamId: s.liveStreamId });
+        s.playSessionId = 'session' + opened;
+    };
+    players.forEach(player => {
+        const play = player.play, given = Object.getOwnPropertyDescriptor(player, 'streamInfo');
+        if (given && given.set) {
+            Object.defineProperty(player, 'streamInfo', { configurable: true, enumerable: true, get: given.get, set(s) {
+                const had = given.get.call(this);
+                const id = asked ? asked.id : had && had.liveStreamId;
+                if (s && s.resetSubtitleOffset === false) { if (id || shared) { live(s, id); } if (asked) { s.lastMediaInfoQuery = asked.query; } asked = null; }
+                given.set.call(this, s);
+            } });
+        }
+        player.play = function (s) {
+            if (s.item && !(s.resetSubtitleOffset === false && s.liveStreamId)) { live(s); }
+            return play.apply(this, arguments);
+        };
+    });
+    pm.setMaxStreamingBitrate = function () {
+        const now = pm.getCurrentPlayer();
+        asked = now && now.streamInfo ? { id: now.streamInfo.liveStreamId, query: now.streamInfo.lastMediaInfoQuery } : null;
+        return change.apply(this, arguments);
+    };
+    pm.getPlayerState = function () {
+        const st = state.apply(this, arguments);
+        if (st.MediaSource && st.PlayState.LiveStreamId === undefined) { st.PlayState.LiveStreamId = st.MediaSource.LiveStreamId; }
+        return st;
+    };
+    w.Events.on(pm, 'playbackstop', (e, info) => {
+        const id = info.state.PlayState && info.state.PlayState.LiveStreamId;
+        if (id) { ends.push('report ' + number(id)); }
+    });
+    Object.assign(w.ApiClient, { deviceId: () => 'device', setRequestHeaders(headers) { headers.Authorization = 'token'; } });
+    w.fetch = function (url, init) {
+        const sent = /^http:\/\/srv\/(?:Videos\/ActiveEncodings\?deviceId=device&PlaySessionId=session(\d+)|LiveStreams\/Close\?liveStreamId=(live\d*))$/.exec(url);
+        if (!sent) { return fetched.apply(this, arguments); }
+        const right = init.keepalive === true && init.headers.Authorization === 'token' && init.method === (sent[1] ? 'DELETE' : 'POST');
+        ends.push((right ? '' : 'wrong ') + (sent[1] ? 'encoding ' + sent[1] : 'close ' + number(sent[2])));
+        return w.Promise.reject(new w.Error('500')); // a failed one: nothing more
+    };
+    return { ends: () => ends.join() };
+}
+
+module.exports = { songItem, filmItem, DIRECT_PLAY, jellyfinPlayback, liveChannels, newQuality };
