@@ -1707,15 +1707,14 @@
             b.disabled = true;
             var id = b.getAttribute('data-plan'); // the plan this card shows: the status may hold another by now
             cancelPlan(id).then(function (done) {
-                if (!done) {
-                    b.textContent = 'Too late: Jellyfin is restarting or shutting down'; // until the next look, or the connection lost
-                    return;
-                }
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
                 if (status && status.Plan && status.Plan.Id === id) { // not one a look has shown meanwhile
                     amendStatus('Plan', null);
+                }
+                if (!done) {
+                    follow('restart'); // gone, as its restart began
                 }
                 renderPlan();
                 keepFocus(b);

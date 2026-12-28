@@ -2861,19 +2861,22 @@ run(async () => {
         await shut(t);
     }
     {
-        // Cancel restart as the plan's own restart began: the server has no plan any more, and it wasn't cancelled.
-        const server = makeServer();
-        server.plan = { Mode: 'idle', By: 'admin' };
-        const t = await open({ server });
-        const cancel = () => t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
-        await until(cancel);
-        server.cancelStatus = 409;
-        server.plan = null;
-        t.click(cancel());
-        await wait(700); // past a look, had it asked for one
-        check('card: Cancel restart with the restart under way (409): says it is too late, and offers no other try', !!cancel() && cancel().disabled &&
-            cancel().textContent === 'Too late: Jellyfin is restarting or shutting down', t.card() ? t.card().textContent : 'no card');
-        await shut(t);
+        // Cancel restart as the plan's own restart began: the server has no plan any more, but it wasn't cancelled. Followed
+        // as the restart it is; with the restart card off, the card goes with the plan rather than stay out of date.
+        for (const card of [true, false]) {
+            const server = makeServer();
+            server.plan = { Mode: 'idle', By: 'admin' };
+            const t = await open({ server, query: 'v=0.1.0.0&replace=1&card=' + (card ? 1 : 0) + '&reload=1&s=srv1' });
+            const cancel = () => t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
+            await until(cancel);
+            server.cancelStatus = 409;
+            server.plan = null;
+            t.click(cancel());
+            await wait(100);
+            check('card: Cancel restart with the restart under way (409), the restart card ' + (card ? 'on: it says Jellyfin is restarting' : 'off: it goes'),
+                card ? !cancel() && /Jellyfin is restarting/.test(t.card().textContent) : !t.card() && !t.w.ServerControlInterface.state().status.Plan, t.card() ? t.card().textContent : 'no card');
+            await shut(t);
+        }
     }
     {
         // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. So with a
