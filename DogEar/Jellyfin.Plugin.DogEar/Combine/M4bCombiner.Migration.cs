@@ -119,7 +119,13 @@ public sealed partial class M4bCombiner
             {
                 if (item is not null && _pending.Find(m => m.Id == id) is { } recorded)
                 {
+                    var before = recorded.Match.GetValueOrDefault(ProviderKeys.Match);
                     recorded.Match = BookMetadataService.IdsOf(item);
+                    if (before != recorded.Match.GetValueOrDefault(ProviderKeys.Match))
+                    {
+                        recorded.Narrators = BookMetadataService.NarratorsOn(item); // not the ones the match before showed
+                    }
+
                     SavePending();
                 }
             }

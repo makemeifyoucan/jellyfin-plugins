@@ -3636,7 +3636,8 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
         _ => listRows.Listens(m.Name, a) ? null : Common(m, a)
     });
     using var listIndex = new BookIndex(listLibrary, overrides, NullLogger<BookIndex>.Instance);
-    using var lister = LateCombiner(DataDirWith(), of: listIndex, listing: ListingWith(libMonitor, listLibrary));
+    var listerData = DataDirWith();
+    using var lister = LateCombiner(listerData, of: listIndex, listing: ListingWith(libMonitor, listLibrary));
     await lister.StartAsync(default);
 
     var (mp3Tone, aac) = (new[] { "-c:a", "libmp3lame", "-b:a", "64k" }, new[] { "-c:a", "aac" });
@@ -3778,6 +3779,27 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     Check("a converted book's new files have the match their book had, and no other id",
         matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == $"OpenLibrary:OL{picks}W"),
         $"{matchStatus.State} {matchStatus.Message} {string.Join(",", matchNow?.Files.Select(f => $"{f.ProviderIds?.Count} {f.GetProviderId(ProviderKeys.Match)}") ?? [])}, pick {picks}");
+
+    // The same of a book combined whose match named a narrator, and the one picked as the places had been recorded none.
+    var revoiced = await ListedBook("Listed Voice", (".mp3", mp3Tone), (".mp3", mp3Tone));
+    var revoicedRow = (Folder)listRows.WithId(revoiced.Id)!; // ! : listed above
+    revoicedRow.ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0FIRST001", [ProviderKeys.Narrators] = "First Voice" };
+    revoiced.Representative.ProviderIds = new(revoicedRow.ProviderIds);
+    var revoicedAt = 0;
+    asSessionsAsked = () =>
+    {
+        if (revoicedAt == 0 && ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(listerData), "combine-pending.json")?.Any(m => m.Narrators.Contains("First Voice")) == true)
+        {
+            revoicedAt++;
+            revoicedRow.ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0SECOND01" };
+            overrides.Set(revoiced.Key, new BookOverride { Match = PickedMatch.Of(new BookCandidate { Source = "Audible", Id = "B0SECOND01", Title = "Listed Voice" }, coverSaved: false) });
+        }
+    };
+    var (revoicedStatus, revoicedNow) = await Change(revoiced, true);
+    asSessionsAsked = null;
+    var revoicedPick = revoicedNow is null ? null : overrides.Get(revoicedNow.Key)?.Match;
+    Check("...combined, the match picked meanwhile names no narrators: not the ones of the match before", revoicedAt == 1 && revoicedPick is { Id: "B0SECOND01", Narrators.Length: 0 },
+        $"{revoicedStatus.State} {revoicedStatus.Message} {revoicedAt} {revoicedPick?.Id} [{string.Join(",", revoicedPick?.Narrators ?? [])}]");
     await lister.StopAsync(default);
 }
 
@@ -8645,12 +8667,13 @@ foreach (var combined in new[] { false, true })
 var pickUnnamed = overrides.Get(owedDir)!.Match!.ToCandidate(); // ! : picked above
 pickUnnamed.Narrators = new();
 overrides.Update(owedDir, o => { o!.Match = PickedMatch.Of(pickUnnamed, coverSaved: false); return o; }); // ! : as above
-using (var pickCombiner = OwedConvert(Guid.NewGuid(), narrators: new[] { "Shown Voice" }))
+var pickShown = Enumerable.Range(1, 6).Select(n => $"Voice {n}").ToArray(); // more than a match's five
+using (var pickCombiner = OwedConvert(Guid.NewGuid(), narrators: pickShown))
 {
     await pickCombiner.ApplyPendingAsync(index.GetBooks());
     await renames.MigrateAsync();
     var pickVoices = string.Join(",", (peopleOf.GetValueOrDefault(owedFolder.Id) ?? new()).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name));
-    Check("...one that named no narrators: the ones the book showed go on with it, not none", pickVoices == "Shown Voice" && !PickOwed(), $"[{pickVoices}] {PickOwed()}");
+    Check("...one that named no narrators: the ones the book showed go on with it, not none", pickVoices == string.Join(",", pickShown) && !PickOwed(), $"[{pickVoices}] {PickOwed()}");
 }
 
 // Its cover not saved at the put-back: the match goes on without it, once, and the cover once it can be saved.

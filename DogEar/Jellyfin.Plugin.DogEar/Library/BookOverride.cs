@@ -274,7 +274,7 @@ public enum RecordParts
 }
 
 /// <summary>A match picked in Identify: all of it that goes on the book's item. Replaced, never changed.</summary>
-public sealed class PickedMatch
+public sealed record PickedMatch
 {
     private ItemDetails? _details; // once for every reader: the book list asks for each owed book's
 
@@ -313,8 +313,8 @@ public sealed class PickedMatch
         Source = c.Source,
         Id = c.Id,
         Title = c.Title,
-        Authors = c.Authors.ToArray(),
-        Narrators = c.Narrators.ToArray(),
+        Authors = BookMetadataService.Credited(c.Authors).ToArray(),
+        Narrators = BookMetadataService.Credited(c.Narrators).ToArray(),
         Description = c.Description,
         Year = c.Year,
         ReleaseDate = c.ReleaseDate,
@@ -343,21 +343,16 @@ public sealed class PickedMatch
         Isbn = Isbn
     };
 
-    /// <summary>The same match, with these narrators.</summary>
-    public PickedMatch WithNarrators(string[] narrators)
-    {
-        var c = ToCandidate();
-        c.Narrators = narrators.ToList();
-        return Of(c, coverSaved: true); // CoverUrl is the saved one's already, or null
-    }
+    /// <summary>The same match, with these narrators, however many.</summary>
+    public PickedMatch WithNarrators(string[] narrators) => this with { Narrators = narrators, _details = null };
 
     /// <summary>What the book's item shows of the match once it is written.</summary>
     public ItemDetails Details() => _details ??= new(
         Description,
         Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
         Publisher,
-        BookMetadataService.Credited(Authors).ToArray(),
-        BookMetadataService.Credited(Narrators).ToArray(),
+        Authors,
+        Narrators,
         Asin);
 }
 

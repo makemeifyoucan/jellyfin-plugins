@@ -327,12 +327,12 @@ public sealed class BookMetadataService
     /// (<see cref="ApplyMode.Replace"/>), but for its cover; the caller saves the item. <paramref name="people"/>: whether
     /// its people go on too, which an edit over the match replaces.
     /// </summary>
-    internal static async Task PutPickAsync(ILibraryManager library, BaseItem item, BookCandidate c, bool people)
+    internal static async Task PutPickAsync(ILibraryManager library, BaseItem item, PickedMatch match, bool people)
     {
-        ApplyFields(item, c, ApplyMode.Replace, keepAsin: false, keepYear: false);
+        ApplyFields(item, match.ToCandidate(), ApplyMode.Replace, keepAsin: false, keepYear: false);
         if (people)
         {
-            await library.UpdatePeopleAsync(item, BuildPeople(c), CancellationToken.None).ConfigureAwait(false);
+            await library.UpdatePeopleAsync(item, PeopleOf(match.Authors, match.Narrators), CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -480,11 +480,9 @@ public sealed class BookMetadataService
     /// <summary>A match's authors or narrators, as they go on an item: each once, five at most.</summary>
     internal static IEnumerable<string> Credited(IEnumerable<string> names) => names.Distinct(StringComparer.OrdinalIgnoreCase).Take(5).Select(n => n.Trim());
 
-    public static List<PersonInfo> BuildPeople(BookCandidate c)
-    {
-        var people = new List<PersonInfo>();
-        people.AddRange(Credited(c.Authors).Select(a => new PersonInfo { Name = a, Type = PersonKind.Author }));
-        people.AddRange(Credited(c.Narrators).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
-        return people;
-    }
+    public static List<PersonInfo> BuildPeople(BookCandidate c) => PeopleOf(Credited(c.Authors), Credited(c.Narrators));
+
+    private static List<PersonInfo> PeopleOf(IEnumerable<string> authors, IEnumerable<string> narrators) =>
+        authors.Select(a => new PersonInfo { Name = a, Type = PersonKind.Author })
+            .Concat(narrators.Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator })).ToList();
 }

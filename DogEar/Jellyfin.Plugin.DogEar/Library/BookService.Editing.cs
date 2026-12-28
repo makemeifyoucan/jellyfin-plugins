@@ -379,7 +379,7 @@ public sealed partial class BookService
             ItemUpdateType? reason = null;
             if (o.OwedMatch is not null && now?.Match is { } match)
             {
-                await Metadata.BookMetadataService.PutPickAsync(_library, item, match.ToCandidate(), people: !now.HasItemEdits).ConfigureAwait(false);
+                await Metadata.BookMetadataService.PutPickAsync(_library, item, match, people: !now.HasItemEdits).ConfigureAwait(false);
                 reason = ItemUpdateType.MetadataEdit;
             }
 
