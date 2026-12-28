@@ -110,9 +110,9 @@ public sealed partial class BookService
 
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
     // the change starts here would keep that one from following (RenameTracker.MoveOverrides), its title, chapters, cover
-    // and match with it. Only the one record that is surely this book's: of a file as long as one of this book's and
-    // of no other book's, that is gone from where it was. While Jellyfin still lists the book there, its library's folder has to
-    // be there too: a drive that is away has its files still, and this book may be a copy of that one.
+    // and match with it. Only the one record that is surely this book's: of a file as long as one of this book's and of no
+    // other book's, that is gone from where it was. While Jellyfin still lists the book there, its library has to be in
+    // reach too: a drive that is away has its files still, and this book may be a copy of that one.
     private void BringRecord(Book book)
     {
         if (_overrides.Get(book.Key) is not null)
@@ -125,16 +125,16 @@ public sealed partial class BookService
             .Where(kv => kv.Value.FirstFile is { } first && Holds(book, first)
                 && !books.Any(b => b.Key != book.Key && b.Key != kv.Key && Holds(b, first))
                 && RenameTracker.HasLeft(kv.Key, first, book)
-                && (books.All(b => b.Key != kv.Key) || LibraryThere(kv.Key)))
+                && (books.All(b => b.Key != kv.Key) || !_index.OutOfReach(kv.Key)))
             .ToList();
         if (left is [var (path, _)])
         {
             _overrides.Rekey(path, book.Key);
+            ChaptersChanged(); // its title and chapters are the record's from now on, whatever becomes of the change
+            _index.Invalidate();
         }
 
         static bool Holds(Book b, FileKey file) => b.Keys.Any(k => k?.Size == file.Size);
-        bool LibraryThere(string at) => _index.GetLibraries().SelectMany(l => l.Locations)
-            .Any(l => PathUtil.IsUnder(at, l) && System.IO.Directory.Exists(l) && System.IO.Directory.EnumerateFileSystemEntries(l).Any());
     }
 
     private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview)
@@ -866,7 +866,7 @@ public sealed partial class BookService
     }
 
     /// <summary>Deletes a cover's copy, named as a record keeps it (<see cref="BookOverrides.CoverCopy"/>).</summary>
-    public void DeleteCoverCopy(string kept)
+    private void DeleteCoverCopy(string kept)
     {
         if (_overrides.CoverCopy(kept) is not { } path)
         {

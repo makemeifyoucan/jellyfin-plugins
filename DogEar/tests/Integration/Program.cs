@@ -8422,7 +8422,7 @@ async Task EditedWithChapter(string title, string chapter)
     overrides.Update(owedDir, o => { o!.Chapters = new ChapterEdit { Files = keys, Titles = new() { [0] = chapter } }; return o; }); // ! : just edited
 }
 
-// Picked on the renamed book before the pass that brings its record there: the pick, with what a pick leaves of the record.
+// Picked on the renamed book before a pass, which brings its record there: the pick, with what a pick leaves of the record.
 async Task<(string Title, BookOverride? Record, string? OldCopy)> PickedBeforePass(string name, int number)
 {
     await EditedWithChapter("A Title Kept", "A chapter kept");
@@ -8569,6 +8569,17 @@ foreach (var change in new[] { "edited again", "given a cover", "given chapters"
         $"{changed?.Match?.Id} {changed?.Title} [{owedFolder.Overview}] {changed?.CoverFile} {changed?.Chapters?.Titles?.Count} owed {PickOwed()}");
 }
 
+// The chapters of a page opened before a pass are the item's, without the book's own: a save of them is refused, and the
+// book has its own title and chapters from then on.
+overrides.Set(owedDir, new BookOverride());
+PickRename("Chapters, first");
+await EditedWithChapter("Chapters First", "First's");
+PickRename("Chapters, on");
+var pickPage = svc.GetChapters(OwedBook(), out _).Select(c => new ChapterEditDto { FileIndex = c.FileIndex, StartTicks = c.StartTicks, Title = c.Title }).ToList();
+var pickRefused = svc.EditChapters(OwedBook(), pickPage.Select(c => new ChapterEditDto { FileIndex = c.FileIndex, StartTicks = c.StartTicks, Title = "New " + c.FileIndex }).ToList(), pickPage);
+Check("a renamed book's chapters saved from a page opened before a pass: refused, as they aren't the book's own, which show from then on",
+    pickRefused is not null && OwedBook().Title == "Chapters First" && svc.GetChapters(OwedBook(), out _)[0].Title == "First's", $"{pickRefused} | {OwedBook().Title} {svc.GetChapters(OwedBook(), out _)[0].Title}");
+
 // Another copy of the book, each with a record of its own: that one deleted, this one keeps its own alone.
 void PickCopyListed((Folder Folder, AudioBook[] Parts) copy, bool listed)
 {
@@ -8613,8 +8624,8 @@ await renames.MigrateAsync();
 Check("a copy of a book deleted that had a title of its own: the other copy, whose match was picked, doesn't get it", overrides.Get(owedDir) is { Title: null, Match.Id: "B0PICK0001" }, overrides.Get(owedDir)?.Title);
 overrides.Set(pickCopyDir, new BookOverride());
 
-// Its file put in the folder of another book, whose own is gone and had a match picked: the moved book's record isn't
-// merged into that one.
+// Its file put in the folder of another book, whose own is gone and had a match picked: the moved book's record replaces
+// that one.
 overrides.Set(owedDir, new BookOverride());
 await svc.EditAsync(OwedBook(), new EditRequest { Title = "Moved In", Author = "Pick Author", Overview = "Moved in." }, default);
 var pickReplaced = new BookOverride { Match = PickedMatch.Of(new BookCandidate { Source = "Audible", Id = "B0PICK0002", Title = "Gone" }, coverSaved: false) };
@@ -8670,7 +8681,7 @@ PickCopyListed(pickOld.Box, false);
 overrides.Set(pickOld.Dir, new BookOverride());
 overrides.Set(owedDir, new BookOverride());
 OwedRename($"{Root}/Pick Author/Off that disk");
-libraryLocations.RemoveAll(l => l != Root && l.StartsWith(pickDisk, StringComparison.Ordinal));
+libraryLocations.RemoveAll(l => l == pickDisk || l == pickAway);
 index.Invalidate();
 Directory.Delete(pickDisk, true);
 Directory.Delete(pickAway);
