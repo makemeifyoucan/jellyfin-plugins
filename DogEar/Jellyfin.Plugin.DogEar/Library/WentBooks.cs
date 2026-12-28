@@ -310,20 +310,23 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
 
     // ---------- which book fits
 
-    // A book that has one of its files where it was is there still.
-    private bool StillThere(Last was) => _books.TryGetValue(was.Id, out var book) && was.Files.Exists(f => IsIn(book, f));
+    // A book that has one of its files where it was is there still. One that was gone is back only when a file is the same
+    // for certain: Jellyfin makes another book's files there anew, and has yet to measure them.
+    private bool StillThere(Last was) =>
+        _books.TryGetValue(was.Id, out var book)
+        && was.Files.Exists(f => ReferenceEquals(_missed.GetValueOrDefault(was.Id), was) ? IsIn(book, f) == true : MayBeIn(book, f));
 
     // Whether a file is in a book where it was, and not another one that has its name now: that has another size and another
-    // length. One not measured, then or now, is taken for the same.
-    private static bool IsIn(Book book, LastFile file) =>
-        book.IndexOf(file.Id) is >= 0 and var at
-        && (book.KeyAt(at)?.Size == file.Key?.Size || SameLength(file, book.Files[at]) != false);
+    // length. Null: it can't be told, as one of the two wasn't measured.
+    private static bool? IsIn(Book book, LastFile file) =>
+        book.IndexOf(file.Id) is not (>= 0 and var at) ? false
+            : book.KeyAt(at)?.Size == file.Key?.Size ? true
+            : SameLength(file, book.Files[at]);
 
-    // The book a file is in where it was; null for none.
-    private Book? BookOf(LastFile file) => _index.TryGetValue(file.Id, out var at) && IsIn(at.Book, file) ? at.Book : null;
+    private static bool MayBeIn(Book book, LastFile file) => IsIn(book, file) != false;
 
     // Whether a book is one there was with more files: a second one beside a one-file book makes its folder the book.
-    private static bool Grew(Last was, Book book) => was.Id != book.Id && was.Files.TrueForAll(f => IsIn(book, f));
+    private static bool Grew(Last was, Book book) => was.Id != book.Id && was.Files.TrueForAll(f => MayBeIn(book, f));
 
     // Whether this pass told what a book is now, or that it is the book there still.
     private bool IsTold(Last was) => _to.ContainsKey(was.Id) || _from.GetValueOrDefault(was.Id) == was;
@@ -351,7 +354,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
 
     // Those that came with most of its files where they were (Grew).
     private Func<Last, IEnumerable<Book>> ByItems(List<Book> came) =>
-        was => was.Files.Select(BookOf).OfType<Book>().GroupBy(b => b).Where(b => b.Count() * 2 > was.Files.Count && came.Contains(b.Key)).Select(b => b.Key);
+        was => was.Files.Select(f => _index.TryGetValue(f.Id, out var at) && IsIn(at.Book, f) == true ? at.Book : null).OfType<Book>()
+            .GroupBy(b => b).Where(b => b.Count() * 2 > was.Files.Count && came.Contains(b.Key)).Select(b => b.Key);
 
     // Those that came with the sizes of most of its files. Two sizes at least, for a book of several files: parts cut to one
     // length can have the same size in any book.
@@ -402,7 +406,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             var there = 0;
             foreach (var file in others)
             {
-                if ((_index.ContainsKey(file.Id) ? BookOf(file) is null : gone(file.Id)) is not { } left)
+                if ((_index.TryGetValue(file.Id, out var at) ? !IsIn(at.Book, file) : gone(file.Id)) is not { } left)
                 {
                     return null;
                 }
@@ -457,32 +461,29 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         }
     }
 
-    // One that is where it was with the size it had is itself, and the others go by their keys, else by where they were: new tags
-    // change a file's size. When these don't tell every file and all the lengths are the same, they go by their place.
+    // One that is where it was with the size it had is itself, and the others go by their keys. New tags change a file's size:
+    // when all the lengths are the same, those these don't tell are the ones left over, in the same order, and else each is
+    // where it was.
     private static Dictionary<Guid, Guid> FilesNow(Last was, Book to)
     {
         var same = was.Files.Where(f => to.IndexOf(f.Id) is >= 0 and var at && f.Key is not null && to.KeyAt(at)?.Size == f.Key.Size).Select(f => f.Id).ToHashSet();
         var now = to.Files.Select((f, i) => (f.Id, Key: to.KeyAt(i))).Where(f => f.Key is not null && !same.Contains(f.Id)).Select(f => (f.Id, f.Key!)).ToList(); // ! : filtered
-        Guid? Now(LastFile file)
+        var files = was.Files.Select(f => (Old: f.Id, New: same.Contains(f.Id) ? f.Id : f.Key is { } key ? RenameTracker.Match(now, key) : null))
+            .Where(f => f.New is not null).GroupBy(f => f.New!.Value).Where(f => f.Count() == 1).ToDictionary(f => f.First().Old, f => f.Key); // ! : filtered
+        var (left, open) = (was.Files.Where(f => !files.ContainsKey(f.Id)).ToList(), to.Files.Where(f => !files.ContainsValue(f.Id)).ToList());
+        var rest = SameLengths(was, to)
+            ? left.Zip(open).Where(f => SameLength(f.First, f.Second) == true).Select(f => (Old: f.First.Id, New: f.Second.Id))
+            : left.Where(f => MayBeIn(to, f) && open.Exists(o => o.Id == f.Id)).Select(f => (Old: f.Id, New: f.Id));
+        foreach (var (old, its) in rest.ToList())
         {
-            if (same.Contains(file.Id))
-            {
-                return file.Id;
-            }
-
-            var byItsKey = file.Key is { } key ? RenameTracker.Match(now, key) : null;
-            return byItsKey ?? (IsIn(to, file) ? file.Id : null);
+            files[old] = its;
         }
 
-        var byKey = was.Files.Select(f => (Old: f.Id, New: Now(f)))
-            .Where(f => f.New is not null).GroupBy(f => f.New!.Value).Where(f => f.Count() == 1).ToDictionary(f => f.First().Old, f => f.Key); // ! : filtered
-        return byKey.Count < was.Files.Count && SameLengths(was, to)
-            ? was.Files.Select((f, i) => (f.Id, i)).ToDictionary(f => f.Id, f => to.Files[f.i].Id)
-            : byKey;
+        return files;
     }
 
-    // The first of a key: files of the same size and name in two disc folders can't be told apart.
-    private Guid? FileOf(Last was, FileKey key) => was.Files.Find(f => f.Key == key) is { } file ? File(file.Id) : null;
+    // None for the key of two files, of the same size and name in two disc folders: what is stored with it goes by its number.
+    private Guid? FileOf(Last was, FileKey key) => was.Files.FindAll(f => f.Key == key) is [var file] ? File(file.Id) : null;
 
     // A book as a pass saw it: where, its files, since when it is there (as Came says), and when it, or files of it that wait to
     // be read, were first missed.

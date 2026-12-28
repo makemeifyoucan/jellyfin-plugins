@@ -91,6 +91,7 @@ static class RenamedBookTests
         await CopiesAsync(check);
         await ChainsAsync(check);
         await BetweenAsync(check);
+        await AlikeAsync(check);
         await BeingReadAsync(check);
         await MatchAsync(check);
         await UnreadAsync(check);
@@ -353,6 +354,31 @@ static class RenamedBookTests
         }
     }
 
+    // Which file is which, where some of them are alike.
+    private static async Task AlikeAsync(Action<string, bool, string?> check)
+    {
+        using (var s = new Shelf())
+        {
+            await s.Start([new("Disc 1/01.mp3", 1_000_001, 10.1), new("Disc 2/01.mp3", 1_000_001, 10.1), new("Disc 2/02.mp3", 700_001, 7.1)]);
+            s.Mark("Book", 2);
+            await s.Pass();
+            var had = s.Say("Book");
+            s.Put("Now", s.Take("Book").Select((f, i) => i == 2 ? f.Tagged() : f));
+            await s.Pass();
+            check("renamed book: files of one size and name in two discs: the bookmark in the second stays there", had.Contains("bookmark 2 at 2 and 3 at 3", StringComparison.Ordinal) && s.Say("Now") == had, $"{s.Say("Now")}, not {had}");
+        }
+
+        using (var s = new Shelf())
+        {
+            await s.Start([new("01 a.mp3", 1_000_001, 30), new("02 b.mp3", 1_000_002, 30), new("03 c.mp3", 700_001, 7)]);
+            var files = s.Take("Book");
+            s.Put("Now", [files[1] with { Name = "01 b.mp3" }, files[0] with { Name = "02 a.mp3" }, files[2].Tagged() with { Name = "03 the end.mp3" }]);
+            await s.Pass();
+            check("renamed book: two of its files, as long as each other, change places, and the third has new tags: its place is in the same one",
+                s.Say("Now").Contains("place 1 at 4, bookmark 1 at 2", StringComparison.Ordinal), s.Say("Now"));
+        }
+    }
+
     // A copy of the book, or the book itself, that Jellyfin is still reading: its files on disk aren't as it has them.
     private static async Task BeingReadAsync(Action<string, bool, string?> check)
     {
@@ -388,6 +414,25 @@ static class RenamedBookTests
         await s.Made("Book");
         await s.Pass();
         check("renamed book: another put in its folder: the match picked for it goes with it", s.Picked("Now") == "Picked" && s.Picked("Book") is null, $"{s.Picked("Now")} | {s.Picked("Book")}");
+
+        // The same, while Jellyfin has yet to read the one that moved: nothing of its record is put on the other's item.
+        using var t = new Shelf();
+        t.Put("Book", One);
+        await t.Pass();
+        t.Pick("Book", "Kept");
+        await t.Pass();
+        var now = t.Take("Book").Select(f => f.Tagged()).ToArray();
+        t.Put("Now", now.Select(f => f with { Minutes = null }));
+        t.Put("Book", [new("another.m4b", 9_000_001, 90)]);
+        await t.Made("Book");
+        await t.Pass();
+        await t.Pass();
+        var other = t.Overview("Book");
+        t.Read("Now", now);
+        await t.Pass();
+        check("renamed book: another put in its folder, and it isn't read by Jellyfin yet: its match and edit wait for it",
+            other is null && t.Picked("Now") == "Picked" && t.Picked("Book") is null && t.Overview("Now") == "Kept" && t.Overview("Book") is null,
+            $"{other} | {t.Picked("Now")}, {t.Overview("Now")} | {t.Picked("Book")}, {t.Overview("Book")}");
     }
 
     // Jellyfin lists a new book before it reads its files: it has no lengths then.
@@ -422,6 +467,29 @@ static class RenamedBookTests
             await s.Pass();
             check("renamed book: not read by Jellyfin yet, a copy of it there: its place waits too, and doesn't go to the copy",
                 waits == copy && s.Say("Copy") == copy && s.Say("Now") == had, $"{waits} | {s.Say("Copy")} | {s.Say("Now")}");
+        }
+
+        // Another with files of the same names is put in its folder, and isn't read yet either. It is read after the first, or before.
+        foreach (var (what, others) in new[] { ("", Named("", 9000)), (", with one file more,", Named("", 9000).Append(new("04.mp3", 9_000_004, 44)).ToArray()) })
+        {
+            foreach (var firstRead in new[] { true, false })
+            {
+                using var s = new Shelf();
+                var had = await s.Start(Three);
+                var now = s.Take("Book").Select(f => f.Tagged()).ToArray();
+                s.Put("Now", now.Select(f => f with { Minutes = null }));
+                await s.Pass();
+                s.Put("Book", others.Select(f => f with { Minutes = null }));
+                await s.Pass();
+                await s.Pass();
+                s.Read(firstRead ? "Now" : "Book", firstRead ? now : others);
+                await s.Pass();
+                await s.Pass();
+                s.Read(firstRead ? "Book" : "Now", firstRead ? others : now);
+                await s.Pass();
+                check($"renamed book: another{what} put in its folder, its files' names the same, neither read by Jellyfin yet, {(firstRead ? "it" : "the other")} first: its record follows it",
+                    s.Say("Now") == had && s.Say("Book").Contains(", no speed, no place, no bookmarks", StringComparison.Ordinal), $"{s.Say("Now")} | {s.Say("Book")}");
+            }
         }
 
         // In its folder still, with the first file as it was: it waits as itself, and not for ever.
@@ -545,6 +613,26 @@ static class RenamedBookTests
             check($"renamed book: Jellyfin can't {what} at first: ... and taken off after that, it stays off", s.Say("Then").Contains("not favourite", StringComparison.Ordinal), s.Say("Then"));
         }
 
+        // Whose mark it is, when the name goes to another book meanwhile.
+        using (var s = new Shelf())
+        {
+            s.Put("A", Named("one ", 0));
+            s.Put("B", Named("two ", 5000));
+            await s.Pass();
+            s.SetFavorite("A", true);
+            s.SetFavorite("B", true, second: true);
+            await s.Pass();
+            var (a, b) = (s.Take("A"), s.Take("B"));
+            s.Put("C", b);
+            s.Put("B", a);
+            s.FailSavesOfSecond = true;
+            await s.Pass();
+            s.FailSavesOfSecond = false;
+            await s.Pass();
+            var marks = (s.HasFavorite("B"), s.HasFavorite("C"), s.HasFavorite("C", second: true));
+            check("renamed books: B to C and A to B, one listener's mark not saved at first: C has that one's alone", marks == (true, false, true), marks.ToString());
+        }
+
         using (var s = new Shelf())
         {
             await s.Start([Three[0], Three[1]]);
@@ -606,7 +694,9 @@ static class RenamedBookTests
         private readonly Dictionary<string, Folder> _folders = new();
         private readonly HashSet<string> _hidden = new();
         private readonly Dictionary<Guid, UserItemData> _watched = new();
+        private readonly Dictionary<Guid, UserItemData> _watchedBySecond = new();
         private readonly User _user = new("listener", "Default", "Default");
+        private readonly User _second = new("another", "Default", "Default");
         private readonly IUserDataManager _userData;
         private readonly BookOverrides _overrides;
         private readonly ProgressStore _store;
@@ -626,21 +716,21 @@ static class RenamedBookTests
                 "GetItemById" or "RetrieveItem" when a is [Guid id] => id == FailItem ? throw new InvalidOperationException("database is locked") : _files.Values.SelectMany(f => f).Concat<BaseItem>(_folders.Values).Append(library).FirstOrDefault(i => i.Id == id),
                 "add_ItemAdded" => _made += (EventHandler<ItemChangeEventArgs>)a![0]!, // ! : an event's own method has its handler
                 "GetPeople" => new List<PersonInfo>(),
-                "GetItemIds" => _watched.Where(w => w.Value.IsFavorite).Select(w => w.Key).ToList(),
+                "GetItemIds" => (a is [InternalItemsQuery { User: { } by }] && by.Id == _second.Id ? _watchedBySecond : _watched).Where(w => w.Value.IsFavorite).Select(w => w.Key).ToList(),
                 _ => Fakes.Nothing(m, a)
             });
             BaseItem.LibraryManager = manager;
             var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? _data : Fakes.Nothing(m, a));
             var users = Fake<IUserManager>.Create((m, a) => m.Name switch
             {
-                "GetUserById" => _user,
-                "GetUsers" => FailUsers ? throw new InvalidOperationException("database is locked") : new[] { _user },
+                "GetUserById" => a is [Guid id] && id == _second.Id ? _second : _user,
+                "GetUsers" => FailUsers ? throw new InvalidOperationException("database is locked") : new[] { _user, _second },
                 _ => Fakes.Nothing(m, a)
             });
             _userData = Fake<IUserDataManager>.Create((m, a) => m.Name switch
             {
                 "add_UserDataSaved" => _saved += (EventHandler<UserDataSaveEventArgs>)a![0]!, // ! : an event's own method has its handler
-                "GetUserData" when a is [_, BaseItem i] => DataOf(i),
+                "GetUserData" when a is [User by, BaseItem i] => DataOf(i, by.Id == _second.Id),
                 "SaveUserData" when a is [User user, BaseItem i, UserItemData d, UserDataSaveReason why, CancellationToken] => Save(user, i, d, why),
                 _ => Fakes.Nothing(m, a)
             });
@@ -670,6 +760,8 @@ static class RenamedBookTests
         public bool FailUsers { get; set; }
 
         public bool FailSaves { get; set; }
+
+        public bool FailSavesOfSecond { get; set; }
 
         public Guid? FailItem { get; set; } // the item Jellyfin can't say anything of
 
@@ -716,7 +808,7 @@ static class RenamedBookTests
         {
             _files.Remove(name, out var files);
             _folders.Remove(name);
-            return files!.Select(f => new Track(Path.GetFileName(f.Path), f.Size!.Value, f.RunTimeTicks / (double)Minute)).ToArray(); // ! : a book put there, whose files have sizes
+            return files!.Select(f => new Track(f.Path[(_author.Length + name.Length + 1)..], f.Size!.Value, f.RunTimeTicks / (double)Minute)).ToArray(); // ! : a book put there, whose files have sizes
         }
 
         public void Read(string name, Track[] files)
@@ -769,10 +861,12 @@ static class RenamedBookTests
             await Tracker.StopAsync(default);
         }
 
-        public void Pick(string name)
+        public string? Overview(string name) => Of(name)!.Representative.Overview; // ! : put there
+
+        public void Pick(string name, string? overview = null)
         {
             var book = Of(name)!; // ! : put there
-            var picked = new BookOverride { Match = new PickedMatch { Source = "Audible", Id = "B1", Title = "Picked" } };
+            var picked = new BookOverride { Match = new PickedMatch { Source = "Audible", Id = "B1", Title = "Picked" }, Overview = overview, HasItemEdits = overview is not null };
             picked.TieTo(book.KeyAt(0));
             _overrides.Set(book.Key, picked);
         }
@@ -805,12 +899,14 @@ static class RenamedBookTests
             return Say(name);
         }
 
-        public void SetFavorite(string name, bool on)
+        public void SetFavorite(string name, bool on, bool second = false)
         {
             var item = Of(name)!.Representative; // ! : put there
-            DataOf(item).IsFavorite = on;
-            Save(_user, item, DataOf(item), UserDataSaveReason.UpdateUserRating);
+            DataOf(item, second).IsFavorite = on;
+            Save(second ? _second : _user, item, DataOf(item, second), UserDataSaveReason.UpdateUserRating);
         }
+
+        public bool HasFavorite(string name, bool second = false) => DataOf(Of(name)!.Representative, second).IsFavorite; // ! : put there
 
         // What a book has: its title, whether it is a favourite (in Jellyfin and in DogEar), its speed, place, bookmarks and
         // chapters.
@@ -850,11 +946,15 @@ static class RenamedBookTests
             return (q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? _folders.Where(f => !_hidden.Contains(f.Key)).Select(f => (BaseItem)f.Value) : _files.Where(f => !_hidden.Contains(f.Key)).SelectMany(f => f.Value)).ToList();
         }
 
-        private UserItemData DataOf(BaseItem item) => _watched.TryGetValue(item.Id, out var data) ? data : _watched[item.Id] = new UserItemData { Key = item.Id.ToString() };
+        private UserItemData DataOf(BaseItem item, bool second = false)
+        {
+            var watched = second ? _watchedBySecond : _watched;
+            return watched.TryGetValue(item.Id, out var data) ? data : watched[item.Id] = new UserItemData { Key = item.Id.ToString() };
+        }
 
         private object? Save(User user, BaseItem item, UserItemData data, UserDataSaveReason why)
         {
-            if (FailSaves)
+            if (FailSaves || (FailSavesOfSecond && user.Id == _second.Id))
             {
                 data.IsFavorite = false; // the live copy was changed, and wasn't kept
                 throw new InvalidOperationException("database is locked");

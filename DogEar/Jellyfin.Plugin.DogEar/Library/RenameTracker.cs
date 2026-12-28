@@ -43,7 +43,7 @@ public sealed class RenameTracker : IHostedService
     // The books that are other ones now, by their old ids, whose favourite marks have still to be given to the new ones, and
     // to whom they are given: a pass whose reads or saves of Jellyfin's fail leaves the rest for the next. One the listener
     // set since counts as given (OnFavoriteSaved): taken off after that, it stays off.
-    private readonly ConcurrentDictionary<Guid, (Guid To, ConcurrentDictionary<Guid, bool> Given)> _favorites = new();
+    private readonly ConcurrentDictionary<Guid, OwedFavorite> _favorites = new();
 
     // Every file's key and length at the last whole pass, by its item: one whose tags changed since keeps its item, and
     // has another size. One that isn't in the index now stays, as not listed: its disc may be back later. Only in memory,
@@ -637,9 +637,14 @@ public sealed class RenameTracker : IHostedService
         try
         {
             var users = _users.GetUsers().ToList();
-            // Whose they are is asked first: a book can be where another was, whose marks it would seem to have.
-            var owed = _favorites.Select(f => (From: f.Key, f.Value.To, f.Value.Given, Users: users.Where(u => !f.Value.Given.ContainsKey(u.Id) && _books.IsFavorite(u, f.Key)).ToList())).ToList();
-            foreach (var (from, to, given, whose) in owed)
+            // Whose they are is asked before any is given, and once: a book can be where another was, whose marks it would seem
+            // to have.
+            foreach (var (from, owed) in _favorites.Where(f => f.Value.Users is null).ToList())
+            {
+                _favorites[from] = owed with { Users = users.Where(u => _books.IsFavorite(u, from)).Select(u => u.Id).ToList() };
+            }
+
+            foreach (var (from, (to, given, whose)) in _favorites.ToList())
             {
                 if (!books.TryGetValue(to, out var book))
                 {
@@ -647,11 +652,11 @@ public sealed class RenameTracker : IHostedService
                 }
 
                 var left = false;
-                foreach (var user in whose)
+                foreach (var user in whose!.Where(u => !given.ContainsKey(u))) // ! : asked above
                 {
-                    if (WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, user.Id, book.Representative))
+                    if (WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, user, book.Representative))
                     {
-                        given[user.Id] = true;
+                        given[user] = true;
                     }
                     else
                     {
@@ -678,12 +683,12 @@ public sealed class RenameTracker : IHostedService
     // Also what is still owed to the old one: it was renamed again before that was given.
     private void OweFavorites(Guid from, Guid to)
     {
-        foreach (var (first, (_, given)) in _favorites.Where(f => f.Value.To == from))
+        foreach (var (first, owed) in _favorites.Where(f => f.Value.To == from).ToList())
         {
-            _favorites[first] = (to, given);
+            _favorites[first] = owed with { To = to };
         }
 
-        _favorites[from] = (to, new());
+        _favorites[from] = new(to, new(), null);
     }
 
     // Told of every save of a book's user data, playback's included: almost always nothing is left to give.
@@ -694,7 +699,7 @@ public sealed class RenameTracker : IHostedService
             return;
         }
 
-        foreach (var (to, given) in _favorites.Values)
+        foreach (var (to, given, _) in _favorites.Values)
         {
             if (to == item)
             {
@@ -762,9 +767,9 @@ public sealed class RenameTracker : IHostedService
 
         // Asked before the store's lock is taken: the answer takes the combiner's. Not yet of a book that may be the one that
         // was there (its file renamed, with other tags): its match would be forgotten.
-        // Nor of one where another was whose record has yet to move from there (MoveOverrides): the next pass asks.
+        // Nor of one where another was whose record has yet to move from there (MoveOverrides), or waits: a later pass asks.
         var leaves = _went.Moves.Where(m => m.Path != m.To.Key).Select(m => m.Path).ToHashSet();
-        var made = books.Where(b => !_went.MayBe(b.Id) && !leaves.Contains(b.Key) && _made.TryTake(b.Id)).Select(b => (b, _went.WasThere(b) || _books.RecordMoves(b))).ToList();
+        var made = books.Where(b => !_went.MayBe(b.Id) && !_went.WaitingAt(b.Key) && !leaves.Contains(b.Key) && _made.TryTake(b.Id)).Select(b => (b, _went.WasThere(b) || _books.RecordMoves(b))).ToList();
         if (_overrides.ItemsMadeAgain(made))
         {
             _index.Invalidate();
@@ -780,9 +785,9 @@ public sealed class RenameTracker : IHostedService
         var left = false;
         foreach (var (path, o) in _overrides.Owed())
         {
-            if (!books.TryGetValue(path, out var book))
+            if (!books.TryGetValue(path, out var book) || _went.WaitingAt(path))
             {
-                continue;
+                continue; // the one there now can be another book than the record's
             }
 
             try
@@ -863,6 +868,9 @@ public sealed class RenameTracker : IHostedService
             }
         });
     }
+
+    // The favourite marks of a gone book that go to another: the users who have it, and whose they are (null: not asked yet).
+    private sealed record OwedFavorite(Guid To, ConcurrentDictionary<Guid, bool> Given, IReadOnlyList<Guid>? Users);
 
     // Where a moved book's bookmarks go: one book, the bookmarks for it, and its old file numbers -> new.
     private sealed class BookmarkTarget(Book book)
