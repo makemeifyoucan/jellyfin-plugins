@@ -51,15 +51,15 @@ static class PluginScriptsTests
                 Get("/ServerControlInterface/Ping", OverHttp), Get("/web/ConfigurationPage?name=Other", ("Accept", "text/html")), Get("/nobody/has/this.js"), server.Ask(root + Other, [], HttpMethod.Post),
             };
             await Settle(Task.WhenAll(refused));
-            check($"plugin-scripts: what no plugin sends, or isn't a script or a style, gets Jellyfin's own answer at once (base URL \"{root}\")", refused.All(r => r.IsCompletedSuccessfully && r.Result == "503"), Say(refused));
+            check($"plugin-scripts: what no plugin sends, or isn't a script or a style, gets Jellyfin's own answer at once (base URL \"{root}\")", Got("503", refused), Say(refused));
             var sent = new[] { Get("/web/main.js"), Get("/api-docs/swagger/swagger-ui.css"), Get("/MyTheme/theme.css") };
             await Settle(Task.WhenAll(sent));
-            check($"plugin-scripts: Jellyfin's own files, and what a plugin's startup filter answers, are sent at once (base URL \"{root}\")", sent.All(r => r.IsCompletedSuccessfully && r.Result == "200"), Say(sent));
+            check($"plugin-scripts: Jellyfin's own files, and what a plugin's startup filter answers, are sent at once (base URL \"{root}\")", Got("200", sent), Say(sent));
             await Task.Delay(300);
             check($"plugin-scripts: plugins' scripts and styles wait while Jellyfin starts, by their ending or by what the browser says (base URL \"{root}\")", held.All(r => !r.IsCompleted), Say(held));
             server.Ready = true;
             await Settle(Task.WhenAll(held));
-            check($"plugin-scripts: they are sent once Jellyfin is ready, a page's counted once (base URL \"{root}\")", held.All(r => r.IsCompletedSuccessfully && r.Result == "200") && server.Stepped == 1, $"{Say(held)} {server.Stepped}");
+            check($"plugin-scripts: they are sent once Jellyfin is ready, a page's counted once (base URL \"{root}\")", Got("200", held) && server.Stepped == 1, $"{Say(held)} {server.Stepped}");
             check($"plugin-scripts: nothing waits after that (base URL \"{root}\")", await Get(Other) == "200" && server.Stepped == 1, null);
         }
 
@@ -85,7 +85,7 @@ static class PluginScriptsTests
             await Task.Delay(200);
             server.Ready = true;
             await Settle(Task.WhenAll(missing, data));
-            check("plugin-scripts: a file the plugin doesn't have isn't counted, nor what a page's own request got", missing.IsCompletedSuccessfully && missing.Result == "404" && data.IsCompletedSuccessfully && data.Result == "200" && server.Stepped == 0, $"{Say([missing, data])} {server.Stepped}");
+            check("plugin-scripts: a file the plugin doesn't have isn't counted, nor what a page's own request got", Got("404", missing) && Got("200", data) && server.Stepped == 0, $"{Say([missing, data])} {server.Stepped}");
             var policy = server.Services.GetServices<MatcherPolicy>().OfType<PluginScripts>().Single();
             check("plugin-scripts: of Jellyfin's own controllers it looks at one action, which sends plugins' files", !policy.AppliesToEndpoints([Jellyfins("GetPublicSystemInfo"), Jellyfins("TmdbClientConfiguration", "MediaBrowser.Providers")]) && policy.AppliesToEndpoints([Jellyfins("GetDashboardConfigurationPage")]), null);
         }
@@ -107,7 +107,7 @@ static class PluginScriptsTests
             await using var server = await Server.Start();
             var other = server.Ask(Other);
             await Settle(other);
-            check($"plugin-scripts: {when}, the bug: another plugin's script is refused", other.IsCompletedSuccessfully && other.Result == "503" && server.Stepped == 0, Say([other]));
+            check($"plugin-scripts: {when}, the bug: another plugin's script is refused", Got("503", other) && server.Stepped == 0, Say([other]));
         }
     }
 

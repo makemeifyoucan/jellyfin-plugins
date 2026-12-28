@@ -39,7 +39,7 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     // Jellyfin's controllers, all but one in Jellyfin.Api (TmdbController.cs 17).
     private static readonly string[] Jellyfins = ["Jellyfin.Api", "MediaBrowser.Providers"];
 
-    // Where a request can carry a sign-in (AuthorizationContext.cs 85-110 and 235): the browser adds none for a script.
+    // The headers that can carry a sign-in (AuthorizationContext.cs 85-110 and 235): the browser adds none for a script.
     private static readonly string[] SignIns = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token"];
 
     private readonly IServerApplicationHost _host;
@@ -89,32 +89,39 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
             return dest is "script" or "style";
         }
 
-        // Over http, a style's Accept tells it. A script's says anything will do, and index.html has the browser name no page
-        // (its referrer policy): a page's own request (fetch) that carries no sign-in looks the same, and can wait as well,
-        // but for Server Control Interface's, which asks how the start goes. A player asks for a range, and an app or a
-        // monitor doesn't call itself a browser.
+        // Over http, a style's Accept tells it.
         var accept = headers.Accept.ToString();
-        return accept.StartsWith("text/css", StringComparison.OrdinalIgnoreCase)
-            || (accept == "*/*" && headers.UserAgent.ToString().StartsWith("Mozilla/", StringComparison.Ordinal)
-                && headers.Range.Count == 0 && !SignIns.Any(headers.ContainsKey) && !request.Path.StartsWithSegments("/ServerControlInterface"));
+        if (accept.StartsWith("text/css", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // A script's says anything will do, and index.html has the browser name no page (its referrer policy). A page's own
+        // request (fetch) that carries no sign-in looks the same, and can wait as well.
+        return accept == "*/*"
+            && headers.UserAgent.ToString().StartsWith("Mozilla/", StringComparison.Ordinal) // a browser, no app or monitor
+            && headers.Range.Count == 0 // a player's
+            && !SignIns.Any(headers.ContainsKey)
+            && !request.Path.StartsWithSegments("/ServerControlInterface"); // its page asks how the start goes
     }
 
     private static bool HasEnding(string? name) => name is not null
         && (name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".css", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsScriptOrStyleType(string? type) => type is not null
+        && (type.Contains("javascript", StringComparison.OrdinalIgnoreCase) || type.Contains("css", StringComparison.OrdinalIgnoreCase));
 
     // However long the start: nobody but the plugin can send its file, and it can't before.
     private async Task WaitAsync(HttpContext context)
     {
         await ScriptAtStart.ReadyAsync(_host, _lifetime, context, Timeout.InfiniteTimeSpan).ConfigureAwait(false);
 
-        // Counted once the plugin sends a script or a style: anyone can ask for a name that ends in .js. Such a request carries no sign-in, so
-        // no device is named; the address only spaces the counts.
+        // Counted once the plugin sends a script or a style: a name that ends in .js may not exist, and a page's own request
+        // waits too. No device is named; the address only spaces the counts.
         var address = context.Connection.RemoteIpAddress?.ToString();
         context.Response.OnStarting(() =>
         {
-            var type = context.Response.ContentType ?? string.Empty;
-            if (context.Response.StatusCode < StatusCodes.Status400BadRequest
-                && (type.Contains("javascript", StringComparison.OrdinalIgnoreCase) || type.Contains("css", StringComparison.OrdinalIgnoreCase)))
+            if (context.Response.StatusCode < StatusCodes.Status400BadRequest && IsScriptOrStyleType(context.Response.ContentType))
             {
                 _log.RecordSpaced(FixId, address, null, null, null, CountEvery);
             }
