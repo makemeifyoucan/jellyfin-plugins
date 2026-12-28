@@ -13088,6 +13088,7 @@ Release(scanState, news, combiner, killedData, killedPending, slowState);
 Arrivals.UnitTests(Check);
 await LateStopTests.Run(Check);
 LongIdTests.Run(Check);
+await StartUpTests.Run(Check);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
