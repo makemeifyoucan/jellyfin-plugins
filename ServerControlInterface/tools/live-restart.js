@@ -36,7 +36,7 @@ const out = path.resolve(process.argv[2] || 'live-restart');
         await page.waitForFunction(() => /Nobody is watching|watching:/.test(document.querySelector('.sciDialog').textContent), null, { timeout: 10000 });
         await page.screenshot({ path: path.join(out, `${device}-1-dialog.png`) });
         const go = await dialog.locator('[data-act="go"]').textContent();
-        check(`${device}: nobody watching, so Now is picked`, go === 'Restart now', go);
+        check(`${device}: Now is picked, its button naming no streams, as nobody is watching`, go === 'Restart now', go);
 
         check(`${device}: Now hides the viewers' message`, !(await dialog.locator('[data-part="messageBox"]').isVisible()));
         if (device === 'desktop') {

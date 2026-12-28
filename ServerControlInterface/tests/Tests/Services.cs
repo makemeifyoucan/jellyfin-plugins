@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
+using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
@@ -552,22 +553,28 @@ static class Services
             string.Join(" | ", (failing.Alerts ?? new()).Select(a => a.Key)) + " / " + failedReport.StorageError);
         // A task's runs are followed as they end, so one that succeeds and fails again between two checks is told again.
         TaskResult? lastRun = null;
-        var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => lastRun, _ => null });
+        var denied = false; // its history file can't be opened
+        var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => denied ? throw new IOException("denied") : lastRun, _ => null });
         EventHandler<TaskCompletionEventArgs>? completed = null;
-        var following = Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, tasks: Fake<ITaskManager>.Of((m, args) =>
+        EventHandler<GenericEventArgs<IScheduledTaskWorker>>? executing = null;
+        HealthService Follow() => Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, tasks: Fake<ITaskManager>.Of((m, args) =>
         {
             switch (m.Name)
             {
                 case "get_ScheduledTasks": return new[] { scan };
                 case "add_TaskCompleted": completed += (EventHandler<TaskCompletionEventArgs>)args![0]!; break;
                 case "remove_TaskCompleted": completed -= (EventHandler<TaskCompletionEventArgs>)args![0]!; break;
+                case "add_TaskExecuting": executing += (EventHandler<GenericEventArgs<IScheduledTaskWorker>>)args![0]!; break;
+                case "remove_TaskExecuting": executing -= (EventHandler<GenericEventArgs<IScheduledTaskWorker>>)args![0]!; break;
             }
 
             return null;
         }));
-        void Run(TaskCompletionStatus status)
+        var following = Follow();
+        void Run(TaskCompletionStatus status, DateTime? startedUtc = null)
         {
-            lastRun = new TaskResult { Status = status, EndTimeUtc = (lastRun?.EndTimeUtc ?? now).AddMinutes(1) };
+            executing?.Invoke(null, new GenericEventArgs<IScheduledTaskWorker>(scan)); // as Jellyfin does: with the last run's result still there
+            lastRun = new TaskResult { Status = status, StartTimeUtc = startedUtc ?? DateTime.UtcNow, EndTimeUtc = (lastRun?.EndTimeUtc ?? now).AddMinutes(1) };
             completed?.Invoke(null, new TaskCompletionEventArgs(scan, lastRun));
         }
 
@@ -585,11 +592,128 @@ static class Services
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         var afterSuccess = await TaskAlertAsync();
+        var startedBefore = DateTime.UtcNow;
         await following.StopAsync(CancellationToken.None);
         following.Dispose();
         check("alerts: a task that succeeds and fails again between two checks is told again, one that goes on failing isn't",
             firstAlert is not null && goingOn == firstAlert && afterSuccess is not null && afterSuccess != firstAlert, $"{firstAlert} {goingOn} {afterSuccess}");
-        check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null, null);
+        check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null && executing is null, null);
+        // Jellyfin restarts, keeping only the last run: the next failure is the one already told, until the task succeeds.
+        Run(TaskCompletionStatus.Failed, startedBefore); // one more, under way as Jellyfin stopped, so the last run isn't the one that began it
+        following = Follow();
+        var afterRestart = await TaskAlertAsync();
+        await following.StartAsync(CancellationToken.None);
+        Run(TaskCompletionStatus.Completed);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        var failedSince = await TaskAlertAsync();
+        following.Dispose();
+        check("alerts: a task that goes on failing through a restart of Jellyfin isn't told again, one that succeeded before it is",
+            afterRestart == afterSuccess && failedSince is not null && failedSince != afterSuccess, $"{afterSuccess} {afterRestart} {failedSince}");
+        // The plugin off for a while (its services gone, Jellyfin going on). No run meanwhile: the same failures. A run
+        // meanwhile, begun after the plugin stopped following: what came before it isn't known, so the failure is told, also
+        // when the task runs again before the first check.
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        var noRun = await TaskAlertAsync();
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Completed);
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        var afterOff = await TaskAlertAsync();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Completed);
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        Run(TaskCompletionStatus.Failed);
+        var ranFirst = await TaskAlertAsync();
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        check("alerts: a task that failed while the plugin was off is told, one that didn't run meanwhile isn't told again",
+            noRun == failedSince && afterOff is not null && afterOff != noRun && ranFirst is not null && ranFirst != afterOff, $"{failedSince} {noRun} {afterOff} {ranFirst}");
+        // On for a moment only, no check run: the times are kept for the next start to compare.
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Completed);
+        Run(TaskCompletionStatus.Failed);
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        following = Follow();
+        var afterMoment = await TaskAlertAsync();
+        following.Dispose();
+        check("alerts: ...also when the plugin came back for a moment only, without a check", afterMoment is not null && afterMoment != ranFirst, $"{ranFirst} {afterMoment}");
+        // Jellyfin can't read a task's last result (its getter throws all but a JsonException): the task it is about to run does.
+        following = Follow();
+        await following.StartAsync(CancellationToken.None);
+        var unreadable = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name == "get_LastExecutionResult" ? throw new IOException("denied") : "unreadable");
+        string? stoppedBy = null;
+        try
+        {
+            executing!(null, new GenericEventArgs<IScheduledTaskWorker>(unreadable));
+        }
+        catch (Exception ex)
+        {
+            stoppedBy = ex.Message;
+        }
+
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        check("alerts: following the tasks' runs never stops one", stoppedBy is null, stoppedBy);
+        var others = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, tasks: Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? new[] { unreadable, scan } : null));
+        string checkedOthers;
+        var saysUnread = false;
+        try
+        {
+            saysUnread = (await others.CheckAsync(false)).UnreadTasks.Count == 1;
+            checkedOthers = string.Join(" | ", (others.Alerts ?? new()).Select(a => a.Key));
+        }
+        catch (IOException ex)
+        {
+            checkedOthers = ex.Message;
+        }
+
+        others.Dispose();
+        check("alerts: a task whose last result can't be read is said, the rest checked", saysUnread && checkedOthers.Contains("task:Scan:", StringComparison.Ordinal) && checkedOthers.Contains("plugin:Broken", StringComparison.Ordinal), checkedOthers);
+        // Jellyfin restarts, and a failing task's last result can't be read any more: its alert is the same one.
+        following = Follow();
+        var readable = await TaskAlertAsync();
+        following.Dispose();
+        denied = true;
+        following = Follow();
+        var notReadable = await TaskAlertAsync();
+        following.Dispose();
+        denied = false;
+        check("alerts: a failing task whose last result can't be read after a restart keeps its alert", readable is not null && notReadable == readable, $"{readable} {notReadable}");
+        // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
+        var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
+        File.Delete(failingFile);
+        Directory.CreateDirectory(failingFile);
+        following = Follow();
+        var unsaved = await TaskAlertAsync();
+        Directory.Delete(failingFile);
+        await TaskAlertAsync();
+        startedBefore = DateTime.UtcNow;
+        await following.StopAsync(CancellationToken.None);
+        following.Dispose();
+        Run(TaskCompletionStatus.Failed, startedBefore);
+        following = Follow();
+        var savedLater = await TaskAlertAsync();
+        following.Dispose();
+        check("alerts: when a task's failures couldn't be saved, the next check saves them", unsaved is not null && savedLater == unsaved, $"{unsaved} {savedLater}");
         // The storage asked for once a check: counted, whether the check every few minutes ran shows.
         var storageLooks = 0;
         var countingStorage = Fake<ISystemManager>.Of((m, _) =>
@@ -769,7 +893,46 @@ static class Services
         var serverApi = new ServerControlController(restart, maintenance, Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
         var planned = serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult;
         check("api: an API key's restart plan names nobody (not \"\")", planned?.Value is PlanLine { By: null }, (planned?.Value as PlanLine)?.By ?? "no plan");
+        // Two administrators: the page of one still shows the plan the other has replaced.
+        var api = (string? plan) => (serverApi.CancelRestart(plan) as StatusCodeResult)?.StatusCode;
+        var shown = (planned?.Value as PlanLine)?.Id;
+        var other = ((serverApi.Restart(new RestartRequest { Mode = "countdown", Minutes = 10 }) as OkObjectResult)?.Value as PlanLine)?.Id;
+        var (stale, stays) = (api(shown), restart.Plan?.Id == other);
+        var (own, left, none) = (api(other), restart.Plan is null, api(null));
+        check("api: cancelling a plan by its id leaves another that took its place, and cancels that by its own; none to cancel is done already", !string.IsNullOrEmpty(shown) && stale == 204 && stays && own == 204 && left && none == 204,
+            $"{shown}: {stale}, stays: {stays}; {other}: {own}, gone: {left}; none: {none}");
+        // A page from before Jellyfin restarted asks for a restart: of the start it was shown, not of this one.
+        var refused = new[] { "now", "idle" }.Select(m => (serverApi.Restart(new RestartRequest { Mode = m, BootId = "another start" }) as StatusCodeResult)?.StatusCode).ToList();
+        check("api: a restart asked of another start than this one isn't made or planned (412)", refused.All(c => c == 412) && restart.Plan is null, string.Join(", ", refused));
+        check("api: ...and one asked of this start is", serverApi.Restart(new RestartRequest { Mode = "idle", BootId = restart.BootId }) is OkObjectResult && restart.Plan is not null, null);
+        serverApi.Restart(new RestartRequest { Mode = "idle" });
+        check("api: cancelled without an id, whichever plan there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
+        // Another administrator's plan, made since the page was drawn: not replaced before the page has shown it.
+        var plan = (string? replaces) => serverApi.Restart(new RestartRequest { Mode = "idle", Replaces = replaces });
+        var onlyPlan = ((plan(string.Empty) as OkObjectResult)?.Value as PlanLine)?.Id;
+        var unseen = (plan(string.Empty) as StatusCodeResult)?.StatusCode;
+        var another = (plan("another") as StatusCodeResult)?.StatusCode;
+        var unchanged = restart.Plan?.Id == onlyPlan;
+        var inPlace = ((plan(onlyPlan) as OkObjectResult)?.Value as PlanLine)?.Id;
         restart.Cancel();
+        check("api: a restart is scheduled in place of the plan the asker was shown alone (412), or where there is none any more",
+            onlyPlan is not null && unseen == 412 && another == 412 && unchanged && inPlace is not null && inPlace != onlyPlan && plan(onlyPlan) is OkObjectResult, $"{unseen} {another} {unchanged} {inPlace}");
+        serverApi.Request.QueryString = new QueryString("?plan=");
+        var unnamed = (api(null), restart.Plan is not null);
+        serverApi.Request.QueryString = QueryString.Empty;
+        check("api: a cancel that names no plan (an empty id) cancels none", unnamed == (204, true), unnamed.ToString());
+        restart.Cancel();
+        // The page script of 0.6.0.0, which goes on in a tab left open: it dismisses with missed=true, which names no plan.
+        serverApi.Restart(new RestartRequest { Mode = "idle" });
+        var (dismissing, planStays) = ((serverApi.CancelRestart(missed: true) as StatusCodeResult)?.StatusCode, restart.Plan is not null);
+        var missed = RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, null);
+        missed.Next(DateTime.UtcNow, false, false);
+        restart.Schedule(missed);
+        check("api: 0.6.0.0's Dismiss cancels a missed plan alone",
+            dismissing == 204 && planStays && serverApi.CancelRestart(missed: true) is NoContentResult && missed.Missed && restart.Plan is null, $"{dismissing}, stays: {planStays}, missed one: {restart.Plan?.Id}");
+        var due = ((serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult)?.Value as PlanLine)?.Id;
+        restart.RestartSoon(null, "idle"); // as the plan's own, once it is due
+        check("api: a plan whose restart is under way isn't said to be cancelled (409)", serverApi.CancelRestart(due) is ConflictObjectResult && serverApi.CancelRestart() is ConflictObjectResult, null);
     }
 
     // Four streams as Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): a video converted, a video with only its
@@ -984,13 +1147,17 @@ static class Services
 
         Miss();
         var missed = Told();
+        var missedPlan = slept.Plan?.Id;
         slept.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"));
         var replaced = Told();
-        var kept = !slept.Cancel(missedOnly: true) && slept.Plan is not null;
+        var kept = !slept.Cancel(missedPlan) && slept.Plan is not null && !missed.Contains(slept.Plan.Id, StringComparison.Ordinal);
         check("restart: a plan whose time passed hours ago is told as missed, until another takes its place, which dismissing leaves",
             missed.Contains("\"Missed\":true", StringComparison.Ordinal) && replaced.Contains("\"Missed\":false", StringComparison.Ordinal) && kept, $"{missed} / {replaced} / kept: {kept}");
         Miss();
-        var dismissed = slept.Cancel(missedOnly: true) && slept.Plan is null;
+        var inItsPlace = slept.Schedule(RestartPlan.At(DateTime.UtcNow, DateTime.UtcNow.AddHours(1), string.Empty, "admin"), string.Empty);
+        check("restart: a missed plan the asker wasn't shown holds up no new one", inItsPlace && slept.Plan is { Missed: false }, null);
+        Miss();
+        var dismissed = slept.Cancel(slept.Plan?.Id) && slept.Plan is null;
         Miss();
         var again = slept.RestartSoon("admin", "now"); // refused, had the plan's been taken
         check("restart: a missed plan restarts nothing: it can be dismissed, and a restart now goes ahead", dismissed && again && slept.Plan is null,

@@ -320,6 +320,7 @@
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
                 if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
+                if (!startSeek && !seekOnItsWay()) { tellDogEar('sought', Math.floor(fileMs() * TICKS_PER_MS)); }
                 startSeek = false;
                 if (brokenOff && brokenOff.end && brokenOff.stream === opts && !el.ended) {
                     brokenOff = null; // back from a file's end that waited for the server (see ended): it plays on from there
@@ -765,7 +766,7 @@
             if (self.seekable()) {
                 self.currentTime(ms);
             } else {
-                deps.playbackManager.seek(Math.floor(ms * TICKS_PER_MS), self);
+                deps.playbackManager.seek(Math.floor(ms * TICKS_PER_MS), self, true); // true: DogEar's own (watchSeeks)
             }
         }
 
@@ -837,7 +838,7 @@
             if (typeof seek !== 'function') {
                 return;
             }
-            pm.seek = function (ticks, player) {
+            pm.seek = function (ticks, player, own) {
                 var t = Number(ticks), args = arguments;
                 // Naming none, or the left-behind player (seekMs names the current one itself, 4019-4022) with a place
                 // past 0: seekPercent works its place out from that empty player's length, 0 (4011-4017), and that seek
@@ -848,6 +849,7 @@
                 }
                 if (opts && isFinite(t) && (player || pm._currentPlayer) === self) {
                     seeking(t / TICKS_PER_MS);
+                    if (!own) { tellDogEar('sought', t); }
                 }
                 return seek.apply(this, args);
             };
