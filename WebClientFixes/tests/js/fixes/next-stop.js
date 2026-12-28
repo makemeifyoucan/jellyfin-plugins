@@ -1943,7 +1943,8 @@ test('next-stop', async check => {
 });
 test('next-stop', async check => {
     // Next's song still loading as a film is picked, and starting in the fade-out for it, after a Stop there and a pick:
-    // the Stop is carried out all the same as the fade-out ends, so that pick plays, and one after it.
+    // the Stop is carried out all the same as the fade-out ends, so that pick plays, and one after it. (With skipped-load
+    // on, that song never starts.)
     const run = async ([queue, fixes]) => {
         const t = await firstStop(fixes, { slow: true, registered: true }), { pm } = t;
         const pick = item => { pm.play({ items: [item] }).catch(() => {}); return followed(); };
@@ -1956,14 +1957,15 @@ test('next-stop', async check => {
         pm.hold('precheck'); await pick(songItem('song3')); // asked about after the fade-out
         const asked = t.startedItems();
         t.media.metadata(t.loading()[0], 180); await followed(); // song1's file
-        const inFade = asked === 'song0' && t.startedItems() === 'song0,song1' && pm.getCurrentPlayer() === t.audio && !!t.audio.streamInfo;
+        const upTo = /skipped/.test(fixes) ? 'song0' : 'song0,song1';
+        const inFade = asked === 'song0' && t.startedItems() === upTo && pm.getCurrentPlayer() === t.audio && (upTo === asked || !!t.audio.streamInfo);
         await wait(1500);
         pm.unhold('precheck'); pm.release('precheck'); await followed();
         pm.unhold('playbackInfo'); while (pm.held('playbackInfo')) { await t.fetched(); }
         await t.arriveAll();
         const first = t.startedItems();
         await pick(songItem('song4')); await wait(1500); await t.arriveAll();
-        return inFade && first === 'song0,song1,song3' && t.startedItems() === first + ',song4' && t.plays() && quiet(t) ? '' : `${fixes}, ${queue}: in the fade-out ${inFade}, ${first} then ${t.detail()}`;
+        return inFade && first === upTo + ',song3' && t.startedItems() === first + ',song4' && t.plays() && quiet(t) ? '' : `${fixes}, ${queue}: in the fade-out ${inFade}, ${first} then ${t.detail()}`;
     };
     const queues = [['song0', 'song1'], ['song0', 'song1', 'song2']];
     const wrong = (await Promise.all(queues.flatMap(queue => ['f=next-stop', 'f=next-stop,skipped-load'].map(fixes => run([queue, fixes]))))).filter(Boolean);

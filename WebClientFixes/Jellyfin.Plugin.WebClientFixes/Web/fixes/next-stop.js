@@ -30,7 +30,6 @@ var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, hea
 var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused, or (underWay) withheld
 var move = null; // Next, Previous or a pick under way from an item playing, before its playbackstop (a gap of no item yet)
 var dropped = null; // a move whose Stop still waited as something else was picked, carried out at the playbackstop it waited for (carryOutDropped). ended: that has come
-var queuePresses = []; // Next, Previous and queue entries asked for whose play hasn't come: { entry, at, n: its place among the plays' numbers }, one an entry
 var stopBefore = null; // the last Stop: a gap's, a move's, or one with nothing playing (first). plays: the plays numbered by then; left: those of them left to Jellyfin (stopPlays)
 var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
 var NEXT_CLEAN_AFTER = 10000;
@@ -314,24 +313,6 @@ function afterDropped() {
             waiting.resolve(done ? undefined : attempt('playbackManager\'s stop', waiting.run, []));
         }
     });
-}
-
-// Next, Previous or a queue entry asked for (queueItemAsked's arguments): noted by the entry it goes on to, which its
-// play's stream names, as it has no number.
-function notePress(pm, method, asked) {
-    var item = queueItemAsked(pm, method, asked);
-    var entry = item && item.PlaylistItemId;
-    if (entry) {
-        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry && Date.now() - p.at < NEXT_HOLD; });
-        queuePresses.push({ entry: entry, at: Date.now(), n: keepPlayNumber() });
-    }
-}
-
-// The number of the last press that went on to a queue's entry (a stream's), its play not come yet, or 0. With one before
-// a Stop and one after it, both plays go on: which of the two is whose can't be told, and the later one is wanted.
-function pressOf(entry) {
-    var press = queuePresses.filter(function (p) { return p.entry === entry; })[0];
-    return press ? press.n : 0;
 }
 
 // Next, Previous, a queue entry or a pick while one of those players holds an item: a move, until its playbackstop.
@@ -678,7 +659,7 @@ function playAfterStop(held, play, player, streamInfo) {
     s = s || (n ? null : stoppedBefore(pressOf(entry))); // still noted after: Next pressed twice has two plays
     if (!s) {
         // Come: with a number too, the one an older press left on the item ("a number for each play").
-        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry; });
+        pressCome(entry);
         s = move && move.stopped ? move : null;
         move = null; // the move's play: a gap of no item, or the move over
     }
@@ -954,7 +935,6 @@ function hookNextStops(pm) {
     // gap that end opened: part of it.
     ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
         beforeMethod(pm, name, function (self, args) {
-            attempt(name, notePress, [pm, name, args[0]]);
             if (!gap) {
                 beginMove(pm);
             }

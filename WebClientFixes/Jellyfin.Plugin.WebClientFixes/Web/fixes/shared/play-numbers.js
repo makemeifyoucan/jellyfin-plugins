@@ -294,6 +294,37 @@ function playNumber(stream) {
     return stream.__wcfPlay;
 }
 
+// A press of Next, Previous or a queue's entry has a number too, but its play none: it is told by the entry it goes on
+// to, which its stream names.
+var queuePresses = []; // those whose play hasn't come: { entry, at, n, user }, one an entry
+var PRESS_HELD = 30000;
+
+// One asked for (queueItemAsked's arguments). user: whether it is the user's, and not Jellyfin's own as an item ends
+// (nextTrack, 3599, and the entry gone round to).
+function notePress(pm, method, asked) {
+    var item = queueItemAsked(pm, method, asked), entry = item && item.PlaylistItemId;
+    if (entry) {
+        queuePresses = queuePresses.filter(function (p) { return p.entry !== entry && Date.now() - p.at < PRESS_HELD; });
+        queuePresses.push({ entry: entry, at: Date.now(), n: keepPlayNumber(), user: !streamEnded(currentPlayer(pm)) });
+    }
+}
+
+function pressFor(entry) {
+    return queuePresses.filter(function (p) { return p.entry === entry; })[0];
+}
+
+// The number of the last press that went on to a queue's entry (a stream's), its play not come yet, or 0. With one before
+// a Stop and one after it, both plays go on: which of the two is whose can't be told, and the later one is wanted.
+function pressOf(entry) {
+    var press = pressFor(entry);
+    return press ? press.n : 0;
+}
+
+// Its play has come.
+function pressCome(entry) {
+    queuePresses = queuePresses.filter(function (p) { return p.entry !== entry; });
+}
+
 // Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
 function songOrVideoPlayer(player) {
     return jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'));
@@ -307,6 +338,11 @@ if (on['skipped-load'] || on['next-stop']) {
             return function () {
                 return numberPlay(pm, play, this, arguments);
             };
+        });
+        ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
+            beforeMethod(pm, name, function (self, args) {
+                attempt(name, notePress, [pm, name, args[0]]);
+            });
         });
     });
 }

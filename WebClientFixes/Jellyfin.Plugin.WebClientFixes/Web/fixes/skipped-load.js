@@ -60,8 +60,8 @@
 //    player, one of Jellyfin's web players left so by the newest play before it, is let go of, without a word, as it is
 //    still the one jellyfin-web's pages show (67-77): the play goes on as over nothing. Only where that one before is
 //    sure to go no further (canEndNewest): still being fetched, it is refused as it comes (7); loading in one of
-//    jellyfin-web's players, its load is ended (2). Not when left so by Next, whose song has no number and would then
-//    play beside the pick; nor by a play handed to any other player.
+//    jellyfin-web's players, its load is ended (2). Not when left so by a play handed to any other player. The user's
+//    Next, Previous or queue entry is such a pick too, by its press's number (pickNumber).
 //    Not given a stream to hold its place (5): playbackManager would report the item it had as stopped again, at 0:00.
 //    Jellyfin's own stop of that player for another player's item tears it down (3626-3631): done here in its place, or
 //    a film's box stays in the page (seen live on 12.4). And it is remembered (letPlayerGo): nothing started since, a
@@ -76,12 +76,12 @@
 // (playbackManager reports that as started too, 2774-2782): nothing plays then. No wait or look at its pause tells a
 // failed start apart in every case. One of the user's that has started in Jellyfin's players, picked first or last,
 // plays on beside the other, as Jellyfin has it: stopping it could stop the later pick, and would empty a queue both
-// are in. A play with no number (theme media, Next) is told from the others by where it is, as before. A newer play
+// are in. A play with no number (theme media, the next item as one ends) is told from the others by where it is. A newer
+// play
 // that fails once the older one was refused or dropped leaves nothing playing. A play is numbered as
 // playbackManager.play is called: what jellyfin-web asks the server for first (an instant mix, a trailer, a programme
 // of a channel) counts as picked when that answer comes. Lost as before: a pick made while the one before it, picked over
-// a playing item, loads in a player that isn't one of jellyfin-web's two; and Next, pressed as a pick made over the queue
-// loads.
+// a playing item, loads in a player that isn't one of jellyfin-web's two.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; photos and books, which play beside a song (handed to their player with no word to playbackManager: playOther,
@@ -141,7 +141,7 @@ function passLoads(loads, next) {
 // playbackManager stops that player itself, and the load's file may come during that stop's fade.
 function endOlder(current) {
     var older = openLoads.filter(function (load) {
-        return isOlder(playNumber(load.stream));
+        return isOlder(pickNumber(load.stream));
     });
     older.forEach(function (load) {
         load.over = true;
@@ -251,12 +251,27 @@ function playAsked(n) {
 // a load of one of jellyfin-web's players (2).
 function canEndNewest() {
     return playPending() || openLoads.some(function (load) {
-        return playNumber(load.stream) === newestPlay;
+        return pickNumber(load.stream) === newestPlay;
     });
+}
+
+// The number of the play a stream is of, or, with none, of the user's press of Next, Previous or the queue's entry it
+// plays; else 0.
+function pickNumber(stream) {
+    if (!stream.__wcfPick) {
+        stream.__wcfPick = playNumber(stream) || usersPress(stream.item);
+    }
+    return stream.__wcfPick;
+}
+
+function usersPress(item) {
+    var press = item && item.PlaylistItemId && pressFor(item.PlaylistItemId);
+    return press && press.user ? press.n : 0;
 }
 
 // Rules 7 and 8, as a player is chosen for play n, which may be older with another plugin's mark.
 function playChosen(n, item) {
+    n = n || usersPress(item);
     if (!n) {
         return;
     }
@@ -318,7 +333,7 @@ function startedElsewhere() {
 
 // Rules 5 to 7, and 9: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
-    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = playNumber(stream);
+    var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = pickNumber(stream);
     var ours = !!foundPm && !foundPm.syncPlayEnabled;
     if (n && ours && olderPlay(n)) {
         return withhold(player, stream, had, tellOlder);
@@ -357,6 +372,9 @@ function skipPlay(stream, play, player) {
     passLoads(openLoads.filter(function (load) {
         return endedBy(stream, load);
     }), player);
+    if (!fixing('next-stop') && stream.item) {
+        pressCome(stream.item.PlaylistItemId); // else next-stop's to say
+    }
     if (!webPlayer(player)) {
         return play();
     }
@@ -406,7 +424,7 @@ function hookSkippedLoads(pm) {
             themeIds = null; // rule 6: in another plugin's player too
             if (otherLocalPlayer(player)) { // rule 9
                 passLoads(openLoads.filter(function (load) {
-                    return givesWay(playNumber(load.stream));
+                    return givesWay(pickNumber(load.stream));
                 }), player);
             }
         }
@@ -414,7 +432,12 @@ function hookSkippedLoads(pm) {
         // of another plugin's is handed its stream out of sight).
         playHanded(newestPlay);
     });
-    onPlaybackEvent(pm, 'playbackcancelled', stopLetGo); // the pick that player was let go of for failed (8)
+    onPlaybackEvent(pm, 'playbackcancelled', function () { // a play failed before its player had it
+        if (queuePresses.some(function (p) { return p.n === newestPlay; })) {
+            playSettled(newestPlay); // a press's, whose call says nothing
+        }
+        stopLetGo(); // the player let go of for it (8)
+    });
     chainMethod(pm, 'play', function (play) {
         return function () {
             var self = this, args = arguments;
