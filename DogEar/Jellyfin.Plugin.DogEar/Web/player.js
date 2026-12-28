@@ -320,6 +320,7 @@
             });
             el.addEventListener('seeking', function () { // Plasma's slider too, which moves the element alone
                 if (!startSeek) { rewinds = false; leftAt = leftAt && hub.clock(); } // as in seeking
+                if (!startSeek && !seekOnItsWay()) { tellDogEar('sought'); }
                 startSeek = false;
                 if (brokenOff && brokenOff.end && brokenOff.stream === opts && !el.ended) {
                     brokenOff = null; // back from a file's end that waited for the server (see ended): it plays on from there
@@ -848,6 +849,7 @@
                 }
                 if (opts && isFinite(t) && (player || pm._currentPlayer) === self) {
                     seeking(t / TICKS_PER_MS);
+                    tellDogEar('sought');
                 }
                 return seek.apply(this, args);
             };

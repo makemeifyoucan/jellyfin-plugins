@@ -9719,10 +9719,11 @@ run(async () => {
     {
         // Another book's file (Play next): DogEar's player plays it, and DogEar follows it.
         const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
-        const followed = () => followsBook2(t), toldBefore = pickedIds(t).length;
+        const followed = () => followsBook2(t);
+        const starts = () => pickedCalls(t).filter(c => !c.query.playing).length, toldBefore = starts(); // seekTo is told as a place picked
         await seekTo(t.w, t.a, 28 * 60 - 0.3, followed);
         await waitFor(followed);
-        check('another book queued after the book, gone on to at the skipped end credits: the server isn\'t told it was picked', pickedIds(t).length === toldBefore, pickedIds(t).join());
+        check('another book queued after the book, gone on to at the skipped end credits: the server isn\'t told it was picked', starts() === toldBefore, pickedIds(t).join());
         check('another book queued after the book (Play next), end credits skipped: at their start the book is finished (once), that book plays on DogEar\'s player, followed; no next book, no Stop',
             followed() && finished(t.calls) === 1 && allFinished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
         t.w.close();
@@ -15207,7 +15208,6 @@ run(async () => {
     }
     // A chapter tapped in the file playing only moves its player there, with no Play to tell the server, and so do the
     // slider, a skip, Next and Previous: it is told, as a file just marked listened otherwise stays so for its first 30 s.
-    // Not of a "Listened up to here", which goes there too.
     {
         const t = await setup('#/home');
         t.routes['Audiobooks/Books/book1'] = single;
@@ -15229,6 +15229,9 @@ run(async () => {
         await toldBy('a chapter', press('.abp-chapter-list [data-chapter="0"]'));
         await toldBy('a skip', press('[data-act="fwd"]'));
         await toldBy('the slider', () => t.pm.seekMs(100 * 1000, t.player));
+        // Jellyfin's own ways to its seek: a media key's rewind and forward, a command from another device.
+        await toldBy('Jellyfin\'s seek', () => t.pm.seek(200 * 1e7));
+        await toldBy('Plasma\'s slider, which moves the element alone', () => { a.currentTime = 30; });
         check('a place picked in the file playing: the server is told', Object.values(moved).every(m => m)
             && Object.values(told).every(q => q === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true"}'), { told, moved });
         t.w.close();
@@ -17212,6 +17215,7 @@ run(async () => {
         const told = posted(t.calls, 'Audiobooks/Books/book1/Position').map(c => c.body.BookPositionTicks / TICKS).join();
         check('...the chapters up to there are ticked, it says so, and the server is told (it takes back a Mark played by mistake)', marks === 'xx-'
             && /Listened up to Chapter 2/.test(toastsOf(t)) && told === '1200', { marks, told, toasts: toastsOf(t) });
+        check('...and not that the listener picked a place there', !pickedCalls(t).some(c => c.query.playing), JSON.stringify(pickedCalls(t).map(c => c.query)));
         t.w.close();
     }
     {

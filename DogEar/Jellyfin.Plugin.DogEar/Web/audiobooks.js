@@ -561,7 +561,7 @@
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, whether a Play after one waits
     // (and a Pause asked meanwhile), a speed picked in Jellyfin's own controls, a file played to its end, how a start
-    // went, a seek landed, a Stop asked for, and its diagnostics. Once jellyfin-web has made it (ready), its playback
+    // went, a seek asked for and landed, a Stop asked for, and its diagnostics. Once jellyfin-web has made it (ready), its playback
     // events are hooked, and the settings asked for (a hidden page, which boot leaves alone).
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
@@ -579,6 +579,7 @@
         hub.ended = onFileEnded;
         hub.started = onStarted;
         hub.seeked = onSeeked;
+        hub.sought = onSought;
         hub.log = diag;
         hub.stopAsked = function () {
             creditsWaits.splice(0).forEach(function (over) { over(false); });
@@ -2743,6 +2744,16 @@
         }
     }
 
+    // A seek of jellyfin-web's asked for (a slider, a media key's skip, a command from another device), or the element moved
+    // by its page (Plasma's slider): the listener's, but for what seekInFile asks for itself. Not in a SyncPlay group.
+    var seekingHere = false;
+    function onSought() {
+        var pm = playbackManager();
+        if (!seekingHere && pm && forOurPlayer(pm)) {
+            tellMovedInFile();
+        }
+    }
+
     // own: DogEar's own move, not the listener's.
     function seekInFile(ticks, own) {
         if (!own) {
@@ -2752,7 +2763,9 @@
             if (hub.player.seekable()) {
                 expectResponse('Seek'); // the element's own seek (a transcode gets a new stream instead, with no seeked)
             }
+            seekingHere = true;
             hub.seek(ticks); // instant in direct play; in a transcode the player asks Jellyfin for a new stream from there
+            seekingHere = false;
         } else {
             control('Seek', ticks);
         }
@@ -4044,9 +4057,6 @@
                 if (b) {
                     return seekInChapter(b.c, Math.floor(b.c.DurationTicks * percent / 100));
                 }
-                if (forOurPlayer(pm, player) && audioEl()) {
-                    tellMovedInFile();
-                }
                 return seekPercent.apply(pm, arguments);
             };
         }
@@ -4310,9 +4320,6 @@
                     // The app's notification has the chapter in listening time (see above).
                     var t = Math.round(ms * (TICKS / 1000) * (nativeInfo ? s.rate : 1));
                     return seekInChapter(s.c, t);
-                }
-                if (forOurPlayer(pm, player) && audioEl()) {
-                    tellMovedInFile();
                 }
                 if (typeof ms === 'number' && nativeSpeed !== 1 && nativeInfo && !nativeOurs && isHere(player)) {
                     // The app's notification has the file in listening time too (fileAtSpeed).
