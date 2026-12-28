@@ -49,14 +49,12 @@ public static partial class TextMatch
     [GeneratedRegex(@"</?(p|br|hr|b|i|u|em|strong|small|sup|sub|font|center|span|div|ul|ol|li|a|h[1-6]|blockquote)(\s[^<>]*)?/?>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex HtmlRegex();
 
-    [GeneratedRegex(@"<br\b[^>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex LineBreakRegex();
-
-    // Blocks opening and closing in HTML, one after the other: the text before and after them stands on its own lines,
-    // also where a closing tag is left out. The white space around them is the source's (looked at once: the lookbehind).
-    // p: one of them is a paragraph's.
-    [GeneratedRegex(@"(?<!\s)\s*(</?((?<p>p)|hr|div|ul|ol|li|h[1-6]|blockquote)(\s[^<>]*)?/?>\s*)+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
-    private static partial Regex BlocksRegex();
+    // Where HTML starts a line: line breaks, rules and blocks opening and closing, one after the other, are one start (a
+    // closing tag can be left out), with the source's own white space around them (the lookbehind: a long run of it is
+    // looked at once). Group blank: with a blank line, for a paragraph or a line break that ends no text.
+    private const string LineTag = @"</?((?<blank>p|br)|hr|div|ul|ol|li|h[1-6]|blockquote)(\s[^<>]*)?/?>\s*";
+    [GeneratedRegex(@"(?<!\s)\s*(<br(\s[^<>]*)?/?>\s*(" + LineTag + ")*|(" + LineTag + ")+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    private static partial Regex LineStartRegex();
 
     [GeneratedRegex(@"<[^>]+>", RegexOptions.CultureInvariant)]
     private static partial Regex TagRegex();
@@ -363,7 +361,7 @@ public static partial class TextMatch
             return null;
         }
 
-        var s = BlocksRegex().Replace(LineBreakRegex().Replace(html, "\n"), m => m.Groups["p"].Success ? "\n\n" : "\n");
+        var s = LineStartRegex().Replace(html, m => m.Groups["blank"].Success ? "\n\n" : "\n");
         s = TagRegex().Replace(s, string.Empty);
         s = WebUtility.HtmlDecode(s);
         var lines = s.Split('\n').Select(l => l.Trim());

@@ -5171,8 +5171,6 @@
 
     // After Back/Forward: close what this entry doesn't have, reopen what it has. moved: it came from another address.
     function syncHistory(moved) {
-        var chain = historyChain();
-        var has = {};
         // The route's page stays open from one entry of its address to another (a link to it, pressed again, replaces the
         // entry under a new key): it is the new one's.
         screens.forEach(function (s) {
@@ -5180,6 +5178,8 @@
                 s.key = routeKey();
             }
         });
+        var chain = historyChain();
+        var has = {};
         chain.forEach(function (c) { has[c.key] = true; });
         // Each through safely, as in onLocation: this runs inside jellyfin-web's own pushState and replaceState (see
         // watchNavigation), which one that throws would break, and the rest would stay open.
@@ -5281,7 +5281,7 @@
         safely('android hooks', hookAndroid); // the app's back closes it (see hookAndroid)
         opts = opts || {};
         var s = { key: opts.key || (opts.bound ? routeKey() : newKey('p')), kind: kind, arg: arg || null, bound: !!opts.bound };
-        s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
+        s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '"></div>');
         var top = topScreen(), was = places[s.key];
         s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
         s.later = was ? was.later : {}; // see laterPart
@@ -6010,9 +6010,12 @@
     }
 
     // A dialog of Jellyfin's own (its confirm, say) is closed by Jellyfin, not taken for one of ours.
-    var NATIVE_DIALOG = '.dialogContainer:not(.abp-ui)';
     function nativeDialogOpen() {
-        return !!(document.querySelector(NATIVE_DIALOG) || nativeMenu());
+        return !!(nativeDialog() || nativeMenu());
+    }
+
+    function nativeDialog() {
+        return document.querySelector('.dialogContainer:not(.abp-ui)');
     }
 
     // The open menu, drawer or dialog on top of those jellyfin-web makes with MUI (its header's). MUI keeps closed ones in
@@ -6028,7 +6031,7 @@
     // Back left the page with the menu open or, with home under the page, the app. Returns whether there was one.
     function closeNativeMenu() {
         // Not one under a dialog of Jellyfin's (its "end session?" over the cast menu): that closes first, by Jellyfin.
-        var menu = topScreen() && !document.querySelector(NATIVE_DIALOG) && nativeMenu();
+        var menu = topScreen() && !nativeDialog() && nativeMenu();
         if (menu) {
             menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         }

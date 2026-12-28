@@ -411,6 +411,9 @@ Eq("html: a heading, a list and any line break end their line", "About\nOne\nTwo
 Eq("html: a block's opening tag, a rule and a list's end end the line before them too, once", "First.\n\nSecond.\nOne\nTwo\nAfter\nLast",
     TextMatch.HtmlToText("First.<p>Second.<ul>\n  <li>One\n  <li>Two</li>\n</ul>After<hr/>Last"));
 Eq("html: a list's items on lines of their own aren't spread", "One\nTwo", TextMatch.HtmlToText("<ul>\n<li>One</li>\n<li>Two</li>\n</ul>"));
+Eq("html: line breaks beside blocks: a blank line where a browser shows one", ("A\n\nOne", "A\nOne", "A\n\nB", "A\nB\n\nC"), (
+    TextMatch.HtmlToText("A<br><br><ul><li>One</li></ul>"), TextMatch.HtmlToText("A<br><ul><li>One</li></ul>"),
+    TextMatch.HtmlToText("<div>A</div><div><br></div><div>B</div>"), TextMatch.HtmlToText("A<br />\nB<br/>\n<br/>C")));
 Eq("a description with HTML shown as text", "Best & brightest\n\nA site", TextMatch.PlainText("<p><b>Best</b> &amp; brightest</p><P class=\"x\">A <a href=\"https://example.org\">site</a></P>"));
 Eq("a plain description shown as it is", "I <3 books, a < b > c,  and <untitled>\r\n Line 2", TextMatch.PlainText("I <3 books, a < b > c,  and <untitled>\r\n Line 2"));
 Eq("a plain description's entities shown as their signs", "It\u2019s Q&A; <untitled>", TextMatch.PlainText("It&rsquo;s Q&amp;A; <untitled>"));

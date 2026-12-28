@@ -95,8 +95,8 @@ public sealed partial class BookService
     {
         // A description sent back as the dialog showed it (GetEditInfo, a text box's line ends) is the one there, its
         // HTML with it: Jellyfin's page renders that, and a combine writes it to the tag.
-        var had = OverviewOf(book);
-        var overview = Trimmed(req.Overview) == Trimmed(Metadata.TextMatch.PlainText(had)?.ReplaceLineEndings("\n")) ? had : Trimmed(req.Overview);
+        var (kept, sent) = (OverviewOf(book), Trimmed(req.Overview));
+        var overview = sent == Trimmed(Metadata.TextMatch.PlainText(kept)?.ReplaceLineEndings("\n")) ? kept : sent;
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
         return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview))!; // never null: Edited returns it
     }
