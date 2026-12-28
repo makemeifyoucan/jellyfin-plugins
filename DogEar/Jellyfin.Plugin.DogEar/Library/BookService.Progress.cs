@@ -35,7 +35,7 @@ public sealed partial class BookService
         var prior = _store.Get(user.Id, fileId);
         if (!finished && prior is not { F: false })
         {
-            ListeningAgain(book ?? _index.FindByAnyId(fileId), user, fileId);
+            ListeningAgain(book ?? _index.FindByAnyId(fileId), user, fileId, ticks);
         }
 
         var turnedFinished = finished && prior is not { F: true } ? book : null;
@@ -48,22 +48,8 @@ public sealed partial class BookService
 
         if (finished && book?.IsLastFile(fileId) == true)
         {
-            _listening.PlayedToEnd(user.Id, book.Id);
+            _listening.Settle(user.Id, book.Id);
         }
-    }
-
-    /// <summary>
-    /// The book plays on in this file, short of its end. When it was marked played in this listen, the mark was a slip: its
-    /// finish is taken back (audiobookshelf clears its finish then too: MediaProgress.js, applyProgressUpdate).
-    /// </summary>
-    public void PlaysOn(Book book, User user, Guid fileId, long ticks) => _listening.PlaysOn(user.Id, book.Id, book.PositionOf(fileId, ticks));
-
-    /// <summary>A play of the book started in this file: another listen than one it was marked played in, or not (<see cref="ListeningLog.Started"/>).</summary>
-    public void Started(Book book, User user, Guid fileId, long ticks)
-    {
-        // A resume steps back at most this far.
-        var rewind = SmartRewind.Ticks(null, DateTime.UtcNow);
-        _listening.Started(user.Id, book.Id, book.PositionOf(fileId, ticks) + rewind, MarkUndoWindow);
     }
 
     /// <summary>
@@ -73,7 +59,7 @@ public sealed partial class BookService
     /// that file and every file after it would be finished, so the book would read as finished: off Continue Listening,
     /// and the next Play would start it over. A book not finished (going back to an earlier part) is left as it is.
     /// </summary>
-    private void ListeningAgain(Book? book, User user, Guid fileId)
+    private void ListeningAgain(Book? book, User user, Guid fileId, long ticks)
     {
         var at = book?.IndexOf(fileId) ?? -1;
         if (book is null || at < 0)
@@ -88,9 +74,13 @@ public sealed partial class BookService
             return;
         }
 
+        // Marked played by a slip as it played, and its player put the place back: the same listen goes on, and the finish goes
+        // with the mark (as in audiobookshelf, which clears its finish then: MediaProgress.js, applyProgressUpdate).
+        var sameListen = _listening.Reopened(user.Id, book.Id, (at, ticks), MarkUndoWindow);
+
         // Finished before finishes were recorded (a one-file book too): that listen counts, so this one makes it twice
         // when it ends.
-        if (_listening.TimesFinished(user.Id, book.Id) == 0)
+        if (!sameListen && _listening.TimesFinished(user.Id, book.Id) == 0)
         {
             _listening.Finish(user.Id, book.Id, resume.LastActivityUtc ?? DateTime.UtcNow, book.KeyAt(0));
         }
@@ -126,7 +116,7 @@ public sealed partial class BookService
             return;
         }
 
-        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: before.IsInProgress ? before.BookPositionTicks : null);
+        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: before.IsInProgress ? (before.FileIndex, before.PositionTicks) : null);
     }
 
     /// <summary>Marks every file of the book played. <paramref name="byHand"/>: Mark played, which an early Mark unplayed takes back; false when the player played the book to its end.</summary>
@@ -144,7 +134,7 @@ public sealed partial class BookService
         NoteFinished(book, user, before, byHand);
         if (!byHand)
         {
-            _listening.PlayedToEnd(user.Id, book.Id);
+            _listening.Settle(user.Id, book.Id);
         }
     }
 
@@ -169,8 +159,8 @@ public sealed partial class BookService
     public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _) && _store.Get(userId, fileId) is { F: true };
 
     /// <summary>
-    /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since, but in the listen that was
-    /// going on), that finish is taken back too: it was a slip, not a listen.
+    /// Mark unplayed: the book's progress cleared. Right after a Mark played, before a play reopened the book
+    /// (<see cref="ListeningAgain"/>), that finish is taken back too: it was a slip, not a listen.
     /// </summary>
     /// <returns>Whether all of it was cleared (<see cref="ResetProgress"/>).</returns>
     public bool MarkUnplayed(Book book, User user)

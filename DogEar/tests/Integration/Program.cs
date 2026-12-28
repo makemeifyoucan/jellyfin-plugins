@@ -9021,19 +9021,17 @@ Check("log: a finish undone soon after: gone, and what was heard before it count
     && !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)));
 log.Finish(user.Id, bookU, nowUtc.AddMinutes(-11), undoable: true);
 Check("log: ...not one marked longer ago", !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)) && log.TimesFinished(user.Id, bookU) == 2);
-// Marked by hand 15 minutes ago, at the book's minute 100
-long At(double minutes) => TimeSpan.FromMinutes(minutes).Ticks;
-bool GoneAfter(Action<Guid> then)
+// Marked by hand in the book's second file, at its minute 100, and reopened by a play
+bool GoneWhenReopened(int file, double minutes, int markedMinutesAgo = 1)
 {
     var bookM = Guid.NewGuid();
-    log.Finish(user.Id, bookM, DateTime.UtcNow.AddMinutes(-15), undoable: true, from: At(100));
-    then(bookM);
-    return log.TimesFinished(user.Id, bookM) == 0;
+    log.Finish(user.Id, bookM, DateTime.UtcNow.AddMinutes(-markedMinutesAgo), undoable: true, from: (1, TimeSpan.FromMinutes(100).Ticks));
+    var gone = log.Reopened(user.Id, bookM, (file, TimeSpan.FromMinutes(minutes).Ticks), TimeSpan.FromMinutes(10));
+    return gone == (log.TimesFinished(user.Id, bookM) == 0) && !log.UndoFinish(user.Id, bookM, TimeSpan.FromMinutes(10)) ? gone : throw new InvalidOperationException("one answer, and settled");
 }
 
-Check("log: a finish marked by hand goes when that listen plays on, however long it was paused", GoneAfter(b => log.PlaysOn(user.Id, b, At(101))));
-Check("log: ...not when it plays short of there", !GoneAfter(b => log.PlaysOn(user.Id, b, At(99))));
-Check("log: ...nor when a chapter further on is started that much later", !GoneAfter(b => { log.Started(user.Id, b, At(120), TimeSpan.FromMinutes(10)); log.PlaysOn(user.Id, b, At(121)); }));
+Check("log: a finish marked by hand goes when a play puts the place back where it was, or further on", GoneWhenReopened(1, 100) && GoneWhenReopened(1, 101) && GoneWhenReopened(2, 1));
+Check("log: ...and stays when one starts again short of there, or much later", !GoneWhenReopened(1, 99) && !GoneWhenReopened(0, 200) && !GoneWhenReopened(1, 101, markedMinutesAgo: 11));
 Check("log: reports a fraction of a second apart add up", log.Snapshot(user.Id).Hours[HourOf(0)][bookB] == 2, log.Snapshot(user.Id).Hours[HourOf(0)][bookB].ToString());
 log.Finish(user.Id, bookA, nowUtc.AddDays(-30));
 log.Finish(user.Id, bookA, nowUtc.AddDays(-60));
@@ -9188,7 +9186,7 @@ Check("finishes: Mark played on a book that plays on, which puts its place back,
 svc.MarkFinished(slip, user);
 Started(slipFile, playId: "slip2"); // on another device: a play of its own
 await Task.Delay(20);
-Raise("PlaybackProgress", Prog(slipFile, 33, playSessionId: "slip2"));
+Raise("PlaybackProgress", Prog(slipFile, 3, playSessionId: "slip2"));
 Check("finishes: ...played anew after it, the finish stays", listening.TimesFinished(user.Id, slip.Id) == 1 && ResumeOf(slip).IsInProgress, listening.TimesFinished(user.Id, slip.Id).ToString());
 listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow);
 svc.MarkUnplayed(slip, user);
@@ -9220,13 +9218,11 @@ var markedBooks = 0;
 
 var stillPaused = MarkedAt(200, "paused1");
 Raise("PlaybackProgress", Prog(stillPaused.File, 200, paused: true, playSessionId: "paused1", on: slipPhone));
-Check("finishes: ...marked played on a book left paused, the finish stays while it is", listening.TimesFinished(user.Id, stillPaused.Book.Id) == 1 && ResumeOf(stillPaused.Book).IsInProgress, $"{listening.TimesFinished(user.Id, stillPaused.Book.Id)} {ResumeOf(stillPaused.Book).IsInProgress}");
-Raise("PlaybackProgress", Prog(stillPaused.File, 201, playSessionId: "paused1", on: slipPhone));
-Check("finishes: ......and is taken back once it plays on", listening.TimesFinished(user.Id, stillPaused.Book.Id) == 0, listening.TimesFinished(user.Id, stillPaused.Book.Id).ToString());
+Check("finishes: ...marked by a slip on a book left paused, whose reports put its place back: the finish goes with it", listening.TimesFinished(user.Id, stillPaused.Book.Id) == 0 && ResumeOf(stillPaused.Book).IsInProgress, $"{listening.TimesFinished(user.Id, stillPaused.Book.Id)} {ResumeOf(stillPaused.Book).IsInProgress}");
 
 var stoppedOn = MarkedAt(200, "stopped1");
 Raise("PlaybackStopped", Stop(stoppedOn.File, 201, playSessionId: "stopped1", on: slipPhone));
-Check("finishes: ...or stops further on", listening.TimesFinished(user.Id, stoppedOn.Book.Id) == 0 && ResumeOf(stoppedOn.Book).IsInProgress, listening.TimesFinished(user.Id, stoppedOn.Book.Id).ToString());
+Check("finishes: ...or stopped further on", listening.TimesFinished(user.Id, stoppedOn.Book.Id) == 0 && ResumeOf(stoppedOn.Book).IsInProgress, listening.TimesFinished(user.Id, stoppedOn.Book.Id).ToString());
 
 var replayed = MarkedAt(296, "again1");
 Raise("PlaybackStopped", Stop(replayed.File, 296, playSessionId: "again1", on: slipPhone));
@@ -9246,30 +9242,9 @@ Check("finishes: ......or to its skipped end credits", listening.TimesFinished(u
 
 var fromStart = MarkedAt(3, "start1");
 Started(fromStart.File, playId: "start2");
+Raise("PlaybackProgress", Prog(fromStart.File, 1, playSessionId: "start2"));
 Raise("PlaybackProgress", Prog(fromStart.File, 4, playSessionId: "start2"));
 Check("finishes: ...marked early on, then played from the start past that place: the finish stays", listening.TimesFinished(user.Id, fromStart.Book.Id) == 1, listening.TimesFinished(user.Id, fromStart.Book.Id).ToString());
-
-var rewound = MarkedAt(200, "back1");
-Raise("PlaybackProgress", Prog(rewound.File, 185, playSessionId: "back1", on: slipPhone));
-listening.Add(user.Id, rewound.Book.Id, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow);
-svc.MarkUnplayed(rewound.Book, user);
-Check("finishes: ...marked by a slip, then heard on from further back: Mark unplayed takes it back", listening.TimesFinished(user.Id, rewound.Book.Id) == 0, listening.TimesFinished(user.Id, rewound.Book.Id).ToString());
-
-var resumed = MarkedAt(200, "resume1");
-Raise("PlaybackProgress", Prog(resumed.File, 200, paused: true, playSessionId: "resume1", on: slipPhone));
-Started(resumed.File, playId: "resume2", minutes: 199.8);
-Raise("PlaybackProgress", Prog(resumed.File, 200.5, playSessionId: "resume2"));
-Check("finishes: ...marked by a slip while paused, then resumed on another device, a little further back: taken back", listening.TimesFinished(user.Id, resumed.Book.Id) == 0, listening.TimesFinished(user.Id, resumed.Book.Id).ToString());
-
-var holdWindow = svc.JustFinishedLifetime;
-svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
-var heldAnew = MarkedAt(296, "held1");
-Raise("PlaybackStopped", Stop(heldAnew.File, 296, playSessionId: "held1", on: slipPhone));
-Started(heldAnew.File, slipPhone, "held2");
-listening.Add(user.Id, heldAnew.Book.Id, DateTime.UtcNow.AddSeconds(-20), DateTime.UtcNow);
-svc.MarkUnplayed(heldAnew.Book, user);
-svc.JustFinishedLifetime = holdWindow;
-Check("finishes: ...played again at once and marked unplayed within half a minute: the finish stays", listening.TimesFinished(user.Id, heldAnew.Book.Id) == 1, listening.TimesFinished(user.Id, heldAnew.Book.Id).ToString());
 
 // A play's first report can be handled before its Start, which is raised on the thread pool (SessionManager.cs v12.4 lines 826-834, 961).
 var elsewhereAnew = MarkedAt(296, "early1");

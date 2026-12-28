@@ -161,7 +161,7 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
-            SetProgress(user, e, ref book, finished ? runtime : ticks, finished, playsOn: last is not null && !unmoved);
+            SetProgress(user, e, ref book, finished ? runtime : ticks, finished);
             if (HeardBefore(e, user, ref book, last) is { } heard)
             {
                 _store.DateBack(user.Id, e.Item.Id, e.Session?.DeviceId, prior?.T, heard); // only now, so that a finish counted

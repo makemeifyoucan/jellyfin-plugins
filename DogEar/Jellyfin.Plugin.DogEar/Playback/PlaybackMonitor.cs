@@ -216,9 +216,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
-                _books.Started(book, u, item.Id, startedAt);
-                var over = _books.StartedPlaying(book, u, e.Session.DeviceId);
-                if (over)
+                if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
@@ -361,7 +359,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return; // a report from before the book was marked finished
         }
 
-        SetProgress(user, e, ref book, pos, finished, playsOn: !e.IsPaused);
+        SetProgress(user, e, ref book, pos, finished);
         if (session is not null)
         {
             NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing));
@@ -456,20 +454,15 @@ public sealed partial class PlaybackMonitor : IHostedService
     private static string SessionOf(PlaybackProgressEventArgs e, string? playId) =>
         string.IsNullOrEmpty(playId) ? e.Session?.Id ?? e.DeviceId ?? string.Empty : playId;
 
-    // A file's progress, with the book (looked up only when it is needed) for recording a finish, or taking back one marked
-    // by a slip. playsOn: it was heard up to here since it last gave a place, not left paused there.
-    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished, bool playsOn)
+    // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
+    private void SetProgress(User user, PlaybackProgressEventArgs e, ref Book? book, long ticks, bool finished)
     {
-        if (finished || playsOn)
+        if (finished)
         {
             book ??= _books.Index.FindByAnyId(e.Item.Id);
         }
 
         _books.SetFileProgress(book, user, e.Item.Id, ticks, finished, e.Session?.DeviceId, page: PageOf(e.PlaySessionId));
-        if (playsOn && !finished && book is not null)
-        {
-            _books.PlaysOn(book, user, e.Item.Id, ticks);
-        }
     }
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);

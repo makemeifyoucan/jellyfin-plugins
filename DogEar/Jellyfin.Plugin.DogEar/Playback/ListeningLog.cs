@@ -22,7 +22,7 @@ public sealed class ListeningLog : IDisposable
     private readonly Storage.BatchedSave _save;
     private ListeningData _data;
     private readonly Dictionary<(Guid User, Guid Book), double> _carry = new(); // parts of a second, counted with the next report
-    private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore, long? From)> _undoable = new(); // see UndoFinish
+    private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore, (int File, long Ticks)? From)> _undoable = new(); // see UndoFinish
     private string? _prunedBefore;
 
     public ListeningLog(IApplicationPaths paths, ILogger<ListeningLog> logger)
@@ -105,10 +105,10 @@ public sealed class ListeningLog : IDisposable
 
     /// <summary>
     /// Records that the book turned finished. <paramref name="undoable"/>: marked by hand (Mark played), so Mark unplayed
-    /// soon after takes it back (<see cref="UndoFinish"/>). <paramref name="from"/>: where in the book the user was then, when
-    /// it was in progress: the listen it was marked in, until another one starts (<see cref="Started"/>).
+    /// soon after takes it back (<see cref="UndoFinish"/>). <paramref name="from"/>: where the user was then, when the
+    /// book was in progress: its file and the place in it (<see cref="Reopened"/>).
     /// </summary>
-    public void Finish(Guid userId, Guid bookId, DateTime atUtc, Library.FileKey? firstFile = null, bool undoable = false, long? from = null)
+    public void Finish(Guid userId, Guid bookId, DateTime atUtc, Library.FileKey? firstFile = null, bool undoable = false, (int File, long Ticks)? from = null)
     {
         lock (_lock)
         {
@@ -136,16 +136,16 @@ public sealed class ListeningLog : IDisposable
     }
 
     /// <summary>
-    /// Takes back a finish marked by hand within <paramref name="within"/>: Mark played undone by Mark unplayed. Not once the
-    /// book was heard since in another listen than the one it was marked in. What was heard before the mark, and since,
-    /// counts towards the next finish again. Whether it did.
+    /// Takes back a finish marked by hand within <paramref name="within"/>, unless it is settled (<see cref="Settle"/>): Mark
+    /// played undone by Mark unplayed. What was heard before the mark, and since, counts towards the next finish again.
+    /// Whether it did.
     /// </summary>
     public bool UndoFinish(Guid userId, Guid bookId, TimeSpan within)
     {
         lock (_lock)
         {
             if (!_undoable.Remove((userId, bookId), out var mark) || DateTime.UtcNow - mark.At > within
-                || !_data.Users.TryGetValue(userId, out var user) || (mark.From is null && user.SinceFinished.GetValueOrDefault(bookId) > 0)
+                || !_data.Users.TryGetValue(userId, out var user)
                 || !user.Finished.TryGetValue(bookId, out var list) || !list.Remove(mark.At))
             {
                 return false;
@@ -167,38 +167,26 @@ public sealed class ListeningLog : IDisposable
     }
 
     /// <summary>
-    /// The book plays on at this place: past where it was marked by hand, in the listen it was marked in, that finish is
-    /// taken back, however long it was left paused since.
+    /// A play's place makes the finished book one in progress again. At or past where it was marked played by hand within
+    /// <paramref name="within"/>, that is the listen it was marked in: the mark was a slip, and its finish is taken back.
+    /// Short of there it is a new listen, as a finished book starts at its beginning: the finish stays. Whether it was taken back.
     /// </summary>
-    public void PlaysOn(Guid userId, Guid bookId, long place)
+    public bool Reopened(Guid userId, Guid bookId, (int File, long Ticks) place, TimeSpan within)
     {
         lock (_lock)
         {
-            if (_undoable.TryGetValue((userId, bookId), out var mark) && place > mark.From)
+            if (_undoable.TryGetValue((userId, bookId), out var mark) && mark.From is { } from && place.CompareTo(from) >= 0)
             {
-                UndoFinish(userId, bookId, TimeSpan.MaxValue);
+                return UndoFinish(userId, bookId, within);
             }
+
+            Settle(userId, bookId);
+            return false;
         }
     }
 
-    /// <summary>
-    /// A play of the book started at this place: another listen than the one it was marked played in, when short of where
-    /// that was, as a finished book starts at its beginning, or more than <paramref name="within"/> later. One that starts
-    /// there or further on, as its next file does, or a book resumed, goes on with it.
-    /// </summary>
-    public void Started(Guid userId, Guid bookId, long place, TimeSpan within)
-    {
-        lock (_lock)
-        {
-            if (_undoable.TryGetValue((userId, bookId), out var mark) && (place < mark.From || DateTime.UtcNow - mark.At > within))
-            {
-                _undoable[(userId, bookId)] = mark with { From = null };
-            }
-        }
-    }
-
-    /// <summary>The book played to its end: a finish marked by hand shortly before is a listen's now, and stays.</summary>
-    public void PlayedToEnd(Guid userId, Guid bookId)
+    /// <summary>A finish marked by hand stays from here on: the book played to its end, or a new listen began.</summary>
+    public void Settle(Guid userId, Guid bookId)
     {
         lock (_lock)
         {
