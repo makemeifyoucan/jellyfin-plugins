@@ -284,8 +284,8 @@ public sealed class BookMetadataService
     }
 
     /// <summary>
-    /// Whether it isn't known yet who narrates the match of this folder: it was matched in 0.12.0.0 or earlier, which didn't
-    /// keep them (<see cref="ProviderKeys.Narrators"/>). Only Audible's records have any.
+    /// Whether it isn't known who narrates the match of this folder: it was matched in 0.12.0.0 or earlier, which didn't
+    /// keep them (<see cref="ProviderKeys.Narrators"/>), or its record named none. Only Audible's records have any.
     /// </summary>
     public bool LacksNarrators(BaseItem item) => !item.SupportsPeople && !item.HasProviderId(ProviderKeys.Narrators)
         && item.GetProviderId(ProviderKeys.Match) is { } match && Split(match)?.Source == Audible;
@@ -294,11 +294,11 @@ public sealed class BookMetadataService
     /// Asks the record of the folder's match who narrates it, and keeps that on the folder, with nothing else of the record.
     /// Never a search: the book is matched, by an admin maybe.
     /// </summary>
-    /// <returns>Whether they are known now; false when the source has no such record any more.</returns>
+    /// <returns>Whether they are known now; false when the record names none, or the source has no such record any more.</returns>
     /// <exception cref="SourceUnavailableException">The record couldn't be asked.</exception>
     public async Task<bool> AddNarratorsAsync(BaseItem folder, CancellationToken ct)
     {
-        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || await RecordOfAsync(match, ct).ConfigureAwait(false) is not { } record)
+        if (folder.GetProviderId(ProviderKeys.Match) is not { } match || await RecordOfAsync(match, ct).ConfigureAwait(false) is not { } record || record.Narrators.Count == 0)
         {
             return false;
         }
@@ -308,22 +308,18 @@ public sealed class BookMetadataService
             // Not over a match picked meanwhile, nor on a book locked since.
             if (LacksNarrators(current) && current.GetProviderId(ProviderKeys.Match) == match && !current.IsLocked)
             {
-                SetNarrators(current, record);
+                SetOrRemove(current, ProviderKeys.Narrators, NarratorLines(record), remove: false);
                 await current.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);
         return true;
     }
 
-    // The narrators of a match that names none: it was asked.
-    private const string NoNarrators = "-";
-
-    private static void SetNarrators(BaseItem folder, BookCandidate c) =>
-        folder.SetProviderId(ProviderKeys.Narrators, string.Join('\n', Credited(c.Narrators)) is { Length: > 0 } names ? names : NoNarrators);
+    private static string NarratorLines(BookCandidate c) => string.Join('\n', Credited(c.Narrators));
 
     /// <summary>The narrators of the folder's match, as kept on it; empty when it names none or they aren't known.</summary>
     public static string[] NarratorsOn(BaseItem folder) =>
-        folder.GetProviderId(ProviderKeys.Narrators) is { Length: > 0 } names && names != NoNarrators ? names.Split('\n') : Array.Empty<string>();
+        folder.GetProviderId(ProviderKeys.Narrators) is { Length: > 0 } names ? names.Split('\n') : Array.Empty<string>();
 
     /// <summary>
     /// Puts a match picked in Identify on the item again, as <see cref="ApplyAsync"/> wrote it then
@@ -394,9 +390,9 @@ public sealed class BookMetadataService
         var asin = item.GetProviderId(ProviderKeys.Audible);
         // Another match's narrators don't stay; the same match's do, should its answer lack them this time.
         var another = replace || !string.Equals(item.GetProviderId(ProviderKeys.Match), c.MatchId, StringComparison.OrdinalIgnoreCase);
-        if (!item.SupportsPeople && (another || c.Narrators.Count > 0 || !item.HasProviderId(ProviderKeys.Narrators)))
+        if (!item.SupportsPeople)
         {
-            SetNarrators(item, c);
+            SetOrRemove(item, ProviderKeys.Narrators, NarratorLines(c), remove: another);
         }
 
         SetIds(item, c, replace);

@@ -13,7 +13,7 @@ public static class ProviderKeys
 
     /// <summary>
     /// The match's narrators, on the folder of a book of several files: Jellyfin keeps no people for one. Written and read by
-    /// <see cref="BookMetadataService"/> (SetNarrators, NarratorsOn).
+    /// <see cref="BookMetadataService"/> (NarratorLines, NarratorsOn).
     /// </summary>
     public const string Narrators = "AudiobooksNarrators";
 

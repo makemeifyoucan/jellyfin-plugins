@@ -8447,7 +8447,7 @@ bool Fails(Action ask)
 
 overrides.Set(voiceDir, new BookOverride());
 voiceFolder.LockedFields = Array.Empty<MetadataField>();
-var (voiceSearches, voiceCalls) = (0, 0);
+var (voiceSearches, voiceCalls, voiceDown) = (0, 0, false);
 var voiceHttp = new AnswerHandler(u =>
 {
     voiceCalls++;
@@ -8455,6 +8455,8 @@ var voiceHttp = new AnswerHandler(u =>
     return u.AbsolutePath switch
     {
         "/1.0/catalog/products" => (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}]}]}"""),
+        "/books/B0VOICE001" when voiceDown => (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty),
+        "/1.0/catalog/products/B0VOICE001" => (System.Net.HttpStatusCode.OK, """{"product":{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}]}}"""),
         "/books/B0VOICE001" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}],"narrators":[{"name":"Match Voice"},{"name":"Other, Jr."},{"name":"match voice"}],"summary":"Match text."}"""),
         "/books/B0VOICE002" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE002","title":"Voiced","authors":[{"name":"Voice Author"}],"summary":"Nobody named."}"""),
         "/books/B0VOICE003" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE003","title":"Voiced","authors":[{"name":"Voice Author"}],"narrators":[{"name":"Third Voice"}],"summary":"Third."}"""),
@@ -8490,12 +8492,27 @@ async Task<string> VoiceLateScans(string match)
 var voiceGone = await VoiceLateScans("B0GONE0001");
 Check("a book matched before DogEar kept the narrators, its match gone from Audible: it keeps the match, and isn't searched for", voiceGone == "Audible:B0GONE0001 B0GONE0001 [By hand.]  asked True again 0 saves 0", voiceGone);
 var voiceNone = await VoiceLateScans("B0VOICE002");
-var voiceNoneSaves = SavesOf(voiceFolder.Id);
-using var voiceLater = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance); // as once the retry period is over
-await new BookProcessor(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, voiceLater, NullLogger<BookProcessor>.Instance).FillMetadataAsync(VoiceBook(), false, default);
-Check("...one whose match names none: asked once, for good, and nothing else changed on it", voiceNone == "Audible:B0VOICE002 B0VOICE002 [By hand.]  asked True again 0 saves 1" && SavesOf(voiceFolder.Id) == voiceNoneSaves, voiceNone);
+Check("...one whose match names none: nothing changed on it", voiceNone == "Audible:B0VOICE002 B0VOICE002 [By hand.]  asked True again 0 saves 0", voiceNone);
 VoiceIs("a match that names none: its files'", "Tag Reader,Tag Other");
+voiceDown = true;
 await VoiceLateScans("B0VOICE001");
+voiceDown = false;
+VoiceIs("Audnexus down, and Audible's own record names none: its files'", "Tag Reader,Tag Other");
+var voiceRegion = Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion;
+Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk";
+await VoiceScan();
+Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = voiceRegion;
+VoiceIs("...asked again at the next scan once the region changes", "Match Voice,Other, Jr.");
+voiceDown = true;
+await VoiceLateScans("B0VOICE001");
+voiceDown = false;
+using (var voiceLater = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance)) // as once the retry period is over
+{
+    ResponseCache.Clear();
+    await new BookProcessor(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, voiceLater, NullLogger<BookProcessor>.Instance).FillMetadataAsync(VoiceBook(), false, default);
+}
+
+VoiceIs("...and after a while", "Match Voice,Other, Jr.");
 
 // The edit dialog: what it shows is kept, and emptied they stay empty.
 await VoiceSave(r => r.Publisher = "Tor");
