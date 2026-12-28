@@ -2935,9 +2935,7 @@
     // A Pause takes that Play back, or holds for such a start.
     function pauseAsked() {
         waitingPlay = null;
-        if (held) {
-            held.paused = true;
-        }
+        held = null;
         endLost();
         if (startOverPaused()) {
             keepPause(true);
@@ -3832,15 +3830,15 @@
     // - Pressed again meanwhile: Nexts count up and Previouses down (three at most, as kept ones below), so that one
     //   takes the other back, also where it would have gone nowhere. A file picked is where it goes, whatever is
     //   pressed before or after it.
-    // - A Pause since stands: DogEar's own move takes the book there, paused, and never out of the book (goPaused).
     // - Dropped with anything else asked meanwhile (a Stop, a play, a start of DogEar's, the book's end), or another file
-    //   playing.
+    //   playing. A Pause drops it too, the system's as well (headphones unplugged): made after it, the coming file would
+    //   play. The book stays paused where it is, and pressed then, Next is DogEar's own move.
     // - At a file's end that waits for the server, a Previous or a pick takes the place of going on (lostQuestion).
     // Not held: DogEar's own moves (chapters, a paused book's), which ask first themselves, and a press while a change is
-    // on its way or a Play waits (waiting). dogear-bug-next-server-away.
+    // on its way (a Next passed on just before: the server was there) or a Play waits (waiting). dogear-bug-next-server-away.
     var PRESS_WAIT_MS = 5000;
-    // { file, picks, planned, goingOn: as it was pressed; at; steps: Nexts less Previouses; pick: the queue entry's id, or
-    // null; clicked; paused: a Pause was asked since (pauseAsked) }
+    // { file, picks, planned, ended, paused: as it was pressed; at; steps: Nexts less Previouses; pick: the queue entry's
+    // id, or null; clicked }
     var held = null; // read through holding
 
     // The press held, or null. One rule, as waiting() is for a Play.
@@ -3852,20 +3850,20 @@
     }
 
     function pressStands(pm, h) {
-        return nothingAskedSince(h) && h.goingOn === state.goingOn && playingId() === h.file && forOurPlayer(pm, hub.player)
-            && elapsed(h.at) < ELSEWHERE_LATE_MS; // not hours on, from a page the phone froze meanwhile
+        return nothingAskedSince(h) && h.ended === endHandled(state.detail) && !(pausedShown() && !h.paused)
+            && playingId() === h.file && forOurPlayer(pm, hub.player) && elapsed(h.at) < ELSEWHERE_LATE_MS; // not hours on, from a page the phone froze meanwhile
     }
 
     // Whether the press is held: step (1 or -1, with its click: clickOf) or pick (the queue entry's id).
     function holdPress(pm, player, step, click, pick) {
         var file = playingId(), h = holding(pm);
-        if (!forOurPlayer(pm, player) || !audioEl() || fileIndexOf(file) < 0 || waiting() || (!h && switching())) {
+        if (!forOurPlayer(pm, player) || !audioEl() || fileIndexOf(file) < 0 || waiting() || (!h && (switching() || moveComes()))) {
             return false;
         }
         var first = !h;
         if (first) {
-            h = held = { file: file, picks: hub.picks(), planned: state.planned, goingOn: state.goingOn, at: Date.now(),
-                steps: 0, pick: null, clicked: false, paused: false };
+            h = held = { file: file, picks: hub.picks(), planned: state.planned, at: Date.now(),
+                ended: endHandled(state.detail), paused: pausedShown(), steps: 0, pick: null, clicked: false };
         }
         if (pick) {
             h.pick = pick;
@@ -3893,10 +3891,6 @@
     function makeHeld(pm) {
         var h = held, r = reconnecting();
         held = null;
-        if (h.paused && pausedShown()) {
-            goPaused(pm, h);
-            return;
-        }
         if (r && r.ended) {
             if (!h.pick && !(h.steps < 0 && pm.getCurrentPlaylistIndex() > 0)) {
                 goOn(r); // a Next is that, and nothing else goes anywhere
@@ -3912,19 +3906,6 @@
         }
     }
 
-    // The book was paused since: to that file of it, its first or last at most, by a move of DogEar's, which stays paused.
-    // An item picked that isn't one of its files would play: the book stays.
-    function goPaused(pm, h) {
-        var from = fileIndexOf(h.file);
-        queueOf(pm).then(function (q) {
-            var entry = h.pick && q && queueEntry(q, h.pick);
-            var to = h.pick ? fileIndexOf(normId(entry && entry.Id)) : Math.max(0, Math.min(state.detail.Files.length - 1, from + h.steps));
-            if (pressStands(pm, h) && to >= 0 && (h.pick || to !== from)) {
-                seekBook(fileStart(to));
-            }
-        });
-    }
-
     // ---- a Next or Previous while the last one's file comes
 
     // jellyfin-web's Next and Previous read where they go from the queue's place, which moves only once the file has
@@ -3937,11 +3918,16 @@
     var coming = null; // the press whose file is coming: { file, at, picks, planned, owed, min, max, moved, plays, clicked }
     var passingKept = false; // the move being called is a kept or a held one passed on
 
-    // Whether a Next (step 1) or Previous (-1) is kept: only until a file starts (moved: jellyfin-web goes on from there
-    // itself), and for 15 s, as long as player.js takes a file to be coming (PLAY_SETTLES): after it, a press asks again.
+    // Whether the last press passed on still has its file to come: only until a file starts (moved: jellyfin-web goes on
+    // from there itself), and for 15 s, as long as player.js takes a file to be coming (PLAY_SETTLES).
+    function moveComes() {
+        return !!coming && !coming.moved && nothingAskedSince(coming) && elapsed(coming.at) < 15000;
+    }
+
+    // Whether a Next (step 1) or Previous (-1) is kept; with nothing coming any more, a press asks again.
     function keepMove(pm, player, step) {
         var m = coming;
-        if (!m || m.moved || !nothingAskedSince(m) || elapsed(m.at) >= 15000 || !forOurPlayer(pm, player)) {
+        if (!moveComes() || !forOurPlayer(pm, player)) {
             return false;
         }
         var click = clickOf(step);
@@ -4088,7 +4074,7 @@
                 return; // the book has ended, the next one on its way (bookEnded): not on into its credits' own file
             }
             if (holding(pm) && holdPress(pm, args[0], step, click)) {
-                return; // with the one held, whatever it would do by itself (the book paused since, say)
+                return; // with the one held, whatever it would do by itself (after a pick, say, a chapter's move)
             }
             if (audioEl() || remoteOn() || planPending()) {
                 if (chapterNavActive()) {
@@ -4185,10 +4171,6 @@
         return q.list[repeat === 'RepeatAll' && at >= q.list.length ? 0 : at];
     }
 
-    function queueEntry(q, playlistItemId) {
-        return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0];
-    }
-
     // A file of the paused book picked in Now Playing's queue (`playbackmanager.js` setCurrentPlaylistItem, 12.4 line
     // 3091: jellyfin-web plays the entry from its start) is DogEar's move to that file's start, by its place in the book
     // (seekBook), which keeps the Pause, as Jellyfin's Next does while the book is paused (pausedChapterNav): its opening
@@ -4212,7 +4194,7 @@
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments, own = handingOver, kept = passingKept; // read now: a paused book's pick waits for the queue
             passingKept = false;
-            var picked = function (q) { return queueEntry(q, playlistItemId); };
+            var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
             var hold = function () { return !own && !kept && holdPress(pm, player, 0, 0, playlistItemId); };
             if (holding(pm) && hold()) {
                 return undefined;
