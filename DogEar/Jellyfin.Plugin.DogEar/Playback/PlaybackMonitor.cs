@@ -233,14 +233,14 @@ public sealed partial class PlaybackMonitor : IHostedService
                 }
 
                 // Not at the start of another play asked for before it: that one's own is to come.
-                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId))
+                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId, startedAt))
                 {
                     _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
                 }
 
                 NotePlayId((u.Id, e.Session.Id), playId);
 
-                FinishPrevious(book, u, e.Session, item.Id, page, asked: start.AskedAt is not null);
+                FinishPrevious(book, u, e.Session, item.Id, page, start.AskedAt);
                 var played = _books.PlayedInJellyfin(u, item);
                 bool? elsewhere = _store.Get(u.Id, item.Id) is null ? PlaceElsewhere(book, u, item, startedAt, played) : null;
                 if (elsewhere == true && startedAt < StartedAtBeginningTicks && !played)
@@ -323,7 +323,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
             if (NotePlayId((user.Id, session.Id), playId))
             {
-                _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId);
+                _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId, pos);
             }
         }
 
@@ -348,7 +348,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             }
 
             var told = _books.Unheard.Reported(user.Id, session.DeviceId, itemId, playId, pos, e.IsPaused, ListeningClock());
-            NoteHeard(told, user, itemId, ref book);
+            _books.NoteHeard(user, itemId, told);
             if (told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
             {
                 return; // nothing of this play was heard yet
@@ -393,15 +393,6 @@ public sealed partial class PlaybackMonitor : IHostedService
         if (session is not null)
         {
             NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing) { Start = last?.Start });
-        }
-    }
-
-    // The first anyone heard of a play: what a "Play from beginning" cleared as it started stays so.
-    private void NoteHeard(UnheardPlays.Told told, User user, Guid itemId, ref Book? book)
-    {
-        if (told.HeardFirst && (book ??= _books.Index.FindByAnyId(itemId)) is { } heard)
-        {
-            _books.DropCleared(heard, user, itemId, told.PlayId);
         }
     }
 

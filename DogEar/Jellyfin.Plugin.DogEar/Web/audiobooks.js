@@ -2640,8 +2640,8 @@
 
     // Seek anywhere in the book; crosses files when needed. A file Jellyfin hasn't measured has no known end: as the book's
     // last (or only) one it holds every place from its start on; before another, those are the next one's, which starts at
-    // the same place, as the server has it (Book.Locate).
-    function seekBook(targetBookTicks) {
+    // the same place, as the server has it (Book.Locate). own: not the listener's going there (seekInFile).
+    function seekBook(targetBookTicks, own) {
         if (!state.detail) {
             return;
         }
@@ -2668,7 +2668,7 @@
         // A start of the book on its way to Jellyfin's player here, which holds another item meanwhile (a song after the
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
-            seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
+            seekInFile(targetBookTicks - start, own); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (credits >= 0 && targetBookTicks >= credits && !pauseKept()) {
             // Skipped end credits in another file: a start there would play them until the first look. Not a paused
             // book's: its start there stays paused (startMove), and the book ends at Play, as in the file playing.
@@ -2734,7 +2734,20 @@
         return sent;
     }
 
-    function seekInFile(ticks) {
+    // The listener went to another place in the file playing. No Play tells the server: just marked listened, the file would
+    // stay so (BookService.PickedAsItPlays).
+    function tellMovedInFile() {
+        var file = state.detail && state.detail.Files[place().file];
+        if (file) {
+            postPicked(file.ItemId, { playing: true });
+        }
+    }
+
+    // own: DogEar's own move, not the listener's.
+    function seekInFile(ticks, own) {
+        if (!own) {
+            tellMovedInFile();
+        }
         if (audioEl()) {
             if (hub.player.seekable()) {
                 expectResponse('Seek'); // the element's own seek (a transcode gets a new stream instead, with no seeked)
@@ -3244,12 +3257,8 @@
             return;
         }
         if (at && at.file === place().file && audioEl() && !planPlaced()) { // see seekBook
-            seekInFile(at.pos);
+            seekInFile(at.pos, how === 'auto');
             retargetSleep(c);
-            if (!how) {
-                // No Play tells the server: just marked listened, the file would stay so (BookService.PickedAsItPlays).
-                postPicked(state.detail.Files[at.file].ItemId, { playing: true });
-            }
         } else {
             start.pressed = !!how;
             startMove(start); // in none of the files known here: the server knows, or says the chapters have changed
@@ -3291,7 +3300,7 @@
             if (remoteOn() && bookPos() >= credits - 5000) {
                 remoteDo('next');
             } else if (remoteDogEar() || (pauseKept() && !there)) {
-                seekBook(credits);
+                seekBook(credits, true);
             } else {
                 creditsEnd(d);
             }
@@ -4035,6 +4044,9 @@
                 if (b) {
                     return seekInChapter(b.c, Math.floor(b.c.DurationTicks * percent / 100));
                 }
+                if (forOurPlayer(pm, player) && audioEl()) {
+                    tellMovedInFile();
+                }
                 return seekPercent.apply(pm, arguments);
             };
         }
@@ -4298,6 +4310,9 @@
                     // The app's notification has the chapter in listening time (see above).
                     var t = Math.round(ms * (TICKS / 1000) * (nativeInfo ? s.rate : 1));
                     return seekInChapter(s.c, t);
+                }
+                if (forOurPlayer(pm, player) && audioEl()) {
+                    tellMovedInFile();
                 }
                 if (typeof ms === 'number' && nativeSpeed !== 1 && nativeInfo && !nativeOurs && isHere(player)) {
                     // The app's notification has the file in listening time too (fileAtSpeed).
@@ -6633,7 +6648,7 @@
             state.endHandledFor = d.Book.Id; // no next book at this Stop
             stop(); // its stop report, wherever it comes, doesn't reopen the book (BookService.JustFinished)
         } else if (here && measured(d.Files[c.FileIndex])) {
-            seekBook(to);
+            seekBook(to, true);
         }
         asked.then(function () {
             toast('Listened up to ' + c.Title);

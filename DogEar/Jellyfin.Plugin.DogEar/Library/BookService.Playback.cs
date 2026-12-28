@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,13 +29,17 @@ public sealed partial class BookService
     // is waited for.
     private readonly Storage.ExpiringCache<(Guid User, Guid Book), ClearedPlace> _clearedPlaces = new(TimeSpan.FromMinutes(5), 100);
 
+    // What each file finished by the start of the next one had, by that next file and device, while that one can still be told
+    // of as picked (FinishBefore).
+    private readonly Storage.ExpiringCache<(Guid User, Guid Next, string Device), KeptPlace> _finishedBefore = new(UnheardPlays.LateAsk, 1000);
+
     /// <summary>Gets the plays asked for that nobody heard anything of (<see cref="NoteAsked"/>).</summary>
     public UnheardPlays Unheard { get; } = new();
 
     // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
     // a device that can't be reached, or a start that fails, leaves their place as it was. The value is the device asked
-    // to play ("" when unknown: any device's start), and the file it starts with (null: any).
-    private readonly Storage.ExpiringCache<(Guid User, Guid Book), (string Device, Guid? File)> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
+    // to play ("" when unknown: any device's start), and the file it starts with (null: any) and where in it.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Book), (string Device, Guid? File, long Ticks)> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
 
     /// <summary>
     /// Builds the queue and start point for a book. <paramref name="fileId"/>: a chapter picked on a page, by its place (the
@@ -108,7 +113,9 @@ public sealed partial class BookService
             return plan;
         }
 
-        return PlanAt(book, GetResume(book, user));
+        // Just after a "Play from beginning" nobody has heard yet, from the place it cleared: that is put back at its Stop.
+        var kept = _clearedPlaces.TryGet((user.Id, book.Id), out var cleared) ? StillKept(user, cleared) : null;
+        return PlanAt(book, ResumeCalculator.Calculate(FileInputs(book, user, null, kept)));
     }
 
     /// <summary>
@@ -251,7 +258,8 @@ public sealed partial class BookService
     /// Notes where the server was asked to start a file on a device, whoever chose the place: left before it plays there, it
     /// isn't the book's place (<see cref="UnheardPlays"/>). <paramref name="fromStart"/>: for a "Play from beginning".
     /// <paramref name="picked"/>: for a file picked in a list. When its play had started before that was told, and after the
-    /// file was marked finished moments ago, that play counts.
+    /// file was marked finished moments ago, that play counts; and the file before it wasn't played to its end
+    /// (<see cref="FinishBefore"/>).
     /// </summary>
     public void NoteAsked(User user, BaseItem file, long ticks, string? deviceId, bool fromStart = false, bool picked = false)
     {
@@ -259,7 +267,22 @@ public sealed partial class BookService
         if (Unheard.Asked(user.Id, deviceId, file.Id, ticks, fromStart, copy, picked) is { } play)
         {
             PlayedAgain(user.Id, file.Id, play.Id, play.Since);
+            if (_finishedBefore.TryTake((user.Id, file.Id, KeptDevice(deviceId)), out var before) && _store.TakeBackFinish(user.Id, before) && _library.GetItemById(before.Item) is { } left)
+            {
+                PutBackJellyfinCopy(user, left, dropMark: true);
+            }
         }
+    }
+
+    /// <summary>
+    /// The file at <paramref name="at"/> started as the queue moved on: the one before it is finished. Should it be told of
+    /// as picked yet, that is taken back (<see cref="NoteAsked"/>).
+    /// </summary>
+    public void FinishBefore(Book book, User user, int at, string? deviceId, string? page)
+    {
+        var file = book.Files[at - 1];
+        _finishedBefore.Set((user.Id, book.Files[at].Id, KeptDevice(deviceId)), _store.Keep(user.Id, file.Id));
+        SetFileProgress(book, user, file.Id, file.RunTimeTicks ?? 0, true, deviceId, page: page);
     }
 
     /// <summary>
@@ -340,41 +363,33 @@ public sealed partial class BookService
     /// A "Play from beginning" was sent to this device: it waits for the book to start there (see
     /// <see cref="StartedPlaying"/>).
     /// </summary>
-    public void AwaitStartOver(Book book, User user, string? deviceId, Guid? fileId = null) => _startOvers.Set((user.Id, book.Id), (KeptDevice(deviceId), fileId));
+    public void AwaitStartOver(Book book, User user, string? deviceId, Guid? fileId = null, long ticks = 0) =>
+        _startOvers.Set((user.Id, book.Id), (KeptDevice(deviceId), fileId, ticks));
 
-    /// <summary>
-    /// The book is to go on from its place (Resume) just after a "Play from beginning" whose play started, with nothing heard
-    /// yet: that is the place it cleared. (jellyfin-web tells of a play that plays within half a second, seen live 28 Dec.)
-    /// </summary>
-    public void TakeBackStartOver(Book book, User user)
-    {
-        if (_clearedPlaces.TryTake((user.Id, book.Id), out var cleared))
-        {
-            PutBack(book, user, cleared);
-        }
-    }
+    // The places a "Play from beginning" cleared that are still so, by file, while nobody has heard its play; null: none.
+    private Dictionary<Guid, KeptPlace>? StillKept(User user, ClearedPlace? cleared) =>
+        cleared?.Places.Where(p => _store.StillCleared(user.Id, p.Item, cleared.At)).ToDictionary(p => p.Item);
 
     /// <summary>Drops a "Play from beginning" still waiting: another play of the book (Resume, a chapter), or one not delivered.</summary>
     public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
 
     /// <summary>
     /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
-    /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
+    /// waits for it there. Not one further on than that begins: its app's own Resume. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
     /// <returns>Whether the place was cleared. What it was is kept a while, for <see cref="PutBackCleared"/>.</returns>
-    public bool StartedPlaying(Book book, User user, string? deviceId, Guid fileId, string? playId)
+    public bool StartedPlaying(Book book, User user, string? deviceId, Guid fileId, string? playId, long startedAt)
     {
-        if (!_startOvers.TryTake((user.Id, book.Id), asked => (asked.Device.Length == 0 || asked.Device == KeptDevice(deviceId)) && (asked.File is null || asked.File == fileId)))
+        if (!_startOvers.TryTake((user.Id, book.Id), asked => (asked.Device.Length == 0 || asked.Device == KeptDevice(deviceId)) && (asked.File is null || asked.File == fileId)
+            && (startedAt < asked.Ticks || UnheardPlays.Same(asked.Ticks, startedAt))))
         {
             return false;
         }
 
         // Pressed again, the first one unheard: what that one cleared, and is still so, is to be put back too.
         _clearedPlaces.TryTake((user.Id, book.Id), out var earlier);
-        var before = earlier?.Places.Where(p => _store.StillCleared(user.Id, p.Item, earlier.At)).ToDictionary(p => p.Item);
-        var places = book.Files.Select(f => before is not null && before.TryGetValue(f.Id, out var kept)
-            ? kept
-            : _store.Keep(user.Id, f.Id) with { Copy = CopyInJellyfin(user, f) }).ToList();
+        var before = StillKept(user, earlier);
+        var places = book.Files.Select(f => before?.GetValueOrDefault(f.Id) ?? _store.Keep(user.Id, f.Id) with { Copy = CopyInJellyfin(user, f) }).ToList();
         var slip = _listening.Settle(user.Id, book.Id) ?? earlier?.Slip; // a new listen: a finish marked just before it stays
         ResetProgress(book, user);
         _clearedPlaces.Set((user.Id, book.Id), new ClearedPlace(fileId, playId ?? string.Empty, DateTime.UtcNow, places, slip));

@@ -188,7 +188,10 @@ public sealed partial class BookService
         ResumeCalculator.Calculate(FileInputs(book, user, (startedId, playedTo)));
 
     /// <summary>What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.</summary>
-    public List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo)? started = null)
+    public List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo)? started = null) => FileInputs(book, user, started, null);
+
+    // kept: places to count where there is none, as before a "Play from beginning".
+    private List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo)? started, Dictionary<Guid, KeptPlace>? kept)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
@@ -196,10 +199,11 @@ public sealed partial class BookService
         for (var i = 0; i < book.Files.Count; i++)
         {
             var f = book.Files[i];
-            var tracked = positions[i];
+            var before = positions[i] is null ? kept?.GetValueOrDefault(f.Id) : null;
+            var tracked = positions[i] ?? before?.Place;
             // Jellyfin's copy counts only where the plugin has no record of its own (ResumeCalculator), so it isn't asked
             // for otherwise.
-            var jf = tracked is null ? _watch.Get(user, f) : default;
+            var jf = tracked is null ? before?.Copy ?? _watch.Get(user, f) : default;
             if (tracked is null && f.Id == started?.Id)
             {
                 // Not played and with no place worth resuming past this play's own reach (Jellyfin may keep that, with

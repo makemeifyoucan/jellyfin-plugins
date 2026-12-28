@@ -6202,6 +6202,72 @@ void JellyfinReport(int file, double minutes)
     await Unheard("Play from beginning heard, then failing in such an app", "0 1",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Tells(0, 1, "app"); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false)); });
     Check("unheard: ... the book's other places stay cleared", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+    await Unheard("Play from beginning heard for 4 min, then failing in an app that tells no places", "none",
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(240); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false)); });
+    await Unheard("Play from beginning, file 1 heard to its end in an app that tells no places, then Resume", "1 0", async () =>
+    {
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "app");
+        Later(60);
+        Raise("PlaybackStopped", Stop(againFiles[0], null, completed: true));
+        await ResumeNow();
+    }, () => svc.SetPosition(relisten, user, Min(65)));
+    Check("unheard: ... it goes on with file 2", resumedIn == 1, resumedIn.ToString());
+    await Unheard("Play from beginning left paused at 0:00, then Resume", "0 0", async () =>
+    {
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "dogear-u-1");
+        Tells(0, 0, "dogear-u-1", paused: true);
+        Later(10);
+        Tells(0, 0, "dogear-u-1", paused: true);
+        await ResumeNow();
+    }, () => svc.MarkFinished(relisten, user));
+    Check("unheard: ... the files after it stay unheard", RecordOf(1) is null, RecordOf(1)?.F.ToString());
+    await Unheard("Play from beginning loading, a Resume that can't be sent", "none", async () =>
+    {
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "dogear-u-1");
+        await fromPixel.PlayAsync(relisten.Id, null, null, sessionId: "gone");
+    });
+    await Unheard("Play from beginning whose conversion hasn't begun after 70 s", "1 5",
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(70); Tells(0, 0, "9631e5ac"); Stops(0, 0, "9631e5ac"); });
+    await Unheard("Play from beginning, the play before it failing first, in an app with no ids and no places", "0 0.1",
+        async () => { Begins(0, 19, "app"); Later(60); Tells(0, 20, "app"); await Ask(0, null, fromStart: true); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false)); Begins(0, 0, "app"); Later(6); Tells(0, 0.1, "app"); });
+    Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+    await Unheard("Play from beginning that never starts, then the app's own Resume in that file", "0 12.2",
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 12, "app"); Later(12); Tells(0, 12.2, "app"); });
+    Check("unheard: ... it clears nothing", RecordOf(1)?.P == Min(5), RecordOf(1)?.P.ToString());
+    await Unheard("Play from beginning left, and pressed again 10 s later, by an app with one id", "0 0.1",
+        async () => { await Ask(0, null, fromStart: true); Stops(0, 0, "one-id"); Later(10); await Task.Delay(20); await Ask(0, null, fromStart: true); Begins(0, 0, "one-id"); Later(6); Tells(0, 0.1, "one-id"); });
+    Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+    await Unheard("a chapter in file 2 tapped twice, one play; then file 1 played to its end, short of its length", "1 0.3", async () =>
+    {
+        await Ask(1, 10);
+        await Ask(1, 10);
+        Begins(1, 10, "dogear-u-1");
+        Later(60);
+        Stops(1, 11, "dogear-u-1");
+        await Task.Delay(20);
+        Begins(0, 0, "app");
+        Later(60);
+        Stops(0, 28, "app", completed: true);
+        Begins(1, 0, "app");
+        Later(18);
+        Tells(1, 0.3, "app");
+    });
+    Check("unheard: ... file 1 is finished", RecordOf(0)?.F == true, RecordOf(0)?.F.ToString());
+    await Unheard("file 2 picked in Jellyfin's queue in file 1's last minutes, told only after its start", "1 0.2", () =>
+    {
+        Begins(0, 20, "1798431368801");
+        Later(360);
+        Stops(0, 26, "1798431368801", completed: true);
+        Begins(1, 0, "1798431368802");
+        fromPixel.Picked(againFiles[1].Id, from: 0);
+        Later(12);
+        Tells(1, 0.2, "1798431368802");
+        return Task.CompletedTask;
+    }, () => svc.SetPosition(relisten, user, Min(20)));
+    Check("unheard: ... file 1 isn't finished", RecordOf(0) is { F: false } && RecordOf(0)?.P == Min(26), RecordOf(0)?.P.ToString());
     await Unheard("Play from beginning that plays, stopped before it moves", "0 0",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(2); Tells(0, 0, "dogear-u-1"); Later(1); Stops(0, 0, "dogear-u-1"); });
     Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
@@ -6303,6 +6369,7 @@ void JellyfinReport(int file, double minutes)
     {
         Begins(0, 20, "conv-1");
         Later(60);
+        Tells(0, 21, "conv-1");
         Tells(0, 5, "conv-2");
         Marked();
         fromPixel.Picked(againFiles[0].Id, playing: true);
@@ -6321,7 +6388,29 @@ void JellyfinReport(int file, double minutes)
         Stops(0, 10.1, "dogear-u-1");
         return Task.CompletedTask;
     });
-    await Unheard("... picked in Jellyfin's lists, told only after its start", "0 10.1",
+    await Unheard("... tapped in a transcoded play, a report of the play before handled after its start", "0 10.1", async () =>
+    {
+        Begins(0, 20, "conv-1");
+        Later(60);
+        Tells(0, 21, "conv-1");
+        Marked();
+        await Ask(0, 10);
+        Begins(0, 10, "conv-2");
+        Tells(0, 5, "conv-1b");
+        Later(6);
+        Stops(0, 10.1, "conv-2");
+    });
+    await Unheard("the book marked played, Play from beginning that doesn't load, then the late Stop of the play before", "finished", async () =>
+    {
+        Begins(0, 20, "conv-1");
+        Later(60);
+        svc.MarkFinished(relisten, user);
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "dogear-u-1");
+        Stops(0, 0, "9631e5ac");
+        Stops(0, 21, "conv-1");
+    });
+    await Unheard("file 1 just marked listened, picked in Jellyfin's lists, told only after its start", "0 10.1",
         () => { Begins(0, 10, "1798431368801"); fromPixel.Picked(againFiles[0].Id, from: Min(10)); Later(6); Stops(0, 10.1, "1798431368801"); return Task.CompletedTask; }, Marked);
     await Unheard("... picked there from where it was started before the mark: that play's Stop doesn't count", "1 0",
         () => { Begins(0, 10, "1798431368801"); Later(60); Marked(); fromPixel.Picked(againFiles[0].Id, from: Min(10)); Stops(0, 11, "1798431368801"); return Task.CompletedTask; });
@@ -10384,7 +10473,7 @@ using (var heldStore = new ProgressStore(PathsAt(heldDir), NullLogger<ProgressSt
     heldSvc.MarkFinished(phmBook, heldListener, byHand: false);
     var finishedThen = userData.TryGetValue((heldListener.Id, phm.Id), out var heldFinished) && heldFinished.Played;
     heldSvc.AwaitStartOver(phmBook, heldListener, "dev1");
-    heldSvc.StartedPlaying(phmBook, heldListener, "dev1", phm.Id, null);
+    heldSvc.StartedPlaying(phmBook, heldListener, "dev1", phm.Id, null, 0);
     var restarted = userData[(heldListener.Id, phm.Id)] is { Played: false, PlaybackPositionTicks: 0 };
     Check("stored data: with the progress file held, the player's finish and Play from beginning write Jellyfin's played flag and place",
         finishedThen && restarted, $"{finishedThen} {restarted}");

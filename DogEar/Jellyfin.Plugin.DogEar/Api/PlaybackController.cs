@@ -124,16 +124,11 @@ public sealed class PlaybackController : DogEarControllerBase
             return error;
         }
 
-        var named = chapterIndex is not null || bookPositionTicks is not null || fileId is not null;
         // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
         // Any other play of the book drops one still waiting.
         if (!fromStart)
         {
             Books.CancelStartOver(book, user);
-            if (!named)
-            {
-                Books.TakeBackStartOver(book, user);
-            }
         }
 
         if (pressed && fileId is Guid known && book.IndexOf(known) < 0)
@@ -149,14 +144,14 @@ public sealed class PlaybackController : DogEarControllerBase
             return Ok(plan); // nothing to start: the page says why
         }
 
-        var picked = !pressed && !fromStart && named && plan.ItemIds.Length > 0;
+        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && plan.ItemIds.Length > 0;
         // What the book's start on that device finds waiting. Before a send: the start can come back first.
         void AwaitStart(SessionInfo? on, string? device)
         {
             // The "Play from beginning" is the asker's alone.
             if (fromStart)
             {
-                Books.AwaitStartOver(book, user, device, plan.ItemIds.Length > 0 ? book.Files[plan.StartIndex].Id : null);
+                Books.AwaitStartOver(book, user, device, plan.ItemIds.Length > 0 ? book.Files[plan.StartIndex].Id : null, plan.StartPositionTicks);
             }
 
             foreach (var listener in Listeners(user, on))
@@ -214,6 +209,10 @@ public sealed class PlaybackController : DogEarControllerBase
                 foreach (var listener in Listeners(user, session))
                 {
                     Books.DropPick(listener.Id, book, session?.DeviceId);
+                    if (plan.ItemIds.Length > 0)
+                    {
+                        Books.Unheard.NotSent(listener.Id, session?.DeviceId, book.Files[plan.StartIndex].Id, plan.StartPositionTicks);
+                    }
                 }
             }
         }

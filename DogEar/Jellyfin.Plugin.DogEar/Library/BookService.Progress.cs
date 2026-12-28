@@ -180,9 +180,10 @@ public sealed partial class BookService
     /// it converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529), and counts as before (<see cref="PlayedAgain"/>).
     /// Only a report tells it: a Stop with a new id can be the late one of the play before.
     /// </summary>
-    public void PlaysOnAs(Guid userId, Guid fileId, string? deviceId, string playId)
+    public void PlaysOnAs(Guid userId, Guid fileId, string? deviceId, string playId, long ticks)
     {
-        if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play is { } play && play == Unheard.PlayingAs(userId, deviceId, fileId))
+        if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play is { } play && play == Unheard.PlayingAs(userId, deviceId, fileId)
+            && Unheard.CanPlayOn(userId, deviceId, fileId, ticks))
         {
             mark.Play = playId;
         }
@@ -399,9 +400,14 @@ public sealed partial class BookService
         return true;
     }
 
-    /// <summary>A play of the file was heard: what a "Play from beginning" cleared as it started stays cleared.</summary>
-    public void DropCleared(Book book, User user, Guid fileId, string? playId) =>
-        _clearedPlaces.TryTake((user.Id, book.Id), c => IsOf(c, fileId, playId));
+    /// <summary>What a play of the file told counts: what a "Play from beginning" cleared as it started stays cleared.</summary>
+    public void NoteHeard(User user, Guid fileId, UnheardPlays.Told told)
+    {
+        if (told.Counts && _clearedPlaces.Count > 0 && _index.FindByAnyId(fileId) is { } book)
+        {
+            _clearedPlaces.TryTake((user.Id, book.Id), c => IsOf(c, fileId, told.PlayId));
+        }
+    }
 
     private static bool IsOf(ClearedPlace cleared, Guid fileId, string? playId) => cleared.File == fileId && cleared.PlayId == (playId ?? string.Empty);
 
@@ -419,8 +425,15 @@ public sealed partial class BookService
             if (!_store.PutBack(user.Id, kept, cleared.At))
             {
                 heardSince = true;
+                continue;
             }
-            else if (kept.Copy is { } copy && (copy.Played || copy.PositionTicks > 0 || copy.LastPlayedUtc is not null))
+
+            if (kept.Place is { F: true, T: var at } && DateTime.UtcNow - at < _justFinished.Lifetime)
+            {
+                _justFinished.Set((user.Id, kept.Item), new FinishMark { At = at }); // marked just before: the reports of the play before still don't count
+            }
+
+            if (kept.Copy is { } copy && (copy.Played || copy.PositionTicks > 0 || copy.LastPlayedUtc is not null))
             {
                 PutBackCopy(user, file, copy);
             }
@@ -539,7 +552,7 @@ public sealed partial class BookService
     // A file marked finished moments ago: when, and the play of it asked for since that counts (PlayedAgain).
     private sealed class FinishMark
     {
-        public DateTime At { get; } = DateTime.UtcNow;
+        public DateTime At { get; init; } = DateTime.UtcNow;
 
         public string? Play { get; set; }
     }

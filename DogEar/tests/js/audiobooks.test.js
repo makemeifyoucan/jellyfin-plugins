@@ -15205,8 +15205,9 @@ run(async () => {
         check(`a playing book, another of its files ${what} in Jellyfin's queue: ${want ? 'the server is told it was picked' : 'no pick'}`, told === want && at === (want && from) && playingItem(t) !== MULTI_IDS[0], { told, at, item: playingItem(t) });
         t.w.close();
     }
-    // A chapter tapped in the file playing only moves its player there, with no Play to tell the server: it is told, as a
-    // file just marked listened otherwise stays so for its first 30 s. Not a Next, which can be a mistake.
+    // A chapter tapped in the file playing only moves its player there, with no Play to tell the server, and so do the
+    // slider, a skip, Next and Previous: it is told, as a file just marked listened otherwise stays so for its first 30 s.
+    // Not of a "Listened up to here", which goes there too.
     {
         const t = await setup('#/home');
         t.routes['Audiobooks/Books/book1'] = single;
@@ -15214,16 +15215,22 @@ run(async () => {
         playTo(t.w, a, 120);
         await wait(1300);
         await openQueue(t.w);
-        const toldBy = async selector => {
+        const told = {}, moved = {};
+        const toldBy = async (what, move) => {
             t.calls.length = 0;
-            t.doc.querySelector('.abp-player ' + selector).click();
+            const from = a.currentTime;
+            move();
             await wait(500);
-            return pickedCalls(t).map(c => pickedIds(t).join() + ' ' + JSON.stringify(c.query)).join('; ');
+            told[what] = pickedCalls(t).map(c => pickedIds(t).join() + ' ' + JSON.stringify(c.query)).join('; ');
+            moved[what] = Math.abs(a.currentTime - from) > 5;
         };
-        const next = await toldBy('[data-act="next"]'), at = a.currentTime;
-        const tapped = await toldBy('.abp-chapter-list [data-chapter="0"]');
-        check('a chapter tapped in the file playing: the server is told, and not of a Next', next === '' && at > 130 && a.currentTime < 5
-            && tapped === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true"}', { next, at, tapped, now: a.currentTime });
+        const press = selector => () => t.doc.querySelector('.abp-player ' + selector).click();
+        await toldBy('Next', press('[data-act="next"]'));
+        await toldBy('a chapter', press('.abp-chapter-list [data-chapter="0"]'));
+        await toldBy('a skip', press('[data-act="fwd"]'));
+        await toldBy('the slider', () => t.pm.seekMs(100 * 1000, t.player));
+        check('a place picked in the file playing: the server is told', Object.values(moved).every(m => m)
+            && Object.values(told).every(q => q === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true"}'), { told, moved });
         t.w.close();
     }
     // A file picked in Jellyfin's own lists, or played by itself, is told too; no other play is, nor any in a SyncPlay

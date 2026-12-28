@@ -15,9 +15,9 @@ public sealed partial class PlaybackMonitor
     // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
     // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
     // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
-    // complete stop is a place again. Asked for (UnheardPlays), the listener went to it, and the file before didn't end:
-    // neither is kept or used.
-    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page, bool asked)
+    // complete stop is a place again. Asked for (UnheardPlays) since the file before started, the listener went to it, and
+    // the file before didn't end: neither is kept or used.
+    private void FinishPrevious(Book book, User user, SessionInfo session, Guid startedId, string? page, DateTime? askedAt)
     {
         var sessionId = session.Id;
         var at = book.IndexOf(startedId);
@@ -29,7 +29,7 @@ public sealed partial class PlaybackMonitor
 
         var previous = book.Files[at - 1];
         var complete = _completeStops.TryTake((user.Id, sessionId, previous.Id));
-        if (asked)
+        if (askedAt is { } asked && !(_plays.TryGet((user.Id, sessionId, previous.Id), out var play) && play.StartedUtc > asked))
         {
             return;
         }
@@ -40,7 +40,7 @@ public sealed partial class PlaybackMonitor
             return;
         }
 
-        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, session.DeviceId, page: page);
+        _books.FinishBefore(book, user, at, session.DeviceId, page);
     }
 
     // Whether the book's file after itemId started for the user in this session in the last LateStopWindow (_starts).
@@ -193,13 +193,14 @@ public sealed partial class PlaybackMonitor
     // start cleared nothing, it counts, as any other.
     private bool NeverHeard(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, bool marked)
     {
-        if (e.Session is not { } session || (e.PlaybackPositionTicks is null && e.PlayedToCompletion))
+        if (e.Session is not { } session)
         {
             return false;
         }
 
-        var told = _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, e.PlaybackPositionTicks, ListeningClock());
-        NoteHeard(told, user, e.Item.Id, ref book);
+        var ticks = e.PlaybackPositionTicks ?? (e.PlayedToCompletion ? long.MaxValue : null); // completed with no place: past any
+        var told = _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, ticks, ListeningClock());
+        _books.NoteHeard(user, e.Item.Id, told);
         if (!told.Unheard)
         {
             return false;
