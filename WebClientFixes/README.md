@@ -550,25 +550,29 @@ only the plugin version, so each device keeps one cached copy of the script per 
 build embeds it without its opening comment, `//` comments, blank lines and indentation (as it does every script a plugin
 embeds: `tools/strip-scripts.targets`; over half of `fixes.js` goes; every other line break stays, so the script runs as
 written); the server reads and compresses it once, at start-up, and sends it as the device's `Accept-Encoding` asks:
-Brotli first, else gzipped (about a fifth larger), else plain. Browsers ask for Brotli only over HTTPS, so over plain
-HTTP they get gzip. Every build that runs the tests prints the size with Brotli. The edited page goes out as Jellyfin
+Brotli first (unless it ranks gzip higher), else gzipped (about a fifth larger), else plain. Browsers ask for Brotli only
+over HTTPS or from `localhost`, so over plain HTTP other devices get gzip. Every build that runs the tests prints the size with Brotli. The edited page goes out as Jellyfin
 sends it without the plugin: compressed by Jellyfin's own response compression as the device asks (the plugin takes the
 header off to read the plain page and puts it back before writing the edited one). That holds over HTTPS Jellyfin serves
 itself too: its compression is off there by default (ASP.NET Core's), but not for static files, which the page is.
 It also goes out with an ETag made from the edited page (a weak one, since its Brotli,
 gzip and plain copies share it) and Jellyfin's `Cache-Control: no-cache`, so a device loading it again gets a 304 with
-no body until the page changes (a switch, a check starting, an update). DogEar and Home Load Probe add their scripts to
-the same page the same way, each wrapping the next, and the outermost (DogEar, then Home Load Probe, in the order Jellyfin loads
-them) decides how the page is sent: inside one of them this plugin hands the page on plain and in full. Nothing on disk
+no body until the page changes (a switch, a check starting, an update). DogEar, Home Load Probe and Server
+Control Interface add their scripts to the same page the same way, each wrapping the next, and the outermost (the first
+of them installed, in that order: Jellyfin loads plugins by name) decides how the page is sent: inside one of them this plugin hands the page on plain and in full. Nothing on disk
 changes, so it survives Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the
 hooks of the fixes that are on, and only where a fix's bug can happen (the subtitle fix's on desktop Chromium, the
 Android app's waits for its `NavigationHelper` and `ExoPlayer` only in the app, the home screen fix's touch listener
 while a video is out in the app's player, the media keys fix acting only where the Plasma Browser Integration is on the
-page, the episode fix only in Jellyfin Desktop). Nothing in it polls between events: its timers are single looks a moment
-after one (the stale player 3 s after playback stops, say). There are two exceptions. The subtitle check, while it is
-checking, looks four times a second for at most 10 s after a video reads the subtitle setting, three times a page at
-most. And while the server is away with something playing or about to, `server-wait` asks for it again every 2 seconds:
-until the server answers or the player moves on, and for a next item five minutes at most.
+page, the episode fix only in Jellyfin Desktop). Most of its timers are single looks a moment after an
+event (the stale player 3 s after playback stops, say). The ones that repeat run only while something is awaited:
+- the subtitle check, while it is checking: four times a second for at most 10 s after a video reads the subtitle
+  setting, three times a page at most;
+- `server-wait`, while the server is away with something playing, or with the queue's next item due: every 2 seconds
+  until the server answers or the player moves on, and for a next item five minutes at most;
+- `keep-sign-in`, while the server can't answer the sign-in check at start-up: after 1 to 16 seconds, for 90 at most;
+- a report to the server: every 2 seconds until someone signs in, while the page is shown; one the server didn't take,
+  once a minute (a check's result ten times at most).
 
 While Jellyfin starts, a request for the script waits (`Web/ScriptAtStart.cs`): Jellyfin 12.4 sends its web pages 2 to 3
 seconds before it answers anything of a plugin's, with a 503 meanwhile, and a page never asks for a script again, so a

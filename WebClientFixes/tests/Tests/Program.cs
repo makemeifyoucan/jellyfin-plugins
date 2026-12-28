@@ -723,7 +723,7 @@ string Unbrotli(byte[] b) => ReadAll(new System.IO.Compression.BrotliStream(new 
 Check("0.14 api: gzipped when the device takes gzip, and the same script inside", gzScript is not null && gz.Response.Headers.ContentEncoding == "gzip" && gz.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Gunzip(gzScript.FileContents) == text && gzScript.FileContents.Length * 2 < script!.FileContents.Length, $"{gzScript?.FileContents.Length} vs {script?.FileContents.Length}");
 Check("0.14 api: Accept-Encoding read properly", FixesController.AcceptsGzip("gzip, deflate, br") && FixesController.AcceptsGzip("*") && !FixesController.AcceptsGzip("br") && !FixesController.AcceptsGzip("gzip;q=0") && !FixesController.AcceptsGzip("") && FixesController.AcceptsGzip("GZIP;q=0.5"));
 Check("api: Accept-Encoding: a coding named wins over \"*\" wherever it is, and q is read as a number", FixesController.AcceptsGzip("*;q=0, gzip") && !FixesController.AcceptsGzip("gzip;q=0, *") && !FixesController.AcceptsGzip("gzip;Q=0") && !FixesController.AcceptsGzip("gzip; q=0.") && FixesController.AcceptsGzip("gzip;q=0.001") && !FixesController.AcceptsBrotli("*, br;q=0") && FixesController.AcceptsBrotli("*;q=0, br"));
-// 0.15: Brotli where the device takes it (browsers and WebViews say br over HTTPS, only gzip over plain HTTP), and the script without its
+// 0.15: Brotli where the device takes it (browsers and WebViews say br over HTTPS or to localhost, only gzip over plain HTTP), and the script without its
 // comments, which were 40% of what was sent.
 var br = Controller(log2);
 br.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
@@ -731,6 +731,7 @@ br.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate, br, zstd";
 var brScript = br.GetScript() as FileContentResult;
 Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
 Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
+Check("api: Brotli only where the device doesn't rank gzip above it (\"*\" counts for gzip)", !FixesController.AcceptsBrotli("gzip;q=1.0, br;q=0.5") && !FixesController.AcceptsBrotli("br;q=0.5, *") && FixesController.AcceptsBrotli("br;q=0.5, gzip;q=0.5") && FixesController.AcceptsBrotli("gzip;q=0.5, br") && FixesController.AcceptsBrotli("br;q=0.5, gzip;q=0, *"));
 string Resource(string name) => ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream(name)!);
 // fixes.js as written, its parts in place, from the repository (the checks below read its indentation and comments).
 var repo = RepoRoot();
@@ -957,8 +958,8 @@ await app.StopAsync();
 
 // ---------------- 0.15 live: the edited page compressed as the device asks, with an ETag, and 304s
 // Web Client Fixes alone, outermost, with Jellyfin's response compression inside it and Jellyfin's Cache-Control on
-// index.html. A request marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for DogEar or Home Load Probe
-// wrapping Web Client Fixes: they take off Accept-Encoding and If-None-Match before it sees them.
+// index.html. A request marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for DogEar, Home Load Probe
+// or Server Control Interface wrapping Web Client Fixes: they take off Accept-Encoding and If-None-Match before it sees them.
 var someTag = FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page));
 var someStrong = someTag.Substring(2); // the same tag without W/, as a device or proxy may send it back
 Check("0.15 page: the ETag is weak (Brotli, gzip and plain share it), \"wcf-\" and 16 hex digits of the page's SHA-256, and another page has another", System.Text.RegularExpressions.Regex.IsMatch(someTag, "^W/\"wcf-[0-9a-f]{16}\"$") && someTag == FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
@@ -1037,7 +1038,10 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     var gzPage = await Load("gzip, deflate");
     Check("0.15 page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Gunzip(gzPage.Raw) == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
     var httpsPage = await Load("gzip, deflate, br, zstd", extra: ("X-Https", "1"));
-    Check("page: over HTTPS too, Brotli with the ETag (static files are compressed there)", httpsPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(httpsPage.Resp) == "br" && Unbrotli(httpsPage.Raw) == edited && hasTag && TagOf(httpsPage.Resp) == etag, $"{CodingOf(httpsPage.Resp)} {TagOf(httpsPage.Resp)}");
+    // The page not from a static file (/varied): plain over HTTPS, which shows that X-Https counts.
+    var variedHttp = await Load("br", path: "/varied/web/index.html");
+    var variedHttps = await Load("br", path: "/varied/web/index.html", extra: ("X-Https", "1"));
+    Check("page: over HTTPS too, Brotli with the ETag (static files are compressed there, nothing else)", CodingOf(variedHttp.Resp) == "br" && CodingOf(variedHttps.Resp) == string.Empty && httpsPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(httpsPage.Resp) == "br" && Unbrotli(httpsPage.Raw) == edited && hasTag && TagOf(httpsPage.Resp) == etag, $"{CodingOf(httpsPage.Resp)} {TagOf(httpsPage.Resp)}, not a static file: {CodingOf(variedHttp.Resp)}, over HTTPS {CodingOf(variedHttps.Resp)}");
     var plainPage = await Load("deflate");
     var nonePage = await Load(string.Empty);
     Check("0.15 page: plain where the device takes neither (or says nothing), the same page and ETag, Vary", new[] { plainPage, nonePage }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == string.Empty && Encoding.UTF8.GetString(p.Raw) == edited && Sized(p.Resp, p.Raw) && Varies(p.Resp) && TagOf(p.Resp) == etag) && hasTag, $"{CodingOf(plainPage.Resp)} {TagOf(plainPage.Resp)} {TagOf(nonePage.Resp)}");
@@ -4014,7 +4018,7 @@ sealed class MarksHttps : IStartupFilter
     };
 }
 
-// 0.15: stands for a plugin wrapping index.html the way Web Client Fixes does (DogEar, Home Load Probe), outside it: on a
+// 0.15: stands for a plugin wrapping index.html the way Web Client Fixes does (DogEar, Home Load Probe, Server Control Interface), outside it: on a
 // request marked X-Outer it takes off what the device asked for, so Web Client Fixes sees none of it.
 sealed class StripsLikeAnOuterPlugin : IStartupFilter
 {

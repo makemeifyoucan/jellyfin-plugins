@@ -32,7 +32,7 @@ public sealed class FixesController : ControllerBase
     /// The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes (the fixes it runs come in the
     /// script tag's data attributes, not the URL). Embedded as the build strips it (every script a plugin embeds:
     /// tools/strip-scripts.targets), read once and compressed once (at start-up: <see cref="PrepareScript"/>); sent
-    /// Brotli-compressed where the device takes br, else gzipped where it takes gzip.
+    /// Brotli-compressed where the device takes br and doesn't rank gzip above it, else gzipped where it takes gzip.
     /// </summary>
     [HttpGet("fixes.js")]
     [AllowAnonymous]
@@ -63,13 +63,17 @@ public sealed class FixesController : ControllerBase
     }
 
     /// <summary>Whether an Accept-Encoding header takes gzip, by name or "*" (and doesn't refuse it with q=0). Pure, for tests.</summary>
-    public static bool AcceptsGzip(string acceptEncoding) => Accepts(acceptEncoding, "gzip", true);
+    public static bool AcceptsGzip(string acceptEncoding) => Quality(acceptEncoding, "gzip", true) > 0;
 
-    /// <summary>Whether an Accept-Encoding header takes Brotli by name (not refused with q=0); "*" is left to gzip, which every device decodes. Pure, for tests.</summary>
-    public static bool AcceptsBrotli(string acceptEncoding) => Accepts(acceptEncoding, "br", false);
+    /// <summary>Whether an Accept-Encoding header takes Brotli by name (not refused with q=0), at least as gladly as gzip; "*" is left to gzip, which every device decodes. Pure, for tests.</summary>
+    public static bool AcceptsBrotli(string acceptEncoding)
+    {
+        var brotli = Quality(acceptEncoding, "br", false);
+        return brotli > 0 && brotli >= Quality(acceptEncoding, "gzip", true);
+    }
 
-    // The coding's q, else (with star) "*"'s, wherever each is in the header: taken unless it is 0 or neither is there.
-    private static bool Accepts(string acceptEncoding, string coding, bool star)
+    // The coding's q, else (with star) "*"'s, wherever each is in the header: 0 where neither is there.
+    private static double Quality(string acceptEncoding, string coding, bool star)
     {
         double? named = null, any = null;
         foreach (var part in acceptEncoding.Split(','))
@@ -103,7 +107,7 @@ public sealed class FixesController : ControllerBase
             }
         }
 
-        return (named ?? any ?? 0) > 0;
+        return named ?? any ?? 0;
     }
 
     /// <summary>Reads and compresses the script now, so the first device to ask for it doesn't wait (Brotli at its smallest takes a moment on a small server).</summary>
