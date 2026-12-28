@@ -182,6 +182,30 @@ static class LateStopTests
 
         Back("when it is a third item, whose Start wasn't done yet", "third", s => { s.Start(First, "a"); s.Start(Next, "b"); s.Start(Third, "c", beforeListeners: () => s.Stop(First, "a")); });
 
+        // Two Starts handled at once, both cleared by the late Stop before the listeners heard of either.
+        foreach (var (then, what) in new[] { (Third, "another item's"), (Next, "the same item's, sent twice") })
+        {
+            var s = world.New();
+            s.Start(First, "a");
+            s.Update(Next, 0, false, true);
+            var shown = s.Info.NowPlayingItem;
+            s.Start(then, "c", beforeListeners: () =>
+            {
+                s.Stop(First, "a");
+                s.Started(Next, "b", shown, 0);
+            });
+            check($"late-stop: of two Starts handled at once, the last one heard is put back: {what}", s.Shows == then.Name + " at 0", s.Shows);
+        }
+
+        // A limit: the earlier of the two is heard last. Nothing Jellyfin keeps tells which was shown last, so it shows
+        // until its own Stop or the next report.
+        var swapped = world.New();
+        swapped.Start(First, "a");
+        swapped.Start(Next, "b", beforeListeners: () => { swapped.Start(Third, "c"); swapped.Stop(First, "a"); });
+        var wrong = swapped.Shows;
+        swapped.Stop(Next, "b");
+        check("late-stop: heard the other way round, the item skipped shows until its own Stop (a limit)", wrong == "next at 0" && swapped.Shows == "nothing", $"{wrong}, {swapped.Shows}");
+
         var (one, other) = (world.New(), world.New());
         one.Start(First, "a");
         other.Start(Third, "c");
@@ -230,8 +254,6 @@ static class LateStopTests
         Nothing("at the item's own Stop, not done yet as a late one was", s => { s.Start(First, "a"); s.Start(Next, null, beforeListeners: () => { s.Stop(First, "a"); s.Clear(Next); }); s.Stopped(Next, null); });
         Nothing("when only its own Stop, which nothing tells apart from a later play's, came before its Start was done, and another late Stop after", s => { s.Start(First, "a"); s.Stop(First, "a"); s.Start(Next, null, beforeListeners: () => s.Stop(Next, null)); s.Stop(First, "a"); });
         Nothing("when two Starts were handled at once, and the session showed the other", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => s.Start(Third, "c")); s.Stop(First, "a"); });
-        Nothing("when the late Stop came once the later of two such Starts was done, before the other was", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Start(Third, "c"); s.Stop(First, "a"); }); });
-        Nothing("when that Stop was done last", s => { s.Start(First, "a"); s.Start(Next, "b", beforeListeners: () => { s.Start(Third, "c"); s.Clear(First); }); s.Stopped(First, "a"); });
 
         var next = world.New();
         next.Start(First, "a");
@@ -570,8 +592,12 @@ static class LateStopTests
             Update(item, position, false, true);
             var shown = Info.NowPlayingItem;
             beforeListeners?.Invoke();
-            Publish(new PlaybackStartEventArgs { Session = Info, Item = item, MediaInfo = shown, MediaSourceId = "source", PlaybackPositionTicks = position, PlaySessionId = id });
+            Started(item, id, shown, position);
         }
+
+        // A Start's second part: Jellyfin tells the listeners.
+        public void Started(BaseItem? item, string? id, BaseItemDto? shown, long position) =>
+            Publish(new PlaybackStartEventArgs { Session = Info, Item = item, MediaInfo = shown, MediaSourceId = "source", PlaybackPositionTicks = position, PlaySessionId = id });
 
         public void Report(BaseItem item, string? id, long position = 0, bool paused = false, bool automated = false, Action? beforeListeners = null)
         {

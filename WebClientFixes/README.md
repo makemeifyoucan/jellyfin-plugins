@@ -747,7 +747,6 @@ raises no event. With its switch on, under a lock, for each session:
   session then shows nothing at the Start. Unless the item's own Stop came last, the fix remembers what the Start's
   event holds (the item's details, position and media source), and whichever of the two events comes second puts the
   item back. The pause state and the rest come with its next report.
-  When two Starts overlap and nothing came between their events, which item plays is unknown: neither is put back.
 - At a Stop of another item that names a play session (Jellyfin's idle check names none), after which the session
   shows nothing, it puts back what it remembered. *Stepped in* counts each item put back, for its device.
 - What it put back it takes away again at the item's own Stop (the same item, or the same play session when the Start
@@ -772,6 +771,8 @@ What it leaves:
 - A Start and a Stop sent within a few milliseconds of each other can still be handled in the other order, as Jellyfin
   handles them today. Where that leaves a session showing nothing although an item plays (a quick skip through three
   items, 1 of 6 tries live), the next report shows it.
+- Of two Starts handled at the same moment (a quick skip) when a late Stop clears both, the last one the fix hears of is
+  put back. That can be the item skipped, until its own Stop is handled or the next report.
 - A report of the item before that the app sent just before its Stop, handled after the next item's Start, leaves
   that item cleared as before: the fix can't tell it from an app that went back.
 - A transcoded item can show as playing again after its Stop, when a report sent just before the Stop is handled after
