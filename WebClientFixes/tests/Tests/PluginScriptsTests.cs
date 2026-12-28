@@ -46,7 +46,7 @@ static class PluginScriptsTests
             };
             var refused = new[]
             {
-                Get(Script), Get(Script, [.. OverHttp, ("Sec-Fetch-Dest", "empty")]), Get(Script, [.. OverHttp, ("Range", "bytes=0-")]),
+                Get(Script), Get(Script, ("Accept", "*/*"), ("User-Agent", "curl/8.5.0")), Get(Script, [.. OverHttp, ("Sec-Fetch-Dest", "empty")]), Get(Script, [.. OverHttp, ("Range", "bytes=0-")]),
                 Get(Script, [.. OverHttp, ("Authorization", "MediaBrowser Token=x")]), Get(Script, [.. OverHttp, ("X-Emby-Token", "x")]), Get(Script, ("Accept", "application/json"), OverHttp[1]),
                 Get("/ServerControlInterface/Ping", OverHttp), Get("/web/ConfigurationPage?name=Other", ("Accept", "text/html")), Get("/nobody/has/this.js"), server.Ask(root + Other, [], HttpMethod.Post),
             };
@@ -92,30 +92,28 @@ static class PluginScriptsTests
 
         await using (var server = await Server.Start())
         {
-            var kept = server.Ask("/jellyemu/assets/injection/bundle.js", [("If-None-Match", "\"1\"")]);
+            var data = server.Ask("/JellyfinEnhanced/data", [.. OverHttp, ("If-None-Match", "\"1\"")]);
+            await Task.Delay(200);
+            server.Ready = true;
+            await Settle(data);
+            check("plugin-scripts: data the device has kept isn't counted", Got("304", data) && server.Stepped == 0, $"{Say([data])} {server.Stepped}");
+            server.Ready = false;
+            var kept = server.Ask(Other, [("If-None-Match", "\"1\"")]);
             await Task.Delay(200);
             server.Ready = true;
             await Settle(kept);
-            check("plugin-scripts: a script the device has kept counts too", Got("304", kept) && server.Stepped == 1, $"{Say([kept])} {server.Stepped}");
+            check("plugin-scripts: a script the device has kept is", Got("304", kept) && server.Stepped == 1, $"{Say([kept])} {server.Stepped}");
         }
 
-        // A browser has six connections to a server: a page that asks a plugin something every few seconds keeps some.
+        // Four files of one route, or four devices behind one address with the same browser.
         await using (var server = await Server.Start())
         {
-            var asked = new List<Task<string>>();
-            for (var i = 0; i < 6; i++)
-            {
-                asked.Add(server.Ask($"/JellyfinEnhanced/data?t={i}", OverHttp));
-                await Task.Delay(50);
-            }
-
-            var others = new[] { server.Ask(Script, OverHttp), server.Ask("/JellyfinEnhanced/data", [OverHttp[0], ("User-Agent", "Mozilla/5.0 (another device)")]) };
-            await Settle(Task.WhenAll(asked.Skip(3)));
-            await Task.Delay(200);
-            check("plugin-scripts: of what only might be a script, three wait at once for one address and device", Got("503", [.. asked.Skip(3)]) && asked.Take(3).Concat(others).All(r => !r.IsCompleted), Say(asked.Concat(others)));
+            var many = "abcd".SelectMany(file => new[] { server.Ask($"{Script}?file={file}", OverHttp), server.Ask(Script, OverHttp) }).ToArray();
+            await Task.Delay(500);
+            check("plugin-scripts: however many ask for one thing, all wait", many.All(r => !r.IsCompleted), Say(many));
             server.Ready = true;
-            await Settle(Task.WhenAll(asked.Concat(others)));
-            check("plugin-scripts: and those are answered once Jellyfin is ready", Got("200", [.. asked.Take(3), .. others]), Say(asked.Concat(others)));
+            await Settle(Task.WhenAll(many));
+            check("plugin-scripts: and all are sent it", Got("200", many), Say(many));
         }
 
         var registered = new ServiceCollection();
@@ -242,5 +240,5 @@ public sealed class OtherPluginController : ControllerBase
     public ActionResult Any() => Content("sent", "application/x-javascript");
 
     [HttpGet("JellyfinEnhanced/data")]
-    public ActionResult Data() => Ok(new { sent = true });
+    public ActionResult Data() => Request.Headers.IfNoneMatch.Count > 0 ? StatusCode(StatusCodes.Status304NotModified) : Ok(new { sent = true });
 }

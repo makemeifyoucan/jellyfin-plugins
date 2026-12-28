@@ -43,11 +43,6 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     // script. One in the address tells nothing, since a script's can have it too.
     private static readonly string[] SignIns = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token"];
 
-    // How many requests for one thing that only might be a script wait at once, for one device: a browser has six connections
-    // to a server, and a page that asks a plugin something every few seconds would fill them all.
-    private const int MaybesAtOnce = 3;
-
-    private readonly List<(string? Address, string Device, string? Path, string? Name)> _maybes = []; // under its own lock
     private readonly IServerApplicationHost _host;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly FixLog _log;
@@ -70,8 +65,7 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     /// <inheritdoc />
     public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates) =>
         _host.CoreStartupHasCompleted || !HttpMethods.IsGet(httpContext.Request.Method) || !IsOn ? Task.CompletedTask
-        : IsScriptOrStyle(httpContext.Request) ? WaitAsync(httpContext)
-        : MightBeScript(httpContext.Request) ? WaitAsMaybeAsync(httpContext)
+        : IsScriptOrStyle(httpContext.Request) || MightBeScript(httpContext.Request) ? WaitAsync(httpContext)
         : Task.CompletedTask;
 
     // One of Jellyfin's own sends plugins' files too: whatever a plugin lists with its pages, by the name asked for
@@ -86,45 +80,25 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
 
     // Over http, a script's Accept says that anything will do, and nothing names the page (12.4's index.html 14 has the browser
     // leave that out). A page's own request (fetch) that carries no sign-in looks the same, and can wait as well, but for
-    // Server Control Interface's, which asks how the start goes. A player asks for a range.
+    // Server Control Interface's, which asks how the start goes. Waiting ones can take all six of a browser's connections to
+    // the server, but Jellyfin would refuse nearly all else meanwhile; a limit on how many wait refused scripts too, where
+    // several come from one route, or from devices behind one address. A player asks for a range.
     private static bool MightBeScript(HttpRequest request) => request.Headers.Accept.ToString() == "*/*"
+        && IsBrowser(request.Headers.UserAgent.ToString())
         && !request.Headers.ContainsKey("Sec-Fetch-Dest")
         && !request.Headers.ContainsKey("Range")
         && !SignIns.Any(request.Headers.ContainsKey)
         && !request.Path.StartsWithSegments("/ServerControlInterface");
+
+    // Not a monitor or a command line. Jellyfin Desktop calls itself by its own name (jellyfin-desktop v1.12.0,
+    // SystemComponent.cpp 217-222: "JellyfinMediaPlayer 1.12.0 (...)").
+    private static bool IsBrowser(string agent) => agent.StartsWith("Mozilla/", StringComparison.Ordinal) || agent.StartsWith("Jellyfin", StringComparison.Ordinal);
 
     private static bool HasEnding(string? name) => name is not null
         && (name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".css", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsScriptOrStyleType(string? type) => type is not null
         && (type.Contains("javascript", StringComparison.OrdinalIgnoreCase) || type.Contains("css", StringComparison.OrdinalIgnoreCase));
-
-    private async Task WaitAsMaybeAsync(HttpContext context)
-    {
-        var request = context.Request;
-        var maybe = (context.Connection.RemoteIpAddress?.ToString(), request.Headers.UserAgent.ToString(), request.Path.Value, (string?)request.Query["name"]);
-        lock (_maybes)
-        {
-            if (_maybes.Count(m => m == maybe) >= MaybesAtOnce)
-            {
-                return;
-            }
-
-            _maybes.Add(maybe);
-        }
-
-        try
-        {
-            await WaitAsync(context).ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_maybes)
-            {
-                _maybes.Remove(maybe);
-            }
-        }
-    }
 
     // However long the start: nobody but the plugin can send its file, and it can't before.
     private async Task WaitAsync(HttpContext context)
@@ -133,11 +107,12 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
 
         // Counted once the plugin sends a script or a style: a name that ends in .js may not exist, and a page's own request
         // waits too. No device is named; the address only spaces the counts.
+        var asksForOne = IsScriptOrStyle(context.Request);
         var address = context.Connection.RemoteIpAddress?.ToString();
         context.Response.OnStarting(() =>
         {
             var response = context.Response;
-            if (response.StatusCode == StatusCodes.Status304NotModified // the device has kept it: no type is named
+            if ((response.StatusCode == StatusCodes.Status304NotModified && asksForOne) // the device has kept it: no type is named
                 || (response.StatusCode < StatusCodes.Status400BadRequest && IsScriptOrStyleType(response.ContentType)))
             {
                 _log.RecordSpaced(FixId, address, null, null, null, CountEvery);
