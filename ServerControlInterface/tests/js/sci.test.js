@@ -2861,6 +2861,21 @@ run(async () => {
         await shut(t);
     }
     {
+        // Cancel restart as the plan's own restart began: the server has no plan any more, and it wasn't cancelled.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        const cancel = () => t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
+        await until(cancel);
+        server.cancelStatus = 409;
+        server.plan = null;
+        t.click(cancel());
+        await wait(700); // past a look, had it asked for one
+        check('card: Cancel restart with the restart under way (409): says it is too late, and offers no other try', !!cancel() && cancel().disabled &&
+            cancel().textContent === 'Too late: Jellyfin is restarting or shutting down', t.card() ? t.card().textContent : 'no card');
+        await shut(t);
+    }
+    {
         // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. So with a
         // proxy's 404, Jellyfin's route gone for a moment. One already gone counts as cancelled.
         const server = makeServer();

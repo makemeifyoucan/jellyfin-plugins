@@ -1654,15 +1654,18 @@
 
     // Cancels, or dismisses, the planned restart with this id, never another planned since. Fails when it may still come: the
     // plugin has no 404 for it (gone already is as good), so that is a proxy's, or the plugin is gone and its plans with it.
+    // False when it is too late (409): Jellyfin restarts or stops, the plan's own restart perhaps.
     function cancelPlan(id) {
         return api('ServerControlInterface/Restart?plan=' + id, { method: 'DELETE' }).then(function (r) {
-            return r.ok || (r.status === 404 && look().then(function (answer) {
-                return answer && answer.without;
-            }));
-        }).then(function (gone) {
-            if (!gone) {
-                throw new Error();
+            if (r.ok || r.status === 409) {
+                return r.ok;
             }
+            return (r.status === 404 ? look() : Promise.resolve()).then(function (answer) {
+                if (!(answer && answer.without)) {
+                    throw new Error();
+                }
+                return true;
+            });
         });
     }
 
@@ -1703,7 +1706,11 @@
         } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
             var id = b.getAttribute('data-plan'); // the plan this card shows: the status may hold another by now
-            cancelPlan(id).then(function () {
+            cancelPlan(id).then(function (done) {
+                if (!done) {
+                    b.textContent = 'Too late: Jellyfin is restarting or shutting down'; // until the next look, or the connection lost
+                    return;
+                }
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
