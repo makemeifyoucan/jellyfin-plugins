@@ -24,7 +24,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// browser never asks for a script again: no fix ran, nor JellyEmu, say, until the page was reloaded.
 /// </para>
 /// <para>
-/// So a request for this plugin's script waits here, outside Jellyfin's 503, until Jellyfin is ready. The script is
+/// So a request for this plugin's script waits here, outside Jellyfin's 503, until Jellyfin is ready, and past
+/// <see cref="ReadyWait"/> is answered from here. The script is
 /// deferred and comes before jellyfin-web's own (<see cref="FixesInjectionStartupFilter.Inject"/>), so the page waits with
 /// it, showing Jellyfin's logo, and a fast device no longer ends on jellyfin-web's "Server Unavailable" page, which it
 /// stays on until a reload. A device that has kept the script asks for it too: a page sent meanwhile names it by an

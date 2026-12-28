@@ -192,10 +192,9 @@ static class ScriptAtStartTests
                 context.Request.Headers["Sec-Fetch-Dest"] = dest; // https alone
             }
 
-            var body = new MemoryStream();
-            context.Response.Body = body;
+            context.Response.Body = new MemoryStream();
             await _run(context);
-            Sent = body.Length;
+            Sent = context.Response.Body.Length;
             return context.Response.StatusCode;
         }
     }
