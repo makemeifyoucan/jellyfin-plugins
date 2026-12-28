@@ -299,7 +299,8 @@ function songOrVideoPlayer(player) {
 }
 
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers, which take
-// them out (step 3): this step into play is the first, so under every fix's.
+// them out (step 3): this step into play is the first, so under every fix's. And, for the plays they end, the streams noted
+// that the server closes by itself (closeLive).
 if (on['skipped-load'] || on['next-stop']) {
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
@@ -307,6 +308,12 @@ if (on['skipped-load'] || on['next-stop']) {
                 return numberPlay(pm, play, this, arguments);
             };
         });
+        onPlaybackEvent(pm, 'playbackstop', reported);
+    });
+    onEachPlayer(function (player) {
+        if (songOrVideoPlayer(player)) {
+            noteStreams(player);
+        }
     });
 }
 

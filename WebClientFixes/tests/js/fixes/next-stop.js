@@ -2,7 +2,7 @@
 'use strict';
 const {
     appliedCount, appliedDetails, cachedView, checks, checksOf, filmItem, firstStop, followed, heldBeforeAsked, introFilm, introTwice,
-    letOn, modeOf, nextStopDetail, nextStops, quiet, sheetHeld, songItem, test, THEME_PLAY, until, viewDefaults, viewKey, wait
+    letOn, liveChannels, modeOf, nextStopDetail, nextStops, quiet, sheetHeld, songItem, test, THEME_PLAY, until, viewDefaults, viewKey, wait
 } = require('../shared');
 
 test('next-stop', async check => {
@@ -255,16 +255,19 @@ test('next-stop', async check => {
     for (const t of [asked, watched]) { await t.ends(); await t.user(); await t.stop(); await t.fetch(); }
     for (const t of [clean, episodes]) { await t.ends(); await t.stop(); await t.user(); }
     await late.ends(); await late.user(); await late.stop(); await late.fetch();
-    // The next item a Live TV channel, its stream open on the server: left to play after the Stop.
+    // The next item a Live TV channel, its stream open on the server.
     await live.ends(); await live.user(); await live.stop();
-    const play = live.audio.play;
-    live.audio.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); };
+    const opened = liveChannels(live, [live.audio]);
     await live.fetch();
+    // A radio channel next, its HEAD request held at the Stop: its answer is withheld, and its stream closed.
+    const radio = await nextStops('f=next-stop', 'audio'), tuned = liveChannels(radio, [radio.audio]);
+    await radio.ends(); await radio.user(); await radio.fetch(); await radio.stop(); await radio.probe(); await radio.load();
+    check('next-stop: a radio channel next, loading at the Stop: not playing after it, its stream closed once', radio.stopped() && tuned.ends() === 'encoding 1,close 1', `${tuned.ends()} ${nextStopDetail(radio)}`);
     await wait(10100);
     check('next-stop check: the bug, once, and repaired', checksOf(asked) === 'next-stop:bug' && asked.stopped() && asked.next.plays === 0, `${checks(asked.posts)} ${nextStopDetail(asked)}`);
     check('next-stop watch: the bug reported, and the fix back on (repaired)', checksOf(watched) === 'next-stop:bug' && watched.stopped() && modeOf(watched.w, 'next-stop') === 'fix', checksOf(watched));
     check('next-stop check: Jellyfin carrying out a Stop the player held nothing for (a song\'s end), nothing played after: a clean pass, nothing counted', clean.stopped() && checksOf(clean) === 'next-stop:clean' && !appliedCount(clean.w, 'next-stop'), `${checks(clean.posts)} ${nextStopDetail(clean)}`);
-    check('next-stop check: ...a Live TV channel next, left to play after it: no clean pass, nothing judged', live.audio.plays === 1 && !checks(live.posts).length, `${checks(live.posts)} ${nextStopDetail(live)}`);
+    check('next-stop check: ...a Live TV channel next, coming after it: not started either, its stream closed; the bug, no clean pass', live.audio.plays === 0 && opened.ends() === 'encoding 1,close 1' && checksOf(live) === 'next-stop:bug', `${opened.ends()} ${checks(live.posts)} ${nextStopDetail(live)}`);
     check('next-stop check: two episodes, the video player hearing the Stop even empty: no clean pass, nothing judged', episodes.stopped() && !checks(episodes.posts).length, `${checks(episodes.posts)} ${nextStopDetail(episodes)}`);
     check('next-stop check: Jellyfin carrying out the Stop, the next episode\'s play coming after: the bug, no clean pass', checksOf(late) === 'next-stop:bug' && late.stopped(), `${checks(late.posts)} ${nextStopDetail(late)}`);
 });
@@ -980,13 +983,14 @@ test('next-stop', async check => {
 
 test('next-stop', async check => {
     // A first Live TV channel: the server opened its stream before the player's play, and closes it only at a stop
-    // report: left to play. And in a SyncPlay group, which waits for each member's start: left to play too.
+    // report, which a play refused never makes: closed by the fix. And in a SyncPlay group, which waits for each
+    // member's start: left to play.
     const [live, group] = await Promise.all([firstStop('f=&c=next-stop'), firstStop('f=&c=next-stop')]);
     await live.pick();
     live.goLive();
     await live.pm.stop(); await live.fetched();
-    check('next-stop: a Stop while a first Live TV channel opens: left to play (its stream on the server is closed only by a stop report), nothing counted or judged',
-        live.startedItems() === 'song1' && live.leftAlone(), live.detail());
+    check('next-stop: a Stop while a first Live TV channel opens: not started, its stream closed once, counted once',
+        !live.startedItems() && nothingOn(live) && live.ends() === 'encoding 1,close 1' && appliedCount(live.w, 'next-stop') === 1, live.ends() + ' ' + live.detail());
     group.pm.syncPlayEnabled = true;
     await group.pick(); await group.pm.stop(); await group.fetched();
     check('next-stop: a Stop while a SyncPlay group\'s first item loads: left to play (the group waits for each member\'s start), nothing counted or judged',
@@ -1433,8 +1437,8 @@ test('next-stop', async check => {
 test('next-stop', async check => {
     // A Live TV channel stopped as it loads: its stream on the server is closed by a stop report naming it. One picked
     // over a film: the Stop's report names it, and its answer is withheld. One picked twice over nothing: the first
-    // press's late start made that stream the player's, so the Stop's report names that one; the second's answer goes
-    // to Jellyfin, whose next stop closes it.
+    // press's late start made that stream the player's, so the Stop's report names that one; the second's answer is
+    // withheld too, and its stream closed by the fix.
     const live = async (over, twice) => {
         const t = await firstStop('f=next-stop', { slow: true });
         if (over) { await afterSong(t, over); }
@@ -1445,8 +1449,42 @@ test('next-stop', async check => {
         return t;
     };
     const [once, twice] = await Promise.all([live(filmItem('film0')), live(null, true)]);
-    check('next-stop: a channel picked over a film, Stop while it loads: reported stopped, not playing after it', once.stoppedItems() === 'film0,channel' && once.starts() === once.atStop && !once.pm.getCurrentPlayer(), once.detail());
-    check('next-stop: ...picked twice over nothing: the second\'s stream, which no stop report names, left to Jellyfin', twice.starts() === twice.atStop + 1 && !!twice.pm.getCurrentPlayer(), twice.detail());
+    check('next-stop: a channel picked over a film, Stop while it loads: reported stopped, which closes its stream, not playing after it', once.ends() === 'report 1' && once.stoppedItems() === 'film0,channel' && once.starts() === once.atStop && !once.pm.getCurrentPlayer(), once.detail());
+    check('next-stop: ...picked twice over nothing: nothing plays after it, and the second\'s stream, which no stop report names, is closed', twice.starts() === twice.atStop && !twice.plays() && !twice.pm.getCurrentPlayer() && twice.ends() === 'report 1,encoding 2,close 2', twice.ends() + ' ' + twice.detail());
+    // Its file loading, picked over nothing, a song or a film, its player's play never answered (hls.js's, once ended):
+    // ended at the Stop, counted then, and no spinner left turning.
+    const unanswered = async (fixes, over) => {
+        const t = await firstStop(fixes, { slow: true, registered: true, players: p => {
+            const play = p.video.play;
+            p.video.play = function (s) { const played = play.apply(this, arguments); return s.item.Id === 'channel' ? new Promise(() => {}) : played; };
+            return [p.audio, p.video];
+        } });
+        if (over) { await afterSong(t, over); }
+        await t.pick(filmItem('channel')); t.goLive(t.video); await t.fetched(); await until(() => t.loading().length > 0, 30000);
+        t.spun = t.spinner.shown;
+        await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(1500);
+        return t;
+    };
+    const [first, song, film, filmOff] = await Promise.all([unanswered('f=next-stop'), unanswered('f=next-stop', songItem('song0')), unanswered('f=next-stop', filmItem('film0')), unanswered('f=', filmItem('film0'))]);
+    for (const [t, what, ends] of [[first, 'nothing', 'encoding 1,close 1'], [song, 'a song', 'encoding 1,close 1'], [film, 'a film', 'report 1']]) {
+        check(`next-stop: a channel picked over ${what}, Stop while it loads, its play never answered: nothing plays, no spinner, its stream closed once`,
+            nothingOn(t) && !t.spinner.shown && t.ends() === ends && !t.w.__webClientFixes.failed.length, `${t.ends()} ${t.detail()}`);
+    }
+    check('next-stop: ...counted at the Stop where Jellyfin sets it aside', appliedCount(first.w, 'next-stop') === 1 && appliedCount(song.w, 'next-stop') === 1, first.detail() + ' | ' + song.detail());
+    // Over a film, then a song: Jellyfin's stop for the song names the channel's stream in its report. Its play answers
+    // only after a Stop pressed as the song loads: withheld, and its stream not closed a second time.
+    let answer = null;
+    const late = await firstStop('f=next-stop', { slow: true, registered: true, players: p => {
+        const play = p.video.play;
+        p.video.play = function (s) { const played = play.apply(this, arguments); return s.item.Id === 'channel' ? new Promise(resolve => { answer = resolve; }) : played; };
+        return [p.audio, p.video];
+    } });
+    await afterSong(late, filmItem('film0'));
+    await late.pick(filmItem('channel')); late.goLive(late.video); await late.fetched(); await until(() => late.loading().length > 0, 30000);
+    await late.pick(songItem('song1')); await late.fetched(); await followed();
+    await late.pm.stop(late.pm.getCurrentPlayer()); await followed(); answer(); await followed(); await wait(1500);
+    check('next-stop: a channel that a song is picked over, answering after a Stop: its stream closed once, by the report that names it', late.ends() === 'report 1' && late.startedItems() === 'film0' && nothingOn(late), late.ends() + ' ' + late.detail());
+    check('next-stop: ...off: over a film, the spinner turns on (the bug)', filmOff.spinner.shown, filmOff.detail());
 });
 test('next-stop', async check => {
     // Not a first item (a song plays): a film picked, Stop once its player's play is under way: ended there, before it
@@ -1500,7 +1538,7 @@ test('next-stop', async check => {
 test('next-stop', async check => {
     // Not a first item: a Live TV channel picked while a song plays, Stop before its play reaches the player. The
     // server opened its stream at the PlaybackInfo and closes it only at a stop report: refused, it stayed open on
-    // the tuner (seen live on 12.4). Left to play; a song the same way is refused.
+    // the tuner (seen live on 12.4), unless the fix closes it. A song the same way is refused.
     const [live, song] = await Promise.all([firstStop('f=&c=next-stop'), firstStop('f=next-stop')]);
     for (const t of [live, song]) {
         await afterSong(t);
@@ -1510,8 +1548,8 @@ test('next-stop', async check => {
         }
         await t.pm.stop(); await t.fetched();
     }
-    check('next-stop: a Live TV channel picked while a song plays, Stop before it starts: left to play (its stream on the server is closed only by a stop report), nothing counted for its play',
-        live.startedItems() === 'song0,song1' && live.plays() && !live.w.__webClientFixes.failed.length, live.detail());
+    check('next-stop: a Live TV channel picked while a song plays, Stop before it starts: not started, its stream closed once',
+        live.startedItems() === 'song0' && nothingOn(live) && live.ends() === 'encoding 1,close 1' && !live.w.__webClientFixes.failed.length, live.ends() + ' ' + live.detail());
     check('next-stop: ...a song picked the same way: not started', song.startedItems() === 'song0' && appliedCount(song.w, 'next-stop') >= 1, song.detail());
 });
 test('next-stop', async check => {

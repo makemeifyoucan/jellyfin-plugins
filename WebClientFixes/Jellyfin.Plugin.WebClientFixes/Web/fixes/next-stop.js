@@ -157,7 +157,6 @@ function otherQueuedPlayer(player) {
 // Left to Jellyfin, the Stop lost as without the fix:
 // - A video picked while an item plays in another player, once its play is under way in a player of Jellyfin's that isn't
 //   jellyfin-web's (mpv's: nextPlay), whose load can't be ended. A second Stop, once it plays, stops it.
-// - A Live TV channel (liveStream).
 // - An item picked once the pick before it has stopped the one playing (that pick's gap ends there, and no move begins,
 //   the player holding nothing): a Stop until the later one reaches its player. Not where skipped-load has let that
 //   player go for the later pick (its rule 8): with none current, the Stop is one before a first start.
@@ -429,7 +428,7 @@ function stopInMove(m, p, run) {
 // Left to Jellyfin, the Stop lost as without the fix:
 // - One in a SyncPlay group (playbackManager.syncPlayEnabled): the group waits for each member's start (syncPlay
 //   QueueCore.js v12.4 lines 169-197), which a withheld play never gives.
-// - A Live TV channel once the server has opened its stream (liveStream), and a play with no number.
+// - A play with no number.
 // - One under way in another plugin's player, or handed to a player with a queue of its own (the Android app's). Of
 //   one item picked twice for such a player, one list is still handed after the Stop: a list has only its items'
 //   options to go by, which are the newer pick's for both.
@@ -442,12 +441,10 @@ function stopInMove(m, p, run) {
 // noted (left), and isn't refused later.
 // While the fix only watches, nothing is torn down at the Stop: the bug shows as the item is about to play.
 
-// Which rule above (2 or 3) a play under way in a player (handed stream) meets at a Stop; 0: left to Jellyfin. Rule 3 is for a song's stream alone: a photo, book, PDF or comics player is handed the play's
-// options, which name no media type (playbackmanager.js v12.4 2290-2298).
+// Which rule above (2 or 3) a play under way in a player (handed stream) meets at a Stop; 0: left to Jellyfin. Rule 3 is
+// for a song's stream alone: a photo, book, PDF or comics player is handed the play's options, which name no media type
+// (playbackmanager.js v12.4 2290-2298).
 function stopRule(player, stream) {
-    if (liveStream(stream)) {
-        return 0;
-    }
     if (webPlayer(player)) {
         return player.__wcfLoad ? 2 : 0;
     }
@@ -571,7 +568,7 @@ function stoppedInGap(g) {
     if (stopsWithoutNext > g.heard) {
         if (g.empty && checking('next-stop')) {
             setTimeout(function () {
-                if (!g.bug && !g.played) {
+                if (!g.bug) {
                     evidence('next-stop', 'clean', 'Jellyfin carried out a Stop pressed as the next item was starting, and nothing played after');
                 }
             }, NEXT_CLEAN_AFTER);
@@ -650,16 +647,12 @@ function letGo(g, player, streamInfo) {
     }
 }
 
-// A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches
-// or the play has a live stream open on the server.
+// A held item's play, coming after the Stop (g's): not started (its answer never comes), unless the fix only watches.
 function heldPlay(g, play, player, streamInfo) {
-    if (liveStream(streamInfo)) {
-        g.played = true; // left to Jellyfin (see liveStream), nothing judged: no clean pass either
-        return play();
-    }
     if (!notedBug(g, stopWords(g).bug)) {
         return play();
     }
+    closeLive(streamInfo);
     try {
         letGo(g, player, streamInfo);
         finishStop(g, player);
@@ -723,6 +716,7 @@ function withheldAnswer(g, player, streamInfo, load, bugDetail, done) {
     if (!notedBug(g, bugDetail)) {
         return false;
     }
+    closeLive(streamInfo);
     try {
         letGo(g, player, streamInfo);
         finishStop(g, player);
@@ -762,9 +756,9 @@ function nextPlay(streamInfo, begin, player) {
         }) : play();
     }
     var paged = streamInfo.mediaType === 'Video' && streamInfo.fullscreen !== false; // asks for the video page
-    if ((paged && player !== g.from && !webPlayer(player)) || liveStream(streamInfo)) {
-        // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above; liveStream). Any other is
-        // withheld, below: a Stop empties its player (endUnderWay), which then never begins to play, nor asks for the page.
+    if (paged && player !== g.from && !webPlayer(player)) {
+        // Under way from here, and left to Jellyfin, a Stop lost as without the fix (above). Any other is withheld,
+        // below: a Stop empties its player (endUnderWay), which then never begins to play, nor asks for the page.
         gap = null;
         return play();
     }
@@ -804,9 +798,7 @@ function nextPlay(streamInfo, begin, player) {
 //   without which onPlaybackChanging throws at the next pick (line 3617) and the pick is lost. But it is a late start
 //   (__wcfLate, on its stream), which ends neither the gap nor the move of what was picked over it.
 // Only jellyfin-web's own audio and video players: their 'stopped' comes as the element is emptied
-// (onEndedInternal), never late from the item before. Not in a SyncPlay group, which waits for each start, nor a
-// channel's stream the Stop's report didn't name (picked twice over nothing, the first press's late start made its
-// own the player's): only a stop report closes it (liveStream), so Jellyfin has it playing, for its next stop.
+// (onEndedInternal), never late from the item before. Not in a SyncPlay group, which waits for each start.
 
 // 'stopped' from a player: its loads not answered yet are over, and the element they load on is kept, as the player's
 // destroy, after this, lets go of it.
@@ -832,10 +824,13 @@ function endedLoad(streamInfo, play, player) {
             streamInfo.__wcfLate = true;
             return false;
         }
-        if (!load.ended || foundPm.syncPlayEnabled || (liveStream(streamInfo) && load.stream !== streamInfo) ||
+        if (!load.ended || foundPm.syncPlayEnabled ||
             !bug('next-stop', 'Stop pressed while an item loaded: Jellyfin was about to have it playing')) {
             return false;
         }
+        // A channel's, unless the Stop's report named it: of two picks over nothing it names the first, whose late
+        // start made its own stream the player's.
+        closeLive(streamInfo);
         attempt('a player\'s play', letLoadGo, [player, load]); // failing, withheld all the same
         return true;
     });

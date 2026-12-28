@@ -2,7 +2,7 @@
 'use strict';
 const { followed, sleep, turns, until, wait } = require('./run');
 const { appliedCount, checksOf } = require('./checks');
-const { filmItem, jellyfinPlayback, songItem } = require('./playback');
+const { filmItem, jellyfinPlayback, liveChannels, songItem } = require('./playback');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) with a queue playing: songs(n) or films(n).
 // An item on its way waits for the server's answer: answer() lets the oldest go, as far as its start; settle()
@@ -195,7 +195,7 @@ async function firstStop(fixes, opts = {}) {
     t.leftAlone = () => t.plays() && !appliedCount(t.w, 'next-stop') && !checksOf(t); // left to play, nothing counted or judged
     // Makes what the audio player (or player) is handed next a live stream's, as the server's PlaybackInfo does for a channel.
     // Called after the pick: over the fix's wrapper, put there at the pick.
-    t.goLive = (player = t.audio) => { const play = player.play; player.play = function (streamInfo) { streamInfo.liveStreamId = 'live1'; return play.apply(this, arguments); }; };
+    t.goLive = (player = t.audio) => { t.ends = liveChannels(t, [player]).ends; };
     t.detail = () => `started ${t.startedItems()} plays ${t.plays()} current ${!!t.pm.getCurrentPlayer()} spinner ${spinner.shown} counted ${appliedCount(t.w, 'next-stop')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
     return t;
 }

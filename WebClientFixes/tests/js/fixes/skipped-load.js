@@ -1,14 +1,15 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, sheetHeld, shiftClock, songItem, test, THEME_PLAY, until, wait
+    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, sheetHeld, shiftClock, songItem, test, THEME_PLAY, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
 // audio player's HEAD request goes through the page's fetch. held.head: such a request waits for head(); held.file:
 // an element's file waits for file(id). pick(item): playbackManager.play, as far as the player's play, or, with
 // held.info, the server's PlaybackInfo (info(): the oldest let go). sounding(): the items heard, in the page or out
-// of it. now(): what playbackManager has playing. opts.live: what the video player is handed is a channel's stream.
+// of it. now(): what playbackManager has playing. opts.live: what the video player (or the one it names) is handed is a
+// channel's stream (liveChannels: ends()).
 async function skips(fixes, opts = {}) {
     const heads = [], held = { head: false, file: false, info: false }, seen = [], ratios = [];
     let t = null;
@@ -36,15 +37,9 @@ async function skips(fixes, opts = {}) {
                 };
             });
             return list;
-        },
-        // A channel's stream, as the server's PlaybackInfo has it: over the fix's wrapper.
-        made: (pm, { video }) => {
-            if (opts.made) { opts.made(pm); }
-            if (!opts.live) { return; }
-            const play = video.play;
-            video.play = function (s) { s.liveStreamId = 'live1'; return play.apply(this, arguments); };
         }
     }));
+    const channels = opts.live ? liveChannels(t, [t[opts.live === true ? 'video' : opts.live]], { shared: opts.shared }) : null; // over the fix's wrapper
     if (opts.app) { t.hand(); await followed(); }
     const itemOf = el => (/\/(song\w*|film\w*|theme\w*)\//.exec(el.getAttribute('src') || '') || [])[1];
     const file = async id => { const el = t.loading().find(e => itemOf(e) === id); if (el) { t.media.metadata(el, 180); } await followed(); };
@@ -61,14 +56,14 @@ async function skips(fixes, opts = {}) {
     // pick, held at what (head, file or info) as it is made.
     const pickHeld = async (what, item, more) => { held[what] = true; await pick(item, more); held[what] = false; };
     return Object.assign(t, {
-        heldBack: held, ask, pick, pickHeld, file,
+        heldBack: held, ask, pick, pickHeld, file, ends: () => (channels ? channels.ends() : ''),
         head: async error => { const answer = heads.shift(); if (answer) { answer(error); } await followed(); await wait(50); },
         info: async () => { t.pm.release('playbackInfo'); await followed(); await wait(50); },
         sounding: () => t.elements().filter(el => el.getAttribute('src') && !el.paused && el.readyState > 0).map(itemOf).join(),
         now: () => { const p = t.pm.getCurrentPlayer(); return p && p.streamInfo ? p.streamInfo.item.Id : null; },
         handed: () => seen.length, ratios: () => ratios.join(),
         counted: () => appliedCount(t.w, 'skipped-load'), failed: () => t.w.__webClientFixes.failed.join(),
-        detail: () => `sounding ${t.sounding()} now ${t.now()} current ${t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id} starts ${t.startedItems()} stopped ${t.stoppedItems()} handed ${seen} counted ${t.counted()} failed ${t.failed()}`
+        detail: () => `sounding ${t.sounding()} now ${t.now()} current ${t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id} starts ${t.startedItems()} stopped ${t.stoppedItems()} handed ${seen} ends ${channels ? channels.ends() : ''} counted ${t.counted()} failed ${t.failed()}`
     });
 }
 // hls.js, which loads as a page first needs it, held back: run each of the list for it to come.
@@ -302,7 +297,7 @@ test('skipped-load', async check => {
     await loading.file('theme1'); await wait(500); const silent = !loading.sounding() && !loading.now();
     await loading.info(); await until(() => loading.now() === 'film1', 9000); await followed();
     check('skipped-load: a theme song whose file comes once a film is picked never starts', silent && loading.sounding() === 'film1' && loading.startedItems() === 'film1' && loading.counted() === 1 && !loading.failed(), `${silent} ${loading.detail()}`);
-    // A film that still loads as the theme song comes: a channel (no load here), one loading again, one that never does.
+    // A film that still loads as the theme song comes: a channel, one loading again, one that never does.
     const during = async (opts, meanwhile) => {
         const t = await skips('f=skipped-load', opts);
         await t.pickHeld('info', ...THEMES); await meanwhile(t);
@@ -311,7 +306,7 @@ test('skipped-load', async check => {
     };
     const channel = await during({ live: true }, t => t.pickHeld('file', film1));
     await channel.file('film1'); await until(() => channel.now() === 'film1', 9000);
-    check('skipped-load: a theme song coming as a channel loads never starts', channel.quiet && channel.sounding() === 'film1' && channel.startedItems() === 'film1' && !channel.failed(), channel.detail());
+    check('skipped-load: a theme song coming as a channel loads never starts', channel.quiet && channel.sounding() === 'film1' && channel.startedItems() === 'film1' && !channel.ends() && !channel.failed(), channel.detail());
     const again = await during({}, async t => {
         await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
         t.media.defaultDuration = undefined; newQuality(t); await wait(500);
@@ -486,11 +481,44 @@ test('skipped-load', async check => {
     check('skipped-load: a film passed is torn down once', once === 1 && destroyed === 1 && t.sounding() === 'song3' && t.counted() === 1, `${once} ${destroyed} ${t.detail()}`);
 });
 test('skipped-load', async check => {
-    // Left alone: a Live TV channel; a SyncPlay group; another plugin's player.
-    const live = await skips('f=skipped-load', { live: true });
-    await live.pickHeld('file', film1);
-    await live.pick(song2); await live.file('film1');
-    check('skipped-load: a channel still loading as a song is picked is left to Jellyfin (only a stop report closes its stream)', /film1/.test(live.sounding()) && !live.counted(), live.detail());
+    // A Live TV channel, its stream opened by the server, loading as something else is picked with nothing playing: a
+    // song; another channel, or the same one again (an M3U one's stream then has one id for both); picked over a film,
+    // where Jellyfin stops the first for the second. Each stream that doesn't play is closed once, by a stop report
+    // that names it, or by the fix.
+    const zap = async (fixes, over, second, opts) => {
+        const t = await skips(fixes, Object.assign({ live: true }, opts, opts && opts.silent ? { players: p => {
+            const play = p.video.play;
+            p.video.play = function (s) { const played = play.apply(this, arguments); return s.item.Id === 'film1' ? new Promise(() => {}) : played; };
+            return [p.audio, p.video];
+        } } : {}));
+        if (over) { t.heldBack.file = false; await t.pick(over); await until(() => t.now() === over.Id, 9000); await followed(); }
+        await t.pickHeld('file', station);
+        await t.pick(second); await until(() => t.now() === second.Id, 9000); await followed();
+        await t.file('film1'); await wait(1500);
+        t.playing = t.sounding() + ' ' + t.now(); t.before = t.ends();
+        await t.pm.stop(); await wait(1500);
+        return t;
+    };
+    const station2 = Object.assign({}, film2, { Type: 'TvChannel' });
+    const [live, liveOff, other, silent, same, overFilm] = await Promise.all([zap('f=skipped-load', null, song2), zap('f=', null, song2), zap('f=skipped-load', null, station2), zap('f=skipped-load', null, station2, { silent: true }),
+        zap('f=skipped-load', null, station2, { shared: true }), zap('f=skipped-load', film2, station2)]);
+    check('skipped-load: a channel still loading as a song is picked: the song plays alone, the channel\'s stream closed once, its transcode first', live.playing === 'song2 song2' && live.before === 'encoding 1,close 1' && live.ends() === live.before && live.counted() === 1 && !live.failed(), live.playing + ' ' + live.detail());
+    check('skipped-load: ...off: both play, and a Stop ends one (the bug)', liveOff.playing.split(' ')[0].split(',').length === 2 && !!liveOff.sounding(), liveOff.playing + ' ' + liveOff.detail());
+    check('skipped-load: ...another channel: it plays, the first one\'s stream closed once, and its own by the Stop\'s report alone', other.playing === 'film2 film2' && other.ends() === 'encoding 1,close 1,report 2' && !other.sounding() && !other.failed(), other.playing + ' ' + other.detail());
+    check('skipped-load: ...the same where the first one\'s play is never answered (hls.js\'s, once ended)', silent.playing === 'film2 film2' && silent.ends() === 'encoding 1,close 1,report 2' && !silent.failed(), silent.playing + ' ' + silent.detail());
+    check('skipped-load: ...two streams with one id: each ended once', same.playing === 'film2 film2' && same.ends() === 'encoding 1,close 0,report 0' && !same.failed(), same.playing + ' ' + same.detail());
+    check('skipped-load: ...picked over a film: Jellyfin\'s own report closes the first one, not the fix', overFilm.playing === 'film2 film2' && /^(report 1,)?report 2,report 3$/.test(overFilm.ends()) && !overFilm.failed(), overFilm.playing + ' ' + overFilm.detail());
+    // A radio channel picked over a song, held at its HEAD request, then a film: the audio player, current till the film
+    // plays, is given the radio's stream to hold its place (rule 5) without the id its report has named already.
+    const radio = await skips('f=skipped-load', { live: 'audio' });
+    await radio.pick(song1); await until(() => radio.now() === 'song1', 9000); await followed();
+    await radio.pickHeld('head', song2); await radio.pickHeld('file', film1); await radio.head(); await wait(500);
+    newQuality(radio); await until(() => /close/.test(radio.ends()), 9000).catch(() => {}); // a remote control's: loaded again for nothing, its stream opened anew
+    await radio.pick(song3); await until(() => radio.now() === 'song3', 9000); await followed();
+    check('skipped-load: a radio channel dropped in the current player: its stream (the second) closed once, by the report that names it, and the one opened as its place is loaded again, by the fix', radio.ends() === 'report 1,report 2,encoding 3,close 3' && radio.sounding() === 'song3' && !radio.failed(), radio.detail());
+});
+test('skipped-load', async check => {
+    // Left alone: a SyncPlay group; another plugin's player.
     // A reload of the item that loads (a quality change) isn't another pick.
     const reload = await skips('f=skipped-load');
     await reload.pick(film1); await until(() => reload.now() === 'film1', 9000);
@@ -584,13 +612,12 @@ test('skipped-load', async check => {
     check('skipped-load: a film with an intro alone: the intro plays, handed no number', introAlone.sounding() === 'filmintro' && introAlone.ratios() === 'undefined' && !introAlone.counted() && !introAlone.failed(), introAlone.detail() + ' ' + introAlone.ratios());
 });
 test('skipped-load', async check => {
-    // Round 1 of the review. A channel picked, its stream opened by the server, then a song: the channel's stream is
-    // handed on (only a stop report closes it).
+    // Round 1 of the review. A channel picked, its stream opened by the server, then a song.
     const live = await skips('f=skipped-load', { live: true });
     await live.pickHeld('info', film1); live.pm.unhold('playbackInfo');
     await live.pick(song2); await until(() => live.now() === 'song2', 9000); await followed();
     await live.info(); await wait(1500);
-    check('skipped-load: a Live TV channel picked before a song is handed to its player all the same', /handed song2,film1/.test(live.detail()) && !live.counted() && !live.failed(), live.detail());
+    check('skipped-load: a Live TV channel picked before a song, its stream come after: not handed to its player, and closed once', live.handed() === 1 && live.sounding() === 'song2' && live.ends() === 'encoding 1,close 1' && live.counted() === 1 && !live.failed(), live.detail());
     // Next, the coming song being fetched (the audio player current with no stream), then a film: as without the fix,
     // the film is lost (Jellyfin's) and the song plays alone; the player isn't let go of for a play with no number.
     const next = async fixes => {
@@ -638,8 +665,8 @@ test('skipped-load', async check => {
     check('skipped-load: a song picked as a second film is fetched: the video player\'s box doesn\'t stay in the page', !boxes[0].box && boxes[0].destroyed === 1 && boxes[0].sounding() === 'song2' && !boxes[0].failed(), boxes[0].detail());
     check('skipped-load: ...a third film goes on in it', boxes[1].box && !boxes[1].destroyed && boxes[1].sounding() === 'film3' && !boxes[1].failed(), boxes[1].detail());
     // A song playing, a channel picked, then another song as the channel's stream is opened (live), or its stream is one
-    // the server didn't open: as without the fix, the song is lost (Jellyfin's) and the channel plays alone, where a
-    // Stop ends it. The player isn't let go of for the song: the channel's stream couldn't be withheld.
+    // the server didn't open: the song plays alone, and the channel's stream is closed. Without the fix the song is lost
+    // (Jellyfin's), and the channel plays.
     const tuned = async (fixes, live, twice) => {
         const t = await skips(fixes, { live });
         await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
@@ -651,8 +678,8 @@ test('skipped-load', async check => {
         return t;
     };
     const [tunedOn, tunedOff, plain, tunedTwice] = await Promise.all([tuned('f=skipped-load', true), tuned('f=', true), tuned('f=skipped-load', false), tuned('f=skipped-load', true, true)]);
-    check('skipped-load: ...and so with two songs picked as it is opened: the first one lost doesn\'t let the second play beside the channel', tunedTwice.playing === 'film1 film1' && !tunedTwice.sounding() && !tunedTwice.failed(), tunedTwice.playing + ' ' + tunedTwice.detail());
-    check('skipped-load: a song picked as a channel picked over a playing song is opened: the channel plays alone, as without the fix, and a Stop ends it', tunedOn.playing === 'film1 film1' && tunedOff.playing === 'film1 film1' && plain.playing === 'film1 film1' && !plain.sounding() && !tunedOn.sounding() && !tunedOn.counted() && !tunedOn.failed(), tunedOn.playing + ' ' + tunedOn.detail() + ' | off ' + tunedOff.playing + ' ' + tunedOff.detail() + ' | not opened ' + plain.playing + ' ' + plain.detail());
+    check('skipped-load: ...and so with two songs picked as it is opened: the second plays', tunedTwice.playing === 'song3 song3' && tunedTwice.ends() === 'encoding 1,close 1' && !tunedTwice.sounding() && !tunedTwice.failed(), tunedTwice.playing + ' ' + tunedTwice.detail());
+    check('skipped-load: a song picked as a channel picked over a playing song is opened: the song plays alone, the channel\'s stream closed, and a Stop ends it; off, it is lost', tunedOn.playing === 'song2 song2' && tunedOff.playing === 'film1 film1' && plain.playing === 'song2 song2' && !plain.sounding() && !tunedOn.sounding() && tunedOn.ends() === 'encoding 1,close 1' && !plain.ends() && tunedOn.counted() === 1 && !tunedOn.failed(), tunedOn.playing + ' ' + tunedOn.detail() + ' | off ' + tunedOff.playing + ' ' + tunedOff.detail() + ' | not opened ' + plain.playing + ' ' + plain.detail());
     // A channel has a number as anything else: picked first and answered late, it is refused where the players are
     // asked, no stream of it opened yet; picked last, the song before it is.
     const late = async (first, second, live) => {
@@ -665,9 +692,8 @@ test('skipped-load', async check => {
     const [stale, staleSong, stalePlain] = await Promise.all([late(station, song2, true), late(song1, station, true), late(station, song2, false)]);
     check('skipped-load: a channel picked before a song and answered late isn\'t played over the song', stale.sounding() === 'song2' && stale.now() === 'song2' && stale.counted() === 1 && stalePlain.sounding() === 'song2' && !stale.failed(), stale.detail() + ' | not opened ' + stalePlain.detail());
     check('skipped-load: ...and a song picked before a channel and answered late isn\'t played over the channel', staleSong.sounding() === 'film1' && staleSong.now() === 'film1' && staleSong.counted() === 1 && !staleSong.failed(), staleSong.detail());
-    // A pick lost (as before) while a channel is fetched is forgotten: a still older pick, held up, is refused all the
-    // same once the channel plays, its stream opened by the server or not. One made while a film loads plays, and that
-    // older one is refused too.
+    // A pick made while a film loads, or a channel is fetched, its stream opened by the server or not, plays, and a still
+    // older one, held up, is refused.
     const forgotten = async (item, what, live) => {
         const t = await skips('f=skipped-load', { live });
         await t.pick(song1); await until(() => t.now() === 'song1', 9000); await followed();
@@ -676,13 +702,13 @@ test('skipped-load', async check => {
         if (what === 'file') { t.media.defaultDuration = 180; }
         await t.ask(song2);
         if (what === 'file') { await t.file('film1'); } else { await t.info(); }
-        await until(() => t.now() === (what === 'file' ? 'song2' : 'film1'), 9000); await followed();
+        await until(() => t.now() === 'song2', 9000); await followed();
         t.pm.release('precheck'); await followed(); await wait(1500);
         return t;
     };
     const kept = await Promise.all([forgotten(film1, 'file'), forgotten(station, 'info', true), forgotten(station, 'info', false)]);
     check('skipped-load: a pick made while a film loads plays, and a still older one, held up, doesn\'t play over it', kept[0].sounding() === 'song2' && kept[0].now() === 'song2' && kept[0].counted() === 2 && !kept[0].failed(), kept[0].detail());
-    check('skipped-load: a pick lost while a channel is fetched doesn\'t let a still older pick play over it', kept.slice(1).every(t => t.sounding() === 'film1' && t.now() === 'film1' && t.counted() === 1 && !t.failed()), kept.map(t => t.detail()).join(' | '));
+    check('skipped-load: ...so does one made while a channel is fetched', kept.slice(1).every(t => t.sounding() === 'song2' && t.now() === 'song2' && t.counted() === 2 && !t.failed()) && kept[1].ends() === 'encoding 1,close 1', kept.map(t => t.detail()).join(' | '));
     // Android app: a film picked for the app's player, its list held up, then a song: the film isn't opened over it.
     const app = await skips('f=skipped-load', APP);
     await app.pickHeld('info', film1); app.pm.unhold('playbackInfo');
@@ -811,12 +837,12 @@ test('skipped-load', async check => {
     await film.file('film1'); await wait(500);
     film.media.defaultDuration = 180; film.pm.unhold('playbackInfo'); await film.info(); await until(() => film.now() === 'songbook1', 9000); await followed();
     check('skipped-load: a film loading as a book is picked is ended before it begins to play', !left && !began && film.sounding() === 'songbook1' && film.startedItems() === 'songbook1' && film.counted() === 1 && !film.failed(), `${left} ${began} ${film.detail()}`);
-    // A channel whose stream the server didn't open, picked before a song and fetched as that one loads: handed on, it plays.
+    // A channel whose stream the server didn't open, picked before a song and fetched as that one loads: the song plays.
     const tuned = await skips('f=skipped-load');
     await tuned.pickHeld('info', station); tuned.pm.unhold('playbackInfo');
     await tuned.pickHeld('file', song2); await until(() => tuned.loading().length, 9000);
-    tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now(), 9000).catch(() => {}); await followed();
-    check('skipped-load: a channel picked before a song and handed on as the song loads plays, not nothing', tuned.sounding() === 'film1' && tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
+    tuned.media.defaultDuration = 180; await tuned.info(); await tuned.file('song2'); await until(() => tuned.now(), 9000).catch(() => {}); await followed();
+    check('skipped-load: a channel picked before a song, its stream come as the song loads: the song plays', tuned.sounding() === 'song2' && tuned.now() === 'song2' && !tuned.failed(), tuned.detail());
 });
 test('skipped-load', async check => {
     // Round 2. A song loading where another played, its file come as that player's stop fades out for the next pick.
@@ -936,13 +962,13 @@ test('skipped-load', async check => {
     stopped.file('songbook1'); for (let i = 0; i < 5000 && !stopped.startedItems(); i++) { await wait(1); } await stopped.pm.stop();
     stopped.media.defaultDuration = 180; await stopped.file('song3'); await wait(1500);
     check('skipped-load: a song loading as a book starts, stopped at once, doesn\'t play', stopped.startedItems() === 'songbook1' && !stopped.sounding() && !stopped.pm.getCurrentPlayer() && !stopped.failed(), stopped.detail());
-    // A channel fetched once the book has started is handed on, as before (firstPlay), and not dropped as it plays.
-    const tuned = await besideBooks('f=skipped-load');
+    // A channel fetched once the book has started: not played either, its stream closed.
+    const tuned = await besideBooks('f=skipped-load', { live: true });
     await bookLoads(tuned);
     await tuned.pickHeld('info', station); tuned.pm.unhold('playbackInfo');
     await bookStarts(tuned);
-    tuned.media.defaultDuration = 180; await tuned.info(); await until(() => tuned.now() === 'film1', 5000).catch(() => {});
-    check('skipped-load: a channel fetched once a book has started plays, as before', tuned.now() === 'film1' && !tuned.failed(), tuned.detail());
+    tuned.media.defaultDuration = 180; await tuned.info(); await wait(1000);
+    check('skipped-load: a channel fetched once a book has started isn\'t played beside it, its stream closed', tuned.sounding() === 'songbook1' && tuned.now() === 'songbook1' && tuned.ends() === 'encoding 1,close 1' && !tuned.failed(), tuned.detail());
 });
 test('skipped-load', async check => {
     // The final round after round 8. DogEar's player not there, a marked book plays in Jellyfin's audio player, and is

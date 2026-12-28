@@ -24,7 +24,8 @@
 //    the current player, unless that newer one is itself lost (8). The newer one may be for another plugin's player,
 //    whose play is out of sight: a song whose file came late played beside the DogEar book picked after it, out of
 //    reach of the book's Stop (seen live on 12.4). And a film ended only as it began to play would have asked for the
-//    video page (htmlVideoPlayer/plugin.js v12.4 1107-1127).
+//    video page (htmlVideoPlayer/plugin.js v12.4 1107-1127). A Live TV channel's stream, which the server has opened by
+//    then, is closed with its load, or as its play goes no further (closeLive).
 // 3. The answer to an over load's HEAD request never comes, so its player never gets the source.
 // 4. An over load's play answers all the same: aborted, or playing (it waited for something else: hls.js, on its way
 //    the first time a page needs it, 179-196). dropLoad (withheld), when
@@ -60,7 +61,7 @@
 //    still the one jellyfin-web's pages show (67-77): the play goes on as over nothing. Only where that one before is
 //    sure to go no further (canEndNewest): still being fetched, it is refused as it comes (7); loading in one of
 //    jellyfin-web's players, its load is ended (2). Not when left so by Next, whose song has no number and would then
-//    play beside the pick; nor by a play handed to any other player; nor by a channel's, whose stream is handed on.
+//    play beside the pick; nor by a play handed to any other player.
 //    Not given a stream to hold its place (5): playbackManager would report the item it had as stopped again, at 0:00.
 //    Jellyfin's own stop of that player for another player's item tears it down (3626-3631): done here in its place, or
 //    a film's box stays in the page (seen live on 12.4). And it is remembered (letGoPlayer): nothing started since, a
@@ -78,22 +79,17 @@
 // are in. A play with no number (theme media, Next) is told from the others by where it is, as before. A newer play
 // that fails once the older one was refused or dropped leaves nothing playing. A play is numbered as
 // playbackManager.play is called: what jellyfin-web asks the server for first (an instant mix, a trailer, a programme
-// of a channel) counts as picked when that answer comes. A channel is refused only where the players are asked, before
-// the server opens its stream, which only a stop report closes: once fetched it is handed on, as is any other stream
-// the server opened (liveStream), and something picked meanwhile over a playing item is lost, as before; over nothing,
-// the one whose stream comes last plays (beside a book of another plugin's player; so it does where rule 8 let go of
-// the player for it). Lost as before, too: a pick made while the one before it, picked over a playing item, loads in
-// a player that isn't one of jellyfin-web's two; and Next, pressed as a pick made over the queue loads.
+// of a channel) counts as picked when that answer comes. Lost as before: a pick made while the one before it, picked over
+// a playing item, loads in a player that isn't one of jellyfin-web's two; and Next, pressed as a pick made over the queue
+// loads.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
-// start; a load of a stream the server opened, a channel's (liveStream); photos and books, which play beside a song
-// (handed to their player with no word to playbackManager: playOther, 2343); another plugin's player. A Stop while an
-// item loads is next-stop's.
+// start; photos and books, which play beside a song (handed to their player with no word to playbackManager: playOther,
+// 2343); another plugin's player. A Stop while an item loads is next-stop's.
 // Not checked after an upgrade: a load dropped here never gets to show whether Jellyfin would have dropped it.
 // Retired by a plugin release (FixedIn).
 var openLoads = []; // the loads: { stream, player }, and once so: over, passed, told, el (noteElement)
 var picksUnderWay = []; // when each play not of theme media was asked for, until it settles
-var channelPlays = {}; // the numbers of the channels' plays (playChosen)
 var letGoPlayer = null; // the player rule 8 let go of, until something starts or a Stop (next-stop: stopFirst)
 var stoppedFor = null; // the number of the last play playbackManager stopped another plugin's player for (playChosen)
 var themeIds = null; // the items of the last theme media asked for, no song or video of the user's since
@@ -125,7 +121,8 @@ function tellDropped(load) {
     }
 }
 
-// Rule 2: loads, which another item passes over: next is the player it is handed to (none if not known yet).
+// Rule 2: loads, which another item passes over: next is the player it is handed to (none if not known yet). In the
+// current player, the report of playbackManager's stop there has the server close a channel's stream.
 function passLoads(loads, next) {
     loads.forEach(function (load) {
         var player = load.player;
@@ -195,9 +192,13 @@ function dropLoad(load) {
 }
 
 // Rule 5: stream, as one that hasn't started or ended: the other fixes would take it for what plays, or has just ended
-// (early-pause: a Pause lost).
+// (early-pause: a Pause lost). Its stop's report doesn't name the stream the server opened for it (2221): closed already.
 function holdPlace(player, stream) {
-    player.streamInfo = player.__wcfPlace = copyOf(stream, { started: false, ended: false });
+    player.streamInfo = player.__wcfPlace = copyOf(stream, {
+        started: false,
+        ended: false,
+        mediaSource: copyOf(stream.mediaSource, { LiveStreamId: null })
+    });
 }
 
 // Rule 6: whether something of the user's is under way.
@@ -236,21 +237,6 @@ function tellRefused() {
     applied('skipped-load', 'kept a theme song or video from playing beside what was picked');
 }
 
-// Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
-// just before its play (1806, 2768), and none just before a playbackstop naming a next item (3635).
-function noteStreams(player) {
-    var stream = player.streamInfo;
-    Object.defineProperty(player, 'streamInfo', {
-        configurable: true,
-        enumerable: true,
-        get: function () { return stream; },
-        set: function (next) {
-            player.__wcfHad = stream;
-            stream = next;
-        }
-    });
-}
-
 // Rule 7, as playbackManager is about to choose a player for play n: whether it goes no further.
 function playAsked(n) {
     if (!playsHere(foundPm) || !isOlder(n)) {
@@ -263,7 +249,7 @@ function playAsked(n) {
 // Rule 8: whether the newest play goes no further once a newer one is chosen a player for: still being fetched (7), or
 // a load of one of jellyfin-web's players (2).
 function canEndNewest() {
-    return playPending() ? !channelPlays[newestPlay] : openLoads.some(function (load) {
+    return playPending() || openLoads.some(function (load) {
         return playNumber(load.stream) === newestPlay;
     });
 }
@@ -286,9 +272,6 @@ function playChosen(n, item) {
     if (!playsHere(foundPm) || olderPlay(n)) {
         return;
     }
-    if (channel(item)) {
-        channelPlays[n] = true;
-    }
     var current = currentPlayer(foundPm);
     if (otherLocalPlayer(current) && current.streamInfo) {
         stoppedFor = n;
@@ -300,11 +283,6 @@ function playChosen(n, item) {
     if (!current || current.streamInfo) { // else this play is lost (3617)
         endOlder(current);
     }
-}
-
-// A Live TV channel (2680): its stream, which the server may have opened (liveStream), isn't withheld.
-function channel(item) {
-    return !!item && (item.Type === 'TvChannel' || item.Type === 'LiveTvChannel');
 }
 
 function tellOlder() {
@@ -327,6 +305,7 @@ function withhold(player, stream, had, tell, current) {
         holdPlace(current, stream);
     }
     tell();
+    closeLive(stream);
     return new Promise(noop);
 }
 
@@ -348,11 +327,11 @@ function startedElsewhere() {
 // Rules 5 to 7, and 9: a stream reaching a player, before any other fix's part (onPlay).
 function firstPlay(stream, play, player) {
     var place = player.__wcfPlace, had = player.__wcfHad, theme = themeStream(stream), n = playNumber(stream);
-    var ours = !!foundPm && !foundPm.syncPlayEnabled, kept = liveStream(stream) || channel(stream.item); // handed on
-    if (n && ours && olderPlay(n) && !kept) {
+    var ours = !!foundPm && !foundPm.syncPlayEnabled;
+    if (n && ours && olderPlay(n)) {
         return withhold(player, stream, had, tellOlder);
     }
-    if (n && ours && !kept && givesWay(n) && startedElsewhere()) {
+    if (n && ours && givesWay(n) && startedElsewhere()) {
         hideSpinner();
         return withhold(player, stream, had, tellBeside);
     }
@@ -361,6 +340,7 @@ function firstPlay(stream, play, player) {
         if (place && place.item === stream.item && (had === place || !had || had.item !== stream.item)) {
             player.streamInfo = had || place;
             player.isChangingStream = false; // set until the reload's play answers (1809), which it won't
+            closeLive(stream);
             return new Promise(noop);
         }
     } else if (theme && ours && !themeDue(stream)) {
@@ -387,7 +367,7 @@ function skipPlay(stream, play, player) {
     passLoads(openLoads.filter(function (load) {
         return endedBy(stream, load);
     }), player);
-    if (!webPlayer(player) || liveStream(stream)) {
+    if (!webPlayer(player)) {
         return play();
     }
     openLoads = openLoads.concat(load).slice(-OPEN_LOADS_AT_MOST);
@@ -462,9 +442,7 @@ FIXES['skipped-load'] = function () {
     onEachPlayer(function (player) {
         if (songOrVideoPlayer(player)) {
             onPlay(player, '__wcfSkipPlay', skipPlay);
-            if (onPlay(player, '__wcfFirstPlay', firstPlay, true)) {
-                noteStreams(player);
-            }
+            onPlay(player, '__wcfFirstPlay', firstPlay, true);
         }
     });
     onTrigger('stopped', function (player, args, dispatch) { // before the player's destroy

@@ -211,15 +211,66 @@ function isReload(streamInfo) {
     return !!streamInfo && streamInfo.resetSubtitleOffset === false;
 }
 
+// ------------------------------------------------------------------ playback: a stream the server opened, a channel's
+
 // Whether a stream is one the server opened for this play before the player's play (a Live TV channel:
-// playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report, its transcode's end or the
-// session's (SessionManager.cs v12.4 lines 317 and 1153): a play refused or withheld reports nothing, and leaves it
-// open, its tuner held (seen live on 12.4: a channel picked while a song played, Stop before it started; the
-// tuner's connection stayed open until the server stopped). So an item with one is left to play, as Jellyfin has
-// it, a Stop before it lost: first or not, refused or under way (next-stop: heldPlay, nextPlay).
+// playbackmanager.js v12.4 lines 3023-3027). The server closes it only at a stop report naming it, its transcode's end
+// or the session's (SessionManager.cs v12.4 lines 317 and 1153, TranscodeManager.cs 245): a play refused or withheld
+// reports nothing, and would leave it open, its tuner held (seen live on 12.4). closeLive closes it.
 function liveStream(streamInfo) {
     return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
 }
+
+// Closes the stream the server opened for a play a fix has refused, withheld or ended, as Jellyfin MPV Shim
+// (media.py, _close_stream) and Jellyfin for Kodi (player.py) do with theirs. Its transcode ends first, if one began: that
+// request leaves the stream open (TranscodeManager.cs v12.4 194-247). Not a stop report: one moves the session, and may
+// not close it (SessionManager.cs 325-360).
+// Once for each stream, by the object and not by its id: the server counts a stream's viewers (MediaSourceManager.cs
+// 1007), and two of one M3U channel have the same id, so a second close would end the other's. And never one Jellyfin's
+// own stop report names (reported). One that fails isn't tried again.
+function closeLive(streamInfo) {
+    if (!liveStream(streamInfo) || streamInfo.__wcfClosed) {
+        return;
+    }
+    streamInfo.__wcfClosed = true;
+    var api = window.ApiClient, close = function () {
+        return api.ajax({ type: 'POST', url: api.getUrl('LiveStreams/Close', { liveStreamId: streamInfo.liveStreamId }) });
+    };
+    Promise.resolve().then(function () {
+        return streamInfo.playSessionId && api.stopActiveEncodings(streamInfo.playSessionId);
+    }).then(close, close).catch(noop);
+}
+
+// At a playbackstop: the stream its report names (2221), the player's or, for something else picked, the one it had
+// (3627), is the server's to close.
+function reported(e, info) {
+    var player = info && info.player, stream = player && (player.streamInfo || player.__wcfHad);
+    var play = info && info.state && info.state.PlayState;
+    if (liveStream(stream) && play && play.LiveStreamId === stream.liveStreamId) {
+        stream.__wcfClosed = true;
+    }
+}
+
+// Notes on a player the stream it had (__wcfHad) each time it is given another: playbackManager gives it the new one
+// just before its play (1806, 2768), and none just before a playbackstop naming a next item (3627).
+function noteStreams(player) {
+    if ('__wcfHad' in player) {
+        return;
+    }
+    var stream = player.streamInfo;
+    player.__wcfHad = undefined;
+    Object.defineProperty(player, 'streamInfo', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return stream; },
+        set: function (next) {
+            player.__wcfHad = stream;
+            stream = next;
+        }
+    });
+}
+
+// ------------------------------------------------------------------ playback: what a player holds, and what was asked for
 
 // Whether playbackManager has marked the stream player holds as ended (playbackmanager.js v12.4 line 3569): from an
 // item's end, or a Stop, until that player is given another stream or let go.
@@ -319,6 +370,7 @@ function endLoad(player, stream) {
         player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
     }
     attempt('a player\'s play', tearDown, [player]);
+    closeLive(stream);
 }
 
 // A <video> out of the page, of a load a stop ended.

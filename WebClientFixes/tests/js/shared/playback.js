@@ -87,4 +87,45 @@ async function jellyfinPlayback(fixes, opts = {}) {
     });
 }
 
-module.exports = { songItem, filmItem, DIRECT_PLAY, jellyfinPlayback };
+// Each stream players are handed from here on is a Live TV channel's, one the server has opened for it (its media source's
+// LiveStreamId, 12.4 2221 and 2858): 'live1', 'live2'..., or 'live' for all (shared: an M3U channel's viewers). Called once
+// the fixes have wrapped the players' play. (A reload's too is one opened anew.) Returns ends(): what ended each at the server, in order: 'report 1' (a stop
+// report naming the first), or 'encoding 1' and 'close 1' (its play session's transcode, and LiveStreams/Close). With
+// shared, a report or a close says 0.
+function liveChannels(t, players, { shared } = {}) {
+    const { w, pm } = t, ends = [], state = pm.getPlayerState, client = w.ApiClient, ajax = client.ajax;
+    const number = id => Number(id.slice(4));
+    let opened = 0;
+    players.forEach(player => {
+        const play = player.play;
+        player.play = function (s) {
+            if (s.item) {
+                opened++;
+                s.liveStreamId = shared ? 'live' : 'live' + opened;
+                s.mediaSource = Object.assign({}, s.mediaSource, { LiveStreamId: s.liveStreamId });
+                s.playSessionId = 'session' + opened;
+            }
+            return play.apply(this, arguments);
+        };
+    });
+    pm.getPlayerState = function () {
+        const st = state.apply(this, arguments);
+        if (st.MediaSource) { st.PlayState.LiveStreamId = st.MediaSource.LiveStreamId; }
+        return st;
+    };
+    w.Events.on(pm, 'playbackstop', (e, info) => {
+        const id = info.state.PlayState && info.state.PlayState.LiveStreamId;
+        if (id) { ends.push('report ' + number(id)); }
+    });
+    client.getUrl = (path, query) => 'http://srv/' + path + (query ? '?' + new URLSearchParams(query) : '');
+    client.stopActiveEncodings = id => { ends.push('encoding ' + id.slice(7)); return w.Promise.reject(new w.Error('404')); };
+    client.ajax = function (req) {
+        const closed = /LiveStreams\/Close\?liveStreamId=(live\d*)$/.exec(req.url);
+        if (!closed) { return ajax.apply(this, arguments); }
+        ends.push((req.type === 'POST' ? 'close ' : 'not a POST ') + number(closed[1]));
+        return w.Promise.reject(new w.Error('500')); // a failed one: nothing more
+    };
+    return { ends: () => ends.join() };
+}
+
+module.exports = { songItem, filmItem, DIRECT_PLAY, jellyfinPlayback, liveChannels };
