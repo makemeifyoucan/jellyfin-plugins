@@ -183,6 +183,21 @@ test('loading-place', async check => {
     check('loading-place: an item resumed from its page while it plays, going on after a stall meanwhile, stopped while it loads: no position and failed', keptAgain(t), t.told());
 });
 test('loading-place', async check => {
+    // Another device picked in the cast menu while the file loads: jellyfin-web reads what plays here to play it there,
+    // from that place (remotecontrolautoplay.js v12.4 5-24), then stops it here.
+    const [on, off, checked] = await Promise.all(['f=loading-place', 'f=', 'f=&c=loading-place'].map(fixes => loadingAt(fixes)));
+    for (const t of [on, off, checked]) {
+        t.asked = [];
+        const cast = { name: 'Chromecast', id: 'cast', isLocalPlayer: false, play: o => { t.asked.push(o.startPositionTicks); return Promise.resolve(); } };
+        t.pm.attach(cast);
+        t.pm.setActivePlayer(cast, { id: 'tv', supportedCommands: [] });
+        await followed();
+    }
+    check('loading-place: a resumed film moved to another device while it loads: it goes on there from its place, which the stop here keeps', on.asked.join() === String(FIVE_MINUTES) && placeKept(on, '', AT_PAGE), `${on.asked} ${on.told()}`);
+    check('loading-place: ...off: from 0:00 (Jellyfin\'s bug)', off.asked.join() === '0' && off.stopped() === '0', `${off.asked} ${off.told()}`);
+    check('loading-place: ...checking: the bug, and from its place', checked.asked.join() === String(FIVE_MINUTES) && placeKept(checked, 'loading-place:bug', AT_PAGE), `${checked.asked} ${checked.told()}`);
+});
+test('loading-place', async check => {
     // The quality lowered before anything of a resumed film has loaded, then a Stop as the new stream loads: Jellyfin
     // asks for that one at 0:00, which isn't the place the film was opened at. With stream-early, which keeps that
     // stream the player's (Jellyfin alone goes back to the first one, opened at the place), and stream-stop, which

@@ -335,6 +335,16 @@ test('filtered-play', async check => {
     check('...Play All too, in the page\'s order, where the page is of more than 300', ids(unpaged.last()) === everyId(filed), unpaged.last().items.length + ' ' + ids(unpaged.last()).slice(0, 40));
     await unpaged.press('Shuffle');
     check('...and Shuffle there', sorted(unpaged.last().items) === sorted(filed), unpaged.last().items.length);
+    // The page's first episode with no file: Play All's answer, which leaves it out, begins after it.
+    const unfiled = n => i => +i.Id.slice(1) > n && +i.Id.slice(1) % 2, aired = n => numbered(250, Id => ({ Id, Type: 'Episode', MediaType: 'Video', LocationType: unfiled(n)({ Id }) ? 'FileSystem' : 'Virtual' }));
+    for (const [what, n] of [['the first episode', 2], ['every episode', 100]]) {
+        const list = aired(n), t = await libraryView(list, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true } });
+        await t.press('Play All');
+        check('...Play All from every page too, where ' + what + ' of the page has none', ids(t.last()) === everyId(list.filter(unfiled(n))), t.last().items.length + ' ' + ids(t.last()).slice(0, 40));
+        const r = await libraryView(list, { type: 'episodes', itemType: ['Episode'], query: { isUnaired: true }, settings: { SortBy: ['Random'] } });
+        await r.press('Play All');
+        check('...and in a view by Random', sorted(r.last().items) === sorted(list.filter(unfiled(n))) && r.last().items.every(i => i.Chapters), r.last().items.length + ' ' + ids(r.last()).slice(0, 40));
+    }
     const photo = Id => ({ Id, Type: 'Photo', MediaType: 'Photo' }), photos = await libraryView(numbered(100).concat(photo('p'), film('z')), { type: 'folders' });
     await photos.press('Play All');
     check('filtered play: photos on a later page are left out', ids(photos.last()) === everyId(numbered(100)) + ',z', ids(photos.last()).slice(-20));
