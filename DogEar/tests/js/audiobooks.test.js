@@ -3913,6 +3913,7 @@ run(async () => {
         const pausedMs = (from = 0) => asked.slice(from).map(x => Number(new URL(x.url).searchParams.get('pausedMs')));
         return Object.assign(t, { answer, asked, pausedMs, toastLog, later: ms => { shift += ms; }, toasts: () => (t.doc.querySelector('.abp-toasts') || {}).textContent || '' });
     };
+    const OWN = { 'X-Response-Time-ms': '0.4' }; // on every answer of Jellyfin's own (a raw answer's gives)
     const YES = () => ({ Moved: true }), NO = () => ({ Moved: false }), NONE = () => null;
     const LOST = 'Connection lost. The book goes on by itself when it is back.', STILL = 'Still no connection. Press Play to try again.';
 
@@ -4729,7 +4730,7 @@ run(async () => {
         }
         {
             // A server that answers with a refusal (the sign-in over) is there: three asks, not five minutes.
-            const t = await brokenOff(() => ({ raw: { status: 401, responseText: '' } }));
+            const t = await brokenOff(() => ({ raw: { status: 401, responseText: '', gives: OWN } }));
             await wait(62000);
             check('a stream broke off, the server refusing to say whether the book moved: an answer all the same, and the third is the last', t.asked.length === 3
                 && t.player.paused() === true, { asked: t.asked.length, errors: t.pm.errors.length, paused: t.player.paused() });
@@ -4792,13 +4793,16 @@ run(async () => {
         }
         for (const [name, answer, away] of [
             ['the book gone from the server (404)', { status: 404, responseText: '{"title":"Not Found","status":404}' }],
-            ['DogEar gone from the server (Jellyfin\'s own 404, empty)', { status: 404, responseText: '', gives: { 'X-Response-Time-ms': '0.4' } }],
-            ['the sign-in over (401)', { status: 401, responseText: '' }],
-            ['an error of the server\'s (500)', { status: 500, responseText: 'Error processing request.' }],
+            ['DogEar gone from the server (Jellyfin\'s own 404, empty)', { status: 404, responseText: '', gives: OWN }],
+            ['the sign-in over (401)', { status: 401, responseText: '', gives: OWN }],
+            ['an error of the server\'s (500)', { status: 500, responseText: 'Error processing request.', gives: OWN }],
             ['the server starting (503)', { status: 503, responseText: '{}' }, true],
             ['a proxy with no server behind it (502)', { status: 502, responseText: '<html>' }, true],
             ['a proxy that knows no server there (its own 404)', { status: 404, responseText: '404 page not found' }, true],
             ['a proxy\'s own 404, empty', { status: 404, responseText: '' }, true],
+            ['a proxy\'s own 401', { status: 401, responseText: '<html>' }, true],
+            ['a proxy\'s own 403', { status: 403, responseText: '' }, true],
+            ['a proxy\'s own 500', { status: 500, responseText: '<html>' }, true],
             ['a proxy\'s page (200)', { status: 200, responseText: '<html>' }, true]
         ]) {
             const t = await ended(() => ({ raw: answer }));

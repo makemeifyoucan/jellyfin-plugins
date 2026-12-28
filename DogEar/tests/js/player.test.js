@@ -855,6 +855,24 @@ run(async () => {
             { threw, still, loads: t.loads.length, at: t.at() });
         done(t, 'direct, a seek to no place');
     }
+    for (const how of ['its error first', 'its play() refused first']) {
+        // DogEar no longer takes the break (a SyncPlay group joined since) as a Play loads the file again, refused: it is
+        // jellyfin-web's then, or nobody would ask again.
+        const t = await directPlay();
+        t.away = true;
+        t.pm.pause();
+        await turns();
+        await t.breaks();
+        t.rec.declines = true;
+        t.media.playRejects = how === 'its error first' ? null : 'NotSupportedError';
+        t.clock(20000);
+        const before = t.pm.errors.length;
+        t.pm.unpause();
+        await turns();
+        check(`direct, a paused book's break, DogEar out of it since, Play, the file refused (${how}): told to jellyfin-web`, before === 0 && t.pm.errors.length >= 1
+            && t.pm.errors[0].type === 'NETWORK_ERROR' && t.loads.filter(isStatic).length === 2, { before, errors: t.pm.errors, loads: t.loads.length });
+        done(t, 'direct, a break nobody takes');
+    }
     {
         // Firefox answers play() before there is sound: a file refused then is still the break, loaded again at the asks.
         const t = await directPlay();

@@ -544,7 +544,7 @@
         }
 
         function reload() {
-            var stream = opts, start = startsAsked, ms = placeMs();
+            var stream = opts, start = startsAsked, ms = placeMs(), cut = brokenOff;
             log('the same file again', { s: Math.round(ms / 100) / 10, loads: brokenOff.loads });
             stream.playerStartPositionTicks = Math.floor(ms * TICKS_PER_MS);
             var loaded = load(stream, true);
@@ -563,7 +563,9 @@
                     startBlocked(stream, name, start, loaded.started);
                 } else if (name === 'mediadecodeerror') {
                     fail('MEDIA_DECODE_ERROR'); // the file's matter, not the connection's
-                } // else onError notes the break, and DogEar asks
+                } else if (brokenOff === cut ? !broke() : !brokenOff.taken) { // a break again, noted by onError if that came first
+                    fail('NETWORK_ERROR'); // DogEar doesn't ask any more (a SyncPlay group joined since)
+                }
             });
         }
 
