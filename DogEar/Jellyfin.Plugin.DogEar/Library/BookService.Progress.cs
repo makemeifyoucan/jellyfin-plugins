@@ -169,6 +169,13 @@ public sealed partial class BookService
         return ResetProgress(book, user);
     }
 
+    /// <summary>
+    /// Whether a book is part-way, by a play or a place set, which DogEar records. Not one whose Mark unplayed couldn't
+    /// clear all of Jellyfin's copies (<see cref="ResetProgress"/>), which has no record left: it can be tried again.
+    /// </summary>
+    public bool StartedAgain(Book book, User user)
+        => !GetResume(book, user).IsFinished && book.Files.Any(f => _store.Get(user.Id, f.Id) is not null);
+
     /// <summary>Clears the book's progress.</summary>
     /// <returns>
     /// Whether Jellyfin's copies were cleared too: one it couldn't save (its database busy) is the file's place again, now

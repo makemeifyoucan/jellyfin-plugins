@@ -7038,6 +7038,9 @@ catch (InvalidOperationException) { }
 failUserDataSaveOf = null;
 Check("...and the page is told that it didn't all work", unplayedAnswer == "503", unplayedAnswer);
 Check("Mark unplayed while Jellyfin can't save one file's mark: the other files lose theirs", !userData[(user.Id, upMoved[2].Id)].Played, $"{userData[(user.Id, upMoved[2].Id)].Played}");
+var unclearedMark = userData[(user.Id, upMoved[0].Id)].Played;
+controller.ResetProgress(upNow.Id, ifFinished: true);
+Check("...and tried again from the page, which shows the book as played still, that file loses its too", unclearedMark && !userData[(user.Id, upMoved[0].Id)].Played, $"{unclearedMark} {userData[(user.Id, upMoved[0].Id)].Played}");
 
 // Mark played on a book of 1,200 files: the player's report of its first file, on its way, doesn't reopen it.
 var longBook = BookOf("/away/Long", Enumerable.Range(1, 1200).Select(n => $"/away/Long/{n:0000}.mp3"));

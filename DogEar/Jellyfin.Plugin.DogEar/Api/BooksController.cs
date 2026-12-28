@@ -326,8 +326,8 @@ public sealed class BooksController : DogEarControllerBase
         return NoContent();
     }
 
-    /// <summary>Clears the book's place. <paramref name="ifFinished"/>: only of a book still finished, not one started again
-    /// since a device showed it as played.</summary>
+    /// <summary>Clears the book's place. <paramref name="ifFinished"/>: not of a book started again since a device
+    /// showed it as played.</summary>
     [HttpDelete("Books/{id}/Progress")]
     public ActionResult ResetProgress([FromRoute] Guid id, [FromQuery] bool ifFinished = false)
     {
@@ -336,7 +336,7 @@ public sealed class BooksController : DogEarControllerBase
             return error;
         }
 
-        if (ifFinished && !Books.GetResume(book, user).IsFinished)
+        if (ifFinished && Books.StartedAgain(book, user))
         {
             return NoContent();
         }

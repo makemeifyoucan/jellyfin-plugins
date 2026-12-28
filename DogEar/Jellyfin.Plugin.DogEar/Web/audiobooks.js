@@ -441,15 +441,17 @@
         var later = function () {
             return out.got && out.got.k > k;
         };
-        var asked = Date.now();
+        var asked = ++settingsTurn;
         var p = out.p = api.get('Books/' + bookId).then(function (d) {
             if (pending !== detailPending) {
                 throw new Error('asked for by a user signed out since');
             }
+            var last = newest();
             // Not among what a page keeps of them (loadScreen compares two answers' text).
             Object.defineProperty(d, 'served', { value: { settings: d.Settings, asked: asked } });
+            settingsArrived(d);
             d.Settings = withPicks(d);
-            if (newest()) {
+            if (last) {
                 cache[bookId] = { t: Date.now(), detail: d };
                 detailArrived(bookId, d);
                 sleepPrefsArrived(d);
@@ -527,42 +529,83 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
-    // What was picked here that the server's answers may not hold yet, by setting, the book's own (Speed, Boost) by book
-    // too: {value, at: when the server took it (Infinity: not yet), failed: it didn't, was: what an answer without it can
-    // hold: the server's value then and the picks before it}. This user's (forgetUser).
-    var picks = {};
+    // What is known of each setting, the book's own (Speed, Boost) by book too: {served: the server's last value, asked:
+    // when that was asked for, pick: the last one made here}. A pick: {name, value, made, at: when the server took it
+    // (Infinity: not yet; 0: refused), failed: no answer, was: what the server can have without it}. Times are turns, a
+    // count of these events, which a clock set back doesn't disturb. This user's (forgetUser).
+    var settingsKnown = {}, settingsTurn = 0;
+    var SETTINGS = ['Speed', 'DefaultSpeed', 'Boost', 'SleepTimer', 'BedtimeHour'];
 
-    function pickKey(d, name) {
-        return name === 'Speed' || name === 'Boost' ? d.Book.Id + name : name;
+    function settingKnown(d, name) {
+        var key = name === 'Speed' || name === 'Boost' ? d.Book.Id + name : name;
+        return (settingsKnown[key] = settingsKnown[key] || { served: undefined, asked: 0, pick: null });
+    }
+
+    // As the server keeps it: none is null, a boost off is none, and so is a bedtime of -1.
+    function settingKept(name, value) {
+        return value == null || value === false || (name === 'BedtimeHour' && value < 0) ? null : value;
     }
 
     function saveSettings(d, changes) {
-        var made = Object.keys(changes).map(function (name) {
-            var before = picks[pickKey(d, name)], was = [(d.served.settings || {})[name]];
-            if (before && !(before.at <= d.served.asked)) {
-                was = was.concat(before.was, before.value);
-            }
-            return (picks[pickKey(d, name)] = { value: changes[name], at: Infinity, failed: false, was: was });
-        });
         d.Settings = Object.assign({}, d.Settings, changes);
+        sendPicks(d, Object.keys(changes).map(function (name) {
+            var k = settingKnown(d, name), before = k.pick, was = [k.served];
+            if (before && !(before.at < k.asked)) {
+                was = was.concat(before.was, settingKept(name, before.value)); // on its way, or taken since that answer
+            }
+            return (k.pick = { name: name, value: changes[name], made: ++settingsTurn, at: Infinity, failed: false, was: was });
+        }));
+    }
+
+    function sendPicks(d, made) {
+        var changes = {};
+        made.forEach(function (pick) {
+            changes[pick.name] = pick.value;
+            pick.failed = false;
+        });
         api.post('Books/' + d.Book.Id + '/Settings', null, changes).then(function () {
-            made.forEach(function (pick) { pick.at = Date.now(); });
-        }, function () {
-            made.forEach(function (pick) { pick.failed = true; });
+            made.forEach(function (pick) { pick.at = ++settingsTurn; });
+        }, function (err) {
+            var refused = !!err && err.status >= 400 && err.status < 500;
+            made.forEach(function (pick) {
+                pick.failed = !refused;
+                pick.at = refused ? 0 : Infinity;
+            });
             diag('settings not saved', changes);
         });
     }
 
-    // The settings of a book's details as the server gave them (served: loadDetail), with what was picked here
-    // over them: a pick saved since they were asked for, or whose save failed, until another device's change shows (the
-    // server has another value than it can have without the pick).
+    // A book's details have come. A pick whose save failed goes to the server again, which answers now, unless another
+    // device has changed that setting since: the server has a value it can't have without that.
+    function settingsArrived(d) {
+        var again = [];
+        SETTINGS.forEach(function (name) {
+            var k = settingKnown(d, name), pick = k.pick, asked = d.served.asked;
+            if (!d.served.settings || asked < k.asked) {
+                return;
+            }
+            k.asked = asked;
+            k.served = settingKept(name, d.served.settings[name]);
+            if (pick && pick.failed && asked > pick.made) {
+                if (pick.was.indexOf(k.served) < 0) {
+                    k.pick = null;
+                } else {
+                    again.push(pick);
+                }
+            }
+        });
+        if (again.length) {
+            sendPicks(d, again);
+        }
+    }
+
+    // The settings of a book's details as the server gave them (served: loadDetail), with the picks they can't hold over
+    // them: those the server took after they were asked for, or hasn't yet.
     function withPicks(d) {
         var out = Object.assign({}, d.served.settings);
-        ['Speed', 'DefaultSpeed', 'Boost', 'SleepTimer', 'BedtimeHour'].forEach(function (name) {
-            var pick = picks[pickKey(d, name)];
-            if (pick && pick.failed && pick.was.indexOf(out[name]) < 0) {
-                delete picks[pickKey(d, name)];
-            } else if (pick && (pick.failed || pick.at > d.served.asked)) {
+        SETTINGS.forEach(function (name) {
+            var pick = settingKnown(d, name).pick;
+            if (pick && pick.at > d.served.asked) {
                 out[name] = pick.value;
             }
         });
@@ -790,15 +833,12 @@
         pauseAsTapped();
 
         var id = playingId();
-        if (state.resolving === id) {
-            return; // its look-up is on its way (resolveNewFile)
-        }
-
-        if (!fileFound(id)) {
-            return; // its book is being looked up
-        }
-
-        if (!state.detail) {
+        // Its book is being looked up (resolveNewFile), or to be asked for again (retryResolve).
+        if (state.resolving === id || !fileFound(id) || !state.detail) {
+            if (!state.detail && sleep && sleep.mode === 'time') {
+                setPaused(a.paused && !reconnecting());
+                checkSleep(); // minutes end without knowing the book
+            }
             return;
         }
 
@@ -1616,6 +1656,7 @@
         var goesOn = !!state.goingOn && nextComing(state.goingOn); // from this stop, or its credits played out unheard
         state.endedBook = null;
         state.itemId = null;
+        state.resolveFailed = null; // its details would be old ones at the file's next start
         seekLandedInPlan = false; // a jump to test once a start plays: none will, here
         if (goesOn) {
             state.goingOn.stopped = true;
@@ -3027,12 +3068,13 @@
     }
 
     // Whether anything was asked for since p was noted ({file, sent, starts}: countPicks), for its file: a Stop, another
-    // item, a start of DogEar's, the book's end. The one rule for a Play that waits and for a stream that broke off.
+    // item, a start of DogEar's, the book's end. For a Play that waits (waiting), and for whether a break is
+    // the one before still (streamLost).
     function askedSince(p) {
         return leftSince(p) || planPending();
     }
 
-    // The same without DogEar's starts.
+    // The same without DogEar's starts: a break that stands (reconnecting) outlives one the server hasn't answered.
     function leftSince(p) {
         return picksOver(p).since || playingId() !== p.file || endHandled(state.detail);
     }
@@ -9938,7 +9980,8 @@
         state.creditsAllowed = null;
         state.itemId = null;
         state.resolving = null;
-        picks = {};
+        settingsKnown = {};
+        state.resolveFailed = null;
         render();
         tickSoon();
         earlyHome = null;

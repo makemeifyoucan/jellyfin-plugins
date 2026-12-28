@@ -5141,8 +5141,8 @@ run(async () => {
     {
         // Paused in the multi-file book's second file at 100 s; `away` ms later the page's requests are answered by
         // answer(xhr), 200 ms on (never, when it gives nothing: the request's own timeout). plan: the server's place.
-        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0, pmDelay, credits, audio } = {}) => {
-            const t = await setup('#/home', Object.assign({}, audio && { __audio: true, __cfg: CFG16 }, credits && SPLIT_ROUTES, credits && { 'Audiobooks/Books/book6': book6, __cfg: CFG16 }, pmDelay && { __pm: { delay: pmDelay } }, { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) }));
+        const paused = async (answer, { away = 60000, method, plan = { StartIndex: 1, StartPositionTicks: 200 * TICKS }, planIn = 0, pmDelay, credits, audio, routes } = {}) => {
+            const t = await setup('#/home', Object.assign({}, routes, audio && { __audio: true, __cfg: CFG16 }, credits && SPLIT_ROUTES, credits && { 'Audiobooks/Books/book6': book6, __cfg: CFG16 }, pmDelay && { __pm: { delay: pmDelay } }, { __play: (p, q) => wait(planIn).then(() => (q.bookPositionTicks != null || q.chapterIndex != null ? byPlace(multi)(p, q) : Object.assign(p, plan))) }));
             const { w } = fakeElsewhere(t, answer);
             const file = (credits ? SPLIT_IDS : MULTI_IDS)[1], a = await addAudio(w, file, 100, { method });
             await wait(1300);
@@ -5264,10 +5264,9 @@ run(async () => {
         }
         {
             // A speed picked here whose save got no answer: the server's details, which come with the Play, don't know it.
-            const t = await paused(YES, { audio: true }), end = intercept(t, /\/Settings$/, OFFLINE);
+            const t = await paused(YES, { audio: true, routes: { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: {} }) } }), end = intercept(t, /\/Settings$/, OFFLINE);
             t.pm.setPlaybackRate(1.5);
             await wait(100);
-            end();
             t.pm.unpause();
             await wait(3500);
             check('a speed picked here whose save failed, then a start in the same file: it stays', t.plays() === 1 && t.a.playbackRate === 1.5 && !t.player.paused(), { plays: t.plays(), rate: t.a.playbackRate });
@@ -5279,6 +5278,15 @@ run(async () => {
             };
             const other = await rate('aaaa1111aaaa1111aaaa1111aaaa1111'), back = await rate(MULTI_IDS[1]);
             check('...as the last one picked for any book, and for this one after another', other.playing && other.rate === 1.5 && back.playing && back.rate === 1.5, { other, back });
+            end();
+            await wait(31000);
+            t.pm.pause();
+            await wait(31000);
+            t.calls.length = 0;
+            t.pm.unpause();
+            await wait(3500);
+            const again = posted(t.calls, 'Audiobooks/Books/book2/Settings').map(c => c.body);
+            check('...sent to the server again, once, as it answers', again.length === 1 && again[0].Speed === 1.5 && t.a.playbackRate === 1.5, { again, rate: t.a.playbackRate });
             await wait(31000);
             t.pm.pause();
             t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { Speed: 1.25 } });
@@ -14764,6 +14772,39 @@ run(async () => {
             t.w.close();
         }
         {
+            // A sleep timer in minutes set before runs out all the same, their book not known yet.
+            const t = await signal();
+            const a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+            await openQueue(t.w);
+            await setSleep(t.doc, '15');
+            t.fail = ANY;
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(14 * 60000);
+            const before = !a.paused;
+            await wait(90000);
+            check('a sleep timer set, another user signed in, their book not known for want of a signal: it pauses the book at its end', before && a.paused, { before, paused: a.paused });
+            t.w.close();
+        }
+        {
+            // A book whose details failed as it played, stopped, its page opened: at its next start its details are new ones.
+            const t = await signal({ 'Audiobooks/Books/book1': FIRST() }), file = 'aaaa1111aaaa1111aaaa1111aaaa1111';
+            t.fail = B1;
+            await addAudio(t.w, file, 60);
+            await wait(1300);
+            t.pm.stop();
+            await wait(100);
+            t.fail = null;
+            await t.go(BOOK1);
+            const shown = /first user/.test(t.text());
+            t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 1.25 } });
+            await wait(16000);
+            const a = await addAudio(t.w, file, 60);
+            await wait(1300);
+            check('a book whose details failed as it played, stopped, then its page seen: played later at the speed another device set since', shown && a.playbackRate === 1.25, { shown, rate: a.playbackRate });
+            t.w.close();
+        }
+        {
             // ... nor an answer still on its way to the last one.
             const t = await signal({ 'Audiobooks/Books/book1': FIRST() });
             await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
@@ -17702,7 +17743,7 @@ run(async () => {
         const kept = await bedtime();
         check('... not from details asked for before a change saved here was answered', /Off/.test(kept) && settingsPosts(t.calls).some(b => /"BedtimeHour":-1/.test(b)), kept);
         // Bedtime turned on here with no signal, then newer details without it: it stays, until another device changes it.
-        t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { SleepTimer: '60', BedtimeHour: -1 } });
+        t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { SleepTimer: '60', BedtimeHour: null } }); // off, as the server keeps it
         await wait(16000);
         t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1&fail=1';
         await wait(1500);
@@ -17720,8 +17761,28 @@ run(async () => {
             await openQueue(t.w);
             return bedtime();
         };
-        const failed = await next('later=1', -1), elsewhere = await next('elsewhere=1', 23);
+        const failed = await next('later=1', null), elsewhere = await next('elsewhere=1', 23);
         check('a bedtime picked with no signal: later details leave it, another device\'s change is followed', /From 21:00/.test(failed) && /From 23:00/.test(elsewhere), { failed, elsewhere });
+        // The clock set back an hour after a bedtime saved here.
+        await setSleep(t.doc, 'bedtime');
+        await pick(t.doc, '21');
+        await wait(1500);
+        setClockBack(t.w, 3600000);
+        const setBack = await next('back=1', 22);
+        check('... the clock set back since a bedtime saved here too', /From 22:00/.test(setBack), setBack);
+        // One that another device had set before, known here from another book's details only, isn't taken for a later change.
+        t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: { SleepTimer: '60', BedtimeHour: 20 } });
+        t.routes['Audiobooks/Locate/fedc0000000000000000000000000002'] = { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' };
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000002&serverId=srv1';
+        await wait(1500);
+        await openQueue(t.w);
+        const known = await bedtime(), endAgain = intercept(t, /\/Settings$/, OFFLINE);
+        await setSleep(t.doc, 'bedtime');
+        await pick(t.doc, '22');
+        await wait(100);
+        endAgain();
+        const after20 = await next('after=1', 20);
+        check('... nor a change known from another book\'s details before the pick for one since', /From 20:00/.test(known) && /From 22:00/.test(after20), { known, after20 });
         t.w.close();
     }
 
