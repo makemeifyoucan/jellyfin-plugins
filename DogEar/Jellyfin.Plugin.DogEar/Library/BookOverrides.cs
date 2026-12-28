@@ -213,35 +213,44 @@ public sealed class BookOverrides : IDisposable
     /// Moves an override to a new book path (after the folder was renamed or moved), where its match, edit and cover are
     /// owed to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the
     /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
-    /// keeps them, and the moved ones stay where they were; but for one that a match
-    /// picked there has started (<see cref="BookOverride.StartedByPick"/>), which is given what a pick leaves of them
-    /// (<see cref="BookOverride.TakeOver"/>).
-    /// Returns the cover's copy that no record keeps any more, or null.
+    /// keeps them, and the moved ones stay where they were (false); but for one that takes them over
+    /// (<see cref="BookOverride.TakesOver"/>).
     /// </summary>
-    public string? Rekey(string from, string to)
+    /// <param name="from">The path the book had.</param>
+    /// <param name="to">The book where it is now.</param>
+    /// <param name="unusedCover">The cover's copy that no record keeps any more, or null.</param>
+    public bool Rekey(string from, Book to, out string? unusedCover)
     {
         lock (_lock)
         {
-            var there = _items.GetValueOrDefault(to);
-            if (there is { StartedByPick: false } || !_items.Remove(from, out var o))
+            unusedCover = null;
+            if (!MayRekey(from, to) || !_items.Remove(from, out var o))
             {
-                return null;
+                return false;
             }
 
-            string? unused = null;
-            if (there is null)
+            if (_items.TryGetValue(to.Key, out var there))
             {
-                o.ItemMadeAgain();
-                o.StartedByPick = false; // it was the book's at its old path: another record there may be newer
-                _items[to] = o;
+                unusedCover = there.TakeOver(o);
             }
             else
             {
-                unused = there.TakeOver(o);
+                there = _items[to.Key] = o;
+                there.ItemMadeAgain();
             }
 
+            there.StartedByPick = null;
             Save();
-            return unused;
+            return true;
+        }
+    }
+
+    /// <summary>Whether <see cref="Rekey"/> would move them.</summary>
+    public bool MayRekey(string from, Book to)
+    {
+        lock (_lock)
+        {
+            return !_items.TryGetValue(to.Key, out var there) || (_items.TryGetValue(from, out var o) && there.TakesOver(o, to));
         }
     }
 

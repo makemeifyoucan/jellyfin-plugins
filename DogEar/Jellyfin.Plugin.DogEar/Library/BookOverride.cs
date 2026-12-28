@@ -59,11 +59,14 @@ public sealed class BookOverride
     public PickedMatch? Match { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether a match picked in Identify started this record where it is: the book may have
-    /// an earlier one, left at the path it had, to take over (<see cref="TakeOver"/>). Any other record can be the older of
-    /// the two, and what it would replace is then the later choice: an edit, a cover.
+    /// Gets or sets when (UTC) a match picked in Identify started this record where it is: the book may have an earlier one,
+    /// left at the path it had, to take over (<see cref="TakesOver"/>). Null for one that anything else started, or that has
+    /// followed the book.
     /// </summary>
-    public bool StartedByPick { get; set; }
+    public DateTime? StartedByPick { get; set; }
+
+    /// <summary>Gets or sets when (UTC) an admin last changed anything of the record. Null when that was in 0.12.0.0 or earlier.</summary>
+    public DateTime? ChangedAt { get; set; }
 
     /// <summary>
     /// Gets or sets the file name of the copy kept of an uploaded cover (or of one from an address, when it was owed to the
@@ -153,6 +156,7 @@ public sealed class BookOverride
     public void Pick(PickedMatch match, bool owed)
     {
         Match = match;
+        ChangedAt = DateTime.UtcNow;
         HasItemEdits = false;
         Overview = null;
         OverviewEmptied = false;
@@ -178,15 +182,19 @@ public sealed class BookOverride
     }
 
     /// <summary>
-    /// Takes over what a pick leaves of the book's earlier record, <paramref name="before"/>, left at the path the book had:
-    /// the match was picked at the new path before the record had followed the book there, and started this one. Returns the cover's copy (<see cref="CoverFile"/>) that no record keeps any more, or null.
+    /// Whether <paramref name="before"/>, left at another path, is the earlier record of the book this one is of: the match
+    /// was picked at the new path before the record had followed the book there, and nothing has been changed at the old one since.
+    /// </summary>
+    public bool TakesOver(BookOverride before, Book book) =>
+        StartedByPick is { } picked && !(before.ChangedAt > picked) && FirstFile is { } first && book.Has(first);
+
+    /// <summary>
+    /// Fills in what a pick leaves of the book's earlier record (<see cref="TakesOver"/>). Returns the cover's copy
+    /// (<see cref="CoverFile"/>) that no record keeps any more, or null.
     /// </summary>
     public string? TakeOver(BookOverride before)
     {
-        StartedByPick = false;
-
-        // An edit made since says what they all are, by what it leaves out too (BookService.Edited), also one that another
-        // pick has forgotten the rest of.
+        // One of these set, or an edit since the pick, says what they all are, by what it leaves out too (BookService.Edited).
         if (!HasItemEdits && Title is null && Author is null && Series is null && SeriesIndex is null && Year is null)
         {
             (Title, Author, Series, SeriesIndex, Year) = (before.Title, before.Author, before.Series, before.SeriesIndex, before.Year);

@@ -123,6 +123,7 @@ public sealed partial class BookService
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
+        o.ChangedAt = DateTime.UtcNow;
         if (o.PutBackSince is not null)
         {
             // Another edit: owed with the cover, if that still is, should Jellyfin not save this one. Under a mark of its
@@ -468,7 +469,7 @@ public sealed partial class BookService
         string? copy = null;
         _overrides.Update(book.Key, o =>
         {
-            o ??= new BookOverride { StartedByPick = true };
+            o ??= new BookOverride { StartedByPick = DateTime.UtcNow };
             copy = coverSaved ? o.CoverFile : null; // the match's cover replaced it: the copy would only take up space
             o.Pick(PickedMatch.Of(c, coverSaved), owed);
             o.TieTo(book.KeyAt(0), replace: true);
@@ -627,6 +628,7 @@ public sealed partial class BookService
 
                 o ??= new BookOverride();
                 o.Chapters = edit;
+                o.ChangedAt = DateTime.UtcNow;
                 o.TieTo(book.KeyAt(0));
                 return o;
             });
@@ -818,6 +820,7 @@ public sealed partial class BookService
             o.CoverFile = file;
             o.CoverUrl = url;
             o.CoverId = Guid.NewGuid();
+            o.ChangedAt = DateTime.UtcNow;
             o.Owed &= ~RecordParts.Cover; // the item has it
             o.TieTo(book.KeyAt(0));
             return o;

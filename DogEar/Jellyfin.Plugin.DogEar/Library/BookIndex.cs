@@ -80,10 +80,11 @@ public sealed partial class BookIndex : IDisposable
 
     /// <summary>
     /// Forgets the match picked in DogEar for a book of one file when Jellyfin looks up another for it (the id
-    /// <paramref name="asked"/>, null for a match of another provider's) while the item, as it was saved, has the picked one still: that is a match chosen in
-    /// Jellyfin's own Identify, the later choice, which writes on the item alone. It sets the new ids on the item in
-    /// memory, and saves them with what the lookup gave (ItemLookupController.cs v12.4 line 267, MetadataService.cs lines
-    /// 160-163 and 233). Any other refresh asks for the match the item has.
+    /// <paramref name="asked"/>, null for a match of another provider's) while the item, as it was saved, has the picked one
+    /// still: that is a match chosen in Jellyfin's own Identify, the later choice, which writes on the item alone. It sets
+    /// the new ids on the item in memory, and saves them with what the lookup gave (ItemLookupController.cs v12.4 line 267,
+    /// MetadataService.cs lines 160-163 and 233). Any other refresh asks for the match the item has.
+    /// Limit: not told in a library whose AudioBook metadata fetchers don't have DogEar, which Jellyfin doesn't ask then.
     /// </summary>
     public void ForgetReplacedPick(string key, string path, string? asked)
     {

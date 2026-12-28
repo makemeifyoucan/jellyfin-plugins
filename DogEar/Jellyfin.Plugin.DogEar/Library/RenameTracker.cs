@@ -600,9 +600,9 @@ public sealed class RenameTracker : IHostedService
             }
 
             var target = files[fileId].Book;
-            if (_overrides.Get(target.Key) is { } its && !(its.StartedByPick && its.FirstFile is { } picked && target.Has(picked)))
+            if (!_overrides.MayRekey(path, target))
             {
-                continue; // the new location already has its own edits, or another book's, not only a match picked for this one
+                continue; // the new location already has its own edits
             }
 
             // On Windows a name that changed only its case is still there under the old one.
@@ -612,12 +612,15 @@ public sealed class RenameTracker : IHostedService
             }
 
             // Where its match, edit and cover are owed to Jellyfin's new item.
-            if (_overrides.Rekey(path, target.Key) is { } unused)
+            if (_overrides.Rekey(path, target, out var unusedCover))
             {
-                _books.DeleteCoverCopy(unused);
+                moved++;
             }
 
-            moved++;
+            if (unusedCover is not null)
+            {
+                _books.DeleteCoverCopy(unusedCover);
+            }
         }
 
         return moved;
