@@ -8476,9 +8476,8 @@ var (pickEditedAt, pickEditedCopy) = (owedDir, CoverAt(overrides.Get(owedDir)?.C
 PickRename("Picked, edited (1)");
 _ = overrides.Rekey(pickOldest, OwedBook(), out _); // as the pass does when it comes to this one first (the store has no order)
 await renames.MigrateAsync();
-Check("two records of a renamed book, the older with a picked match: the newer one's edit and cover aren't lost",
-    new[] { owedDir, pickEditedAt }.Any(at => overrides.Get(at) is { Overview: "Edited since.", CoverFile: not null }) && File.Exists(pickEditedCopy), $"{overrides.Get(owedDir)?.Overview} {overrides.Get(pickEditedAt)?.Overview} {File.Exists(pickEditedCopy)}");
-overrides.Set(pickEditedAt, new BookOverride());
+Check("two records of a renamed book, the older with a picked match: the newer one's edit and cover over the match, and nothing lost",
+    overrides.Get(owedDir) is { Overview: "Edited since.", CoverFile: not null, Match.Id: "B0PICK0001" } && overrides.Get(pickEditedAt) is null && owedFolder.Overview == "Edited since." && File.Exists(pickEditedCopy), $"{overrides.Get(owedDir)?.Overview} {overrides.Get(pickEditedAt)?.Overview} {PickOf(owedFolder)} {File.Exists(pickEditedCopy)}");
 
 // Picked, renamed, edited before the pass, and renamed back: the picked one's record is where the book is again, and the
 // edit's is the later of the two.
@@ -8491,9 +8490,38 @@ await svc.SaveCoverAsync(OwedBook(), Png(34), default);
 (pickEditedAt, pickEditedCopy) = (owedDir, CoverAt(overrides.Get(owedDir)?.CoverFile));
 PickRename(pickBack);
 await renames.MigrateAsync();
-Check("a book picked, renamed, edited and renamed back before a pass: the edit and its cover aren't lost",
-    overrides.Get(pickEditedAt) is { Overview: "Edited away.", CoverFile: not null } && File.Exists(pickEditedCopy), $"{overrides.Get(pickEditedAt)?.Overview} {File.Exists(pickEditedCopy)}");
-overrides.Set(pickEditedAt, new BookOverride());
+Check("a book picked, renamed, edited and renamed back before a pass: the edit and its cover over the match, and nothing lost",
+    overrides.Get(owedDir) is { Overview: "Edited away.", CoverFile: not null, Match.Id: "B0PICK0001" } && overrides.Get(pickEditedAt) is null && owedFolder.Overview == "Edited away." && File.Exists(pickEditedCopy), $"{overrides.Get(owedDir)?.Overview} {overrides.Get(pickEditedAt)?.Overview} {PickOf(owedFolder)} {File.Exists(pickEditedCopy)}");
+
+// Edited with its chapters, renamed, picked, and renamed on, or back, before a pass: the pick, with the title and chapters.
+foreach (var back in new[] { false, true })
+{
+    overrides.Set(owedDir, new BookOverride());
+    PickRename("Edited, first");
+    await svc.EditAsync(OwedBook(), new EditRequest { Title = "Edited First", Author = "Pick Author", Overview = "Forgotten." }, default);
+    var pickKeys = OwedBook().FileKeys();
+    overrides.Update(owedDir, o => { o!.Chapters = new ChapterEdit { Files = pickKeys, Titles = new() { [0] = "First's" } }; return o; }); // ! : just edited
+    var pickFirst = owedDir;
+    PickRename("Edited, then picked");
+    await Pick();
+    var pickSecond = owedDir;
+    PickRename(back ? "Edited, first" : "Edited, on");
+    await renames.MigrateAsync();
+    Check($"a book edited, renamed, picked and renamed {(back ? "back" : "on")} before a pass: the pick, with its own title and chapters",
+        overrides.Get(owedDir) is { Title: "Edited First", HasItemEdits: false, Chapters.Titles.Count: 1, Match.Id: "B0PICK0001" } && PickOf(owedFolder) == Picked1
+        && new[] { pickFirst, pickSecond }.All(at => at == owedDir || overrides.Get(at) is null), $"{overrides.Get(owedDir)?.Title} {overrides.Get(owedDir)?.Match?.Id} {PickOf(owedFolder)}");
+}
+
+// The pick forgotten since (another match chosen in Jellyfin's Identify): the record it started takes nothing over.
+overrides.All().Where(kv => kv.Key.StartsWith($"{Root}/Pick Author/", StringComparison.Ordinal)).ToList().ForEach(kv => overrides.Set(kv.Key, new BookOverride()));
+PickRename("Pick forgotten");
+var pickForgotten = new BookOverride { StartedByPick = DateTime.UtcNow, ChangedAt = DateTime.UtcNow, Chapters = new ChapterEdit { Files = OwedBook().FileKeys(), Titles = new() { [0] = "Kept" } } };
+pickForgotten.TieTo(OwedBook().KeyAt(0));
+overrides.Set(owedDir, pickForgotten);
+overrides.Set(pickCopy, pickAnother);
+await renames.MigrateAsync();
+Check("a record whose pick is forgotten: the book's earlier one isn't merged into it, with its cover over the later choice", overrides.Get(owedDir) is { Title: null, Match: null } && overrides.Get(pickCopy) is { Overview: "Another's." }, $"{overrides.Get(owedDir)?.Title} {overrides.Get(pickCopy)?.Title}");
+overrides.Set(pickCopy, new BookOverride());
 
 // Its file put in the folder of another book, whose own is gone and had a match picked: the moved book's record isn't
 // merged into that one.
@@ -8508,11 +8536,11 @@ await pickTracker.StartAsync(default);
 PickRename("Moved in");
 Raise("ItemAdded", new ItemChangeEventArgs { Item = owedFolder });
 await pickTracker.MigrateAsync();
+var pickMovedAtOnce = overrides.Get(owedDir)?.Overview; // nothing else may change in the library, for another pass
 await pickTracker.StopAsync(default);
-index.Invalidate();
-await pickTracker.MigrateAsync();
+await pickTracker.MigrateAsync(); // after a pass of its own still under way
 Check("a book's file put in the folder of another whose match was picked: its own record follows it whole, the other's match is forgotten",
-    overrides.Get(owedDir) is { Overview: "Moved in.", Match: null } && overrides.Get(pickMovedFrom) is null && owedFolder.Overview == "Moved in.", $"{overrides.Get(owedDir)?.Overview} {overrides.Get(owedDir)?.Match?.Id} {overrides.Get(pickMovedFrom)?.Overview} {PickOf(owedFolder)}");
+    pickMovedAtOnce == "Moved in." && overrides.Get(owedDir) is { Overview: "Moved in.", Match: null } && overrides.Get(pickMovedFrom) is null && owedFolder.Overview == "Moved in.", $"{overrides.Get(owedDir)?.Overview} {overrides.Get(owedDir)?.Match?.Id} {overrides.Get(pickMovedFrom)?.Overview} {PickOf(owedFolder)}");
 
 // The renamed book and its old item can both be listed for a while: which has the record then isn't told yet.
 overrides.Set(owedDir, new BookOverride());

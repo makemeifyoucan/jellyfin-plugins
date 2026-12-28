@@ -244,8 +244,8 @@ public sealed class RenameTracker : IHostedService
             moved += _store.RepointBookmarks(Now);
 
             moved += MoveByFirstFile(byId, files, keyed);
+            OweToItemsMadeAgain(books); // first: it forgets a match in the way, of another recording that was there
             moved += MoveOverrides(byPath, keyed, files);
-            OweToItemsMadeAgain(books);
             _owedLeft = await PutBackOwedAsync(byPath).ConfigureAwait(false);
             MoveFavorites(byId, files, keyed); // not counted: nothing in the index changes
             if (!_unread)
@@ -592,7 +592,9 @@ public sealed class RenameTracker : IHostedService
     private int MoveOverrides(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
-        foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
+
+        // The one changed last first: of two left behind by one book, the older joins it.
+        foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)).OrderByDescending(kv => kv.Value.ChangedAt))
         {
             if (o.FirstFile is not { } first || keyed.FindGone(first) is not Guid fileId)
             {

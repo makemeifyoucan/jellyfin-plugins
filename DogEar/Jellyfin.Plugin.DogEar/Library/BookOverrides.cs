@@ -213,8 +213,7 @@ public sealed class BookOverrides : IDisposable
     /// Moves an override to a new book path (after the folder was renamed or moved), where its match, edit and cover are
     /// owed to the item Jellyfin has made there (<see cref="BookOverride.ItemMadeAgain"/>): noted in the same save as the
     /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
-    /// keeps them, and the moved ones stay where they were (false); but for one that takes them over
-    /// (<see cref="BookOverride.TakesOver"/>).
+    /// keeps them, and the moved ones stay where they were (false), unless the two are one (<see cref="BookOverride.Joined"/>).
     /// </summary>
     /// <param name="from">The path the book had.</param>
     /// <param name="to">The book where it is now.</param>
@@ -223,23 +222,14 @@ public sealed class BookOverrides : IDisposable
     {
         lock (_lock)
         {
-            unusedCover = null;
-            if (!MayRekey(from, to) || !_items.Remove(from, out var o))
+            if (Moved(from, to, out unusedCover) is not { } o)
             {
                 return false;
             }
 
-            if (_items.TryGetValue(to.Key, out var there))
-            {
-                unusedCover = there.TakeOver(o);
-            }
-            else
-            {
-                there = _items[to.Key] = o;
-                there.ItemMadeAgain();
-            }
-
-            there.StartedByPick = null;
+            o.ItemMadeAgain();
+            _items.Remove(from);
+            _items[to.Key] = o;
             Save();
             return true;
         }
@@ -250,8 +240,17 @@ public sealed class BookOverrides : IDisposable
     {
         lock (_lock)
         {
-            return !_items.TryGetValue(to.Key, out var there) || (_items.TryGetValue(from, out var o) && there.TakesOver(o, to));
+            return Moved(from, to, out _) is not null;
         }
+    }
+
+    // Under the lock. What the book has once the record at its old path has followed it; null when it can't.
+    private BookOverride? Moved(string from, Book to, out string? unusedCover)
+    {
+        unusedCover = null;
+        return !_items.TryGetValue(from, out var o) ? null
+            : _items.TryGetValue(to.Key, out var there) ? BookOverride.Joined(o, there, to, out unusedCover)
+            : o;
     }
 
     /// <summary>
