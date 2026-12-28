@@ -122,7 +122,7 @@ public sealed partial class PlaybackMonitor
             }
 
             var finished = StoppedAtEnd(e, ref book);
-            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
+            if (!finished && _books.JustFinished(user.Id, e.Item.Id, playId))
             {
                 _books.PutBackJellyfinCopy(user, e.Item);
                 continue; // the stop that follows Mark played or the player's finish (skipped end credits, Start now in Up next)

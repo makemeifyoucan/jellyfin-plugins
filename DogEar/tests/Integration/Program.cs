@@ -6002,6 +6002,19 @@ void JellyfinReport(int file, double minutes)
         async () => { await Ask(1, 10); Saves(1, 0); Begins(1, 10, "dogear-u-1"); await Ask(1, 15); Saves(1, 10); Stops(1, 10, "dogear-u-1"); Saves(1, 15); Stops(1, 15, "dogear-u-2"); }, () => InJellyfinAlone(20, yesterday));
     await Unheard("heard in Jellyfin alone, a chapter tapped, the book marked unplayed, then left", "none", async () => { await Ask(2, 10); svc.MarkUnplayed(relisten, user); Saves(2, 10); Stops(2, 10, "dogear-u-1"); }, () => InJellyfinAlone(20, yesterday));
 
+    // "Listened up to here" at the end of file 1, moments ago, and file 1 played again (dogear-limit-listened-up-to-here, 1):
+    // asked for since on this device, that very play counts at once; no other does.
+    svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
+    void Marked() => svc.SetPosition(relisten, user, Min(30));
+    await Unheard("file 1 just marked listened, a chapter in it tapped and heard for 6 s", "0 10.1", async () => { await Ask(0, 10); Begins(0, 10, "dogear-u-1"); Tells(0, 10.005, "dogear-u-1"); Later(6); Stops(0, 10.1, "dogear-u-1"); }, Marked);
+    await Unheard("... left before it loads", "1 0", async () => { await Ask(0, 10); Stops(0, 10, "dogear-u-1"); Begins(0, 10, "dogear-u-1"); }, Marked);
+    await Unheard("... another device's queue moving into it", "1 0", async () => { await Ask(0, 10); OnPhone(0, 10, 12); }, Marked);
+    await Unheard("... the Stop of the play it replaces, handled before its start", "1 0", async () => { Begins(0, 20, "dogear-u-1"); Later(60); Tells(0, 21, "dogear-u-1"); Marked(); await Ask(0, 10); Stops(0, 21.1, "dogear-u-1"); });
+    await Unheard("... or after its first report", "0 10.1", async () => { Begins(0, 20, "conv-1"); Later(60); Tells(0, 21, "conv-1"); Marked(); await Ask(0, 10); Begins(0, 10, "conv-2"); Later(6); Tells(0, 10.1, "conv-2"); Stops(0, 21.1, "conv-1"); });
+    await Unheard("... marked as it loads", "1 0", async () => { await Ask(0, 10); await Task.Delay(20); Marked(); Begins(0, 10, "dogear-u-1"); Later(6); Stops(0, 10.1, "dogear-u-1"); });
+    await Unheard("... marked again as it plays", "1 0", async () => { await Ask(0, 10); Begins(0, 10, "dogear-u-1"); Later(6); Tells(0, 10.1, "dogear-u-1"); Marked(); Stops(0, 10.2, "dogear-u-1"); }, Marked);
+    await Unheard("the book just marked played, a chapter tapped and heard for 6 s", "0 10.1", async () => { await Ask(0, 10); Begins(0, 10, "dogear-u-1"); Later(6); Stops(0, 10.1, "dogear-u-1"); }, () => svc.MarkFinished(relisten, user));
+
     svc.JustFinishedLifetime = finishedFor;
     svc.ResetProgress(relisten, user);
     ResetLateStop();

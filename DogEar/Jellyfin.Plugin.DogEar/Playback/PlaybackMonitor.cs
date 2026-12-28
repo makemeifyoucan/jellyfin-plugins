@@ -215,18 +215,23 @@ public sealed partial class PlaybackMonitor : IHostedService
         {
             lock (_lateStop)
             {
-                if (_books.Unheard.Started(u.Id, e.Session.DeviceId, item.Id, playId, startedAt, ListeningClock(), out var before, out var asked))
+                var start = _books.Unheard.Started(u.Id, e.Session.DeviceId, item.Id, playId, startedAt, ListeningClock());
+                if (start.Left)
                 {
                     // Told after its Stop: nothing plays. Its Stop put back what Jellyfin has dated again now (SessionManager.cs
                     // v12.4 lines 852-855).
-                    _books.PutBackUnheard(u, item, before, dropMark: false);
+                    _books.PutBackUnheard(u, item, start.Before, dropMark: false);
                     left |= u == e.Users[0];
                     continue;
                 }
 
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
-                if (!asked) // one asked for once it is heard: StartsOver
+                if (start.AskedAt is { } askedAt)
+                {
+                    _books.PlayedAgain(u.Id, item.Id, playId, askedAt); // a "Play from beginning" once it is heard: StartsOver
+                }
+                else
                 {
                     StartedOver(book, u, e.Session, playId);
                 }
@@ -377,7 +382,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var finished = ResumeCalculator.AtEnd(pos, runtime);
-        if (!finished && _books.JustFinished(user.Id, itemId))
+        if (!finished && _books.JustFinished(user.Id, itemId, playId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report from before the book was marked finished

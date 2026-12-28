@@ -19,8 +19,9 @@ public sealed partial class BookService
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 
-    // Files marked finished moments ago, for a moment (see JustFinished): room for the longest books, of over 1,000 files.
-    private readonly Storage.ExpiringCache<(Guid User, Guid File), bool> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
+    // Files marked finished moments ago, for a moment (see JustFinished): when, and the play of one asked for since
+    // (PlayedAgain). Room for the longest books, of over 1,000 files.
+    private readonly Storage.ExpiringCache<(Guid User, Guid File), (DateTime At, string? Play)> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
 
     /// <summary>
     /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
@@ -126,7 +127,7 @@ public sealed partial class BookService
         for (var i = 0; i < book.Files.Count; i++)
         {
             var f = book.Files[i];
-            _justFinished.Set((user.Id, f.Id), true);
+            _justFinished.Set((user.Id, f.Id), (DateTime.UtcNow, null));
             _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
             SaveWatched(user, f, true, 0, DateTime.UtcNow, UserDataSaveReason.TogglePlayed);
         }
@@ -150,13 +151,28 @@ public sealed partial class BookService
     /// the player ending the book (at its skipped end credits, or Start now in Up next) and then stopping it or starting
     /// the next book. Jellyfin's reports for the file that follow (its stop, a last progress report) carry the position
     /// from before the finish, short of the end, and are not a new listen: they mustn't reopen the book. The file started
-    /// again meanwhile counts once the time is up: a start doesn't tell the listener's own from the queue of a device that
-    /// was playing the book, nor its reports from the late Stop of the play before it. Jellyfin saves them on the session's own copy of the file, read
+    /// again meanwhile counts at once by its play session id, <paramref name="playId"/>, when it was asked for since
+    /// (<see cref="PlayedAgain"/>), else once the time is up: a start alone doesn't tell the listener's own from the queue of
+    /// a device that was playing the book, nor its reports from the late Stop of the play before it. Jellyfin saves them on the session's own copy of the file, read
     /// before the finish, so its played mark is lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines
     /// 973, 998, 1184, 1201) and is put back (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back:
     /// Jellyfin's own Mark unplayed removes the finished record (WatchState).
     /// </summary>
-    public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _) && _store.Get(userId, fileId) is { F: true };
+    public bool JustFinished(Guid userId, Guid fileId, string? playId = null) => _justFinished.TryGet((userId, fileId), out var mark)
+        && _store.Get(userId, fileId) is { } record
+        && (mark.Play is null ? record.F : mark.Play != playId);
+
+    /// <summary>
+    /// The file starts on the device it was asked for on at <paramref name="askedAt"/>. Marked finished moments ago, and
+    /// before that, the listener went back to it: this play counts, and still no other.
+    /// </summary>
+    public void PlayedAgain(Guid userId, Guid fileId, string? playId, DateTime askedAt)
+    {
+        if (!string.IsNullOrEmpty(playId) && _justFinished.TryGet((userId, fileId), out var mark) && askedAt > mark.At)
+        {
+            _justFinished.Set((userId, fileId), (mark.At, playId));
+        }
+    }
 
     /// <summary>
     /// Mark unplayed: the book's progress cleared. Right after a Mark played, before a play reopened the book
@@ -224,7 +240,7 @@ public sealed partial class BookService
             var rt = f.RunTimeTicks ?? 0;
             if (bookPositionTicks >= acc + rt && bookPositionTicks > acc)
             {
-                _justFinished.Set((user.Id, f.Id), true); // another device's Stop in it mustn't take the place back
+                _justFinished.Set((user.Id, f.Id), (DateTime.UtcNow, null)); // another device's Stop in it mustn't take the place back
                 _store.Set(user.Id, f.Id, rt, true, book.KeyAt(i));
                 SaveWatched(user, f, true, 0, now.AddSeconds(-(book.Files.Count - i)), UserDataSaveReason.TogglePlayed);
             }

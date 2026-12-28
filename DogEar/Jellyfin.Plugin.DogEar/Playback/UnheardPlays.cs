@@ -64,20 +64,15 @@ public sealed class UnheardPlays
         }
     }
 
-    /// <summary>
-    /// A play of the file starts. Whether it was left already, its Stop having come first, with what Jellyfin had of the
-    /// file before it, as far as is known. <paramref name="asked"/>: whether the server was asked for
-    /// it, whose "Play from beginning", if it is one, waits to be heard (<see cref="Told.FromStart"/>).
-    /// </summary>
-    public bool Started(Guid user, string? device, Guid file, string? playId, long ticks, DateTime now, out JellyfinCopy? before, out bool asked)
+    /// <summary>A play of the file starts.</summary>
+    public Start Started(Guid user, string? device, Guid file, string? playId, long ticks, DateTime now)
     {
         lock (_lock)
         {
             var plays = PlaysOf(user, device, file);
             if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.State == State.Left && p.Id == playId && Same(p.Ticks, ticks)) is { } left)
             {
-                (before, asked) = (left.Before, true);
-                return true;
+                return new Start { Left = true, Before = left.Before };
             }
 
             // It is the first one asked for there, and any before that won't come: a chapter tapped as the first one loads is
@@ -85,10 +80,9 @@ public sealed class UnheardPlays
             var waiting = plays.Where(p => p.State == State.Asked).ToList();
             var first = waiting.FindIndex(p => Same(p.Ticks, ticks));
             var its = first < 0 ? waiting.LastOrDefault() : waiting[first];
-            (before, asked) = (its?.Before, its is not null);
             plays.RemoveAll((first < 0 ? waiting : waiting.Take(first + 1).ToList()).Contains);
-            Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, before) { FromStart = its?.FromStart == true });
-            return false;
+            Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, its?.Before) { FromStart = its?.FromStart == true });
+            return new Start { AskedAt = waiting.FindLast(p => first < 0 || Same(p.Ticks, ticks))?.At };
         }
     }
 
@@ -185,6 +179,22 @@ public sealed class UnheardPlays
 
     /// <summary>What Jellyfin itself has of a user's place in a file.</summary>
     public sealed record JellyfinCopy(bool Played, long Ticks, DateTime? LastPlayed);
+
+    /// <summary>What a start tells of its play.</summary>
+    public readonly record struct Start
+    {
+        /// <summary>Gets a value indicating whether it was left already, its Stop having come first: nothing plays.</summary>
+        public bool Left { get; init; }
+
+        /// <summary>Gets what Jellyfin had of the file before a play that was left, as far as is known.</summary>
+        public JellyfinCopy? Before { get; init; }
+
+        /// <summary>
+        /// Gets when the server was asked for it, last; null: it wasn't. A "Play from beginning" asked for waits to be heard
+        /// (<see cref="Told.FromStart"/>).
+        /// </summary>
+        public DateTime? AskedAt { get; init; }
+    }
 
     /// <summary>What a report or a Stop tells of its play.</summary>
     public readonly record struct Told
