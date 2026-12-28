@@ -255,11 +255,12 @@ function canEndNewest() {
     });
 }
 
-// The number of the play a stream is of, or, with none, of the user's press of Next, Previous or the queue's entry it
-// plays; else 0.
+// The number of the play a stream is of, or of the user's press of Next, Previous or the queue's entry it plays, if that
+// came later (an older press that failed leaves its own on the item: "a number for each play"); else 0. Told as the
+// stream is first handed over: a later press of its entry is another play's.
 function pickNumber(stream) {
-    if (!stream.__wcfPick) {
-        stream.__wcfPick = playNumber(stream) || usersPress(stream.item);
+    if (!('__wcfPick' in stream)) {
+        stream.__wcfPick = Math.max(playNumber(stream), usersPress(stream.item));
     }
     return stream.__wcfPick;
 }
@@ -271,7 +272,7 @@ function usersPress(item) {
 
 // Rules 7 and 8, as a player is chosen for play n, which may be older with another plugin's mark.
 function playChosen(n, item) {
-    n = n || usersPress(item);
+    n = Math.max(n, usersPress(item));
     if (!n) {
         return;
     }
@@ -284,7 +285,9 @@ function playChosen(n, item) {
         stoppedFor = n;
     }
     if (ends && webPlayer(current) && !current.streamInfo) {
-        letPlayerGo(current, item);
+        if (!heldMove || heldMove.player !== current) { // else server-wait's to let go of, for this turn (letPlayPass)
+            letPlayerGo(current, item);
+        }
         current = null;
     }
     if (!current || current.streamInfo) { // else this play is lost (3617)

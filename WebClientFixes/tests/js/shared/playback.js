@@ -24,6 +24,8 @@ const { setup } = require('./page');
 // handed to a player so far. Every media element lasts 180 s, as a songItem.
 const songItem = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
 const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
+// A new quality, as a remote control asks for it: the current player loads what it has again.
+const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 async function jellyfinPlayback(fixes, opts = {}) {
     let media = null;
@@ -135,4 +137,4 @@ function liveChannels(t, players, { shared } = {}) {
     return { ends: () => ends.join() };
 }
 
-module.exports = { songItem, filmItem, DIRECT_PLAY, jellyfinPlayback, liveChannels };
+module.exports = { songItem, filmItem, DIRECT_PLAY, jellyfinPlayback, liveChannels, newQuality };

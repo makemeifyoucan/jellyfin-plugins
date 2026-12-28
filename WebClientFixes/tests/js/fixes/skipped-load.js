@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, sheetHeld, shiftClock, songItem, test, THEME_PLAY, unanswered, until, wait
+    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, newQuality, sheetHeld, shiftClock, songItem, test, THEME_PLAY, unanswered, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -85,8 +85,7 @@ async function besideBooks(fixes, opts) {
 const bookLoads = async t => { await t.pickHeld('file', book, MARK); await until(() => t.loading().length, 9000); };
 const bookStarts = async t => { await t.file('songbook1'); await until(() => t.now() === 'songbook1', 9000); await followed(); };
 const FILMS_CONVERTED = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [{ Type: 'Video', Container: 'ts', Protocol: 'hls', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming' }] };
-// A new quality and a seek, as a remote control asks for them: each has the current player load what it has again.
-const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
+// A new quality, then a seek, as a remote control's too: each has the current player load what it has again.
 const reloads = async t => {
     newQuality(t); await wait(500);
     t.pm.seek(600000000); await wait(500);
@@ -656,15 +655,17 @@ test('skipped-load', async check => {
     check('skipped-load: a film picked over a queue as it is fetched or loads, then Next, Previous or a queue entry: that song plays alone, the queue kept, and a Stop ends it', !wrongWays.length, wrongWays.join(' | '));
     const ended = await Promise.all(['info', 'file'].flatMap(what => ['stop', 'refused'].map(then => press(['f=skipped-load,next-stop', what, 'nextTrack', then]))));
     check('skipped-load: ...a Stop as that song is fetched, or the server refusing it: nothing plays, the queue let go of', ended.every(t => t.playing === ' null 0' && !t.pm.getCurrentPlayer() && !t.failed()), ended.map(t => `${t.playing} ${t.detail()}`).join(' | '));
-    // The song playing ends as a film is fetched: the next one, Jellyfin's own doing, isn't the user's press.
-    const own = await skips('f=skipped-load');
-    own.media.defaultDuration = 180;
-    own.pm.play({ items: [Object.assign({}, song1), Object.assign({}, song2)], fullscreen: true }).catch(() => {});
-    await until(() => own.now() === 'song1', 9000); await followed();
-    own.pm.hold('precheck'); await own.ask(film1); own.pm.unhold('precheck');
-    own.media.finish(own.elements().find(el => el.getAttribute('src') && !el.paused)); await until(() => own.now() === 'song2', 9000); await followed();
-    own.pm.release('precheck'); await followed(); await wait(3000);
-    check('skipped-load: a song ending into the next one as a film is fetched: the film plays all the same', own.sounding() === 'film1' && own.now() === 'film1' && !own.failed(), own.detail());
+    // The song playing ends as a film is fetched: the next one, Jellyfin's own doing, isn't the user's press. And a trailer
+    // from the web, with no Id, whose end Jellyfin doesn't mark (playbackmanager.js v12.4 3563).
+    for (const trailer of [false, true]) {
+        const own = await skips('f=skipped-load');
+        await own.pick(song1, { items: [song1, song2].map(s => Object.assign({}, s)) }); await until(() => own.now() === 'song1', 9000); await followed();
+        if (trailer) { own.audio.streamInfo.item = Object.assign({}, own.audio.streamInfo.item, { Id: undefined, ServerId: undefined }); } // the fake plays none
+        own.pm.hold('precheck'); await own.ask(film1); own.pm.unhold('precheck');
+        own.media.finish(own.elements().find(el => el.getAttribute('src') && !el.paused)); await until(() => own.now() === 'song2', 9000); await followed();
+        own.pm.release('precheck'); await followed(); await wait(3000);
+        check(`skipped-load: a ${trailer ? 'web trailer' : 'song'} ending into the next one as a film is fetched: the film plays all the same`, own.sounding() === 'film1' && own.now() === 'film1' && !own.failed(), own.detail());
+    }
     // A newer pick that another plugin's player plays is no failed one: the older song, fetched meanwhile, isn't played.
     const other = await skips('f=skipped-load', BOOKS);
     await other.pick(song1); await until(() => other.now() === 'song1', 9000); await followed();

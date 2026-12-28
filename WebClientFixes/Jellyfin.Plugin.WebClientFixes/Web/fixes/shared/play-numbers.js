@@ -305,7 +305,7 @@ function notePress(pm, method, asked) {
     var item = queueItemAsked(pm, method, asked), entry = item && item.PlaylistItemId;
     if (entry) {
         queuePresses = queuePresses.filter(function (p) { return p.entry !== entry && Date.now() - p.at < PRESS_HELD; });
-        queuePresses.push({ entry: entry, at: Date.now(), n: keepPlayNumber(), user: !streamEnded(currentPlayer(pm)) });
+        queuePresses.push({ entry: entry, at: Date.now(), n: keepPlayNumber(), user: !mayHaveEnded(currentPlayer(pm)) });
     }
 }
 
@@ -339,9 +339,9 @@ if (on['skipped-load'] || on['next-stop']) {
                 return numberPlay(pm, play, this, arguments);
             };
         });
-        ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
-            beforeMethod(pm, name, function (self, args) {
-                attempt(name, notePress, [pm, name, args[0]]);
+        (on['next-stop'] ? [] : ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem']).forEach(function (name) {
+            beforeMethod(pm, name, function (self, args) { // else in next-stop's own step there
+                notePress(pm, name, args[0]);
             });
         });
     });

@@ -182,12 +182,19 @@ function otherQueuedPlayer(player) {
 //   no plugin: a song picked over a theme song, its file held, reported started with nothing playing, or stopped; a
 //   film over a theme video, the same, its saved place lost to the 0:00 it was reported at).
 // It comes only once another page is shown (lines 80-133): at once for a page with no item, after two requests for an
-// item's page, even once something is picked there, and not at all for a page with the same theme. So one naming no
-// player on the page the theme was asked for on (themePage) is the user's (a remote's, another device's), and
+// item's page, even once something is picked there, and not at all for a page with the same theme, the queue or the
+// video player. So one naming no player there (themeStays) is the user's (a remote's, another device's), and
 // jellyfin-web still owes its own. On another page, a user's that comes first can't be told from it, and is answered
 // the same: the item picked plays. Any later stop, and any naming the player (the now-playing bar's), is held as the
 // user's, but for the first after another pick made while only the theme has started (themeTaken: the one taken may
 // have been the user's).
+
+// Whether jellyfin-web leaves its theme playing on the page shown: the one it was asked for on, or one with
+// supportsThemeMedia (legacyRoutes/user.ts v12.4 54, routes/video/index.tsx 86).
+function themeStays() {
+    return window.location.href === themePage || /^#\/(queue|video)\b/.test(window.location.hash);
+}
+
 // Whether such a stop is answered with nothing done; else it is passed on. h: the gap or move, if one is open.
 function themeStopAnswered(h, current) {
     var loads = streamItem(current && current.streamInfo);
@@ -906,7 +913,7 @@ function hookNextStops(pm) {
                 return stop.apply(self, args);
             };
             var current = currentPlayer(pm);
-            if (themeOwed && !player && window.location.href !== themePage && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
+            if (themeOwed && !player && !themeStays() && (g ? themeItems[g.item] !== true : !h || h.notTheme === true)) {
                 themeOwed = false; // taken for jellyfin-web's own, of its theme: it makes one
                 themeTaken = !!h;
                 return repairing('next-stop') && themeStopAnswered(h, current) ? Promise.resolve() : run();
@@ -935,6 +942,7 @@ function hookNextStops(pm) {
     // gap that end opened: part of it.
     ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
         beforeMethod(pm, name, function (self, args) {
+            attempt(name, notePress, [pm, name, args[0]]);
             if (!gap) {
                 beginMove(pm);
             }

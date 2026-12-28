@@ -286,13 +286,18 @@ function streamEnded(player) {
     return !!player && !!player.streamInfo && !!player.streamInfo.ended;
 }
 
+// Whether nothing of what player holds is left to play: ended, or an item with no Id (a trailer from the web), whose end
+// Jellyfin doesn't mark (playbackmanager.js v12.4 3563), so that it may have.
+function mayHaveEnded(player) {
+    return streamEnded(player) || (!!player && !!player.streamInfo && !streamItem(player.streamInfo));
+}
+
 // The player a nextTrack naming player, or none, is a user's Next for: one of Jellyfin's own whose queue
 // playbackManager runs, its item not ended (Jellyfin's own nextTrack comes after an item's end, 3599), outside
-// SyncPlay; null for any other nextTrack, and for an item with no Id (a trailer from the web), whose end Jellyfin
-// doesn't mark (3563).
+// SyncPlay; null for any other nextTrack, and for one that may be (mayHaveEnded).
 function usersNext(pm, player) {
     var p = player || pm.getCurrentPlayer();
-    if (pm.syncPlayEnabled || !queuedPlayer(p) || streamEnded(p) || (p.streamInfo && !streamItem(p.streamInfo))) {
+    if (pm.syncPlayEnabled || !queuedPlayer(p) || mayHaveEnded(p)) {
         return null;
     }
     return p;
@@ -374,7 +379,7 @@ function tearDown(player) {
 // the player reads that of the stream as it begins to play (htmlVideoPlayer/plugin.js v12.4 1126-1133). Loaded again
 // since (a new quality), it is that stream the player has. Handed something else since, the player is that one's.
 function tearLoad(load) {
-    var player = load.player, held = player.streamInfo, again = isReload(held), stream = again ? held : load.stream;
+    var player = load.player, held = player.streamInfo, again = isReload(held) && held.item === load.stream.item, stream = again ? held : load.stream;
     stream.fullscreen = false;
     if (!held || held === stream) {
         player.streamInfo = null; // as onPlaybackChanging leaves a player it stops
