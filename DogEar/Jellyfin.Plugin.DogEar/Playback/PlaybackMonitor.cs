@@ -307,8 +307,8 @@ public sealed partial class PlaybackMonitor : IHostedService
             NotePlayId((user.Id, session.Id), playId);
         }
 
-        var marked = MarkedByReport(e, user, pos, runtime);
         var last = LastPlaceOrStanding(e, user, ref book);
+        var marked = MarkedByReport(e, user, pos, runtime, last);
         if (session is not null && (LateReport((user.Id, session.Id, itemId), pos, playId) || CountedOnForOther(e, pos, last)))
         {
             // A report of a play that stopped, sent before its Stop and handled after it (_plays), or one whose event

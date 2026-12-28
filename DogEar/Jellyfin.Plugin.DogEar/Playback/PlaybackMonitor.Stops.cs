@@ -87,7 +87,8 @@ public sealed partial class PlaybackMonitor
             || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
-            var marked = MarkedNow(e, user);
+            var last = LastPlaceOf(e, user);
+            var marked = MarkedNow(e, user, last);
             if (e.PlaybackPositionTicks is long stoppedAt)
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, playId))
@@ -109,7 +110,6 @@ public sealed partial class PlaybackMonitor
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
 
-            var last = LastPlaceOf(e, user);
             if (MovedOnSince(e, user, ref book, last))
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
@@ -235,7 +235,10 @@ public sealed partial class PlaybackMonitor
             return null;
         }
 
-        return new LastPlace(e.PlaybackPositionTicks, _store.LastPlayedOn(user.Id, known.Files.Select(f => f.Id), session.DeviceId, page), null, null, Page: page);
+        // No start tells whose Jellyfin's played mark is, so it counts as an earlier listen's from now on (MarkedBefore): one
+        // of this play's own can stay so, but none of the listener's is lost.
+        var since = _store.LastPlayedOn(user.Id, known.Files.Select(f => f.Id), session.DeviceId, page);
+        return new LastPlace(e.PlaybackPositionTicks, since, DateTime.UtcNow, null, Page: page);
     }
 
     // Keeps the place a play gave as its page's last (_lastPlaces), the latest heard. Under _lateStop.
@@ -363,21 +366,21 @@ public sealed partial class PlaybackMonitor
     private static bool NearEnd(long ticks, long runtime) => runtime > 0 && ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5);
 
     // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion.
-    private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);
+    private bool MarkedNow(PlaybackStopEventArgs e, User user, LastPlace? last) => e.PlayedToCompletion && !MarkedBefore(e, user, last);
 
     // Whether Jellyfin's played mark on a file is this very report's: it marks a file played at one in its last
     // MaxAudiobookResume minutes (5 unless changed in its settings), but none in its first MinAudiobookResume, and one whose
     // length it doesn't know at every report (UserDataManager.cs v12.4 lines 491-515).
-    private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime) =>
+    private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime, LastPlace? last) =>
         (runtime <= 0 || (TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
             && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume)))
-        && !MarkedBefore(e, user);
+        && !MarkedBefore(e, user, last);
 
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
     // as every way to take the mark off is. Not one whose length Jellyfin doesn't know, which it marks and dates anew at
     // every report: that earlier listen's mark and date are lost (a limit), or the book's place would move there.
-    private bool MarkedBefore(PlaybackProgressEventArgs e, User user) =>
-        e.Item.RunTimeTicks > 0 && LastPlaceOf(e, user)?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
+    private bool MarkedBefore(PlaybackProgressEventArgs e, User user, LastPlace? last) =>
+        e.Item.RunTimeTicks > 0 && last?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, string? playId, User user, ref Book? book)
