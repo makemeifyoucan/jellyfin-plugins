@@ -211,6 +211,27 @@ public sealed partial class PlaybackMonitor
         return places[Math.Max(own, 0)];
     }
 
+    // The same for a report, or a Stop that names its page, with one made up for a play not heard since the server started
+    // (_lastPlaces is only in memory): a player left open sends no new start then. It is taken to have stood where it is
+    // since its device, in that page, last changed the book, as far as progress.json tells: so what it tells first isn't the
+    // place when another play changed the book after that (Outdated; dogear-bug-restart-old-place-back, seen live), and is
+    // otherwise. A Stop that names no page gets none: an app may send its Stop alone, and one with no start seen counts.
+    private LastPlace? LastPlaceOrStanding(PlaybackProgressEventArgs e, User user, ref Book? book)
+    {
+        if (LastPlaceOf(e, user) is { } last)
+        {
+            return last;
+        }
+
+        var page = PageOf(e.PlaySessionId);
+        if (e.Session is not { } session || (e is PlaybackStopEventArgs && page is null) || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
+        {
+            return null;
+        }
+
+        return new LastPlace(e.PlaybackPositionTicks, _store.LastPlayedOn(user.Id, known.Files.Select(f => f.Id), session.DeviceId, page), null, null, Page: page);
+    }
+
     // Keeps the place a play gave as its page's last (_lastPlaces), the latest heard. Under _lateStop.
     private void NotePlace((Guid User, string Session, Guid Item) key, LastPlace place)
     {
@@ -288,7 +309,7 @@ public sealed partial class PlaybackMonitor
     // which isn't the place while another device plays at once.
     private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
     {
-        if (e.Session is not { } session || LastPlaceOf(e, user) is not { } last)
+        if (e.Session is not { } session || LastPlaceOrStanding(e, user, ref book) is not { } last)
         {
             return false;
         }

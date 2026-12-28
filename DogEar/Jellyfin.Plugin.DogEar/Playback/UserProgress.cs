@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
 
@@ -38,7 +39,34 @@ public sealed class TrackedPosition : FileBound
 
     public DateTime T { get; set; }
 
+    /// <summary>Gets or sets what last changed the place; null for one saved by 0.12.0.0 or earlier, and not changed since.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PlaceChange? C { get; set; }
+
     public TrackedPosition Copy() => (TrackedPosition)MemberwiseClone();
+}
+
+/// <summary>
+/// What last changed a place: D (the device's id as <see cref="KeptId"/> keeps it: it outlives the device's session, which
+/// ends as its connection drops) and A (when) of the last play that did, with G, that device's page when the play named one
+/// (PlaybackMonitor.PageOf), all three kept when the place is changed by hand after; and H, when it was last changed by hand.
+/// </summary>
+public sealed record PlaceChange
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string? D { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DateTime A { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string? G { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DateTime H { get; init; }
+
+    /// <summary>Whether the play was the device's, in that page of it: another page's only when both name theirs.</summary>
+    public bool PlayedBy(string? device, string? page) => D == device && (page is null || G is null || G == page);
 }
 
 /// <summary>
