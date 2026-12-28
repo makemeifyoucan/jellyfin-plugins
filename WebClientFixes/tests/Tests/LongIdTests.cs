@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class LongIdTests
 {
-    private static readonly string Long = new('i', 10_000);
+    internal static readonly string Long = new('i', 10_000);
 
     public static void Run(Action<string, bool, string?> check, FixRetirement retirement)
     {

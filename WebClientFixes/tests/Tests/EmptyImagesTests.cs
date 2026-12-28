@@ -43,6 +43,7 @@ static class EmptyImagesTests
             server.Leave("taken", string.Empty);
             server.Found = File.Delete;
             sent = await server.Ask("taken");
+            server.Found = null;
             check("empty-images: ...and by the one of two that finds the other has deleted it and is still making it", sent == Whole, sent);
             server.Leave("fine", "another picture");
             var made = server.Made;
@@ -130,7 +131,7 @@ static class EmptyImagesTests
 
         public Encoding Encoder { get; } = new();
 
-        // Called once, with the next file Jellyfin finds there, before it answers with it.
+        // Called with a file Jellyfin finds there, before it answers with it.
         public Action<string>? Found { get; set; }
 
         public int Made => Encoder.Made;
@@ -197,9 +198,7 @@ static class EmptyImagesTests
             {
                 if (File.Exists(file))
                 {
-                    var found = Found;
-                    Found = null;
-                    found?.Invoke(file);
+                    Found?.Invoke(file);
                 }
                 else if (Encoder.Ask() && encoder.EncodeImage(original, default, file, false, null, 90, options, ImageFormat.Webp) == original)
                 {

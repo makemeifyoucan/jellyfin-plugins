@@ -49,9 +49,7 @@ public static class EmptyImages
 /// </summary>
 public class WholeImages : DispatchProxy, IDisposable
 {
-    private static readonly Lock _emptied = new();
-
-    // Held while a picture is made, each for the files whose names fall to it: two of them seldom share one.
+    // Held while a kept picture is made or deleted, each for the files whose names fall to it: two of them seldom share one.
     private static readonly Lock[] _making = [.. Enumerable.Range(0, 64).Select(_ => new Lock())];
 
     // Set as it is made (Before): a DispatchProxy's constructor takes nothing.
@@ -92,12 +90,14 @@ public class WholeImages : DispatchProxy, IDisposable
             : Own(call, args);
     }
 
+    private static Lock Making(string file) => _making[(file.GetHashCode(StringComparison.Ordinal) & int.MaxValue) % _making.Length];
+
     private object? Own(MethodInfo call, object?[]? args) => call.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null);
 
     // The encoder's call, args[2] being the file it is to write: written under another name first.
     private object? Encode(string file, MethodInfo call, object?[] args)
     {
-        lock (_making[(file.GetHashCode(StringComparison.Ordinal) & int.MaxValue) % _making.Length])
+        lock (Making(file))
         {
             if (new FileInfo(file) is { Exists: true, Length: > 0 })
             {
@@ -138,12 +138,12 @@ public class WholeImages : DispatchProxy, IDisposable
         Task<Picture> Process() => (Task<Picture>)Own(call, args)!; // a method that returns a task never returns null
         var image = await Process().ConfigureAwait(false);
         var resized = Path.Combine(_paths.ImageCachePath, "resized-images"); // ImageProcessor.cs 77; the cache path can change
-        return image.Path.StartsWith(resized + Path.DirectorySeparatorChar, StringComparison.Ordinal) && Emptied(image.Path) ? await Process().ConfigureAwait(false) : image;
+        return image.Path.StartsWith(resized + Path.DirectorySeparatorChar, StringComparison.Ordinal) && MustBeMadeAgain(image.Path) ? await Process().ConfigureAwait(false) : image;
     }
 
-    // Whether the file was empty, and has to be made again: deleted here, or gone since Jellyfin found it, as another request
-    // deleted it. One look at a time: a file made again since another request's look stays.
-    private bool Emptied(string file)
+    // Whether a kept picture's file was empty, and is deleted here, or is gone since Jellyfin found it, as another request
+    // deleted it. One made again since the first look stays.
+    private bool MustBeMadeAgain(string file)
     {
         try
         {
@@ -152,7 +152,7 @@ public class WholeImages : DispatchProxy, IDisposable
                 return false;
             }
 
-            lock (_emptied)
+            lock (Making(file))
             {
                 if (new FileInfo(file) is { Exists: true, Length: 0 })
                 {

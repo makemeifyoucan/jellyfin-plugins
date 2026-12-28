@@ -135,10 +135,10 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
     private void Started(SessionInfo session, PlaybackStartEventArgs start, string? playId, FixMode mode)
     {
         var followed = _sessions.GetOrCreateValue(session);
-        // Two Starts can overlap, and the earlier one's listeners hear last. Nothing came to the session since the other's
-        // did then: which of the two plays is unknown, and neither is put back.
-        var overlapped = followed.StartedUtc == session.LastPlaybackCheckIn;
-        followed.StartedUtc = session.LastPlaybackCheckIn;
+        // Jellyfin has heard nothing of the session since the last Start heard here: the two overlapped, and this one may be
+        // the earlier. Which of them plays is unknown, and neither is put back.
+        var overlapped = followed.CheckInAtStart == session.LastPlaybackCheckIn;
+        followed.CheckInAtStart = session.LastPlaybackCheckIn;
         Unfollow(followed, session, start.Item);
         if (start.Item is not { } item)
         {
@@ -312,8 +312,8 @@ public sealed class LateStopRepair : IEventConsumer<PlaybackStartEventArgs>, IEv
 
         public Stop? LastStop { get; set; }
 
-        // When Jellyfin last heard of the session (LastPlaybackCheckIn), as its last Start's listeners were told.
-        public DateTime StartedUtc { get; set; }
+        // The session's LastPlaybackCheckIn when its last Start was heard here.
+        public DateTime CheckInAtStart { get; set; }
 
         public void KeepStop(Stop stop, TimeSpan keepFor)
         {

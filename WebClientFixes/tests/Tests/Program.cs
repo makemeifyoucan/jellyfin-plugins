@@ -3591,9 +3591,8 @@ Check("0.17.1 favorite: a lookup that fails: logged, the save goes on as Jellyfi
 var longWorld = new FavoriteWorld();
 var longService = new PlayingFavoriteService(longWorld, favUserManager, favSessionManager, favLog, favLogger, favClock);
 await longService.StartAsync(CancellationToken.None);
-var longText = new string('d', 10_000);
-var longSession = new SessionInfo(favSessionManager, NullLogger.Instance) { Id = "long", UserId = listener.Id, DeviceId = longText, DeviceName = longText, Client = longText };
-favSessions.Add(longSession);
+var longSession = FavSession(listener, LongIdTests.Long);
+longSession.Client = LongIdTests.Long;
 var longSong = Guid.NewGuid();
 _ = new Playback(longWorld, listener, longSession, longSong);
 longWorld.MarkFavorite(listener, longSong, true);
