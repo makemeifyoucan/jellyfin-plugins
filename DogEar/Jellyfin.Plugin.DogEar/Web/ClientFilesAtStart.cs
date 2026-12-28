@@ -45,9 +45,9 @@ public sealed class ClientFilesAtStart : IStartupFilter
         return app =>
         {
             // Asked of every request: once Jellyfin is ready, that one check is all.
-            app.Use((context, rest) => _host.CoreStartupHasCompleted || !IsClientFile(context.Request) || Plugin.StandsAside
-                ? rest(context)
-                : WaitThenAsync(context, rest));
+            app.Use((context, rest) => !_host.CoreStartupHasCompleted && IsClientFile(context.Request) && !Plugin.StandsAside
+                ? WaitThenAsync(context, rest)
+                : rest(context));
             next(app);
         };
     }

@@ -26,7 +26,7 @@ static class StartUpTests
         await Task.Delay(300);
         check("start-up: DogEar's scripts and styles wait while Jellyfin starts, under a base URL too", held.All(r => !r.IsCompleted), Say(held));
         server.Ready = true;
-        await Task.WhenAny(Task.WhenAll(held), Task.Delay(10_000));
+        await Settle(Task.WhenAll(held));
         check("start-up: they are sent once it is ready", held.All(r => r.IsCompletedSuccessfully && r.Result == 200), Say(held));
         var after = server.Get(files[0]);
         check("start-up: nothing waits after that", after.IsCompletedSuccessfully && after.Result == 200, Say([after]));
@@ -36,7 +36,7 @@ static class StartUpTests
         server.Filter.ReadyWait = TimeSpan.FromMilliseconds(300);
         var watch = Stopwatch.StartNew();
         var limited = server.Get(files[0]);
-        await Task.WhenAny(limited, Task.Delay(10_000));
+        await Settle(limited);
         check("start-up: a file waits for so long at most, then gets Jellyfin's own answer",
             limited.IsCompletedSuccessfully && limited.Result == 503 && watch.ElapsedMilliseconds >= 250, $"{Say([limited])} {watch.ElapsedMilliseconds} ms");
         server.Filter.ReadyWait = TimeSpan.FromSeconds(30);
@@ -44,12 +44,15 @@ static class StartUpTests
         var left = server.Get(files[0], gone: gone.Token);
         var stopped = server.Get(files[1]);
         gone.Cancel();
-        await Task.WhenAny(left, Task.Delay(10_000));
+        await Settle(left);
         check("start-up: the wait ends when the device has gone, for that device alone", left.IsCompleted && !stopped.IsCompleted, Say([left, stopped]));
         server.Lifetime.StopApplication();
-        await Task.WhenAny(stopped, Task.Delay(10_000));
+        await Settle(stopped);
         check("start-up: and when Jellyfin stops", stopped.IsCompleted, Say([stopped]));
     }
+
+    // Ended, or given up on: a wait that never ends fails its check.
+    private static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
 
     private static string Say(IEnumerable<Task<int>> requests) => string.Join(" ", requests.Select(r => r.IsCompletedSuccessfully ? r.Result.ToString() : r.Status.ToString()));
 
