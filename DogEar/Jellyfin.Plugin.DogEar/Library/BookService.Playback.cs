@@ -25,7 +25,7 @@ public sealed partial class BookService
     // (NotePick). Long enough for a slow connection to load it.
     private readonly Storage.ExpiringCache<(Guid User, Guid Book, string Device), Pick> _picks = new(TimeSpan.FromMinutes(1), 1000);
 
-    // What a "Play from beginning" cleared last, while nobody has heard its play (DropCleared): as long as a slow conversion
+    // What a "Play from beginning" cleared last, while nobody has heard its play (NoteHeard): as long as a slow conversion
     // is waited for.
     private readonly Storage.ExpiringCache<(Guid User, Guid Book), ClearedPlace> _clearedPlaces = new(TimeSpan.FromMinutes(5), 100);
 
@@ -114,8 +114,8 @@ public sealed partial class BookService
         }
 
         // Just after a "Play from beginning" nobody has heard yet, from the place it cleared: that is put back at its Stop.
-        var kept = _clearedPlaces.TryGet((user.Id, book.Id), out var cleared) ? StillKept(user, cleared) : null;
-        return PlanAt(book, ResumeCalculator.Calculate(FileInputs(book, user, null, kept)));
+        _clearedPlaces.TryGet((user.Id, book.Id), out var cleared);
+        return PlanAt(book, ResumeCalculator.Calculate(FileInputs(book, user, kept: StillKept(user, cleared))));
     }
 
     /// <summary>
@@ -375,7 +375,8 @@ public sealed partial class BookService
 
     /// <summary>
     /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
-    /// waits for it there. Not one further on than that begins: its app's own Resume. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
+    /// waits for it there. A start on another device, or further on in the file than it was to begin (Jellyfin's own Resume,
+    /// elsewhere or in the app), leaves their place and the wait.
     /// </summary>
     /// <returns>Whether the place was cleared. What it was is kept a while, for <see cref="PutBackCleared"/>.</returns>
     public bool StartedPlaying(Book book, User user, string? deviceId, Guid fileId, string? playId, long startedAt)

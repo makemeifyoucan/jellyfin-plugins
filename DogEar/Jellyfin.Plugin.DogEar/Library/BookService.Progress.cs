@@ -163,6 +163,9 @@ public sealed partial class BookService
         && _store.Get(userId, fileId) is { } record
         && (mark.Play is null ? record.F : mark.Play != playId);
 
+    /// <summary>Gets a value indicating whether any file was marked finished moments ago: with none, there is nothing to play again.</summary>
+    public bool AnyJustFinished => _justFinished.Count > 0;
+
     /// <summary>
     /// The listener went to the file, <paramref name="at"/> that time, in this play of it. Marked finished moments ago, and
     /// before that, they went back to it: this play counts, and still no other.
@@ -396,23 +399,6 @@ public sealed partial class BookService
             return false;
         }
 
-        PutBack(book, user, cleared);
-        return true;
-    }
-
-    /// <summary>What a play of the file told counts: what a "Play from beginning" cleared as it started stays cleared.</summary>
-    public void NoteHeard(User user, Guid fileId, UnheardPlays.Told told)
-    {
-        if (told.Counts && _clearedPlaces.Count > 0 && _index.FindByAnyId(fileId) is { } book)
-        {
-            _clearedPlaces.TryTake((user.Id, book.Id), c => IsOf(c, fileId, told.PlayId));
-        }
-    }
-
-    private static bool IsOf(ClearedPlace cleared, Guid fileId, string? playId) => cleared.File == fileId && cleared.PlayId == (playId ?? string.Empty);
-
-    private void PutBack(Book book, User user, ClearedPlace cleared)
-    {
         var files = book.Files.ToDictionary(f => f.Id);
         var heardSince = false;
         foreach (var kept in cleared.Places)
@@ -443,7 +429,20 @@ public sealed partial class BookService
         {
             _listening.Unsettle(user.Id, book.Id, slip, heardSince);
         }
+
+        return true;
     }
+
+    /// <summary>What a play of the file told counts: what a "Play from beginning" cleared as it started stays cleared.</summary>
+    public void NoteHeard(User user, Guid fileId, UnheardPlays.Told told)
+    {
+        if (told.Counts && _clearedPlaces.Count > 0 && _index.FindByAnyId(fileId) is { } book)
+        {
+            _clearedPlaces.TryTake((user.Id, book.Id), c => IsOf(c, fileId, told.PlayId));
+        }
+    }
+
+    private static bool IsOf(ClearedPlace cleared, Guid fileId, string? playId) => cleared.File == fileId && cleared.PlayId == (playId ?? string.Empty);
 
     // Saved as a progress: see PutBackJellyfinCopy.
     private void PutBackCopy(User user, BaseItem file, WatchState.Entry copy) =>

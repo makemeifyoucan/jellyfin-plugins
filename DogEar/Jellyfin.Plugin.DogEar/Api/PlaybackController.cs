@@ -58,6 +58,11 @@ public sealed class PlaybackController : DogEarControllerBase
     [HttpPost("Picked/{itemId}")]
     public ActionResult Picked([FromRoute] Guid itemId, [FromQuery] string? sessionId = null, [FromQuery] long? from = null, [FromQuery] bool playing = false)
     {
+        if (playing && !Books.AnyJustFinished)
+        {
+            return NoContent(); // told at every move in a file, and nothing to do for one but then (PickedAsItPlays)
+        }
+
         if (!TryResolve(itemId, out var user, out var book, out var error))
         {
             return error is NotFoundResult ? NoContent() : error;
@@ -144,21 +149,22 @@ public sealed class PlaybackController : DogEarControllerBase
             return Ok(plan); // nothing to start: the page says why
         }
 
-        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && plan.ItemIds.Length > 0;
+        var first = plan.ItemIds.Length > 0 ? book.Files[plan.StartIndex] : null;
+        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && first is not null;
         // What the book's start on that device finds waiting. Before a send: the start can come back first.
         void AwaitStart(SessionInfo? on, string? device)
         {
             // The "Play from beginning" is the asker's alone.
             if (fromStart)
             {
-                Books.AwaitStartOver(book, user, device, plan.ItemIds.Length > 0 ? book.Files[plan.StartIndex].Id : null, plan.StartPositionTicks);
+                Books.AwaitStartOver(book, user, device, first?.Id, plan.StartPositionTicks);
             }
 
             foreach (var listener in Listeners(user, on))
             {
-                if (plan.ItemIds.Length > 0)
+                if (first is not null)
                 {
-                    Books.NoteAsked(listener, book.Files[plan.StartIndex], plan.StartPositionTicks, device, fromStart && listener == user);
+                    Books.NoteAsked(listener, first, plan.StartPositionTicks, device, fromStart && listener == user);
                 }
 
                 if (picked)
@@ -209,9 +215,9 @@ public sealed class PlaybackController : DogEarControllerBase
                 foreach (var listener in Listeners(user, session))
                 {
                     Books.DropPick(listener.Id, book, session?.DeviceId);
-                    if (plan.ItemIds.Length > 0)
+                    if (first is not null)
                     {
-                        Books.Unheard.NotSent(listener.Id, session?.DeviceId, book.Files[plan.StartIndex].Id, plan.StartPositionTicks);
+                        Books.Unheard.NotSent(listener.Id, session?.DeviceId, first.Id, plan.StartPositionTicks);
                     }
                 }
             }

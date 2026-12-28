@@ -15224,10 +15224,10 @@ run(async () => {
             told[what] = pickedCalls(t).map(c => pickedIds(t).join() + ' ' + JSON.stringify(c.query)).join('; ');
             moved[what] = Math.abs(a.currentTime - from) > 5;
         };
-        const press = selector => () => t.doc.querySelector('.abp-player ' + selector).click();
-        await toldBy('Next', press('[data-act="next"]'));
-        await toldBy('a chapter', press('.abp-chapter-list [data-chapter="0"]'));
-        await toldBy('a skip', press('[data-act="fwd"]'));
+        const press = act => () => t.doc.querySelector(`.abp-player [data-act="${act}"]`).click();
+        await toldBy('Next', press('next'));
+        await toldBy('a chapter', () => pickChapter(t, 0));
+        await toldBy('a skip', press('fwd'));
         await toldBy('the slider', () => t.pm.seekMs(100 * 1000, t.player));
         // Jellyfin's own ways to its seek: a media key's rewind and forward, a command from another device.
         await toldBy('Jellyfin\'s seek', () => t.pm.seek(200 * 1e7));

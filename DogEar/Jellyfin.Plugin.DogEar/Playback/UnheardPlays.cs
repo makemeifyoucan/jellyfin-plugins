@@ -114,10 +114,10 @@ public sealed class UnheardPlays
         {
             NoteId(key, playId);
             var plays = PlaysOf(key);
+            // Left already. Not once it was asked for again since, in an app that can give that play the same id.
             if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.State == State.Left && p.Id == playId && Same(p.Ticks, ticks) && now - p.At < LateStart) is { } left
-                && (PlaybackMonitor.PageOf(playId) is not null || !plays.Exists(p => p.State == State.Asked && Same(p.Ticks, ticks) && p.At > left.Over)))
+                && (OnePlays(playId) || !plays.Exists(p => p.State == State.Asked && Same(p.Ticks, ticks) && p.At > left.Over)))
             {
-                // Not once it was asked for again since, in an app that can give that play the same id.
                 return new Start { Left = true, Before = left.Before };
             }
 
@@ -209,7 +209,9 @@ public sealed class UnheardPlays
         var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            return !_plays.TryGet(key, out var plays) || plays.FindLast(p => p.State != State.Asked) is not { State: not State.Heard } play || Same(play.Ticks, ticks);
+            var elsewhere = _plays.TryGet(key, out var plays)
+                && plays.FindLast(p => p.State != State.Asked) is { State: not State.Heard } play && !Same(play.Ticks, ticks);
+            return !elsewhere;
         }
     }
 
@@ -219,8 +221,7 @@ public sealed class UnheardPlays
     private static Told Tell(Play play, string? playId, long? ticks, DateTime now, bool plays, bool ends)
     {
         var same = Same(play.Ticks, ticks);
-        var loading = play.Converts(playId) ? play.CanConvert(now)
-            : !plays && now - play.At < (ticks is null ? ConversionTime : LoadTime);
+        var loading = ticks is null || play.Converts(playId) ? play.CanConvert(now) : !plays && now - play.At < LoadTime;
         if (play.State != State.Heard && same && (play.State != State.Started || loading))
         {
             return new Told { Unheard = true, Before = play.Before };
@@ -231,16 +232,21 @@ public sealed class UnheardPlays
             play.State = State.Heard;
         }
 
-        return new Told { Counts = true, PlayId = play.Id };
+        return new Told { PlayId = play.Id };
     }
 
-    // The play a report or a Stop is of: by its id; for a failure with neither an id nor a place, the one going on; else one started at that place, with an id of its own, whose file can be
-    // being converted; else one asked for there, not started yet; else the file's latest here, as some apps send no id. Not
-    // when both have one and it is told at another place: it can be the late Stop of the play before, with the id a seek in
-    // a conversion gave that (playbackmanager.js v12.4 line 1672).
+    // An id DogEar's player makes is one play's for good: no other play's, nor a conversion's.
+    private static bool OnePlays(string? playId) => PlaybackMonitor.PageOf(playId) is not null;
+
+    // The play a report or a Stop is of: by its id, or for a failure with neither an id nor a place, the one going on; else
+    // one started at that place, with an id of its own, whose file can be being converted; else one asked for there, not
+    // started yet; else the file's latest here, as some apps send no id. Not when both have one and it is told at another
+    // place: it can be the late Stop of the play before, with the id a seek in a conversion gave that (playbackmanager.js
+    // v12.4 line 1672).
     private static Play? Find(List<Play> plays, string? playId, long? ticks, DateTime now) =>
-        (string.IsNullOrEmpty(playId) ? null : plays.FindLast(p => p.Id == playId))
-        ?? (ticks is null && string.IsNullOrEmpty(playId) ? plays.FindLast(p => p.State is State.Started or State.Heard && p.Over is null) : null)
+        (!string.IsNullOrEmpty(playId) ? plays.FindLast(p => p.Id == playId)
+            : ticks is null ? plays.FindLast(p => p.State is State.Started or State.Heard && p.Over is null)
+            : null)
         ?? plays.FindLast(p => p.State == State.Started && p.Converts(playId) && Same(p.Ticks, ticks) && p.CanConvert(now))
         ?? plays.Find(p => p.State == State.Asked && Same(p.Ticks, ticks))
         ?? (plays.FindLast(p => p.State != State.Asked) is { } latest && (!latest.Converts(playId) || Same(latest.Ticks, ticks)) ? latest : null);
@@ -310,9 +316,9 @@ public sealed class UnheardPlays
         public bool NotFromStart { get; init; }
 
         /// <summary>Gets a value indicating whether it is of a play known here, and the place it tells is the listener's.</summary>
-        public bool Counts { get; init; }
+        public bool Counts => !Unheard && PlayId is not null;
 
-        /// <summary>Gets, with a Stop or Counts, the play session id the play started with, or, never started, was stopped with; "": none known.</summary>
+        /// <summary>Gets, with a Stop or a place that counts, the play session id the play started with, or, never started, was stopped with; "": none known.</summary>
         public string? PlayId { get; init; }
     }
 
@@ -337,10 +343,10 @@ public sealed class UnheardPlays
         // Asked for as a "Play from beginning": what a start of it does is told by Start.FromStart.
         public bool FromStart { get; init; }
 
-        // Whether an id can be of a conversion of it: not its start's, both known, nor one of DogEar's own for another play.
-        public bool Converts(string? playId) => Id.Length > 0 && !string.IsNullOrEmpty(playId) && playId != Id && PlaybackMonitor.PageOf(playId) is null;
+        // Whether an id can be of a conversion of it: not its start's, both known, nor DogEar's own.
+        public bool Converts(string? playId) => Id.Length > 0 && !string.IsNullOrEmpty(playId) && playId != Id && !OnePlays(playId);
 
         // Whether a conversion of it can still be about to begin (ConversionTime).
-        public bool CanConvert(DateTime now) => now - At < ConversionTime || PlaybackMonitor.PageOf(Id) is not null;
+        public bool CanConvert(DateTime now) => now - At < ConversionTime || OnePlays(Id);
     }
 }

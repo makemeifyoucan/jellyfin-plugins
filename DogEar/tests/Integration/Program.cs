@@ -6015,7 +6015,7 @@ void JellyfinReport(int file, double minutes)
     string? Id(string id) => id == "app" ? null : $"{id}{runs}";
     void Begins(int file, double minutes, string id) => Raise("PlaybackStart", StartOf(againFiles[file], minutes, Id(id)));
     void Tells(int file, double minutes, string id, bool paused = false) => Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused, Id(id)));
-    void Stops(int file, double minutes, string id, bool completed = false) => Raise("PlaybackStopped", Stop(againFiles[file], minutes, completed, playSessionId: Id(id)));
+    void Stops(int file, double? minutes, string id, bool completed = false) => Raise("PlaybackStopped", Stop(againFiles[file], minutes, completed, playSessionId: Id(id)));
     void Later(double seconds) => stoppedNow += TimeSpan.FromSeconds(seconds);
 
     // The place is at 5:00 in file 2 (index 1), set by hand, unless `place` says otherwise.
@@ -6101,7 +6101,7 @@ void JellyfinReport(int file, double minutes)
     await Unheard("Play from beginning, Next pressed 5 s on, with no report before", "0 " + (5 / 60d),
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(5); await Ask(1, 0, pressed: true); Stops(0, 5 / 60d, "dogear-u-1"); });
     await Unheard("Play from beginning in an app that tells no places, file 1 played to its end", "1 0",
-        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: true)); });
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Stops(0, null, "app", completed: true); });
     (PlaybackMonitor.SeekDelay, PlaybackMonitor.ReplanDelay) = (TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
     sentPlay.Clear();
     await Unheard("Play from beginning, slow to start (the note of the plugin's own start used up)", "0 0.1",
@@ -6198,18 +6198,18 @@ void JellyfinReport(int file, double minutes)
     Check("unheard: ... the finish is taken back", listening.TimesFinished(user.Id, relisten.Id) == 0, listening.TimesFinished(user.Id, relisten.Id).ToString());
     listening.MoveBook(history, relisten.Id);
     await Unheard("Play from beginning that didn't load, in an app that tells a failure and no place", "1 5",
-        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false, playSessionId: Id("app"))); });
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Stops(0, null, "app"); });
     await Unheard("Play from beginning heard, then failing in such an app", "0 1",
-        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Tells(0, 1, "app"); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false)); });
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(60); Tells(0, 1, "app"); Stops(0, null, "app"); });
     Check("unheard: ... the book's other places stay cleared", RecordOf(1) is null, RecordOf(1)?.P.ToString());
     await Unheard("Play from beginning heard for 4 min, then failing in an app that tells no places", "none",
-        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(240); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false)); });
+        async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "app"); Later(240); Stops(0, null, "app"); });
     await Unheard("Play from beginning, file 1 heard to its end in an app that tells no places, then Resume", "1 0", async () =>
     {
         await Ask(0, null, fromStart: true);
         Begins(0, 0, "app");
         Later(60);
-        Raise("PlaybackStopped", Stop(againFiles[0], null, completed: true));
+        Stops(0, null, "app", completed: true);
         await ResumeNow();
     }, () => svc.SetPosition(relisten, user, Min(65)));
     Check("unheard: ... it goes on with file 2", resumedIn == 1, resumedIn.ToString());
@@ -6232,7 +6232,7 @@ void JellyfinReport(int file, double minutes)
     await Unheard("Play from beginning whose conversion hasn't begun after 70 s", "1 5",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(70); Tells(0, 0, "9631e5ac"); Stops(0, 0, "9631e5ac"); });
     await Unheard("Play from beginning, the play before it failing first, in an app with no ids and no places", "0 0.1",
-        async () => { Begins(0, 19, "app"); Later(60); Tells(0, 20, "app"); await Ask(0, null, fromStart: true); Raise("PlaybackStopped", Stop(againFiles[0], null, completed: false)); Begins(0, 0, "app"); Later(6); Tells(0, 0.1, "app"); });
+        async () => { Begins(0, 19, "app"); Later(60); Tells(0, 20, "app"); await Ask(0, null, fromStart: true); Stops(0, null, "app"); Begins(0, 0, "app"); Later(6); Tells(0, 0.1, "app"); });
     Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
     await Unheard("Play from beginning that never starts, then the app's own Resume in that file", "0 12.2",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 12, "app"); Later(12); Tells(0, 12.2, "app"); });
