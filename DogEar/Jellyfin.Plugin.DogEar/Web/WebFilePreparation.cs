@@ -24,9 +24,9 @@ public sealed class WebFilePreparation : IHostedService
     public Task StartAsync(CancellationToken cancellationToken)
     {
         // Once every hosted service has started and Jellyfin listens. Jellyfin 12.4 then still checks ffmpeg
-        // (ApplicationHost.cs line 429) before it answers any request for these files (ServerStartupMessageMiddleware.cs
-        // line 40): time enough. Begun sooner, it held the start up more on a server with one core (about 0.7 s instead
-        // of 0.3 s; with four cores, neither does).
+        // (ApplicationHost.cs line 429) before it answers any request for the scripts (ServerStartupMessageMiddleware.cs
+        // line 40; they wait for it in ClientFilesAtStart): time enough. Begun sooner, it held the start up more on a server
+        // with one core (about 0.7 s instead of 0.3 s; with four cores, neither does).
         _lifetime.ApplicationStarted.Register(() => _ = Task.Run(Prepare, CancellationToken.None));
         return Task.CompletedTask;
     }
