@@ -295,6 +295,7 @@ bool OnChapterRead()
 
 Task Record(Action act) { lock (sentLock) { act(); } return Task.CompletedTask; }
 var images = Fake<IImageProcessor>.Create(Common);
+
 var tmp = Directory.CreateTempSubdirectory().FullName;
 var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? tmp : Common(m, a));
 var serverConfig = new ServerConfiguration();
@@ -3855,12 +3856,13 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     void Matched(BaseItem row, string id, string? narrator = null) =>
         row.ProviderIds = narrator is null ? new() { [ProviderKeys.Match] = "Audible:" + id } : new() { [ProviderKeys.Match] = "Audible:" + id, [ProviderKeys.Narrators] = narrator };
     void OfFile(Book book, string name) => peopleOf[book.Files[0].Id] = new() { new PersonInfo { Name = name, Type = PersonKind.Narrator } };
-    void Unnamed(Book book, string id, bool owed = false) =>
-        overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = id, Title = "Voiced" }, coverSaved: false), owed); return o; });
+    void Unnamed(Book book, string id, bool owed = false, string? overview = null, string[]? genres = null) =>
+        overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = id, Title = "Voiced", Description = overview, Genres = (genres ?? []).ToList() }, coverSaved: false), owed); return o; });
+    bool Finished(string status) => status.StartsWith("done ", StringComparison.Ordinal) && status.EndsWith(" left ", StringComparison.Ordinal);
     void VoicedIs(string what, (string Status, BookOverride? Record) made, string expected)
     {
         var said = made.Record is null ? "no record" : $"{made.Record.Match?.Id} [{string.Join(",", (made.Record.HasItemEdits ? made.Record.Narrators : made.Record.Match?.Narrators) ?? [])}]";
-        Check("a combined book's narrators, " + what, made.Status.StartsWith("done ", StringComparison.Ordinal) && made.Status.EndsWith(" left ", StringComparison.Ordinal) && said == expected, $"{made.Status} | {said}");
+        Check("a combined book's narrators, " + what, Finished(made.Status) && said == expected, $"{made.Status} | {said}");
     }
 
     VoicedIs("a match picked meanwhile that names none: not the ones of the match before",
@@ -3891,6 +3893,45 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
             var named = new BookCandidate { Source = "Audible", Id = "B0FIRST001", Title = "Voiced", Narrators = { "First Voice" } };
             overrides.Set(b.Key, new BookOverride { Match = PickedMatch.Of(named, coverSaved: false), HasItemEdits = true, Overview = "Edited." });
         }, files: 1), "B0FIRST001 []");
+
+    // Its description and genres too (dogear-bug-combine-empties-details): written in the new file as the page shows them, and
+    // then emptied by the record. Seen live on 12.4 for a match without any, and for an edit saved in 0.11.0.0.
+    void Says(BaseItem item, string? overview, params string[] genres) => (item.Overview, item.Genres) = (overview, genres);
+    void FileSays(Book book) => Says((BaseItem)listRows.WithId(book.Files[0].Id)!, "From the file.", "Fantasy"); // ! : listed
+    void PickTold(Book book, BaseItem row, string id, string? overview = null, string[]? genres = null, bool owed = false)
+    {
+        if (!owed) { Matched(row, id); Says(row, overview, genres ?? []); } // else a scan has saved the item as it was before
+        Unnamed(book, id, owed, overview, genres);
+    }
+    void ToldIs(string what, (string Status, BookOverride? Record) made, string expected)
+    {
+        var said = made.Record is not { } r ? "no record" : r.HasItemEdits ? $"[{r.Overview}] [{string.Join(",", r.Genres ?? [])}]" : $"[{r.Match?.Description}] [{string.Join(",", r.Match?.Genres ?? [])}]";
+        Check("a combined book's description and genres, " + what, Finished(made.Status) && said == expected, $"{made.Status} | {said}");
+    }
+
+    BookOverride Edit011() => new() { HasItemEdits = true, Genres = [], Narrators = [] }; // its dialog showed the files' as none
+    ToldIs("a picked match without any: its files'", await Voiced("Told Picked", (b, row) => { PickTold(b, row, "B0FIRST001"); FileSays(b); }), "[From the file.] [Fantasy]");
+    ToldIs("...whose files got another match by themselves: theirs still, as the page shows them",
+        await Voiced("Told Files' Own", (b, row) => { PickTold(b, row, "B0FIRST001"); FileSays(b); Matched((BaseItem)listRows.WithId(b.Files[0].Id)!, "B0OTHER001"); }), "[From the file.] [Fantasy]"); // ! : listed
+    ToldIs("a picked match without genres: its own description, and its files' genres",
+        await Voiced("Told Half", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's."); FileSays(b); }), "[The match's.] [Fantasy]");
+    ToldIs("a picked match with both: its own", await Voiced("Told Whole", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's.", ["Epic"]); FileSays(b); }), "[The match's.] [Epic]");
+    ToldIs("a picked match without any, which its item has got since: those",
+        await Voiced("Told Since", (b, row) => { PickTold(b, row, "B0FIRST001"); Says(row, "Found since.", "Epic"); FileSays(b); }), "[Found since.] [Epic]");
+    ToldIs("a match without any picked meanwhile: not those of the match before",
+        await Voiced("Told Repicked", (b, row) => PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]), (b, row) => PickTold(b, row, "B0SECOND01")), "[] []");
+    ToldIs("...its files' still",
+        await Voiced("Told Repicked Tagged", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b); }, (b, row) => PickTold(b, row, "B0SECOND01")), "[From the file.] [Fantasy]");
+    ToldIs("...still owed to its item, which has the match before: its files'",
+        await Voiced("Told Owed", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b); }, (b, row) => PickTold(b, row, "B0SECOND01", owed: true)), "[From the file.] [Fantasy]");
+    ToldIs("an edit of 0.11.0.0 without any: its files'", await Voiced("Told Edited", (b, _) => { overrides.Set(b.Key, Edit011()); FileSays(b); }), "[From the file.] [Fantasy]");
+    ToldIs("...given one in Jellyfin's own editor since: that one",
+        await Voiced("Told Edited Since", (b, row) => { overrides.Set(b.Key, Edit011()); Says(row, "Jellyfin's own."); FileSays(b); }), "[Jellyfin's own.] [Fantasy]");
+    ToldIs("emptied in an edit: none",
+        await Voiced("Told Emptied", (b, _) => { var o = Edit011(); (o.OverviewEmptied, o.GenresEmptied) = (true, true); overrides.Set(b.Key, o); FileSays(b); }), "[] []");
+    ToldIs("one file, a picked match without any: none", await Voiced("Told One", (b, row) => { Says(row, "From the file.", "Fantasy"); PickTold(b, row, "B0FIRST001"); }, files: 1), "[] []");
+    ToldIs("one file, an edit of 0.11.0.0 without any, and one given in Jellyfin's own editor as it is encoded: that one",
+        await Voiced("Told One Given", (b, _) => overrides.Set(b.Key, Edit011()), encoding: (_, row) => Says(row, "Jellyfin's own.", "Epic"), files: 1), "[Jellyfin's own.] [Epic]");
     await lister.StopAsync(default);
 }
 
@@ -6182,6 +6223,28 @@ await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
 tagParts[0].Overview = "Later, from the file.";
 index.Invalidate();
 Check("... shown empty and sent back so: none, so that what the files are given later shows", tagFolder.Overview is null && svc.OverviewOf(TagBook()) == "Later, from the file.", $"[{tagFolder.Overview ?? "none"}] [{svc.OverviewOf(TagBook())}]");
+// The book's own, emptied while a combine still waits for its new file: noted before the edit, they don't come back with it.
+overrides.Set(tagDir, new BookOverride());
+(tagFolder.Overview, tagFolder.Genres, tagFolder.LockedFields, tagParts[0].Overview, tagParts[0].Genres) = ("The folder's.", new[] { "Epic" }, Array.Empty<MetadataField>(), null, Array.Empty<string>());
+index.Invalidate();
+var tagCombine = new M4bCombiner.PendingMigration
+{
+    NewPath = tagParts[0].Path, NewPaths = new() { tagParts[0].Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = TagBook().FileKeys(),
+    Overview = tagFolder.Overview, Genres = tagFolder.Genres
+};
+await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = (null, Array.Empty<string>())), default);
+using (var tagCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { tagCombine })))))
+{
+    allItems.Remove(tagParts[1]);
+    index.Invalidate();
+    var tagApplied = await tagCombiner.ApplyPendingAsync(index.GetBooks());
+    Check("a combined book's description and genres, emptied in the edit dialog before the new file is listed: none",
+        tagApplied == 1 && overrides.Get(tagDir) is { HasItemEdits: true, Overview: null, Genres: null or { Length: 0 } }, $"{tagApplied} [{overrides.Get(tagDir)?.Overview}] [{string.Join(",", overrides.Get(tagDir)?.Genres ?? [])}]");
+    allItems.Add(tagParts[1]);
+}
+
+tagParts[0].Genres = new[] { "Fantasy" };
+(tagFolder.Genres, tagFolder.ProviderIds) = (Array.Empty<string>(), new());
 overrides.Set(tagDir, new BookOverride());
 (tagFolder.Overview, tagFolder.LockedFields, tagParts[0].Overview) = (null, Array.Empty<MetadataField>(), "<p><b>Best</b> &amp; new.</p>");
 index.Invalidate();
@@ -6217,7 +6280,7 @@ var silverNow = index.FindByAnyId(silver.Id)!; // ! : in the library
 await svc.EditAsync(silverNow, new EditRequest { Title = "Spinning Silver", Author = "Naomi Novik" }, default);
 index.Invalidate();
 Check("a book of one file: its description emptied in the dialog is gone from its item, and no file's is shown in its place",
-    silver.Overview is null && svc.ToDetail(index.FindByAnyId(silver.Id)!, user).Overview is null && overrides.Get(silverNow.Key) is { OverviewEmptied: false }, $"[{silver.Overview}]");
+    silver.Overview is null && svc.ToDetail(index.FindByAnyId(silver.Id)!, user).Overview is null && overrides.Get(silverNow.Key) is { OverviewEmptied: true }, $"[{silver.Overview}]");
 
 // ---------- an edit and a cover that couldn't be put back on a renamed book are tried again
 // (dogear-bug-edits-not-put-back, case 2). It was one try, logged. Seen live on 12.4 with a cover's address down at the
@@ -8647,6 +8710,24 @@ await renames.MigrateAsync();
 Check("a renamed book with a cover uploaded after its match was picked: that cover, the match's not asked for",
     owedFolder.GetProviderId(ProviderKeys.Match) == "Audible:B0PICK0001" && PickAsked("B0PICK0001") == pickAsked && savedImages.Count == pickImages + 1 && lastImageType == "image/png", $"{PickOf(owedFolder)} asked {PickAsked("B0PICK0001") - pickAsked}");
 
+// The copy as 0.9.6.0 kept an uploaded cover: text (dogear-limit-cover-kept-text-reapplied). Seen live on 12.4: a broken picture.
+var pickText = CoverAt(overrides.Get(owedDir)!.CoverFile); // ! : uploaded above
+File.WriteAllBytes(pickText, fileAsText);
+PickRename("Picked (4) text");
+pickImages = savedImages.Count;
+await renames.MigrateAsync();
+Check("...whose copy isn't a picture: it is left out, and the match's cover is the book's",
+    savedImages.Count == pickImages + 1 && lastImageType == "image/jpeg" && PickAsked("B0PICK0001") == pickAsked + 1 && overrides.Get(owedDir) is { CoverFile: null, Match: not null } && !File.Exists(pickText) && !PickOwed(),
+    $"{savedImages.Count - pickImages} {lastImageType} asked {PickAsked("B0PICK0001") - pickAsked} {overrides.Get(owedDir)?.CoverFile} {File.Exists(pickText)} {PickOwed()}");
+
+// Picked with a cover whose address gives a web page as an image/jpeg: the match without it.
+owedFolder.ImageInfos = Array.Empty<ItemImageInfo>();
+imageHosts.Image = "<html>Not found</html>"u8.ToArray();
+pickImages = savedImages.Count;
+await Pick(2);
+imageHosts.Image = ImageHosts.Jpeg;
+Check("a match picked whose cover isn't a picture: the match, without a cover", PickOf(owedFolder) == Picked2 && savedImages.Count == pickImages && overrides.Get(owedDir)?.Match is { CoverUrl: null }, $"{PickOf(owedFolder)} {savedImages.Count - pickImages}");
+
 // Picked again while the renamed book's cover is downloaded: the older match's cover isn't put over the newer one's.
 await Pick();
 PickRename("Picked (5)");
@@ -8982,6 +9063,27 @@ using (var pickCombiner = OwedConvert(Guid.NewGuid(), narrators: pickShown))
     await renames.MigrateAsync();
     var pickVoices = string.Join(",", (peopleOf.GetValueOrDefault(owedFolder.Id) ?? new()).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name));
     Check("...one that named no narrators: the ones the book showed go on with it, not none", pickVoices == string.Join(",", pickShown) && !PickOwed(), $"[{pickVoices}] {PickOwed()}");
+}
+
+// ...and a pick without any that came after its item was noted for the last time, with the match before on it: not that one's.
+(pickUnnamed.Description, pickUnnamed.Genres) = (null, new());
+overrides.Update(owedDir, o => { o!.Match = PickedMatch.Of(pickUnnamed, coverSaved: false); return o; }); // ! : as above
+var pickBefore = new M4bCombiner.PendingMigration
+{
+    NewPath = owedParts[0].Path, NewPaths = new() { owedParts[0].Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys(),
+    Match = new() { [ProviderKeys.Match] = "Audible:B0BEFORE01" }, MatchNarrators = new[] { "Voice Before" }, Overview = "Before.", Genres = new[] { "Before" }, FileMatch = "Audible:B0BEFORE01", FileNarrators = new[] { "File Voice" }, FileGenres = new[] { "File genre" }
+};
+using (var pickCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { pickBefore })))))
+{
+    allItems.Remove(owedParts[1]);
+    index.Invalidate();
+    var pickApplied = await pickCombiner.ApplyPendingAsync(index.GetBooks());
+    var pickKept = overrides.Get(owedDir)?.Match;
+    Check("...one picked after the match before was noted: none of that match's description, genres and narrators, but its files' genres",
+        pickApplied == 1 && pickKept is { Narrators: [], Genres: ["File genre"], Description: null }, $"{pickApplied} [{string.Join(",", pickKept?.Narrators ?? [])}] [{string.Join(",", pickKept?.Genres ?? [])}] {pickKept?.Description}");
+    allItems.Add(owedParts[1]);
+    index.Invalidate();
+    await renames.MigrateAsync();
 }
 
 // Its cover not saved at the put-back: the match goes on without it, once, and the cover once it can be saved.
@@ -11407,6 +11509,19 @@ foreach (var uploadType in new[] { "image/jpeg; charset=binary", "application/oc
 Check("cover upload endpoint: an image is saved (204) by its bytes' type, under another image's type, a type that isn't an image's, or none",
     uploads.All(u => u == "NoContentResult image/png True"), string.Join(" | ", uploads));
 
+// Over the endpoint's limit, reading the request throws, before its first byte or after many (dogear-bug-cover-too-large-no-reason).
+(uploadCover, var uploadCopies) = (overrides.Get(cutBook.Key)?.CoverFile, Directory.GetFiles(overrides.CoverDirectory).Length);
+var tooLarge = new List<string>();
+foreach (var sent in new[] { Array.Empty<byte>(), Png(4, 5, 6).ToArray() })
+{
+    uploadRequest.Body = new FailingStream(sent, new Microsoft.AspNetCore.Http.BadHttpRequestException("Request body too large. The max request body size is 25000000 bytes.", 413)); // Kestrel's
+    tooLarge.Add(await Asked(() => abandonEdits.UploadImageAsync(cutBook.Id, default), r => r is Microsoft.AspNetCore.Mvc.ObjectResult o ? $"{o.StatusCode} {o.Value}" : $"{r}"));
+}
+
+uploadRequest.Body = Stream.Null;
+Check("cover upload endpoint: a picture over the limit is refused with the reason (413), nothing kept, the cover as it was",
+    tooLarge.All(w => w == "413 The picture is over 25 MB") && overrides.Get(cutBook.Key)?.CoverFile == uploadCover && Directory.GetFiles(overrides.CoverDirectory).Length == uploadCopies, string.Join(" | ", tooLarge));
+
 // ---------- a cover download that hits HttpClient's own timeout (a TaskCanceledException, nothing cancelled): the match
 // is saved without the cover, in Identify as in the scheduled scan, which goes on to the next book; the timeout is the
 // plugin's (its sources'), set on Jellyfin's client, not that client's own 100 s
@@ -11922,6 +12037,35 @@ var slowWhy = await FromUrl("https://slow.example.org/c.jpg");
 imageHosts.Hanging = null;
 Check("cover from an address that can't be read, or doesn't answer in time: 400 with the reason",
     hugeWhy.StartsWith("No image could be read from that address: ", StringComparison.Ordinal) && slowWhy == "That address didn't answer in time", $"{hugeWhy} | {slowWhy}");
+
+// ...or gives something else, or nothing, labelled image/jpeg (dogear-limit-cover-address-unchecked). Seen live on 12.4: it
+// became the cover, shown as a broken picture, and the page said Saved.
+var addressCover = overrides.Get(cutBook.Key)?.CoverUrl;
+async Task<string> Gives(byte[] image)
+{
+    (imageHosts.Image, lastImageType) = (image, null);
+    var why = await FromUrl("https://any.example.org/c.jpg");
+    imageHosts.Image = ImageHosts.Jpeg;
+    return $"{why} {lastImageType}";
+}
+
+byte[] Ftyp(string brands) => new byte[] { 0, 0, 0, 0x1C }.Concat(System.Text.Encoding.ASCII.GetBytes("ftyp" + brands)).ToArray();
+var notCovers = new List<string>();
+foreach (var body in new[] { "<html>Not found</html>"u8.ToArray(), Array.Empty<byte>(), "II*\0"u8.ToArray(), "BM, a page that starts with those"u8.ToArray(), Ftyp("heic\0\0\0\0mif1heic") }) { notCovers.Add(await Gives(body)); }
+Check("cover from an address that gives something else labelled as an image: 400 with the reason, the cover as it was",
+    notCovers.All(w => w == "No image could be read from that address: its answer isn't a picture browsers show ") && overrides.Get(cutBook.Key)?.CoverUrl == addressCover, string.Join(" | ", notCovers));
+var addressKinds = new List<string>();
+foreach (var body in new[] { Png(1).ToArray(), Ftyp("avif\0\0\0\0mif1miaf"), Ftyp("mif1\0\0\0\0avifmiaf"), [(byte)'B', (byte)'M', .. new byte[12], 40, 0, 0, 0], [0, 0, 1, 0, 1, 0] }) { addressKinds.Add(await Gives(body)); }
+Check("cover from an address: a PNG by its bytes' type, and an AVIF, a BMP and an ICO, which have no type of their own here",
+    addressKinds.SequenceEqual(new[] { "no reason image/png" }.Concat(Enumerable.Repeat("no reason image/jpeg", 4))), string.Join(" | ", addressKinds));
+// Its entities and the link in it are read, but nothing is fetched for them.
+imageHosts.Type = "image/svg+xml";
+const string SvgLinked = "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [<!ENTITY ns \"http://www.w3.org/2000/svg\">]><!-- Drawn --><svg xmlns=\"&ns;\"><a href=\"https://example.org\"/></svg>";
+var svgKinds = new List<string>();
+foreach (var body in new[] { SvgLinked, SvgLinked[..^6], "<svg/>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>", "Not found" }) { svgKinds.Add(await Gives(System.Text.Encoding.UTF8.GetBytes(body))); }
+imageHosts.Type = "image/jpeg";
+Check("cover from an address: an SVG, and not one browsers don't draw (cut short, no namespace), nor a page or text labelled as one",
+    svgKinds.SequenceEqual(new[] { "no reason image/svg+xml" }.Concat(Enumerable.Repeat("No image could be read from that address: its answer isn't a picture browsers show ", 4))), string.Join(" | ", svgKinds));
 
 // A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.
 sessionList.Add(diagSession);
@@ -14008,7 +14152,8 @@ public sealed class ImageHosts
     public string? Hanging { get; set; }
     public string? Missing { get; set; } // answers 404
     public static readonly byte[] Jpeg = { 0xFF, 0xD8, 0xFF, 0xE0 };
-    public byte[] Image { get; set; } = Jpeg; // what each address gives, as an image/jpeg
+    public byte[] Image { get; set; } = Jpeg; // what each address gives
+    public string Type { get; set; } = "image/jpeg"; // and as what
     public TaskCompletionSource? Gate { get; set; }
     public TaskCompletionSource Waiting { get; private set; } = new();
     public TaskCompletionSource Hold()
@@ -14064,7 +14209,7 @@ public sealed class ImageHosts
             var image = request.RequestUri.Host == Huge ? new byte[(16 * 1024 * 1024) + 1] : hosts.Image;
             return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new System.Net.Http.ByteArrayContent(image) { Headers = { ContentType = new("image/jpeg") } }
+                Content = new System.Net.Http.ByteArrayContent(image) { Headers = { ContentType = new(hosts.Type) } }
             };
         }
     }
@@ -14233,20 +14378,17 @@ public sealed class Watch : ILogger
     }
 }
 
-// A stream that gives its bytes, then throws an I/O error (a read that fails part-way). Not seekable, as a file on a
+// A stream that gives its bytes, then throws an I/O error, or the one given (a read that fails part-way). Not seekable, as a file on a
 // failing mount may be: an XmlReader then reads as it is made, and an empty head fails there, unwrapped.
-public class FailingStream : MemoryStream
+public class FailingStream(byte[] head, Exception? why = null) : MemoryStream(head)
 {
-    public FailingStream(byte[] head)
-        : base(head)
-    {
-    }
+    private readonly Exception _why = why ?? new IOException("test: the read fails part-way");
 
     public override bool CanSeek => false;
 
-    public override int Read(byte[] buffer, int offset, int count) => Position < Length ? base.Read(buffer, offset, count) : throw new IOException("test: the read fails part-way");
+    public override int Read(byte[] buffer, int offset, int count) => Position < Length ? base.Read(buffer, offset, count) : throw _why;
 
-    public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw new IOException("test: the read fails part-way");
+    public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw _why;
 }
 
 // An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say),

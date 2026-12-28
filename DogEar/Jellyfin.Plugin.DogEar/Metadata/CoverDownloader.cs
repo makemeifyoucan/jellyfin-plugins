@@ -5,6 +5,8 @@ using System.Net.Http;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
+using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
@@ -68,7 +70,8 @@ public sealed class CoverDownloader
     /// <summary>
     /// Downloads the image at the address, whole, with its type. It fails as Jellyfin's own download does: an error
     /// status or an answer that isn't an image is an <see cref="HttpRequestException"/>, and the timeout a
-    /// <see cref="TaskCanceledException"/> with <paramref name="ct"/> not cancelled.
+    /// <see cref="TaskCanceledException"/> with <paramref name="ct"/> not cancelled. Jellyfin goes by the answer's label
+    /// alone: a web page labelled image/jpeg became the cover, and showed as a broken picture (seen live on 12.4).
     /// </summary>
     public async Task<(byte[] Image, string MimeType)> DownloadAsync(string url, CancellationToken ct)
     {
@@ -88,6 +91,56 @@ public sealed class CoverDownloader
             throw new HttpRequestException($"Request returned '{mimeType}' instead of an image type", null, HttpStatusCode.NotFound);
         }
 
-        return (await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), mimeType);
+        var image = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        if (BookService.ImageExtensionOf(image) is { } kind)
+        {
+            mimeType = BookService.MimeFor(kind);
+        }
+        else if (!(mimeType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase) ? IsSvg(image) : StartsAsPicture(image.AsSpan(0, Math.Min(image.Length, 64)))))
+        {
+            throw new HttpRequestException("its answer isn't a picture browsers show", null, HttpStatusCode.NotFound);
+        }
+
+        return (image, mimeType);
     }
+
+    /// <summary>
+    /// Whether a file with these first bytes (64 will do) is of a kind browsers show: a JPEG, PNG, GIF or WebP, a BMP or ICO
+    /// (by the start of the header after their own), or an AVIF. A TIFF or JPEG XL isn't. The bytes alone, as Audiobookshelf
+    /// does (`server/managers/CoverManager.js`), not whether Jellyfin can measure it: that can fail for reasons of the
+    /// server's, which say nothing of the picture, and it sends an AVIF, and some SVGs, on without. One cut short, or with
+    /// something else after its first bytes, is a picture here.
+    /// </summary>
+    internal static bool StartsAsPicture(ReadOnlySpan<byte> head) =>
+        BookService.ImageExtensionOf(head) is not null
+        || (head.Length >= 18 && head.StartsWith("BM"u8) && head[14] is >= 12 and <= 124 && head[15..18].IndexOfAnyExcept((byte)0) < 0)
+        || (head.Length >= 6 && head.StartsWith<byte>([0, 0, 1, 0]) && head[4] > 0 && head[5] == 0)
+        || IsAvif(head);
+
+    // An SVG browsers draw: one with its namespace, and whole. So it is read to its end, with the limits Jellyfin's own reading
+    // of one has (`SvgSecurityValidator.cs` v12.4 line 27).
+    private static bool IsSvg(byte[] image)
+    {
+        try
+        {
+            using var input = new MemoryStream(image, writable: false);
+            using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse, XmlResolver = null, MaxCharactersFromEntities = 1024 * 1024 });
+            var isSvg = reader.IsStartElement("svg", "http://www.w3.org/2000/svg");
+            while (reader.Read())
+            {
+                // an error in it throws
+            }
+
+            return isSvg;
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
+    }
+
+    // The kinds a file of this family is read as are named in its first box ("ftyp"), the main one first: some AVIFs name
+    // another there.
+    private static bool IsAvif(ReadOnlySpan<byte> head) =>
+        head.Length >= 12 && head[4..].StartsWith("ftyp"u8) && (head[8..].IndexOf("avif"u8) >= 0 || head[8..].IndexOf("avis"u8) >= 0);
 }
