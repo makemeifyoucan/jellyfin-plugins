@@ -99,10 +99,11 @@ async function jellyfinPlayback(fixes, opts = {}) {
 // Each stream players are handed from here on is a Live TV channel's, one the server has opened for it (its media source's
 // LiveStreamId, 12.4 2221 and 2858): 'live1', 'live2'..., or 'live' for all (shared: an M3U channel's viewers). Called once
 // the fixes have wrapped the players' play. A stream loaded again (changeStream) keeps the one it had as that was asked for (1720). Returns ends(): what ended each at the server, in order: 'report 1' (a stop
-// report naming the first), or 'encoding 1' and 'close 1' (its play session's transcode, and LiveStreams/Close). With
+// report naming the first), or 'encoding 1' and 'close 1' (its play session's transcode, and LiveStreams/Close, each by a request
+// that outlives the page). With
 // shared, a report or a close says 0.
 function liveChannels(t, players, { shared } = {}) {
-    const { w, pm } = t, ends = [], state = pm.getPlayerState, client = w.ApiClient, ajax = client.ajax;
+    const { w, pm } = t, ends = [], state = pm.getPlayerState, fetched = w.fetch;
     const number = id => Number(id.slice(4)), change = pm.setMaxStreamingBitrate;
     let opened = 0, asked = null;
     const live = (s, id) => {
@@ -140,11 +141,12 @@ function liveChannels(t, players, { shared } = {}) {
         const id = info.state.PlayState && info.state.PlayState.LiveStreamId;
         if (id) { ends.push('report ' + number(id)); }
     });
-    client.stopActiveEncodings = id => { ends.push('encoding ' + id.slice(7)); return w.Promise.reject(new w.Error('404')); };
-    client.ajax = function (req) {
-        const closed = /LiveStreams\/Close\?liveStreamId=(live\d*)$/.exec(req.url);
-        if (!closed) { return ajax.apply(this, arguments); }
-        ends.push((req.type === 'POST' ? 'close ' : 'not a POST ') + number(closed[1]));
+    Object.assign(w.ApiClient, { deviceId: () => 'device', setRequestHeaders(headers) { headers.Authorization = 'token'; } });
+    w.fetch = function (url, init) {
+        const asked = /^http:\/\/srv\/(?:Videos\/ActiveEncodings\?deviceId=device&PlaySessionId=session(\d+)|LiveStreams\/Close\?liveStreamId=(live\d*))$/.exec(url);
+        if (!asked) { return fetched.apply(this, arguments); }
+        const right = init.keepalive === true && init.headers.Authorization === 'token' && init.method === (asked[1] ? 'DELETE' : 'POST');
+        ends.push((right ? '' : 'wrong ') + (asked[1] ? 'encoding ' + asked[1] : 'close ' + number(asked[2])));
         return w.Promise.reject(new w.Error('500')); // a failed one: nothing more
     };
     return { ends: () => ends.join() };

@@ -1119,6 +1119,14 @@ test('next-stop', async check => {
     await own.fetched(); await wait(20);
     check('next-stop: a stop naming no player after an item was picked while a theme played (jellyfin-web\'s own, on leaving the theme\'s page): the item plays, nothing counted or judged',
         own.startedItems() === 'theme1,song1' && own.leftAlone(), own.detail());
+    // The same where a song asked for after the theme started before it.
+    const behind = await firstStop('f=&c=next-stop');
+    await heldBeforeAsked(behind, [songItem('theme1')], THEME_PLAY); behind.pm.unhold('precheck');
+    await behind.pick(songItem('song2')); await behind.fetched(); await until(() => behind.startedItems() === 'song2', 30000);
+    behind.pm.release('precheck'); await until(() => behind.pm.held('playbackInfo') > 0, 30000);
+    await behind.fetched(); await until(() => behind.startedItems() === 'song2,theme1', 30000);
+    await behind.pick(); await leave(behind); await behind.fetched(); await wait(20);
+    check('next-stop: ...the theme started after a song asked for later: the item picked over it plays', behind.startedItems() === 'song2,theme1,song1' && behind.leftAlone(), behind.detail());
     await under.pick(); await under.fetched();
     await until(() => under.loading().length > 0, 5000);
     const el = under.loading().pop();

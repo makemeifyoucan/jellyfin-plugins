@@ -99,6 +99,9 @@ function loadingState(state, player, away, named, current) {
         if (fixed) {
             play.PositionTicks = at;
         }
+        if (stream === player.__wcfPlace) {
+            return; // skipped-load's copy of one that has stopped (holdPlace): no fault of Jellyfin's
+        }
         if (Math.abs(ticks - at) > POSITION_NEAR) {
             state.__wcfLoading = { bug: true, at: at, was: ticks, counted: fixed };
         } else if (!own && at > POSITION_NEAR) {

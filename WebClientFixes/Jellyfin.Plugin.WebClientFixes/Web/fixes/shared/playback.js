@@ -231,40 +231,50 @@ function opening(streamInfo) {
     return streamInfo.__wcfLive;
 }
 
-// A request of the page's as it closes: one that outlives it (fetch's keepalive).
-function sendLast(api, type, path, query) {
-    var headers = {};
-    api.setRequestHeaders(headers);
-    return window.fetch(api.getUrl(path, query), { method: type, headers: headers, keepalive: true }).catch(noop);
-}
-
 // Closes the stream the server opened for a play a fix has refused, withheld or ended, as Jellyfin MPV Shim
-// (media.py, _close_stream) and Jellyfin for Kodi (player.py) do with theirs. Its transcode ends first, if one began: that
+// (media.py, _close_stream) and Jellyfin for Kodi (player.py) do with theirs, and ends its transcode, if one began: that
 // request leaves the stream open (TranscodeManager.cs v12.4 194-247). Not a stop report: one moves the session, and
 // doesn't close a stream of an id another session has started when this one hasn't (SessionManager.cs 325-360, 797).
 // Once for each stream opened, and not by its id: the server counts a stream's viewers (MediaSourceManager.cs
 // 1007), and two of one M3U channel have the same id, so a second close would end the other's. And never one Jellyfin's
 // own stop report names (reported). One that fails isn't tried again: whether the server had closed it, its answer lost,
-// can't be told. As the page closes, no answer will come: both requests go out at once, by sendLast, as the browser can
-// drop jellyfin-apiclient's with the page (seen live on 12.4: a close that never reached the server, an M3U tuner left
-// open).
+// can't be told. The page may be closing, or close before an answer comes: neither request waits for the other, and both
+// outlive it (fetch's keepalive). jellyfin-apiclient's don't: seen live on 12.4, a close that never reached the server,
+// and an M3U tuner left open.
 function closeLive(streamInfo) {
     if (!liveStream(streamInfo) || opening(streamInfo).closed) {
         return;
     }
     opening(streamInfo).closed = true;
-    var leaving = !!window.event && window.event.type === 'beforeunload'; // jellyfin-web's onAppClose (4427)
-    var api = window.ApiClient, session = streamInfo.playSessionId, query = { liveStreamId: streamInfo.liveStreamId };
-    var close = function () {
-        return leaving ? sendLast(api, 'POST', 'LiveStreams/Close', query) : api.ajax({ type: 'POST', url: api.getUrl('LiveStreams/Close', query) });
-    };
     Promise.resolve().then(function () {
-        if (session && leaving) {
-            sendLast(api, 'DELETE', 'Videos/ActiveEncodings', { deviceId: api.deviceId(), PlaySessionId: session }); // stopActiveEncodings' own
-            return;
+        var api = window.ApiClient, session = streamInfo.playSessionId, headers = {};
+        var send = function (method, path, query) {
+            window.fetch(api.getUrl(path, query), { method: method, headers: headers, keepalive: true }).catch(noop);
+        };
+        api.setRequestHeaders(headers);
+        if (session) {
+            send('DELETE', 'Videos/ActiveEncodings', { deviceId: api.deviceId(), PlaySessionId: session });
         }
-        return session && api.stopActiveEncodings(session);
-    }).then(close, close).catch(noop);
+        send('POST', 'LiveStreams/Close', { liveStreamId: streamInfo.liveStreamId });
+    }).catch(noop);
+}
+
+// As the page goes: a channel still loading. jellyfin-web reports a stop then only for the current player, and only
+// where it plays (its onAppClose, 3809-3817): not for a channel picked over nothing, or over a song. One it has
+// reported started is its own to report.
+function closeLoading() {
+    if (foundPm && closesLive()) {
+        foundPm.getPlayers().forEach(function (player) {
+            var stream = player && player.streamInfo;
+            if (jellyfinPlayer(player) && liveStream(stream) && !liveStarted(stream)) {
+                closeLive(stream);
+            }
+        });
+    }
+}
+
+function closesLive() {
+    return repairing('skipped-load') || repairing('next-stop');
 }
 
 // Whether playbackManager has reported a channel's stream as started, which maps this session to it on the server.
@@ -297,8 +307,7 @@ function onPlayerState(fn) {
 // noted on the state, as by the playbackstop it may have started, or given way to a copy that holds its place.
 function unnameLive(state, player, named) {
     var stream = player && player.streamInfo;
-    if (!liveStream(stream) || !state || !state.PlayState || !jellyfinPlayer(player) ||
-        !(repairing('skipped-load') || repairing('next-stop'))) {
+    if (!liveStream(stream) || !state || !state.PlayState || !jellyfinPlayer(player) || !closesLive()) {
         return;
     }
     if (opening(stream).closed || !(named || liveStarted(stream))) {

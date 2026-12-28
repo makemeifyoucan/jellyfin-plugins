@@ -1020,12 +1020,13 @@ function dropPicks() {
 }
 
 // Whether a stop is jellyfin-web's own, of its theme song (stopIfPlaying, themeMediaPlayer.js v12.4 54-60): it names no
-// player, and is made as a page shows or once the page's requests are answered. A Stop key, or another device's, names none
+// player, and is made as a page shows or once the page's requests are answered, whose loadend is still the window's event
+// then (as next-stop's themePages). A Stop key, or another device's, names none
 // either, but comes as an event; the one in the menu of the bar that shows what plays follows its click, and the Android
 // app's notification asks for playbackManager right before (RemotePlayerService.kt v2.7.3 452).
 function stopsTheme(player) {
     var event = window.event, users = takeMenuEntry('stopPlayback') || appAsks;
-    if (users || !themeOwner || player || (event && event.type !== 'viewshow')) {
+    if (users || !themeOwner || player || (event && event.type !== 'viewshow' && event.type !== 'loadend')) {
         return false;
     }
     themeOwner = false;

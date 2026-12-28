@@ -434,6 +434,7 @@ function songOrVideoPlayer(player) {
 // them out (step 3): this step into play is the first, so under every fix's.
 if (on['skipped-load'] || on['next-stop']) {
     onPlayerState(unnameLive);
+    window.addEventListener('pagehide', closeLoading);
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
             return function () {

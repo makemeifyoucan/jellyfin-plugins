@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, newQuality, sheetHeld, shiftClock, songItem, test, THEME_PLAY, turns, unanswered, until, wait
+    appliedCount, checksOf, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, newQuality, sheetHeld, shiftClock, songItem, test, THEME_PLAY, turns, unanswered, until, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -375,6 +375,18 @@ test('skipped-load', async check => {
         await t.ask(song3); await until(() => t.now() === 'song3', 2000); await followed();
         return t;
     };
+    // The theme stopped is reported a second time, from the copy that holds its place: where it was, no fault of Jellyfin's.
+    const twiceTold = async fixes => {
+        const t = await skips(fixes), said = [];
+        t.w.Events.on(t.pm, 'playbackstop', (e, info) => said.push(info.state.PlayState.PositionTicks));
+        await t.pick(filmItem('themevideo'), THEME_PLAY); await until(() => t.now() === 'themevideo', 9000); await followed();
+        t.elements().find(el => el.getAttribute('src') && !el.paused).currentTime = 40; t.pm.getPlayerState(t.video);
+        await t.pickHeld('info', ...THEMES); await t.pick(film1); await until(() => t.now() === 'film1', 9000); await followed();
+        t.said = `${said} ${checksOf(t)} ${appliedCount(t.w, 'loading-place')}`;
+        return t;
+    };
+    const [told, judged] = await Promise.all([twiceTold('f=skipped-load,loading-place'), twiceTold('f=skipped-load&c=loading-place')]);
+    check('skipped-load: ...the theme video\'s second stop is reported where it was, and isn\'t taken for a lost place', told.said === '400000000,400000000  0' && / 0$/.test(judged.said) && !/bug/.test(judged.said) && !told.failed(), `${told.said} | ${judged.said} | ${told.detail()}`);
     // ...or fades out for its theme video.
     const fading = await skips(EVERY);
     await fading.pick(...THEMES); await until(() => fading.now() === 'theme1', 9000); await followed();
@@ -987,22 +999,28 @@ test('skipped-load', async check => {
     await bookLoads(others); others.pm._currentPlayer = other;
     const read = others.pm.getPlayerState(other).PlayState.LiveStreamId;
     check('skipped-load: another plugin\'s player loading a channel: its state left as it is', read === 'live1' && !others.failed(), String(read));
-    // The page closed as a channel picked over a film loads: jellyfin-web reports the stop in that event (its
-    // onAppClose), and no answer comes to anything sent then. The stream is closed all the same.
-    const gone = await skips('f=skipped-load', { live: true });
-    await gone.pick(film2); await until(() => gone.now() === 'film2', 9000); await followed();
-    await gone.pickHeld('file', station); await until(() => gone.loading().length, 9000);
-    const sent = [], fetched = gone.w.fetch;
-    Object.assign(gone.w.ApiClient, { deviceId: () => 'device', setRequestHeaders(h) { h.Authorization = 'token'; } });
-    gone.w.fetch = function (url, init) {
-        if (!/ActiveEncodings|LiveStreams/.test(url)) { return fetched.apply(this, arguments); }
-        sent.push([init.method, String(url).replace('http://srv/', ''), init.headers.Authorization, init.keepalive].join(' '));
-        return new gone.w.Promise(() => {});
+    // The page closed as a channel loads: over a film, whose player jellyfin-web then stops (its onAppClose, at
+    // beforeunload); over nothing, or a song, where it reports nothing of the channel's; and just after a Stop, the
+    // server still ending the transcode. No answer comes to anything sent then. The stream is closed all the same, once.
+    const closing = async (over, act = () => {}) => {
+        const t = await skips('f=skipped-load', { live: true });
+        if (over) { await t.pick(over); await until(() => t.now() === over.Id, 9000); await followed(); }
+        await t.pickHeld('file', station); await until(() => t.loading().length, 9000);
+        const { fetch } = t.w;
+        t.w.fetch = function () { const answer = fetch.apply(this, arguments); answer.catch(() => {}); return new t.w.Promise(() => {}); };
+        await act(t);
+        t.w.dispatchEvent(new t.w.Event('beforeunload')); t.w.dispatchEvent(new t.w.Event('pagehide')); await followed(); await wait(300);
+        return t;
     };
-    gone.w.addEventListener('beforeunload', () => { gone.w.Events.trigger(gone.pm, 'playbackstop', [{ player: gone.video, state: gone.pm.getPlayerState(gone.video) }]); });
-    gone.w.dispatchEvent(new gone.w.Event('beforeunload')); await followed(); await wait(300);
-    check('skipped-load: the page closed as a channel loads: its stream closed without waiting for an answer, by requests that outlive the page', gone.ends() === 'report 1' &&
-        sent.join() === 'DELETE Videos/ActiveEncodings?deviceId=device&PlaySessionId=session2 token true,POST LiveStreams/Close?liveStreamId=live2 token true' && !gone.failed(), `${sent.join()} ${gone.detail()}`);
+    const reports = t => t.w.addEventListener('beforeunload', () => { t.w.Events.trigger(t.pm, 'playbackstop', [{ player: t.video, state: t.pm.getPlayerState(t.video) }]); });
+    const [gone, none, song, halted] = await Promise.all([closing(film2, reports), closing(null), closing(song1), closing(film2, t => t.pm.stop())]);
+    check('skipped-load: the page closed as a channel loads: its stream closed without waiting for an answer', gone.ends() === 'report 1,encoding 2,close 2' && !gone.failed(), gone.detail());
+    check('skipped-load: ...with nothing playing before, or a song', none.ends() === 'encoding 1,close 1' && song.ends() === 'encoding 1,close 1' && !none.failed() && !song.failed(), `${none.detail()} ${song.detail()}`);
+    check('skipped-load: ...just after a Stop, the transcode\'s end unanswered', halted.ends() === 'report 1,encoding 2,close 2' && !halted.failed(), halted.detail());
+    const plays = await skips('f=skipped-load', { live: true });
+    await plays.pick(station); await until(() => plays.now(), 9000); await followed();
+    plays.w.dispatchEvent(new plays.w.Event('pagehide')); await wait(300);
+    check('skipped-load: ...once it plays: left to jellyfin-web\'s own report', !plays.ends() && !plays.failed(), plays.detail());
 });
 test('skipped-load', async check => {
     // Round 2. A song loading where another played, its file come as that player's stop fades out for the next pick.
