@@ -118,8 +118,8 @@ public sealed partial class BookIndex : IDisposable
 
     /// <summary>
     /// As <see cref="GetLibraries"/>, saying when the list couldn't be read with none read before (R4): an empty list
-    /// would then be taken as "no Books library", by a build (no books), Recently Added's pass (every exclusion taken
-    /// out) or the metadata provider (a match on the file's name).
+    /// would then be taken as "no Books library", by a build (no books), Recently Added's answers (the books in
+    /// them) or the metadata provider (a match on the file's name).
     /// </summary>
     /// <param name="libraries">The libraries; empty when the read failed.</param>
     /// <returns>Whether the list was read (now or before).</returns>

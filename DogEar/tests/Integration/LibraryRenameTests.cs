@@ -2,7 +2,8 @@
 // The plugin's settings, its book index and Recently Added's pass over a stand-in for Jellyfin's library list, which
 // renames, removes and adds libraries as 12.4 does: a rename is a new id with the same folders
 // (LibraryStructureController.cs v12.4 lines 184-188), and it moves each user's own exclusion to the new id (lines
-// 206-211). The rule by itself is checked in LibraryFollowTests.cs.
+// 206-211). Earlier versions of the plugin put its libraries in those lists: that they are taken out again under any id is
+// checked here. The rule by itself is checked in LibraryFollowTests.cs.
 using System.Text.Json;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
@@ -95,6 +96,13 @@ static class LibraryRenameTests
         bool Only(Guid[] ids, params Lib[] libs) => ids.OrderBy(id => id).SequenceEqual(libs.Select(l => l.Id).OrderBy(id => id));
         bool Soon(Func<bool> cond) => SpinWait.SpinUntil(cond, 5000);
 
+        // As an earlier version left it: these libraries in the user's list, and on the plugin's record.
+        void Left(params Lib[] libs)
+        {
+            home = new UserConfiguration { LatestItemsExcludes = libs.Select(l => l.Id).ToArray() };
+            plugin.SaveExcludedForUsers(new[] { new UserExclusions { UserId = user.Id, LibraryIds = home.LatestItemsExcludes } });
+        }
+
         // The settings page's save, then the pass it starts, and one more behind it: that one ends after both.
         async Task Save(Action<PluginConfiguration> change)
         {
@@ -108,33 +116,30 @@ static class LibraryRenameTests
             var beta = New("Beta", "/lib/beta");
             listed.AddRange(new[] { alpha, beta });
             await Save(c => { c.LibraryIds = new[] { alpha.Id }; c.HideNativeRecentlyAdded = true; });
-            check("renamed library: before, the picked library is DogEar's and is left out of Recently Added",
-                Only(InDogEar(), alpha) && Only(Hidden(), alpha) && Only(Recorded(), alpha), $"{Names(InDogEar())} | {Names(Hidden())} | {Names(Recorded())}");
+            check("renamed library: before, the picked library is DogEar's, and in nobody's \"exclude from latest\" list",
+                Only(InDogEar(), alpha) && Hidden().Length == 0 && Recorded().Length == 0, $"{Names(InDogEar())} | {Names(Hidden())} | {Names(Recorded())}");
 
             // ---- renamed: Jellyfin's own change of the user's list, then its events
+            Left(alpha);
             var alpha2 = New("Alpha two", alpha.Folder);
             listed[0] = alpha2;
             home = new UserConfiguration { LatestItemsExcludes = new[] { alpha2.Id } };
             Changed(alpha);
             Changed(alpha2);
-            var followed = Soon(() => Only(Picks(), alpha2) && Only(Recorded(), alpha2));
+            var followed = Soon(() => Only(Picks(), alpha2) && Recorded().Length == 0);
             check("renamed library: its change alone has the pick follow it, and its books stay DogEar's",
                 followed && Only(InDogEar(), alpha2), $"{Names(Picks())} | {Names(InDogEar())}");
             await pass.ApplyAsync();
-            check("renamed library: Recently Added's record follows it, and the old id leaves it",
-                Only(Hidden(), alpha2) && Only(Recorded(), alpha2), $"{Names(Hidden())} | {Names(Recorded())}");
-
-            await Save(c => c.HideNativeRecentlyAdded = false);
-            check("renamed library: \"hide Recently Added\" turned off takes its exclusion out again",
+            check("renamed library: what an earlier version excluded is taken out under its new id",
                 Hidden().Length == 0 && Recorded().Length == 0, $"{Names(Hidden())} | {Names(Recorded())}");
-            await Save(c => c.HideNativeRecentlyAdded = true);
 
             // ---- removed, then added under another name: Jellyfin leaves the user's list alone
+            Left(alpha2);
             listed.RemoveAt(0);
             Changed(alpha2);
             await pass.ApplyAsync();
-            check("removed library: its pick, its exclusion and the record stay while it is picked",
-                Only(Picks(), alpha2) && InDogEar().Length == 0 && Only(Hidden(), alpha2) && Only(Recorded(), alpha2), $"{Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+            check("removed library: its pick stays while it is picked; what an earlier version excluded goes",
+                Only(Picks(), alpha2) && InDogEar().Length == 0 && Hidden().Length == 0 && Recorded().Length == 0, $"{Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
             await Save(c => c.SkipBackSeconds = 22);
             check("removed library: a save of another setting keeps the pick (none picked would mean every Books library)",
                 Only(Picks(), alpha2) && InDogEar().Length == 0, $"{Names(Picks())} | {Names(InDogEar())}");
@@ -143,8 +148,8 @@ static class LibraryRenameTests
             listed.Add(known);
             Changed(known);
             await pass.ApplyAsync();
-            check("removed library, added under another name: picked again, the gone id out of the user's list and the record",
-                Only(Picks(), known) && Only(InDogEar(), known) && Only(Hidden(), known) && Only(Recorded(), known), $"{Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+            check("removed library, added under another name: picked again",
+                Only(Picks(), known) && Only(InDogEar(), known), $"{Names(Picks())} | {Names(InDogEar())}");
 
             // ---- a library seen beside the picked one, with the same folders, is another library
             var twin = New("Twin", alpha.Folder);
@@ -158,16 +163,16 @@ static class LibraryRenameTests
 
             // ---- its row unticked on the settings page
             await Save(c => c.LibraryIds = new[] { beta.Id });
-            check("removed library, unpicked: its exclusion and the record go",
-                Only(Picks(), beta) && Only(Hidden(), beta) && Only(Recorded(), beta), $"{Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+            check("removed library, unpicked: the other one's books are DogEar's",
+                Only(Picks(), beta) && Only(InDogEar(), beta), $"{Names(Picks())} | {Names(InDogEar())}");
 
             // ---- none picked (every Books library): one made while the server runs, one renamed
             await Save(c => c.LibraryIds = Array.Empty<Guid>());
             var made = New("Made", "/lib/made");
             listed.Add(made);
             Changed(made);
-            check("new library, none picked: left out of Recently Added without a restart or a save",
-                Soon(() => Only(Hidden(), beta, twin, made)) && Only(Recorded(), beta, twin, made), $"{Names(Hidden())} | {Names(Recorded())}");
+            check("new library, none picked: DogEar's without a restart or a save, and in nobody's list",
+                Soon(() => plugin.Configuration.KnownLibraries.Any(k => k.Id == made.Id)) && Only(InDogEar(), beta, twin, made) && Hidden().Length == 0 && Recorded().Length == 0, $"{Names(InDogEar())} | {Names(Hidden())}");
             await pass.ApplyAsync(); // after the one its event started
             _ = index.GetBooks();
             var listings = itemLists;
@@ -176,17 +181,12 @@ static class LibraryRenameTests
             var quiet = itemLists - listings;
             var made2 = New("Made two", made.Folder);
             listed[listed.IndexOf(made)] = made2;
-            home = new UserConfiguration { LatestItemsExcludes = home.LatestItemsExcludes.Select(id => id == made.Id ? made2.Id : id).ToArray() };
             await pass.ApplyAsync(); // no event yet: only the pass can have the books listed again
             _ = index.GetBooks();
             check("renamed library, none picked: the pass has the books listed again at once, and only when the libraries changed",
                 quiet == 0 && itemLists > listings, $"{quiet} {itemLists - listings}");
             Changed(made);
             await pass.ApplyAsync();
-            await Save(c => c.HideNativeRecentlyAdded = false);
-            check("renamed library, none picked: the record follows it, so \"hide Recently Added\" off takes every exclusion out",
-                Hidden().Length == 0 && Recorded().Length == 0 && Picks().Length == 0, $"{Names(Hidden())} | {Names(Recorded())}");
-
             // ---- renamed, and the pass runs before Jellyfin has given the new library its folders' ids
             var shelfLib = New("Shelf", shelf.Path);
             listed.Add(shelfLib);
@@ -232,24 +232,25 @@ static class LibraryRenameTests
             await pass.ApplyAsync();
 
             // ---- removed, and another kind of library made under its name: Jellyfin gives it the same id
-            await Save(c => c.HideNativeRecentlyAdded = true);
             listed[listed.IndexOf(made2)] = made2 with { Folder = "/lib/songs", Type = CollectionTypeOptions.music };
             Changed(made2);
             await pass.ApplyAsync();
-            check("removed library, its name taken by a music library (the same id): that one isn't left out of Recently Added",
-                Only(Hidden(), beta, twin) && Only(Recorded(), beta, twin), $"{Names(Hidden())} | {Names(Recorded())}");
+            check("removed library, its name taken by a music library (the same id): that one isn't DogEar's",
+                Only(InDogEar(), beta, twin), Names(InDogEar()));
 
             // ---- renamed, and the library list can't be read as the pass looks for it
             await Save(c => c.LibraryIds = new[] { beta.Id });
+            Left(beta);
             var beta2 = New("Beta two", beta.Folder);
             listed[listed.IndexOf(beta)] = beta2;
             home = new UserConfiguration { LatestItemsExcludes = new[] { beta2.Id } };
             index.Invalidate(); // as the library's event does: the list is read again
             failReads = 1;
             await pass.ApplyAsync();
+            var untouched = Only(Hidden(), beta2) && Only(Recorded(), beta);
             await pass.ApplyAsync(); // in the plugin, the retry
-            check("renamed library, the list unreadable at the pass's first look: the record still follows it",
-                failReads == 0 && Only(Picks(), beta2) && Only(Hidden(), beta2) && Only(Recorded(), beta2), $"{failReads} | {Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
+            check("renamed library, the list unreadable at the pass's first look: nothing changes until it reads, then its new id is taken out",
+                failReads == 0 && untouched && Only(Picks(), beta2) && Hidden().Length == 0 && Recorded().Length == 0, $"{failReads} | {Names(Picks())} | {Names(Hidden())} | {Names(Recorded())}");
 
             // ---- renamed, and the settings can't be saved as they follow it
             await Save(c => c.LibraryIds = new[] { beta2.Id });

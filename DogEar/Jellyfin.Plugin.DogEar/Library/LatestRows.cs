@@ -1,0 +1,83 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Dto;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+
+namespace Jellyfin.Plugin.DogEar.Library;
+
+/// <summary>
+/// Keeps the audiobook libraries out of Jellyfin's own Recently Added rows, for every user: it answers the requests those
+/// rows come from (<see cref="LatestRowsConvention"/>) without them. Jellyfin's own way, each user's "exclude from latest"
+/// list, leaves a library out of its Continue Listening too, in every app (ItemsController.cs v12.4 lines 953-962), and it
+/// has no list for the one alone. Earlier versions used it (<see cref="LibraryIntegration"/>).
+/// </summary>
+public sealed class LatestRows : IAsyncActionFilter
+{
+    // How many more items are asked for than the request wants when books may be among them: a book of many files is as many
+    // items, and one just added would leave the row empty.
+    private const int Spare = 200;
+
+    private readonly BookIndex _index;
+    private readonly ILibraryManager _library;
+
+    public LatestRows(BookIndex index, ILibraryManager library)
+    {
+        _index = index;
+        _library = library;
+    }
+
+    /// <summary>
+    /// Jellyfin's answer as it is with the setting off, in a copy of the plugin that stands aside, and while the settings or
+    /// the library list can't be read. With them: nothing for an audiobook library (jellyfin-web and most apps ask library by
+    /// library, and leave out a row with nothing in it), and no books among the newest of every library together.
+    /// </summary>
+    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(next);
+        if (Plugin.StandsAside || Plugin.Instance is not { SettingsUnread: false, Configuration.HideNativeRecentlyAdded: true }
+            || !_index.TryGetLibraries(out var libraries) || libraries.Count == 0)
+        {
+            await next().ConfigureAwait(false);
+            return;
+        }
+
+        if (context.ActionArguments.TryGetValue("parentId", out var given) && given is Guid parent && parent != Guid.Empty)
+        {
+            if (libraries.Any(l => l.Id == parent))
+            {
+                context.Result = new OkObjectResult(Array.Empty<BaseItemDto>());
+                return;
+            }
+
+            await next().ConfigureAwait(false);
+            return;
+        }
+
+        var limit = Limit(context);
+        if (limit is > 0 and <= 1000)
+        {
+            context.ActionArguments["limit"] = limit + Spare;
+        }
+
+        var done = await next().ConfigureAwait(false);
+        if (done.Result is ObjectResult { Value: IEnumerable<BaseItemDto> items } answer)
+        {
+            var kept = items.Where(i => !IsBook(i));
+            answer.Value = (limit > 0 ? kept.Take(limit.Value) : kept).ToArray();
+        }
+    }
+
+    // The limit the request gives, or the action's own default: MVC lists only the arguments a request gave.
+    private static int? Limit(ActionExecutingContext context) =>
+        (context.ActionArguments.TryGetValue("limit", out var given)
+            ? given
+            : context.ActionDescriptor.Parameters.OfType<ControllerParameterDescriptor>().FirstOrDefault(p => p.Name == "limit")?.ParameterInfo.DefaultValue) as int?;
+
+    private bool IsBook(BaseItemDto item) => _library.GetItemById(item.Id)?.Path is { Length: > 0 } path && _index.RootOf(path) is not null;
+}

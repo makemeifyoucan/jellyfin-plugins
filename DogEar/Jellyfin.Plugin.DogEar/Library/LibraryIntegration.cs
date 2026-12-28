@@ -13,12 +13,12 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DogEar.Library;
 
 /// <summary>
-/// Jellyfin has no "Audiobooks" library content type (the list is fixed in the server), so the Books libraries chosen
-/// in this plugin get audiobook behaviour instead. Server side, that means keeping them out of Jellyfin's own
-/// "Recently Added" home rows for every user, using the same per-user setting as Settings › Home › "Exclude from latest".
-/// Only ids this plugin added are ever removed again: when the setting changes, and when the plugin is uninstalled.
-/// Each pass first has the settings follow the libraries Jellyfin has now (<see cref="LibraryFollow"/>): a renamed
-/// library has a new id.
+/// Has the settings follow the libraries Jellyfin has now (<see cref="LibraryFollow"/>): a renamed library has a new id.
+/// Then takes the audiobook libraries out of the users' "exclude from latest" lists (Settings › Home) again, where versions
+/// up to 0.12 put them to keep them out of Jellyfin's Recently Added: that kept them out of its Continue Listening too.
+/// <see cref="LatestRows"/> does it now, and nothing is added to the lists. Only ids on record as the plugin's
+/// (<see cref="PluginConfiguration.ExcludedForUsers"/>) are taken out, never a library a user excluded themselves. A user
+/// whose list couldn't be saved stays on record for the next pass, and the uninstall takes out what is left.
 /// </summary>
 public sealed class LibraryIntegration : IHostedService
 {
@@ -27,15 +27,15 @@ public sealed class LibraryIntegration : IHostedService
     private readonly ILogger<LibraryIntegration> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    // Set as the plugin is uninstalled: no pass adds an exclusion after it (gap 4). Never cleared: Jellyfin removes the
+    // Set as the plugin is uninstalled: no pass runs after it (gap 4). Never cleared: Jellyfin removes the
     // plugin at its next start.
     private volatile bool _uninstalled;
 
-    // Whether the last save of the record failed. The plugin holds the record all the same (a pass that took it for the
-    // users' own exclusions would never take them out), so it looks saved: the next pass saves it again.
+    // Whether the last save of the record failed. The plugin holds the record all the same, so it looks saved: the next pass
+    // saves it again.
     private bool _recordUnsaved;
 
-    // A pass that found the library list unreadable, or couldn't save its record, runs again after RetryAfter; StopAsync
+    // A pass that found the library list unreadable, or couldn't save its record or the settings, runs again after RetryAfter; StopAsync
     // stops it (a Restart).
     private readonly object _retryLock = new();
     private Timer? _retry;
@@ -65,7 +65,7 @@ public sealed class LibraryIntegration : IHostedService
     {
         if (Plugin.StandsAside)
         {
-            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it keeps the exclusions
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it does this work
         }
 
         if (Plugin.Instance is { } plugin)
@@ -102,21 +102,20 @@ public sealed class LibraryIntegration : IHostedService
     }
 
     /// <summary>
-    /// Brings every user's "exclude from latest" list in line with the plugin setting. Not in a copy of the plugin that
-    /// stands aside (a new user's, say): it would save its own settings, as they were when it started, over the file.
-    /// Nor on the defaults the plugin runs on while its settings file couldn't be read (Plugin.SettingsUnread): they
-    /// would keep every Books library out of every user's Recently Added. Nor while DogEar holds its work
-    /// (Storage.DataHold): the hold's end runs it. The settings first follow the libraries there are, in the pass's
-    /// own turn.
+    /// Has the settings follow the libraries there are, then takes the plugin's additions out of every user's "exclude from
+    /// latest" list. Not in a copy of the plugin that stands aside: it would save its own settings, as they were when it
+    /// started, over the file. Nor on the defaults the plugin runs on while its settings file couldn't be read
+    /// (Plugin.SettingsUnread): they have no record. Nor while DogEar holds its work (Storage.DataHold): the hold's end
+    /// runs it.
     /// </summary>
     public Task ApplyAsync() =>
         Plugin.Instance is { } plugin && !Plugin.StandsAside && !plugin.SettingsUnread && !Storage.DataHold.Held
-            ? ApplyAsync(() => Followed(plugin), plugin.SaveExcludedForUsers, removeAll: false)
+            ? ApplyAsync(() => Followed(plugin), plugin.SaveExcludedForUsers, uninstall: false)
             : Task.CompletedTask;
 
     // The settings, once they follow the libraries Jellyfin has now; null while the list can't be read. The pass then
     // changes nothing and runs again later: on settings that don't follow, it would take a renamed library's old id
-    // off the record, and the new id, which Jellyfin put in the users' lists itself, would never get on it.
+    // off the record, and the new id, which Jellyfin put in the users' lists itself, would stay in them.
     private PluginConfiguration? Followed(Plugin plugin)
     {
         IReadOnlyList<KnownLibrary> now;
@@ -127,7 +126,7 @@ public sealed class LibraryIntegration : IHostedService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings and Recently Added's exclusions stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
+            _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
             RetryLater();
             return null;
         }
@@ -190,13 +189,13 @@ public sealed class LibraryIntegration : IHostedService
 
         if (!plugin.SettingsUnread)
         {
-            await ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: true).ConfigureAwait(false);
+            await ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, uninstall: true).ConfigureAwait(false);
             return true;
         }
 
         if (plugin.SettingsOnRecord() is { } onRecord)
         {
-            await ApplyAsync(() => onRecord, plugin.SaveExcludedForUsers, removeAll: true).ConfigureAwait(false); // unread settings save nothing
+            await ApplyAsync(() => onRecord, plugin.SaveExcludedForUsers, uninstall: true).ConfigureAwait(false); // unread settings save nothing
             return true;
         }
 
@@ -209,14 +208,14 @@ public sealed class LibraryIntegration : IHostedService
     /// changed meanwhile); <paramref name="save"/> puts the new record on the settings as they are when it ends, which
     /// may have been changed while it ran (tests pass their own).
     /// </summary>
-    public async Task ApplyAsync(Func<PluginConfiguration?> settings, Action<UserExclusions[]> save, bool removeAll)
+    public async Task ApplyAsync(Func<PluginConfiguration?> settings, Action<UserExclusions[]> save, bool uninstall)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (!removeAll && _uninstalled)
+            if (!uninstall && _uninstalled)
             {
-                return; // a pass that waited on the gate during the uninstall, or came after it, adds nothing
+                return; // a pass that waited on the gate during the uninstall, or came after it
             }
 
             if (settings() is not { } config)
@@ -227,46 +226,22 @@ public sealed class LibraryIntegration : IHostedService
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
                 .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
-            var next = new Dictionary<Guid, HashSet<Guid>>(); // the present users' additions; users that are gone drop out
-            var wanted = new HashSet<Guid>();
-
-            // Libraries Jellyfin doesn't have for now that the settings still mean (LibraryFollow): what the plugin added
-            // for one stays, in the lists and on record, so that it can follow the library once it is back.
-            var missing = new HashSet<Guid>();
-            if (!removeAll && config.HideNativeRecentlyAdded)
-            {
-                // An empty list would take every exclusion out: leave them, and the record, as they are.
-                if (!_index.TryGetLibraries(out var libraries))
-                {
-                    _logger.LogWarning("DogEar couldn't read Jellyfin's library list: Recently Added's exclusions stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
-                    RetryLater();
-                    return;
-                }
-
-                wanted = libraries.Select(l => l.Id).ToHashSet();
-                missing = (config.KnownLibraries ?? Array.Empty<KnownLibrary>()).Where(k => k is { Gone: true }).Select(k => k.Id).ToHashSet();
-            }
-
+            var next = new Dictionary<Guid, HashSet<Guid>>(); // what couldn't be taken out; users that are gone drop out
             foreach (var user in _users.GetUsers())
             {
+                if (!record.TryGetValue(user.Id, out var added) || added.Count == 0)
+                {
+                    continue;
+                }
+
                 try
                 {
-                    var added = await ApplyToAsync(user, record.TryGetValue(user.Id, out var known) ? known : new HashSet<Guid>(), wanted, missing).ConfigureAwait(false);
-                    if (added.Count > 0)
-                    {
-                        next[user.Id] = added;
-                    }
+                    await TakeOutAsync(user, added).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "DogEar: could not update home settings for {User}", user.Username);
-
-                    // What the plugin added for them stays recorded: ids they don't have are dropped from the record on the
-                    // next run.
-                    if (record.TryGetValue(user.Id, out var known) && known.Count > 0)
-                    {
-                        next[user.Id] = new HashSet<Guid>(known);
-                    }
+                    next[user.Id] = added;
                 }
             }
 
@@ -279,7 +254,7 @@ public sealed class LibraryIntegration : IHostedService
                 _recordUnsaved = false;
             }
         }
-        catch (Exception) when (!removeAll && _recordUnsaved)
+        catch (Exception) when (!uninstall && _recordUnsaved)
         {
             RetryLater();
             throw;
@@ -290,41 +265,18 @@ public sealed class LibraryIntegration : IHostedService
         }
     }
 
-    // Brings one user's exclusions in line with the libraries wanted, and returns what of them the plugin added, from
-    // what it had added before (known). What it added for a library that is missing stays.
-    private async Task<HashSet<Guid>> ApplyToAsync(User user, HashSet<Guid> known, HashSet<Guid> wanted, HashSet<Guid> missing)
+    // Takes what the plugin added out of one user's list.
+    private async Task TakeOutAsync(User user, HashSet<Guid> added)
     {
         var userConfig = _users.GetUserDto(user).Configuration;
-        var excludes = (userConfig.LatestItemsExcludes ?? Array.Empty<Guid>()).ToHashSet();
-        var added = new HashSet<Guid>(known);
-        var before = excludes.Count;
-        var changed = false;
-
-        // Take out only what the plugin added and no longer wants; a library the user excluded themselves was never the
-        // plugin's to add, so it is never recorded and never removed.
-        foreach (var id in added.Where(id => !wanted.Contains(id) && !missing.Contains(id)).ToList())
+        var before = userConfig.LatestItemsExcludes ?? Array.Empty<Guid>();
+        var after = before.Where(id => !added.Contains(id)).ToArray();
+        if (after.Length < before.Length)
         {
-            changed |= excludes.Remove(id);
-            added.Remove(id);
-        }
-
-        foreach (var id in wanted)
-        {
-            if (excludes.Add(id))
-            {
-                added.Add(id);
-                changed = true;
-            }
-        }
-
-        if (changed)
-        {
-            userConfig.LatestItemsExcludes = excludes.ToArray();
+            userConfig.LatestItemsExcludes = after;
             await _users.UpdateConfigurationAsync(user.Id, userConfig).ConfigureAwait(false);
-            _logger.LogInformation("DogEar: updated Recently Added exclusions for {User} ({Before} -> {After})", user.Username, before, excludes.Count);
+            _logger.LogInformation("DogEar: took its audiobook libraries out of {User}'s \"exclude from latest\" list ({Before} -> {After})", user.Username, before.Length, after.Length);
         }
-
-        return added;
     }
 
     // Whether the saved record holds the same additions as the new one (which has no users with none).
@@ -371,7 +323,7 @@ public sealed class LibraryIntegration : IHostedService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "DogEar: could not bring Recently Added's exclusions in line with its settings");
+            _logger.LogError(ex, "DogEar: could not follow Jellyfin's libraries, or take its Recently Added exclusions out");
         }
     }
 

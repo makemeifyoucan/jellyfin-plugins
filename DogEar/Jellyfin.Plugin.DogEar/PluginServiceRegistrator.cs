@@ -1,4 +1,3 @@
-using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.DogEar.Combine;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -9,6 +8,7 @@ using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.DogEar;
@@ -52,7 +52,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService<PlaybackMonitor>();
         serviceCollection.AddSingleton<LibraryIntegration>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<LibraryIntegration>());
-        serviceCollection.AddScoped<IEventConsumer<UserCreatedEventArgs>, NewUserConsumer>();
+        serviceCollection.AddSingleton<LatestRows>();
+        serviceCollection.Configure<MvcOptions>(o => o.Conventions.Add(new LatestRowsConvention()));
         serviceCollection.AddSingleton<RenameTracker>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<RenameTracker>());
         serviceCollection.AddSingleton<NewBookWatcher>();
