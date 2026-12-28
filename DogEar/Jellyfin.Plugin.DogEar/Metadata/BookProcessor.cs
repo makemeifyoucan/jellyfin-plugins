@@ -101,13 +101,13 @@ public sealed class BookProcessor
         if (!overwrite && Complete(item))
         {
             _state.ClearSearch(book.Key);
-            return false;
+            return await AddNarratorsAsync(book, ct).ConfigureAwait(false);
         }
 
         // A book that found nothing last time is left alone for a while (unless its title or author, or the settings it is
         // searched with, changed).
         var attempt = string.Join('|', book.Key, book.Title, book.Author, settings);
-        if (!overwrite && (_state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _)))
+        if (!overwrite && AskedLately(attempt))
         {
             return false;
         }
@@ -169,6 +169,37 @@ public sealed class BookProcessor
         }
 
         return c is not null;
+    }
+
+    private bool AskedLately(string attempt) => _state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _);
+
+    // The narrators of a book that has all else, matched before they were kept. A match whose record names none, or is gone,
+    // is asked for again after a while, or once the region changes.
+    private async Task<bool> AddNarratorsAsync(Book book, CancellationToken ct)
+    {
+        if (!_metadata.LacksNarrators(book.Representative))
+        {
+            return false;
+        }
+
+        var attempt = string.Join('|', book.Key, "narrators", book.Representative.GetProviderId(ProviderKeys.Match), Regions.Code);
+        if (AskedLately(attempt))
+        {
+            return false;
+        }
+
+        try
+        {
+            var known = await _metadata.AddNarratorsAsync(book.Representative, ct).ConfigureAwait(false);
+            _state.MarkTried(attempt, known);
+            return known;
+        }
+        catch (SourceUnavailableException ex)
+        {
+            _logger.LogDebug(ex, "The narrators of '{Title}' couldn't be asked for", book.Title);
+            _unasked.Set(attempt, true);
+            return false;
+        }
     }
 
     // The book's best match (null: none), and whether every source answered; null when the match it has couldn't be asked.
