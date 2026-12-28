@@ -12869,6 +12869,123 @@ run(async () => {
         check('...: Jellyfin\'s page scrolled on, then Forward and Back: where it was last', shown() === '' && y === 900, { shown: shown(), y });
         w.close();
     }
+    // What was opened or picked on a page, and its place, come back with it, also on a page that stands in for one of
+    // Jellyfin's at its own address (dogear-bug-pages-review-low, 2, 4 and 7; dogear-limit-back-place, 1). The page's
+    // entry as jellyfin-web's router makes it, its key in the state, or as a plain link does, with no state.
+    const placed = async more => {
+        const t = await setup('#/home', more), { w, doc } = t;
+        let y = 0, n = 0;
+        Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
+        w.scrollTo = (x, to) => { y = to; };
+        await wait(900);
+        return Object.assign(t, {
+            y: to => { y = to == null ? y : to; return y; },
+            go: async (to, plain) => {
+                if (plain) {
+                    w.location.hash = to;
+                } else {
+                    w.history.pushState({ usr: null, key: 'k' + (++n), idx: n }, '', to);
+                }
+                await wait(800);
+            },
+            back: async () => { w.history.back(); await wait(800); },
+            page: () => [...doc.querySelectorAll('.abp-page:not(.hide)')].pop()
+        });
+    };
+    const LIBRARY = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1', BOOK1 = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+    for (const plain of [false, true]) {
+        const t = await placed(), { w, doc } = t, name = 'the library at its own address (' + (plain ? 'a plain link' : 'jellyfin-web\'s router') + '): ';
+        const look = () => {
+            const p = t.page(), q = s => p && p.querySelector(s);
+            return p ? [p.classList.contains('abp-browser'), q('.abp-filter').value, q('.abp-searchbox').classList.contains('hide') ? 'no box' : 'box', q('.abp-badge').classList.contains('hide') ? 'all' : 'filtered',
+                q('.abp-view-title').textContent, p.querySelectorAll('.abp-grid .abp-card').length, t.y()].join() : 'no page';
+        };
+        await t.go(LIBRARY, plain);
+        const fresh = look();
+        doc.querySelector('.abp-browser [data-act="group"]').click();
+        await wait(50);
+        await pick(doc, 'series');
+        doc.querySelector('.abp-browser [data-act="filter"]').click();
+        await wait(50);
+        await pick(doc, 'unplayed');
+        doc.querySelector('.abp-browser [data-act="search"]').click();
+        const box = doc.querySelector('.abp-browser .abp-filter');
+        box.value = 'empire';
+        box.dispatchEvent(new w.Event('input', { bubbles: true }));
+        await wait(600);
+        t.y(260);
+        const was = look();
+        await t.go('#/movies', plain);
+        const left = look();
+        await t.back();
+        check(name + 'Back to it, what was picked, searched and its place are there', was === 'true,empire,box,filtered,Series,1,260' && left === 'no page' && look() === was, { fresh, was, now: look() });
+        // A book's page opened over it, both left at once.
+        t.page().querySelector('.abp-grid .abp-card .cardImageContainer').click();
+        await wait(300);
+        t.y(80);
+        await t.go('#/movies', plain);
+        await t.back();
+        const over = { book: !!t.page() && t.page().classList.contains('abp-book'), y: t.y() };
+        await t.back();
+        check(name + 'left with a book\'s page over it: Back to that page, then Back to it, each where it was', over.book && over.y === 80 && look() === was, { over, now: look() });
+        await t.go('#/movies', plain);
+        await t.go(LIBRARY, plain);
+        check(name + 'opened by a new link, it starts anew', look() === fresh.replace('Authors', 'Series') && /^true,,no box,all,Authors,\d+,0$/.test(fresh), { fresh, now: look() });
+        w.close();
+    }
+    {
+        const t = await placed(), { w, doc } = t;
+        Object.defineProperty(w.HTMLElement.prototype, 'scrollHeight', { get() { return this.matches('.detail-clamp-text') ? 100 : 0; } }); // a long one: it overflows while it is shut
+        const look = () => { const p = t.page(), o = p && p.querySelector('.overview'), b = p && p.querySelector('.overview-expand');
+            return o ? [o.classList.contains('detail-clamp-text') ? 'shut' : 'open', b.textContent, b.classList.contains('hide') ? 'no link' : 'link', t.y()].join() : 'none'; };
+        await t.go(BOOK1);
+        const shut = look();
+        doc.querySelector('.abp-book .overview-expand').click();
+        t.y(250);
+        const seen = [look()];
+        doc.querySelector('.abp-book [data-act="favorite"]').click(); // the page is drawn again
+        await wait(1500);
+        seen.push(look());
+        doc.querySelector('.abp-book [data-act="author"]').click();
+        await wait(300);
+        await t.back();
+        seen.push(look());
+        await t.go('#/movies');
+        await t.back();
+        seen.push(look());
+        check('a description opened stays open: after the heart, a page over it and Back, a page of Jellyfin\'s and Back', shut === 'shut,Show more,link,0' && seen.every(x => x === 'open,Show less,link,250'), { shut, seen });
+        doc.querySelector('.abp-book .overview-expand').click();
+        doc.querySelector('.abp-book [data-act="favorite"]').click();
+        await wait(1500);
+        check('... and shut again stays shut', look() === 'shut,Show more,link,250', look());
+        w.close();
+    }
+    {
+        const t = await placed({ __htmlClass: 'layout-mobile', __items: { lost1: { Type: 'AudioBook', Name: 'Lost' } } }), { w, doc } = t;
+        const look = () => { const p = t.page(), l = p && p.querySelector('.abp-chapter-list'); return l ? [l.classList.contains('hide') ? 'shut' : 'open', t.y()].join() : 'none'; };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await t.go('#/queue');
+        const shut = look();
+        doc.querySelector('.abp-player [data-act="playlist"]').click();
+        t.y(90);
+        const seen = [look()];
+        doc.querySelector('.abp-player [data-act="info"]').click();
+        await wait(300);
+        await t.back();
+        seen.push(look());
+        await t.go('#/movies');
+        await t.back();
+        seen.push(look());
+        check('a phone\'s player, its chapter list open: open after the book\'s page over it and Back, and a page of Jellyfin\'s and Back', shut === 'shut,0' && seen.every(x => x === 'open,90'), { shut, seen });
+        await t.pm.play({ items: [t.itemFor('lost1')], startIndex: 0 });
+        await wait(1500);
+        const gone = look();
+        await addAudio(w, MULTI_IDS[0], 30);
+        await wait(1500);
+        check('... its book gone (a file of none that DogEar knows plays), then another book there: its player at its top', gone === 'none' && look() === 'open,0', { gone, now: look() });
+        w.close();
+    }
     const openBook2 = async doc => { // its page, from the library page
         await wait(900);
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();

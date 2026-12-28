@@ -17,7 +17,8 @@
  *              next, previous and seeks by chapter [a Next or Previous while the last one's file comes · the hooks] ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
- *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs · pages ·
+ *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs ·
+ *              pages [opening each kind, the player on its route, and a page's content loaded] ·
  *              dialogs [the focus, and a dialog closed · menus, confirm, prompt and forms ·
  *              Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions ·
@@ -5097,11 +5098,27 @@
     var pageHref = location.href;   // the page the open plugin pages belong to
     var nativeScroll = 0;   // where Jellyfin's page under them was
     var nativeFocus = null; // and, in the TV layout, what had the focus there (noteFocus)
-    var places = {};        // where a closed page was, by its key: {y, focus, under and underFocus (nativeScroll and nativeFocus then), later (laterPart)}, for Back/Forward
-    var nativePushState = window.history.pushState;
+    var places = {};        // where a closed page was, by its key: {y, focus, under and underFocus (nativeScroll and nativeFocus then), later (laterPart), view (openScreen)}, for Back/Forward
+    var nativePushState = window.history.pushState, nativeReplaceState = window.history.replaceState;
 
     function newKey(prefix) {
         return prefix + Date.now().toString(36) + (++itemSeq);
+    }
+
+    // The key of a page that stands in for a route: its history entry's, so that Back and Forward find where it was
+    // (places), and a link to the same address opens it anew. jellyfin-web's router keeps one in each entry it makes
+    // (@remix-run/router 1.23.3, router.cjs.js 362-368), which the entries of DogEar's pages over it copy (pushEntry).
+    // An entry made by a plain link has none: marked here.
+    function routeKey() {
+        var st = window.history.state || {}, key = st.key || (st.usr && st.usr.abpRoute);
+        if (!key) {
+            key = newKey('e');
+            try {
+                // idx: null, as the router reads an entry of no state (449-454).
+                nativeReplaceState.call(window.history, Object.assign({ idx: null }, st, { usr: Object.assign({}, st.usr, { abpRoute: key }) }), '');
+            } catch (e) { /* no mark: Back opens the page anew */ }
+        }
+        return 'r' + key;
     }
 
     function historyChain() {
@@ -5253,13 +5270,14 @@
     function openScreen(kind, arg, opts) {
         safely('android hooks', hookAndroid); // the app's back closes it (see hookAndroid)
         opts = opts || {};
-        var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
+        var s = { key: opts.key || (opts.bound ? routeKey() : newKey('p')), kind: kind, arg: arg || null, bound: !!opts.bound };
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
-        var top = topScreen(), was = opts.replay && places[s.key];
-        s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
-        s.later = was ? was.later : {}; // see laterPart
+        var top = topScreen(), was = places[s.key];
+        s.place = was && was.y || 0; // gone to once it has drawn (toPlace)
+        s.later = was && was.later || {}; // see laterPart
+        s.view = was ? was.view : {}; // what the listener opened or picked on it: each kind of page keeps its own here
         s.parts = {};
-        s.focus = was ? was.focus : null; // what had the focus in it when it last showed (noteFocus)
+        s.focus = was && was.focus || null; // what had the focus in it when it last showed (noteFocus)
         s.kept = s.focus; // the same until it has loaded (settle), whatever has the focus meanwhile
         if (!top) {
             // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
@@ -5279,6 +5297,7 @@
         if (s.bound && top) {
             // The route's page goes underneath anything opened on top of it.
             s.el.classList.add('hide');
+            s.scroll = s.place; // gone to as it shows
             screens.unshift(s);
         } else {
             if (top) {
@@ -5328,16 +5347,15 @@
         if (i < 0) {
             return;
         }
-        if (!s.bound) { // a route's page isn't reopened under its key
-            var onTop = topScreen() === s;
-            places[s.key] = {
-                y: s.place || (onTop ? window.scrollY : s.scroll) || 0,
-                focus: forgetNode(s.kept || (onTop && pageFocus(s.el)) || s.focus),
-                under: nativeScroll,
-                underFocus: forgetNode(nativeFocus),
-                later: s.later
-            };
-        }
+        var onTop = topScreen() === s;
+        places[s.key] = {
+            y: s.place || (onTop ? window.scrollY : s.scroll) || 0,
+            focus: forgetNode(s.kept || (onTop && pageFocus(s.el)) || s.focus),
+            under: nativeScroll,
+            underFocus: forgetNode(nativeFocus),
+            later: s.later,
+            view: s.view
+        };
         screens.splice(i, 1);
         s.closed = true;
         if (s.onClose) {
@@ -5385,6 +5403,8 @@
         });
         checkOverview(el);
     }
+
+    // ---- opening each kind, the player on its route, and a page's content loaded
 
     // Opens a page, or brings up the open one of the same kind and argument.
     function showScreen(kind, arg) {
@@ -5442,6 +5462,9 @@
             openScreen('player', null, { bound: true });
         } else if (player && (!onQueue || !state.detail)) {
             dropScreen(player, false);
+            if (onQueue) { // not left, its book gone: the next one's player opens here at its top, its list open if it was
+                places[player.key] = { view: player.view };
+            }
         }
     }
 
@@ -7073,18 +7096,24 @@
         }).join('') + '</div>';
     }
 
-    function overviewHtml(text) {
+    // open: the listener has it opened (s.view.overview).
+    function overviewHtml(text, open) {
         if (!text) {
             return '';
         }
-        return '<div class="detailSectionContent"><p class="overview detail-clamp-text"><bdi>' + esc(text).replace(/\n/g, '<br>') + '</bdi></p>' +
-            '<div class="overview-controls"><a href="#" class="overview-expand emby-button hide" data-act="overview">' + esc(L('ShowMore', 'Show more')) + '</a></div></div>';
+        return '<div class="detailSectionContent"><p class="overview' + (open ? '' : ' detail-clamp-text') + '"><bdi>' + esc(text).replace(/\n/g, '<br>') + '</bdi></p>' +
+            '<div class="overview-controls"><a href="#" class="overview-expand emby-button' + (open ? '' : ' hide') + '" data-act="overview">' + overviewLink(open) + '</a></div></div>';
     }
 
-    // As Jellyfin does: "Show more" only when the clamped overview actually overflows.
+    function overviewLink(open) {
+        return esc(open ? L('ShowLess', 'Show less') : L('ShowMore', 'Show more'));
+    }
+
+    // As Jellyfin does: "Show more" only when the clamped overview actually overflows. An open one overflows nothing, and
+    // keeps its "Show less".
     function checkOverview(page) {
         var ov = page.querySelector('.overview'), btn = page.querySelector('.overview-expand');
-        if (ov && btn) {
+        if (ov && btn && ov.classList.contains('detail-clamp-text')) {
             btn.classList.toggle('hide', Math.abs(ov.scrollHeight - ov.offsetHeight) <= 2);
         }
     }
@@ -7110,7 +7139,7 @@
         var started = isStarted(b), finished = isFinished(b);
         var narrators = d.People.filter(function (x) { return x.Role === 'Narrator'; });
         var people = d.People.filter(function (x) { return x.Id; });
-        var content = overviewHtml(d.Overview) +
+        var content = overviewHtml(d.Overview, s.view.overview) +
             detailsGroup([
                 b.Author ? { label: L('Author', 'Author'), value: b.Author.split(/\s*[,&]\s*/).map(function (a) { return linkButton('author', a, a); }).join(', ') } : null,
                 b.Series ? { label: L('Series', 'Series'), value: linkButton('series', seriesLine(b)) } : null,
@@ -7204,9 +7233,8 @@
             case 'series':
             case 'author': openBookLink(act.getAttribute('data-act'), b, act.getAttribute('data-arg')); break;
             case 'overview':
-                var ov = s.el.querySelector('.overview');
-                var clamped = ov.classList.toggle('detail-clamp-text');
-                act.textContent = clamped ? L('ShowMore', 'Show more') : L('ShowLess', 'Show less');
+                s.view.overview = !s.el.querySelector('.overview').classList.toggle('detail-clamp-text');
+                act.innerHTML = overviewLink(s.view.overview);
                 break;
         }
     }
@@ -7488,15 +7516,11 @@
     // buttons on the right, then the cards; here in collapsible groups (author, series, …) that are remembered.
     SCREENS.browser = function (s) {
         var opts = s.arg || {};
-        var st = s.view = {
-            group: opts.group || store('browser.group') || 'author',
-            mode: opts.mode || 'all',
-            search: opts.search || '',
-            all: [],
-            withPeople: false,
-            shownKeys: [],
-            groups: {}
-        };
+        var st = s.view; // what is picked: group, mode, search and, collapsed while searching, searchShut (collapse)
+        var lib = s.lib = { all: [], withPeople: false, shownKeys: [], groups: {} };
+        st.group = st.group || store('browser.group') || 'author';
+        st.mode = st.mode || opts.mode || 'all';
+        st.search = st.search == null ? opts.search || '' : st.search;
         if (!nameOf(GROUPS, st.group)) {
             st.group = 'author';
         }
@@ -7513,19 +7537,19 @@
             }, 150);
         });
         wireCards(s.el, function (id) {
-            for (var i = 0; i < st.all.length; i++) {
-                if (st.all[i].Id === id) {
-                    return st.all[i];
+            for (var i = 0; i < lib.all.length; i++) {
+                if (lib.all[i].Id === id) {
+                    return lib.all[i];
                 }
             }
             return null;
         });
         s.el.addEventListener('click', function (e) { browserClick(s, e); });
         s.refresh = function () {
-            return loadBrowser(s, st.withPeople);
+            return loadBrowser(s, lib.withPeople);
         };
-        st.withPeople = st.group === 'narrator' || !!st.search;
-        loadBrowser(s, st.withPeople);
+        lib.withPeople = st.group === 'narrator' || !!st.search;
+        loadBrowser(s, lib.withPeople);
     };
 
     function browserToolbarHtml(st) {
@@ -7548,7 +7572,7 @@
 
     // The library's books, people: with their narrators.
     function loadBrowser(s, people) {
-        var st = s.view, opts = s.arg || {};
+        var st = s.view, lib = s.lib, opts = s.arg || {};
         var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
         if (people) {
             q.people = true;
@@ -7561,18 +7585,18 @@
                 // What a search looks in, lower-cased once per load rather than on every key typed.
                 b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
             });
-            st.all = books;
-            st.narrators = !!people; // what is shown has them; withPeople: they are there or asked for
-            st.withPeople = st.withPeople || st.narrators;
+            lib.all = books;
+            lib.narrators = !!people; // what is shown has them; withPeople: they are there or asked for
+            lib.withPeople = lib.withPeople || lib.narrators;
             drawBrowser(s);
         }, function (err) {
             if (s.closed) {
                 return;
             }
-            st.withPeople = !!st.narrators; // else asked for again at the next draw
+            lib.withPeople = !!lib.narrators; // else asked for again at the next draw
             if (keptDrawn(s, err, 'audiobooks')) {
                 // What was drawn meanwhile without the narrators, where they are what is asked for, would be wrong.
-                if (people && !st.narrators && (st.group === 'narrator' || s.el.querySelector('.abp-groups .abp-empty'))) {
+                if (people && !lib.narrators && (st.group === 'narrator' || s.el.querySelector('.abp-groups .abp-empty'))) {
                     drawFailed(s, s.el.querySelector('.abp-groups'), 'the narrators');
                 }
                 return;
@@ -7594,13 +7618,10 @@
     }
 
     function drawGroups(s) {
-        var st = s.view, wrap = s.el.querySelector('.abp-groups');
+        var st = s.view, lib = s.lib, wrap = s.el.querySelector('.abp-groups');
         var qtext = searchText(st);
-        if (store('browser.group') !== st.group) {
-            store('browser.group', st.group); // written when it changes, not on every keystroke
-        }
-        if ((st.group === 'narrator' || qtext) && !st.withPeople) {
-            st.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
+        if ((st.group === 'narrator' || qtext) && !lib.withPeople) {
+            lib.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
             loadBrowser(s, true);
         }
         s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
@@ -7608,7 +7629,7 @@
         if (!s.drawn) {
             return; // no answer yet (newestLoad): the library isn't known to be empty
         }
-        var list = st.all.filter(function (b) {
+        var list = lib.all.filter(function (b) {
             if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
             if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
             if (st.mode === 'finished' && !isFinished(b)) { return false; }
@@ -7620,12 +7641,12 @@
         }
         var count = s.el.querySelector('.abp-count');
         count.textContent = list.length;
-        count.classList.toggle('hide', !st.all.length);
+        count.classList.toggle('hide', !lib.all.length);
         if (!list.length) {
-            wrap.innerHTML = emptyHtml(st.all.length
+            wrap.innerHTML = emptyHtml(lib.all.length
                 ? 'Nothing matches.'
                 : 'No audiobooks found. Books need to be in a library with content type “Books”.');
-            st.shownKeys = [];
+            lib.shownKeys = [];
             return;
         }
         // No prototype: an author, series, narrator or genre named "constructor" or "__proto__" is a group like any
@@ -7643,8 +7664,8 @@
         if (st.mode !== 'recent' || st.group !== 'title') {
             order.sort(compareNames);
         }
-        st.shownKeys = order;
-        st.groups = groups;
+        lib.shownKeys = order;
+        lib.groups = groups;
         var collapsed = {};
         collapsedNow(st).forEach(function (k) { collapsed['g' + k] = true; });
         wrap.innerHTML = order.map(function (k) {
@@ -7660,7 +7681,7 @@
     }
 
     function setGroupOpen(s, btn, open) {
-        var st = s.view;
+        var st = s.view, lib = s.lib;
         var key = btn.getAttribute('data-group');
         collapse(st, [key], !open);
         var box = btn.closest('.abp-group');
@@ -7670,11 +7691,11 @@
         chev.classList.toggle('expand_more', open);
         chev.classList.toggle('chevron_right', !open);
         // Collapsed groups hold no cards.
-        box.querySelector('.abp-grid').innerHTML = open ? gridCards(st.groups[key] || []) : '';
+        box.querySelector('.abp-grid').innerHTML = open ? gridCards(lib.groups[key] || []) : '';
     }
 
     function browserClick(s, e) {
-        var st = s.view;
+        var st = s.view, lib = s.lib;
         if (e.target.closest('.card')) {
             return;
         }
@@ -7692,6 +7713,9 @@
             actionSheet({ anchor: anchor, items: list.map(function (o) { return { id: o.id, name: o.name, selected: o.id === st[field] }; }) }).then(function (id) {
                 if (id) {
                     st[field] = id;
+                    if (field === 'group') {
+                        store('browser.group', id); // for the library pages opened from now on
+                    }
                     drawBrowser(s);
                 }
             });
@@ -7713,7 +7737,7 @@
             case 'expand-all':
             case 'collapse-all':
                 // The groups shown (those a filter or a search hides keep their state).
-                collapse(st, st.shownKeys, act.getAttribute('data-act') === 'collapse-all');
+                collapse(st, lib.shownKeys, act.getAttribute('data-act') === 'collapse-all');
                 drawBrowser(s);
                 break;
             case 'stats':
@@ -7922,7 +7946,7 @@
                         : '<div class="playlistSectionButton flex align-items-right justify-content-flex-end focuscontainer-x">') +
                         '<button type="button" class="btnToggleContextMenu paper-icon-button-light" data-act="more" title="' + esc(L('ButtonMore', 'More')) + '">' + icon('more_vert') + '</button>' +
                     '</div>' +
-                    '<div class="playlist itemsContainer vertical-list nowPlayingPlaylist abp-chapter-list' + (mobile ? ' hide' : '') + '"></div>' +
+                    '<div class="playlist itemsContainer vertical-list nowPlayingPlaylist abp-chapter-list' + (mobile && !s.view.list ? ' hide' : '') + '"></div>' +
                 '</div>' +
             '</div>';
         fillBelowHeader(s.el, mobile);
@@ -8156,7 +8180,7 @@
             case 'playlist':
                 var list = s.el.querySelector('.abp-chapter-list');
                 if (isMobileLayout()) {
-                    list.classList.toggle('hide');
+                    s.view.list = !list.classList.toggle('hide');
                 } else {
                     list.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
