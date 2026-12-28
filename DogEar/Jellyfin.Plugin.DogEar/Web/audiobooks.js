@@ -823,8 +823,7 @@
         if (fileIndexOf(was) < 0) {
             endAgain(state.detail); // the book's file after another book's, with no stop between
         }
-        applySavedRate();
-        applySavedBoost();
+        applySavedSound();
         if (moved) {
             retargetSleep(); // as DogEar's own Next, Previous or pick does (goChapter)
         } else if (!followed && fileIndexOf(was) >= 0) {
@@ -908,7 +907,7 @@
     }
 
     // A different book (or a file of no book DogEar knows) started (look): the last book's speed and voice boost stay
-    // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
+    // until this one's are known (applySavedSound), plain if it turns out to be none.
     // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
     // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
     // Its answer acts only while its look-up is the last one, with no other file followed since (look; a Stop since is
@@ -956,8 +955,7 @@
                     if (came) {
                         endAgain(d);
                     }
-                    applySavedRate();
-                    applySavedBoost();
+                    applySavedSound();
                 }
             });
         }).catch(function (err) {
@@ -2314,9 +2312,8 @@
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
             planned.placed = true;
-            // Changed on another device since: a file that stays the same is nothing new to follow (look).
-            applySavedRate();
-            applySavedBoost();
+            // Another device may have changed them, and look applies them only to a file that is new in the player.
+            applySavedSound();
             state.pickedBook = null;
             // Only a chapter picked sets or clears a pick of credits: a skip within them since keeps it (creditsPick drops
             // it once the place leaves them).
@@ -3454,10 +3451,6 @@
         return !!(cfg && cfg.EnableVoiceBoost && hub.boostAvailable());
     }
 
-    function setBoost(on, fromTap) {
-        return !!audioEl() && boostSupported() && hub.boost(on, fromTap);
-    }
-
     // A file of no book DogEar knows: plain speed and sound.
     function plainSound() {
         if (hub.boostOn()) {
@@ -3473,21 +3466,14 @@
         return hub.boostOn();
     }
 
-    // Per book, like speed, and the same on every device (see saveSettings). Never builds the sound path on its own
-    // (see above): a book whose boost was turned on elsewhere plays plain here until it is turned on here.
-    function applySavedBoost() {
-        if (bookInPlayer() && boostSupported()) {
-            hub.boost(savedBoost(state.detail), false);
-        }
-    }
-
+    // Per book, like speed, and the same on every device (see saveSettings).
     function savedBoost(d) {
         return !!(d.Settings && d.Settings.Boost);
     }
 
     // Voice boost on or off on this device, kept for the book when it took.
     function applyBoost(on, fromTap) {
-        if (!setBoost(on, fromTap)) {
+        if (!audioEl() || !boostSupported() || !hub.boost(on, fromTap)) {
             return false;
         }
         saveSettings(state.detail, { Boost: on });
@@ -3522,7 +3508,7 @@
             return remote.last.rate || 1;
         }
         // With no file in the player (a stopped book, between two files), the speed kept for the book shown: the
-        // one it plays at next (applySavedRate). Not while Jellyfin plays on a device DogEar can't control (setRate).
+        // one it plays at next (applySavedSound). Not while Jellyfin plays on a device DogEar can't control (setRate).
         return audioEl() ? hub.rate() : (playingHere() && state.detail && savedSpeed(state.detail)) || 1;
     }
 
@@ -3532,21 +3518,22 @@
         return s.Speed > 0 ? s.Speed : s.DefaultSpeed > 0 ? s.DefaultSpeed : 0;
     }
 
-    // Whether the player's file is the book's (a new item loads before the player knows whether it is one), or it holds none
-    // and plays here: between two streams it keeps a speed and a boost for the file that comes.
-    function bookInPlayer() {
+    // The speed and the boost the book is kept with, for its file in the player, which keeps both from file to file; at 1
+    // and plain for a book with none. With no file in it (between two streams), for the one that comes. Not for a file
+    // that isn't the book's: a new item loads before the player knows whether it is one.
+    // Never builds the sound path on its own (see above): a book whose boost was turned on elsewhere plays plain here
+    // until it is turned on here.
+    function applySavedSound() {
         var id = playingId();
-        return id ? fileIndexOf(id) >= 0 : !!state.detail && playingHere();
-    }
-
-    // The book's speed on each of its files (the player keeps a speed from file to file); 1 for a book with none.
-    function applySavedRate() {
-        if (!bookInPlayer()) {
+        if (id ? fileIndexOf(id) < 0 : !state.detail || !playingHere()) {
             return;
         }
         var saved = savedSpeed(state.detail) || 1;
         if (Math.abs(hub.rate() - saved) > 0.001) {
             setRate(saved, true);
+        }
+        if (boostSupported()) {
+            hub.boost(savedBoost(state.detail), false);
         }
     }
 
@@ -5273,7 +5260,8 @@
         }); // no Audible match or offline: nothing shown
     }
 
-    // A part of a page (selector) filled by a request of its own, asked for at each draw of the page. What it last showed
+    // A part of a page (selector) filled by a request of its own, asked for at each draw of an answer to the page's
+    // (loadScreen draws the copy kept before it has asked). What it last showed
     // (s.later) is drawn with the page: drawn again, or reopened by Back (openScreen), the page is as long as it was, and
     // its place still fits. An answer is drawn when it differs, in the page's latest draw, while that asks the same and
     // no newer answer has come (newestLoad), and for the user who asked (forgetUser gives the page a new s.later).
@@ -5295,14 +5283,16 @@
         if (later[key]) {
             part.show(later[key]);
         }
-        if (s.fromCopy) {
-            return; // asked for once the page's own answer has come
+        part.refresh = function () {
+            newestLoad(part, api.get(path, query)).then(function (answer) {
+                if (later === s.later && part.key === key) {
+                    part.show(JSON.stringify(answer || []));
+                }
+            }, function () {});
+        };
+        if (s.loads) {
+            part.refresh();
         }
-        newestLoad(part, api.get(path, query)).then(function (answer) {
-            if (later === s.later && part.key === key) {
-                part.show(JSON.stringify(answer || []));
-            }
-        }, function () {});
     }
 
     function detailButton(act, iconName, title, cls, iconCls) {
@@ -5375,7 +5365,7 @@
     var pageHref = location.href;   // the page the open plugin pages belong to
     var nativeScroll = 0;   // where Jellyfin's page under them was
     var nativeFocus = null; // and, in the TV layout, what had the focus there (noteFocus)
-    // Where a closed page was, by its key, for Back/Forward: {y, focus, later (laterPart), view (openScreen), under and
+    // Where a closed page was, by its key, for Back/Forward: {y, focus, later (loadScreen, laterPart), view (openScreen), under and
     // underFocus (nativeScroll and nativeFocus then)}. The newest 50: a page can stay open for days, and each book of a
     // series keeps that series' list (later).
     var places = {}, PLACES = 50;
@@ -5562,7 +5552,7 @@
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '"></div>');
         var top = topScreen(), was = places[s.key];
         s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
-        s.later = was ? was.later : {}; // see laterPart
+        s.later = was ? was.later : {}; // see loadScreen and laterPart
         s.view = was ? was.view : {}; // what the listener opened or picked on it: each kind of page keeps its own here
         s.parts = {};
         s.focus = was ? was.focus : null; // what had the focus in it when it last showed (noteFocus)
@@ -5639,7 +5629,7 @@
                 button.addEventListener('click', function (e) {
                     e.stopPropagation(); // not the page's own (its other clicks)
                     spinner(true);
-                    s.again();
+                    s.refresh();
                 });
             }
         }
@@ -5690,8 +5680,7 @@
                 if (top.refresh && (top.stale || top.failed)) {
                     top.stale = false;
                     top.refresh();
-                }
-                if (top.onShow) {
+                } else if (top.onShow) {
                     top.onShow();
                 }
                 window.scrollTo(0, top.scroll || 0);
@@ -5786,28 +5775,33 @@
     }
 
     // Loads a page's content with Jellyfin's spinner, and draws it unless the page was closed meanwhile. A page opened
-    // again (Back) shows at once what it last showed (s.later, as its parts do: laterPart), with no spinner.
+    // again (Back) shows at once what it last showed (s.later, as its parts do: laterPart), with no spinner, and is drawn
+    // again only when the answer differs.
     function loadScreen(s, request, draw, what) {
-        var later = s.later;
+        var later = s.later, copy = s.loads ? null : later.page;
         function show(data) {
             redraw(s.el, function () { draw(s, data); });
             settle(s);
         }
-        if (later.page && !s.loads) {
-            s.loads = s.drawn = 1;
-            s.fromCopy = true;
-            show(later.page);
-            s.fromCopy = false;
+        if (copy) {
+            s.drawn = 1; // the answer to this first load draws still (newestLoad)
+            show(JSON.parse(copy));
         } else if (!s.failed) {
             spinner(true);
         }
         return newestLoad(s, request).then(function (data) {
             spinner(false);
-            if (!s.closed) {
-                if (later === s.later) { // for the user who asked (forgetUser)
-                    later.page = data;
-                }
+            if (s.closed) {
+                return;
+            }
+            var answer = JSON.stringify(data);
+            if (later === s.later) { // for the user who asked (forgetUser)
+                later.page = answer;
+            }
+            if (answer !== copy) {
                 show(data);
+            } else {
+                Object.keys(s.parts).forEach(function (path) { s.parts[path].refresh(); });
             }
         }, function (err) {
             spinner(false);
@@ -5847,7 +5841,7 @@
             if (n !== s.loads) {
                 return never;
             }
-            s.failed = notFound(err) ? null : failedNow(s.failed, 30000);
+            s.failed = notFound(err) ? null : failedNow(s.failed);
             return Promise.reject(err);
         });
     }
@@ -5855,16 +5849,20 @@
     // ---- what failed to load, asked for again
 
     // A request that failed (no signal, the server restarting) is made again while what it is for shows (askFailed, each
-    // second, so never on a hidden page): 1 s after the failure, then 2, 4... up to `most` ms, as TanStack Query, which
+    // second, so never on a hidden page): 1 s after the failure, then 2, 4... up to 30 (or `most` ms), as TanStack Query, which
     // jellyfin-web asks with, doubles its waits; and at once, from 1 s on again, when the device is back online. What the
     // server says isn't there (404) isn't asked for again.
-    // failedNow: the record of a failure, before: that of the failure before it. {at, wait, first: none before it, onlines:
-    // how often the device had come back online by then, asked: on its way again}
+    // The record of a failure:
+    //   at, wait: when it failed, and how long until it is due again
+    //   first:    whether it is the first since an answer
+    //   onlines:  how often the device had come back online when it was last asked for
+    //   asked:    it is on its way again
     var onlines = 0;
     window.addEventListener('online', function () { onlines++; });
 
+    // The record of a failure now. before: the one of the failure before it, null for none.
     function failedNow(before, most) {
-        return { at: Date.now(), wait: before && before.onlines === onlines ? Math.min(before.wait * 2, most) : 1000, first: !before, onlines: onlines, asked: false };
+        return { at: Date.now(), wait: before && before.onlines === onlines ? Math.min(before.wait * 2, most || 30000) : 1000, first: !before, onlines: onlines, asked: false };
     }
 
     // Whether to ask again now for what failed (f: its record, null when nothing did).
@@ -5884,7 +5882,7 @@
     function askFailed() {
         var top = topScreen();
         if (top && due(top.failed)) {
-            top.again(); // the load that failed: each kind of page keeps its own there
+            top.refresh();
         }
         if (due(routeFailed)) {
             asking(routeFailed);
@@ -7195,6 +7193,7 @@
         }
         shelfLoading = true;
         shelfAt = Date.now();
+        asking(shelfFailed);
         var forUser = knownUser;
         var early = earlyHome && elapsed(earlyHome.at) < 15000 ? earlyHome.promise : null;
         earlyHome = null; // used once; later refreshes ask again
@@ -7404,7 +7403,7 @@
             placeFavorites();
             measureShelves();
         }, function () {
-            favFailed = failedNow(favFailed, 30000);
+            favFailed = failedNow(favFailed);
             favLoaded();
         });
     }
@@ -7534,13 +7533,13 @@
     SCREENS.book = function (s) {
         var id = s.arg.id;
         s.books = {};
-        s.refresh = s.again = function () {
+        s.refresh = function () {
             return loadScreen(s, loadDetail(id, true), drawBook, 'this book');
         };
         s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
         wireCards(s.el, function (bid) { return s.books[bid]; });
         if (!s.later.page && detailIs(id)) {
-            s.later.page = state.detail; // the book in the player (Go to book): its details are here
+            s.later.page = JSON.stringify(state.detail); // the book in the player (Go to book): its details are here
         }
         s.refresh();
     };
@@ -7805,7 +7804,7 @@
         var load = function () {
             return loadScreen(s, api.get('Books', seriesQuery(name, author)), function (sc, books) { drawSeries(sc, sortSeries(books)); }, 'this series');
         };
-        s.refresh = s.again = load;
+        s.refresh = load;
         wireCards(s.el, function (id) { return s.books[id]; });
         s.el.addEventListener('click', function (e) {
             var act = e.target.closest('[data-act]');
@@ -7957,10 +7956,9 @@
         });
         s.el.addEventListener('click', function (e) { browserClick(s, e); });
         s.refresh = function () {
-            return loadBrowser(s, lib.withPeople);
+            return loadBrowser(s);
         };
-        lib.withPeople = st.group === 'narrator' || !!st.search;
-        loadBrowser(s, lib.withPeople);
+        s.refresh();
     };
 
     function browserToolbarHtml(st) {
@@ -7981,14 +7979,14 @@
             '</div>';
     }
 
-    // The library's books, people: with their narrators.
-    function loadBrowser(s, people) {
+    // The library's books: with their narrators (people) where they show or are searched, and from then on.
+    function loadBrowser(s) {
         var st = s.view, lib = s.lib, opts = s.arg || {};
+        var people = lib.withPeople = lib.withPeople || st.group === 'narrator' || !!searchText(st);
         var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
         if (people) {
             q.people = true;
         }
-        s.again = function () { return loadBrowser(s, people); };
         return newestLoad(s, api.get('Books', q)).then(function (books) {
             spinner(false); // Try again's (drawFailed)
             if (s.closed) {
@@ -8035,8 +8033,7 @@
         var st = s.view, lib = s.lib, wrap = s.el.querySelector('.abp-groups');
         var qtext = searchText(st);
         if ((st.group === 'narrator' || qtext) && !lib.withPeople) {
-            lib.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
-            loadBrowser(s, true);
+            loadBrowser(s); // narrators come from the server on request (they cost a lookup per book the first time)
         }
         s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
         s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
@@ -8262,7 +8259,7 @@
         s.el.addEventListener('pointerleave', function () { showDayTip(s, null); });
         s.el.addEventListener('focusin', function (e) { showDayTip(s, e.target.closest('.abp-day')); });
         s.el.addEventListener('focusout', function () { showDayTip(s, null); });
-        s.again = load;
+        s.refresh = load;
         s.onShow = load; // back from a book: the time listened since counts
         load();
     };
@@ -8386,8 +8383,8 @@
         (row || list).scrollIntoView({ behavior: behavior, block: row ? 'center' : 'start' });
     }
 
-    // ... and as a player is built again with it open (a phone's, back from the book's page): only the list itself scrolls,
-    // where it has a box of its own, not the page.
+    // Scrolls only the list's own box to the chapter playing, never the page: for a player built again with its list open
+    // (a phone's, back from the book's page).
     function keepPlayingInList(list) {
         var row = list.querySelector('.abp-current');
         if (row) {
@@ -9515,7 +9512,7 @@
         asking(ask.failed);
         // The book's card carries its progress, which is all the buttons need (no chapter list).
         resolveBook(normId(id)).then(function (book) {
-            ask.failed = book === null ? failedNow(ask.failed, 30000) : null;
+            ask.failed = book === null ? failedNow(ask.failed) : null;
             if (book !== null) { // no answer: what the buttons show stays
                 ask.book = book;
             }
@@ -9626,7 +9623,7 @@
             if (location.href !== href) {
                 return;
             }
-            routeFailed = loc === null ? failedNow(routeFailed, 30000) : null;
+            routeFailed = loc === null ? failedNow(routeFailed) : null;
             if (!loc) {
                 if (!screens.length) {
                     document.documentElement.classList.remove('abp-cover');

@@ -160,6 +160,8 @@ const captureTimers = w => {
 };
 
 // ---- fake library: one big m4b with embedded chapters, one multi-file book
+// The stats of a listener who hasn't listened yet.
+const NO_STATS = { TodaySeconds: 0, WeekSeconds: 0, MonthSeconds: 0, YearSeconds: 0, TotalSeconds: 0, CurrentStreakDays: 0, LongestStreakDays: 0, Days: [], FinishedPerYear: [], TopBooks: [] };
 const single = {
     Book: { Id: 'book1', Title: 'Project Hail Mary', Author: 'Andy Weir', DurationTicks: 30 * MIN, FileCount: 1, ImageItemId: 'book1', Progress: { IsStarted: true, IsFinished: false, FileIndex: 0, PositionTicks: 12 * MIN, BookPositionTicks: 12 * MIN, Percent: 40, ChapterIndex: 1 } },
     Overview: 'A lone astronaut.', Genres: [], People: [{ Name: 'Ray Porter', Role: 'Narrator' }],
@@ -5184,7 +5186,6 @@ run(async () => {
         // The speed and the voice boost as the other device left them (dogear-bug-speed-other-device-not-followed): the file
         // stays the same, and the book's details, asked for with the start, can come while the old stream plays, once the
         // player has let it go for the new one, or once that one plays.
-        const settingsPosted = calls => calls.filter(c => c.type === 'POST' && /\/Settings$/.test(c.path) && 'Speed' in c.body).map(c => JSON.stringify(c.body)).join();
         const elsewhere = async (settings, { method, gap, slow = 0, meanwhile, boost } = {}) => {
             const t = await paused(YES, { method, audio: true });
             if (boost) {
@@ -5192,15 +5193,13 @@ run(async () => {
                 t.doc.querySelector('.abp-player [data-act="boost"]').click();
                 await wait(100);
             }
-            const was = { rate: t.a.playbackRate, boost: t.hub.boostOn() }, getJSON = t.w.ApiClient.getJSON;
+            const was = { rate: t.a.playbackRate, boost: t.hub.boostOn() };
             t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Settings: settings });
-            t.w.ApiClient.getJSON = url => getJSON(url).then(async d => {
-                if (/Books\/book2$/.test(url)) {
-                    await wait(slow);
-                    t.between = !t.hub.item();
-                }
+            interceptGet(t, /\/Books\/book2$/, go => go().then(async d => {
+                await wait(slow);
+                t.between = !t.hub.item();
                 return d;
-            });
+            }));
             if (gap) { // the new stream's play() held: the player holds nothing meanwhile
                 const play = t.player.play;
                 t.player.play = function () { return wait(1000).then(() => play.apply(this, arguments)); };
@@ -5218,7 +5217,7 @@ run(async () => {
             const t = await elsewhere({ Speed: 1.5 }, opts);
             check(`a paused book whose speed another device changed, ${what}: Play goes on at the new one`, t.was.rate === 1 && t.now.rate === 1.5
                 && t.now.playing && t.now.at >= 200 && t.between === !!opts.gap, { was: t.was, now: t.now, between: t.between });
-            check(`...${what}: not saved again from here`, settingsPosted(t.calls) === '', settingsPosted(t.calls));
+            check(`...${what}: not saved again from here`, posted(t.calls, 'Audiobooks/Books/book2/Settings').length === 0, posted(t.calls, 'Audiobooks/Books/book2/Settings').map(c => c.body));
             t.w.close();
         }
         for (const gap of [false, true]) {
@@ -8279,8 +8278,7 @@ run(async () => {
         w.close();
     }
     {
-        const empty = { TodaySeconds: 0, WeekSeconds: 0, MonthSeconds: 0, YearSeconds: 0, TotalSeconds: 0, CurrentStreakDays: 0, LongestStreakDays: 0, Days: [], FinishedPerYear: [], TopBooks: [] };
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Stats': empty });
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Stats': NO_STATS });
         await wait(600);
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(150);
@@ -14470,16 +14468,15 @@ run(async () => {
     // ---------------- what failed to load with no signal (or the server away) is asked for again while it shows, in 1 s, 2, 4...
     // 30 s, and at once when the device is back online (dogear-bug-page-stays-failed)
     {
-        const NO_STATS = { TodaySeconds: 0, WeekSeconds: 0, MonthSeconds: 0, YearSeconds: 0, TotalSeconds: 0, CurrentStreakDays: 0, LongestStreakDays: 0, Days: [], FinishedPerYear: [], TopBooks: [] };
         const SERIES = '#/list?parentId=fedc0000000000000000000000000002&serverId=srv1';
-        // t.fail: which requests get no answer (a pattern of their address, null for none; `refused`: what they fail with).
+        // t.fail: which requests get no answer (a pattern of their address, null for none).
         // t.asked(path): the times of those for path since t.since().
-        const signal = async (more, refused = OFFLINE) => {
+        const signal = async more => {
             const toasts = [], t = await placed(Object.assign({ 'Audiobooks/Stats': NO_STATS, __deps: { toast: text => toasts.push(text) } }, more)), { w, doc } = t;
             const getJSON = w.ApiClient.getJSON, asked = [];
             w.ApiClient.getJSON = url => {
                 asked.push({ url, at: performance.now() });
-                return t.fail && t.fail.test(url) ? refused() : getJSON(url);
+                return t.fail && t.fail.test(url) ? OFFLINE() : getJSON(url);
             };
             let from = 0;
             return Object.assign(t, {
@@ -14495,20 +14492,18 @@ run(async () => {
         const ANY = /Audiobooks\/(Books|Locate|Stats|Series|Home|Resolve)/, B1 = /Audiobooks\/Books\/book1$/;
         // Asked for in some 8 s: at once, then 1 s, 2 and 4 on, each at the page's next second.
         const spaced = asks => asks.length === 3 || asks.length === 4;
-        // Each kind of page: how it is opened, what it says, what it shows, and its request.
+        // Each kind of page: how it is opened, what it says, what it shows, its request, and what comes before.
         const PAGES = [
             ['a book\'s', async t => { t.doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer').click(); await wait(200); }, 'Could not load this book.', '.abp-chapters', B1],
-            ['a series\'', async t => { await t.go(SERIES); }, 'Could not load this series.', '.abp-card', /Audiobooks\/Books\?/],
+            ['a series\'', async t => { await t.go(SERIES); }, 'Could not load this series.', '.abp-card', /Audiobooks\/Books\?/,
+                async t => { await t.go(SERIES); await t.go('#/home'); }], // where its address leads is known by now, its page forgotten (another entry)
             ['the library', async t => { await t.library(); }, 'Could not load audiobooks.', '.abp-card', /Audiobooks\/Books(\?|$)/],
-            ['the listening stats', async t => { t.doc.querySelector('.abp-browser [data-act="stats"]').click(); await wait(200); }, 'Could not load your listening stats.', '.abp-stat', /Audiobooks\/Stats/]
+            ['the listening stats', async t => { t.doc.querySelector('.abp-browser [data-act="stats"]').click(); await wait(200); }, 'Could not load your listening stats.', '.abp-stat', /Audiobooks\/Stats/, t => t.library()]
         ];
-        for (const [what, open, says, shows, path] of PAGES) {
+        for (const [what, open, says, shows, path, before] of PAGES) {
             const t = await signal();
-            if (/stats/.test(what)) {
-                await t.library();
-            } else if (/series/.test(what)) {
-                await t.go(SERIES); // where its address leads is known by now, its page forgotten (another entry)
-                await t.go('#/home');
+            if (before) {
+                await before(t);
             }
             t.fail = ANY;
             t.since();
@@ -14553,8 +14548,8 @@ run(async () => {
         }
         {
             // The server says the book isn't there: nothing to ask again for.
-            const t = await signal(null, () => Promise.reject(Object.assign(new Error('404'), { status: 404 })));
-            t.fail = B1;
+            const t = await signal();
+            delete t.routes['Audiobooks/Books/book1']; // setup's 404, as Jellyfin answers
             t.since();
             await PAGES[0][1](t);
             await wait(10000);
@@ -14597,35 +14592,60 @@ run(async () => {
             check('...left meanwhile: not asked about any more', t.asked(/Locate/).length === 0 && !t.page(), t.asked(/Locate/));
             t.w.close();
         }
-        for (const user of ['user1', 'user2']) {
-            // Seen a moment ago, then Back to it with no signal: as it was, said once that it isn't new. Not another user's.
+        // A book's page seen a moment ago, with its series' row, scrolled down, and left.
+        const seen = async () => {
             const t = await signal({ 'Audiobooks/Series/Missing': [], 'Audiobooks/Books/book1': Object.assign({}, single, { Book: Object.assign({}, single.Book, { Series: 'Hail', SeriesIndex: 1 }) }) });
+            t.chapters = () => !!t.page().querySelector('.abp-chapters');
+            t.row = () => !!t.page().querySelector('.abp-series-row .abp-card');
             await t.go(BOOK1);
-            const seen = !!t.page().querySelector('.abp-chapters') && !!t.page().querySelector('.abp-series-row .abp-card');
+            t.seen = t.chapters() && t.row();
             t.y(120);
             await t.go('#/movies');
-            if (user !== 'user1') {
-                t.w.ApiClient.getCurrentUserId = () => user;
-                await wait(1500);
-            }
-            t.fail = user === 'user1' ? ANY : B1;
+            return t;
+        };
+        const PARTS = /Audiobooks\/Books\?|Series/;
+        {
+            // Back to it with no signal: as it was, said once that it isn't new.
+            const t = await seen();
+            t.fail = ANY;
             t.since();
             await t.back();
-            const now = [!!t.page().querySelector('.abp-chapters'), !!t.page().querySelector('.abp-series-row .abp-card'), t.y(), t.toasts.join()].join();
-            if (user !== 'user1') {
-                check('a book\'s page, another user signed in since, Back to it with no signal: nothing kept shows', seen && !t.page().querySelector('.abp-chapters') && !!t.again(), { seen, now });
-                t.w.close();
-                continue;
-            }
+            const now = [t.chapters(), t.row(), t.y(), t.toasts.join()].join();
             await wait(12000);
-            const parts = t.asked(/Audiobooks\/Books\?|Series/).length;
-            check('a book\'s page seen before, Back to it with no signal: it shows as it was, its place too, said once that it isn\'t new', seen
-                && now === 'true,true,120,Could not refresh this book' && t.toasts.length === 1 && parts === 0 && t.asked(B1).length >= 3 && t.asked(B1).length <= 5, { seen, now, toasts: t.toasts, parts, asks: t.asked(B1) });
+            const parts = t.asked(PARTS).length;
+            check('a book\'s page seen before, Back to it with no signal: it shows as it was, its place too, said once that it isn\'t new', t.seen
+                && now === 'true,true,120,Could not refresh this book' && t.toasts.length === 1 && parts === 0 && t.asked(B1).length >= 3 && t.asked(B1).length <= 5, { seen: t.seen, now, toasts: t.toasts, parts, asks: t.asked(B1) });
             t.fail = null;
             t.routes['Audiobooks/Books/book1'].Overview = 'Since then.';
             t.online();
             await wait(1300);
             check('...and what the server has since, with the signal', /Since then\./.test(t.text()) && t.asked(/Audiobooks\/Books\?/).length === 1, { text: t.text().slice(0, 60), parts: t.asked(/Audiobooks\/Books\?/) });
+            t.w.close();
+        }
+        {
+            // Not another user's.
+            const t = await seen();
+            t.w.ApiClient.getCurrentUserId = () => 'user2';
+            await wait(1500);
+            t.fail = B1;
+            await t.back();
+            check('a book\'s page, another user signed in since, Back to it with no signal: nothing kept shows', t.seen && !t.chapters() && !!t.again(), { seen: t.seen, chapters: t.chapters() });
+            t.w.close();
+        }
+        {
+            // Back to it, the server's answer the same: drawn once (a tap on it as the answer comes isn't lost), and its
+            // parts asked for as at any other opening.
+            const t = await seen(), ROW = /Audiobooks\/Books\?/;
+            t.fail = ROW;
+            let release;
+            interceptGet(t, /\/Books\/book1$/, go => new Promise(done => { release = () => done(go()); }));
+            t.since();
+            await t.back();
+            const first = t.page().querySelector('.abp-chapters'), row = t.row(), early = t.asked(PARTS).length;
+            release();
+            await wait(500);
+            check('a book\'s page seen before, Back to it: drawn once when nothing changed, its parts asked for with the answer', !!first && row && early === 0
+                && t.page().querySelector('.abp-chapters') === first && t.asked(PARTS).length === 2, { row, early, once: t.page().querySelector('.abp-chapters') === first, parts: t.asked(PARTS) });
             t.w.close();
         }
         {
