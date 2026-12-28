@@ -992,11 +992,17 @@ test('skipped-load', async check => {
     const gone = await skips('f=skipped-load', { live: true });
     await gone.pick(film2); await until(() => gone.now() === 'film2', 9000); await followed();
     await gone.pickHeld('file', station); await until(() => gone.loading().length, 9000);
-    const { stopActiveEncodings } = gone.w.ApiClient;
-    gone.w.ApiClient.stopActiveEncodings = function () { stopActiveEncodings.apply(this, arguments).catch(() => {}); return new gone.w.Promise(() => {}); };
+    const sent = [], fetched = gone.w.fetch;
+    Object.assign(gone.w.ApiClient, { deviceId: () => 'device', setRequestHeaders(h) { h.Authorization = 'token'; } });
+    gone.w.fetch = function (url, init) {
+        if (!/ActiveEncodings|LiveStreams/.test(url)) { return fetched.apply(this, arguments); }
+        sent.push([init.method, String(url).replace('http://srv/', ''), init.headers.Authorization, init.keepalive].join(' '));
+        return new gone.w.Promise(() => {});
+    };
     gone.w.addEventListener('beforeunload', () => { gone.w.Events.trigger(gone.pm, 'playbackstop', [{ player: gone.video, state: gone.pm.getPlayerState(gone.video) }]); });
     gone.w.dispatchEvent(new gone.w.Event('beforeunload')); await followed(); await wait(300);
-    check('skipped-load: the page closed as a channel loads: its stream closed without waiting for an answer', gone.ends() === 'report 1,encoding 2,close 2' && !gone.failed(), gone.detail());
+    check('skipped-load: the page closed as a channel loads: its stream closed without waiting for an answer, by requests that outlive the page', gone.ends() === 'report 1' &&
+        sent.join() === 'DELETE Videos/ActiveEncodings?deviceId=device&PlaySessionId=session2 token true,POST LiveStreams/Close?liveStreamId=live2 token true' && !gone.failed(), `${sent.join()} ${gone.detail()}`);
 });
 test('skipped-load', async check => {
     // Round 2. A song loading where another played, its file come as that player's stop fades out for the next pick.

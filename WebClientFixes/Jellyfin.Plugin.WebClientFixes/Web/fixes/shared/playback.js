@@ -231,6 +231,13 @@ function opening(streamInfo) {
     return streamInfo.__wcfLive;
 }
 
+// A request of the page's as it closes: one that outlives it (fetch's keepalive).
+function sendLast(api, type, path, query) {
+    var headers = {};
+    api.setRequestHeaders(headers);
+    return window.fetch(api.getUrl(path, query), { method: type, headers: headers, keepalive: true }).catch(noop);
+}
+
 // Closes the stream the server opened for a play a fix has refused, withheld or ended, as Jellyfin MPV Shim
 // (media.py, _close_stream) and Jellyfin for Kodi (player.py) do with theirs. Its transcode ends first, if one began: that
 // request leaves the stream open (TranscodeManager.cs v12.4 194-247). Not a stop report: one moves the session, and
@@ -238,19 +245,25 @@ function opening(streamInfo) {
 // Once for each stream opened, and not by its id: the server counts a stream's viewers (MediaSourceManager.cs
 // 1007), and two of one M3U channel have the same id, so a second close would end the other's. And never one Jellyfin's
 // own stop report names (reported). One that fails isn't tried again: whether the server had closed it, its answer lost,
-// can't be told. As the page closes, no answer will come: both requests go out at once, as Jellyfin's stop report does.
+// can't be told. As the page closes, no answer will come: both requests go out at once, by sendLast, as the browser can
+// drop jellyfin-apiclient's with the page (seen live on 12.4: a close that never reached the server, an M3U tuner left
+// open).
 function closeLive(streamInfo) {
     if (!liveStream(streamInfo) || opening(streamInfo).closed) {
         return;
     }
     opening(streamInfo).closed = true;
     var leaving = !!window.event && window.event.type === 'beforeunload'; // jellyfin-web's onAppClose (4427)
-    var api = window.ApiClient, close = function () {
-        return api.ajax({ type: 'POST', url: api.getUrl('LiveStreams/Close', { liveStreamId: streamInfo.liveStreamId }) });
+    var api = window.ApiClient, session = streamInfo.playSessionId, query = { liveStreamId: streamInfo.liveStreamId };
+    var close = function () {
+        return leaving ? sendLast(api, 'POST', 'LiveStreams/Close', query) : api.ajax({ type: 'POST', url: api.getUrl('LiveStreams/Close', query) });
     };
     Promise.resolve().then(function () {
-        var ended = streamInfo.playSessionId && api.stopActiveEncodings(streamInfo.playSessionId);
-        return leaving || ended;
+        if (session && leaving) {
+            sendLast(api, 'DELETE', 'Videos/ActiveEncodings', { deviceId: api.deviceId(), PlaySessionId: session }); // stopActiveEncodings' own
+            return;
+        }
+        return session && api.stopActiveEncodings(session);
     }).then(close, close).catch(noop);
 }
 
