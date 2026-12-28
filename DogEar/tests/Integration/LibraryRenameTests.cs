@@ -115,7 +115,7 @@ static class LibraryRenameTests
             var alpha = New("Alpha", "/lib/alpha");
             var beta = New("Beta", "/lib/beta");
             listed.AddRange(new[] { alpha, beta });
-            await Save(c => { c.LibraryIds = new[] { alpha.Id }; c.HideNativeRecentlyAdded = true; });
+            await Save(c => c.LibraryIds = new[] { alpha.Id });
             check("renamed library: before, the picked library is DogEar's, and in nobody's \"exclude from latest\" list",
                 Only(InDogEar(), alpha) && Hidden().Length == 0 && Recorded().Length == 0, $"{Names(InDogEar())} | {Names(Hidden())} | {Names(Recorded())}");
 
@@ -316,7 +316,6 @@ static class LibraryRenameTests
             plugin.UpdateConfiguration(Page(plugin, c =>
             {
                 c.LibraryIds = before.LibraryIds;
-                c.HideNativeRecentlyAdded = before.HideNativeRecentlyAdded;
                 c.SkipBackSeconds = before.SkipBackSeconds;
             }));
         }

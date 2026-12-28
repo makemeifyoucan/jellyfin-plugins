@@ -225,11 +225,13 @@ public sealed class LibraryIntegration : IHostedService
 
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
-                .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
+                .Select(g => (User: g.Key, Added: g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet()))
+                .Where(x => x.Added.Count > 0)
+                .ToDictionary(x => x.User, x => x.Added);
             var next = new Dictionary<Guid, HashSet<Guid>>(); // what couldn't be taken out; users that are gone drop out
             foreach (var user in _users.GetUsers())
             {
-                if (!record.TryGetValue(user.Id, out var added) || added.Count == 0)
+                if (!record.TryGetValue(user.Id, out var added))
                 {
                     continue;
                 }
@@ -245,7 +247,7 @@ public sealed class LibraryIntegration : IHostedService
                 }
             }
 
-            if (_recordUnsaved || !SameRecord(record, next))
+            if (_recordUnsaved || next.Count != record.Count)
             {
                 _recordUnsaved = true;
                 save(next.OrderBy(kv => kv.Key)
@@ -278,10 +280,6 @@ public sealed class LibraryIntegration : IHostedService
             _logger.LogInformation("DogEar: took its audiobook libraries out of {User}'s \"exclude from latest\" list ({Before} -> {After})", user.Username, before.Length, after.Length);
         }
     }
-
-    // Whether the saved record holds the same additions as the new one (which has no users with none).
-    private static bool SameRecord(Dictionary<Guid, HashSet<Guid>> saved, Dictionary<Guid, HashSet<Guid>> next) =>
-        saved.Count(kv => kv.Value.Count > 0) == next.Count && next.All(kv => saved.TryGetValue(kv.Key, out var ids) && ids.SetEquals(kv.Value));
 
     private void OnConfigurationChanged(object? sender, BasePluginConfiguration e)
     {

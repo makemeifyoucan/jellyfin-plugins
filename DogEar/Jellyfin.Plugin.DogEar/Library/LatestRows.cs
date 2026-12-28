@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
 using Microsoft.AspNetCore.Mvc;
@@ -21,6 +22,9 @@ public sealed class LatestRows : IAsyncActionFilter
     // How many more items are asked for than the request wants when books may be among them: a book of many files is as many
     // items, and one just added would leave the row empty.
     private const int Spare = 200;
+
+    // The kinds of item a Books library can hold: others are never looked up, nor more of them asked for.
+    private static readonly HashSet<BaseItemKind> Kinds = new() { BaseItemKind.AudioBook, BaseItemKind.Book, BaseItemKind.Audio, BaseItemKind.Video, BaseItemKind.Folder };
 
     private readonly BookIndex _index;
     private readonly ILibraryManager _library;
@@ -59,6 +63,12 @@ public sealed class LatestRows : IAsyncActionFilter
             return;
         }
 
+        if (context.ActionArguments.TryGetValue("includeItemTypes", out var wanted) && wanted is BaseItemKind[] { Length: > 0 } kinds && !kinds.Any(Kinds.Contains))
+        {
+            await next().ConfigureAwait(false);
+            return;
+        }
+
         var limit = Limit(context);
         if (limit is > 0 and <= 1000)
         {
@@ -79,5 +89,6 @@ public sealed class LatestRows : IAsyncActionFilter
             ? given
             : context.ActionDescriptor.Parameters.OfType<ControllerParameterDescriptor>().FirstOrDefault(p => p.Name == "limit")?.ParameterInfo.DefaultValue) as int?;
 
-    private bool IsBook(BaseItemDto item) => _library.GetItemById(item.Id)?.Path is { Length: > 0 } path && _index.RootOf(path) is not null;
+    // By RootOf, not IsManagedPath: that one takes any path for a book's while the library list can't be read.
+    private bool IsBook(BaseItemDto item) => Kinds.Contains(item.Type) && _library.GetItemById(item.Id)?.Path is { Length: > 0 } path && _index.RootOf(path) is not null;
 }

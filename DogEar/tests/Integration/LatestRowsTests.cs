@@ -67,7 +67,7 @@ static class LatestRowsTests
         Jellyfin.Api.Controllers.UserLibraryController.Newest = limit =>
         {
             asked++;
-            return items.Take(limit).Select(i => new BaseItemDto { Id = i.Id, Name = i.Name });
+            return items.Take(limit).Select(i => new BaseItemDto { Id = i.Id, Name = i.Name, Type = i.GetBaseItemKind() });
         };
 
         async Task<string[]> Get(string path)
@@ -106,6 +106,15 @@ static class LatestRowsTests
                 var many = await Get(route + "&limit=1001");
                 check("latest: ... all there are when more are asked for, one with no path among them " + route[..7], many.Length == 32 && many[^1] == "No path", Say(many));
             }
+
+            var askedFor = 0;
+            var newest = Jellyfin.Api.Controllers.UserLibraryController.Newest;
+            Jellyfin.Api.Controllers.UserLibraryController.Newest = limit => newest(askedFor = limit);
+            await Get("/Items/Latest?limit=4&includeItemTypes=Movie&includeItemTypes=Episode");
+            var forFilms = askedFor;
+            var ofAudio = await Get("/Items/Latest?limit=4&includeItemTypes=Movie&includeItemTypes=AudioBook");
+            check("latest: a request for kinds no Books library holds isn't asked for more; one for audiobooks too is, and has none",
+                forFilms == 4 && askedFor > 4 && !ofAudio.Any(n => n.StartsWith("Part", StringComparison.Ordinal)), $"{forFilms} {askedFor} {Say(ofAudio)}");
 
             var beside = await Get($"/Items/{books}/Intros?parentId={books}");
             check("latest: Jellyfin's other actions aren't touched", beside.Length == 1 && beside[0] == "Part 1", Say(beside));
