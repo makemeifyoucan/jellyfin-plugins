@@ -1,6 +1,6 @@
 // ================================================================ keep-sign-in (jellyfin-web #8905)
 'use strict';
-const { appliedCount, appliedDetails, jellyfinEvents, noteTimers, runAll, setup, test, wait } = require('../shared');
+const { appliedCount, appliedDetails, jellyfinEvents, noteTimers, runAll, setup, test, viewEvent, wait } = require('../shared');
 
 // jellyfin-web's check of the saved sign-in as it starts (connectionManager.js validateAuthentication, through
 // utils/fetch.js ajax): a GET of <server>/System/Info with the SDK's Authorization header; ajax rejects for a status
@@ -118,6 +118,12 @@ test('keep-sign-in', async check => {
     check('keep-sign-in: ...and isn\'t asked again', p.tries.length === 9);
 });
 test('keep-sign-in', async check => {
+    // A page of jellyfin-web's left sends a pagehide of its own (viewManager.js v12.4 dispatchViewEvent): asked again all the same.
+    const view = await signInPage(['keep-sign-in'], [{ status: 503 }, { status: 200 }]), viewOutcome = view.check();
+    await wait(5);
+    viewEvent(view.w.document.body, 'pagehide');
+    await view.advance(); await wait(20);
+    check('keep-sign-in: a page of jellyfin-web\'s left meanwhile: asked again, the sign-in kept', view.tries.length === 2 && viewOutcome() === 'kept', `${view.tries.length} ${viewOutcome()}`);
     // The page going (a reload): a failure held or arriving after pagehide never reaches jellyfin-web.
     let abort;
     const [held, inFlight] = await Promise.all([signInPage(['keep-sign-in'], [{ status: 503 }, { status: 200 }]),

@@ -1,7 +1,7 @@
 // ================================================================ skipped-load (not reported)
 'use strict';
 const {
-    appliedCount, checksOf, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, newQuality, sheetHeld, shiftClock, songItem, test, THEME_PLAY, turns, unanswered, until, wait
+    appliedCount, checksOf, filmItem, followed, heldBeforeAsked, introFilm, introTwice, jellyfinPlayback, letOn, liveChannels, newQuality, sheetHeld, shiftClock, songItem, test, THEME_PLAY, turns, unanswered, until, viewEvent, wait
 } = require('../shared');
 
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) in a browser where hls.js may play a stream: the
@@ -1021,6 +1021,47 @@ test('skipped-load', async check => {
     await plays.pick(station); await until(() => plays.now(), 9000); await followed();
     plays.w.dispatchEvent(new plays.w.Event('pagehide')); await wait(300);
     check('skipped-load: ...once it plays: left to jellyfin-web\'s own report', !plays.ends() && !plays.failed(), plays.detail());
+});
+test('skipped-load', async check => {
+    // Another page of jellyfin-web's opened as a channel loads: the page left sends a pagehide of its own (viewManager.js
+    // v12.4 dispatchViewEvent), and the channel plays. The browser's own, the page kept to come back to: the channel is
+    // closed, so back there it is stopped.
+    const loading = async (fixes, over) => {
+        const t = await skips(fixes, { live: true });
+        if (over) { await t.pick(over); await until(() => t.now() === over.Id, 9000); await followed(); }
+        await t.pickHeld('file', station); await until(() => t.loading().length, 9000);
+        return t;
+    };
+    const view = await loading('f=skipped-load,next-stop');
+    viewEvent(view.w.document.body, 'pagehide'); await wait(300);
+    const early = view.ends(); await view.file('film1'); await until(() => view.now() === 'film1', 9000); await followed();
+    check('skipped-load: a channel still loading as another page is opened isn\'t closed: it plays', !early && !view.ends() && view.sounding() === 'film1' && !view.failed(), early + ' ' + view.detail());
+    for (const over of [null, song1]) {
+        const back = await loading('f=skipped-load,next-stop', over);
+        for (const [type, persisted] of [['pagehide', true], ['pageshow', true]]) { back.w.dispatchEvent(new back.w.PageTransitionEvent(type, { persisted })); }
+        await followed(); await wait(1000); const { length } = back.loading();
+        await back.file('film1'); await wait(1000);
+        const said = back.detail(); await back.pick(film2); await until(() => back.now() === 'film2', 9000);
+        check(`skipped-load: ...the page left as it loads, and come back to (over ${over ? 'a song' : 'nothing'}): it is stopped, its stream closed once, and a film picked then plays`,
+            !length && back.ends().split('close').length === 2 && !/film1/.test(back.startedItems()) && back.sounding() === 'film2' && !back.failed(), `${length} ${said} | ${back.detail()}`);
+    }
+    // Chromium before 84 (no WeakRef) refuses keepalive for a request it must ask another origin's leave for: sent
+    // without it there, with it to the page's own server.
+    const old = async address => {
+        const t = await loading('f=skipped-load'), { fetch } = t.w, { getUrl } = t.w.ApiClient;
+        t.w.WeakRef = undefined; t.kept = [];
+        t.w.ApiClient.getUrl = (...args) => getUrl(...args).replace('http://srv', address);
+        t.w.fetch = function (url, init) {
+            if (!/ActiveEncodings|LiveStreams/.test(url)) { return fetch.apply(this, arguments); }
+            t.kept.push(init.method + ' ' + init.keepalive);
+            return t.w.Promise.reject(new t.w.TypeError('Failed to fetch')); // failed for any other reason: not tried again
+        };
+        await t.pick(film2); await followed(); await wait(300);
+        return t;
+    };
+    const [there, here] = await Promise.all([old('http://other'), old('http://srv')]);
+    check('skipped-load: an older Chromium, the server at another address: the channel\'s stream closed all the same, once', there.kept.join() === 'DELETE false,POST false' && here.kept.join() === 'DELETE true,POST true' &&
+        !there.failed() && !here.failed(), `${there.kept} ${here.kept} ${there.detail()}`);
 });
 test('skipped-load', async check => {
     // Round 2. A song loading where another played, its file come as that player's stop fades out for the next pick.

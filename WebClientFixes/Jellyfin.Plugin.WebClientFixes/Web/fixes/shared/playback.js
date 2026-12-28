@@ -240,7 +240,9 @@ function opening(streamInfo) {
 // own stop report names (reported). One that fails isn't tried again: whether the server had closed it, its answer lost,
 // can't be told. The page may be closing, or close before an answer comes: neither request waits for the other, and both
 // outlive it (fetch's keepalive). jellyfin-apiclient's don't: seen live on 12.4, a close that never reached the server,
-// and an M3U tuner left open.
+// and an M3U tuner left open. Chromium before 84 refuses a request with keepalive to another origin whose leave
+// it must ask first (fetch_manager.cc, 72 to 83), as these two are; its error doesn't say so. There they go without:
+// WeakRef came with 84.
 function closeLive(streamInfo) {
     if (!liveStream(streamInfo) || opening(streamInfo).closed) {
         return;
@@ -249,7 +251,8 @@ function closeLive(streamInfo) {
     Promise.resolve().then(function () {
         var api = window.ApiClient, session = streamInfo.playSessionId, headers = {};
         var send = function (method, path, query) {
-            window.fetch(api.getUrl(path, query), { method: method, headers: headers, keepalive: true }).catch(noop);
+            var url = api.getUrl(path, query), outlives = !!window.WeakRef || new URL(url, location.href).origin === location.origin;
+            window.fetch(url, { method: method, headers: headers, keepalive: outlives }).catch(noop);
         };
         api.setRequestHeaders(headers);
         if (session) {
@@ -262,14 +265,27 @@ function closeLive(streamInfo) {
 // As the page goes: a channel still loading. jellyfin-web reports a stop then only for the current player, and only
 // where it plays (its onAppClose, 3809-3817): not for a channel picked over nothing, or over a song. One it has
 // reported started is its own to report.
-function closeLoading() {
-    if (foundPm && closesLive()) {
-        foundPm.getPlayers().forEach(function (player) {
-            var stream = player && player.streamInfo;
-            if (jellyfinPlayer(player) && liveStream(stream) && !liveStarted(stream)) {
-                closeLive(stream);
-            }
-        });
+var closedLoading = false;
+
+function closeLoading(e) {
+    if (sentByView(e) || !foundPm || !closesLive()) {
+        return;
+    }
+    foundPm.getPlayers().forEach(function (player) {
+        var stream = player && player.streamInfo;
+        if (jellyfinPlayer(player) && liveStream(stream) && !liveStarted(stream)) {
+            closeLive(stream);
+            closedLoading = true;
+        }
+    });
+}
+
+// The page come back to, as the browser had kept it: what was closed then is stopped, as by the user's Stop, or it would
+// load on with no stream.
+function stopClosed(e) {
+    if (e.persisted && closedLoading) {
+        closedLoading = false;
+        foundPm.stop();
     }
 }
 

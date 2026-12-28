@@ -15,6 +15,12 @@ function onVisible(fn) {
     visibleFns.push(fn);
 }
 
+// Whether a page event the window hears is jellyfin-web's own, of a view shown or left, not the browser's of the page:
+// viewManager.js v12.4 (dispatchViewEvent, 77-99) sends "pageshow" and "pagehide" from its views, and they bubble.
+function sentByView(e) {
+    return !!e.target && e.target.nodeType === 1;
+}
+
 // One listener for jellyfin-web's video page (#videoOsdPage, video/index.js) starting to close, however it is left
 // (the router's pushState or replaceState, Back, a link): viewManager fires viewbeforehide, which bubbles, on the
 // view it leaves, for the next of its own views (viewContainer's onBeforeChange) and for a React page alike
