@@ -2994,7 +2994,7 @@
     // answers, for five minutes. jellyfin-web asks for a new stream once, and does nothing when that request fails
     // (changeStream, playbackmanager.js 12.4 line 1757, has no handler for it); and when the server answers but the
     // stream fails as it starts, it would stop the book (line 1817), which the player keeps from it (player.js
-    // startFailed). So every 15 s, and as the browser comes back online, DogEar's server is asked whether the book went
+    // startFailed). So 5 s after the break, 15 s after it and every 15 s from then on, and as the browser comes back online, DogEar's server is asked whether the book went
     // on elsewhere meanwhile:
     // - no answer: the server is still away;
     // - moved: the book stands paused, and Play goes on from there (see "Play after a long pause");
@@ -3005,11 +3005,14 @@
     // Meanwhile the player says it plays (hub.lost), and so does the button here: a press on any control is a Pause,
     // which ends this as a Stop or anything else picked does. Given up on, the book is paused, as by the listener.
     // dogear-bug-broken-stream-silent.
-    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 10 * 1000, LOST_END_EVERY_MS = 5 * 1000;
+    var LOST_MS = 5 * 60 * 1000, LOST_EVERY_MS = 15 * 1000, LOST_TRIES = 3, LOST_WAIT_MS = 9 * 1000, LOST_END_EVERY_MS = 5 * 1000;
+    // To the first look, and from it to the second: 5 and 15 s after the break. LOST_WAIT_MS, what an answer gets, is under
+    // the second: a server that takes the question and says nothing would have that look skipped (r.asking).
+    var LOST_FIRST_MS = [5 * 1000, 10 * 1000];
     var LOST_SAME_MS = 60 * 1000; // a break this soon after a new stream's start is the same break still (streamLost)
     // The break, read through reconnecting: {book, file, sent, starts, timer, asking, told; at: when it was noted (the
     // five minutes' start), left: when the sound stopped, asked: the player's last ask, tries: asks answered in a
-    // row, ended: a file at its end}; at, tries and told go on from the break before, when it is that one still (streamLost). Its times are
+    // row, looks: how often it was looked at (lostAsk), ended: a file at its end}; at, tries and told go on from the break before, when it is that one still (streamLost). Its times are
     // hub.clock's, which a device's clock set back doesn't take back: the five minutes neither end for it nor start
     // again, and the time away the server is asked about stays whole. It stands for what is shown and asked, until
     // the new stream starts or stands paused; what the stream itself does is the player's to say (hub.brokeOff).
@@ -3078,7 +3081,7 @@
             }
             var now = hub.clock(), b = lostBefore, same = !!b && !ended && !askedSince(b) && now - b.back < LOST_SAME_MS;
             r = lost = { book: state.detail.Book.Id, file: file, asked: 0, left: left,
-                at: same ? now - (b.back - b.at) : now, tries: same ? b.tries : 0, told: same && b.told };
+                at: same ? now - (b.back - b.at) : now, tries: same ? b.tries : 0, looks: same ? b.looks : 0, told: same && b.told };
             countPicks(r);
             diag('stream lost', { ended: ended });
             hub.lost(true);
@@ -3096,19 +3099,20 @@
     // On a hidden page too: a book plays on with the phone locked.
     function lostSoon(r) {
         clearTimeout(r.timer);
-        r.timer = setTimeout(function () { lostAsk(r); }, r.ended ? LOST_END_EVERY_MS : LOST_EVERY_MS);
+        r.timer = setTimeout(function () { lostAsk(r); }, r.ended ? LOST_END_EVERY_MS : LOST_FIRST_MS[r.looks] || LOST_EVERY_MS);
     }
 
     function lostAsk(r) {
         if (reconnecting() !== r) {
             return;
         }
+        r.looks++;
         lostSoon(r);
         if (!hub.brokeOff() || r.asking) {
             return; // a stream is on its way, or an answer is
         }
-        if (!r.told) {
-            r.told = true; // not at the break: jellyfin-web's own ask often brings the stream back in a moment
+        if (!r.told && (r.looks > 1 || r.ended)) {
+            r.told = true; // not at the break, nor at the first look: the stream is often back in a moment
             toast('Connection lost. The book goes on by itself when it is back.');
         }
         if (r.tries >= LOST_TRIES) {

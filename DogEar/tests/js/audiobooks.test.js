@@ -3807,21 +3807,23 @@ run(async () => {
             const was = t.at();
             check(`a stream broke off (${method}): jellyfin-web asked once; the book is shown as playing meanwhile, so that a press is a Pause`, t.pm.errors.length === 1
                 && t.hub.brokeOff() === true && t.player.paused() === false && t.a.paused === true && t.asked.length === 0, { errors: t.pm.errors.length, paused: t.player.paused() });
-            await wait(14000);
-            check(`a stream broke off (${method}): nothing is asked in its first 15 s, and no message shown`, t.asked.length === 0 && !t.toasts(), t.toasts());
+            await wait(4000);
+            check(`a stream broke off (${method}): nothing is asked in its first 5 s`, t.asked.length === 0 && !t.toasts(), t.toasts());
             await wait(1500);
             const u = t.asked.length === 1 ? new URL(t.asked[0].url) : null, ms = u && Number(u.searchParams.get('pausedMs'));
-            check(`a stream broke off (${method}): 15 s on DogEar's server is asked whether the book went on elsewhere, signed in, for 10 s at most`, !!u
-                && u.pathname === '/Audiobooks/Books/book2/Elsewhere' && ms >= 15000 && ms < 17000 && u.searchParams.get('page') === t.hub.page
-                && /DeviceId="dev1".*Token="token"/.test(t.asked[0].headers.Authorization) && t.asked[0].timeout === 10000, t.asked.map(x => x.url));
-            check(`a stream broke off (${method}): ...and a message says the book goes on by itself`, t.toasts() === LOST, t.toasts());
-            await wait(16000);
-            check(`a stream broke off (${method}): no answer: asked again 15 s on, and jellyfin-web isn't asked for a stream meanwhile`, t.asked.length === 2
+            check(`a stream broke off (${method}): 5 s on DogEar's server is asked whether the book went on elsewhere, signed in, for 9 s at most`, !!u
+                && u.pathname === '/Audiobooks/Books/book2/Elsewhere' && ms >= 5000 && ms < 7000 && u.searchParams.get('page') === t.hub.page
+                && /DeviceId="dev1".*Token="token"/.test(t.asked[0].headers.Authorization) && t.asked[0].timeout === 9000 && !t.toasts(), t.asked.map(x => x.url));
+            await wait(10000);
+            check(`a stream broke off (${method}): no answer: asked again 10 s on, and a message says the book goes on by itself`, t.asked.length === 2 && t.toasts() === LOST,
+                { asked: t.asked.length, toasts: t.toasts() });
+            await wait(15000);
+            check(`a stream broke off (${method}): no answer: asked again each 15 s from then on, and jellyfin-web isn't asked for a stream meanwhile`, t.asked.length === 3
                 && t.pm.errors.length === 1 && t.player.paused() === false, { asked: t.asked.length, errors: t.pm.errors.length });
             t.answer = NO;
-            await wait(15500);
+            await wait(15000);
             check(`a stream broke off (${method}): the server answers, the book didn't move: jellyfin-web is asked for the stream there`,
-                t.asked.length === 3 && t.pm.errors.length === 2 && t.pm.errors[1].retried === true && Math.abs(t.pm.errors[1].ticks - was * TICKS) <= TICKS,
+                t.asked.length === 4 && t.pm.errors.length === 2 && t.pm.errors[1].retried === true && Math.abs(t.pm.errors[1].ticks - was * TICKS) <= TICKS,
                 { asked: t.asked.length, errors: t.pm.errors });
             t.back();
             await turns();
@@ -3845,7 +3847,7 @@ run(async () => {
             if (back) {
                 await wait(back);
                 check('a stream broke off (DirectPlay), the server away: asked about like any other, with the message, and not loaded again meanwhile', shown && loads === 1
-                    && t.asked.length === 2 && t.player.paused() === false && t.pm.errors.length === 0, { loads, asked: t.asked.length, toasts: t.toasts() });
+                    && t.asked.length === 3 && t.player.paused() === false && t.pm.errors.length === 0, { loads, asked: t.asked.length, toasts: t.toasts() });
                 t.answer = NO;
                 away = false;
                 await wait(12000);
@@ -3879,7 +3881,7 @@ run(async () => {
             const was = t.at();
             await wait(16000);
             check('a stream broke off, the book went on elsewhere meanwhile: jellyfin-web isn\'t asked for the stream, and the book stands paused', t.asked.length === 1
-                && t.pm.errors.length === 1 && t.player.paused() === true && t.hub.brokeOff() === false && t.at() === was && t.toasts() === LOST,
+                && t.pm.errors.length === 1 && t.player.paused() === true && t.hub.brokeOff() === false && t.at() === was && !t.toasts(),
             { asked: t.asked.length, errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
             await wait(soon ? 3000 : 40000);
             check('a stream broke off, the book went on elsewhere meanwhile: nothing more is asked', t.asked.length === 1, t.asked.length);
@@ -3938,8 +3940,8 @@ run(async () => {
                 t.w.dispatchEvent(new t.w.Event('online'));
             }
             await wait(1000);
-            check('a stream broke off, "online" five times in the seconds after an ask: no further ask until the next look, and the book isn\'t given up on', errors === 2
-                && t.pm.errors.length === 2 && t.player.paused() === false && !t.toasts().includes(STILL), { errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
+            check('a stream broke off, "online" five times in the seconds after an ask: no further ask until the next look, and the book isn\'t given up on', errors === 3
+                && t.pm.errors.length === 3 && t.player.paused() === false && !t.toasts().includes(STILL), { errors: t.pm.errors.length, paused: t.player.paused(), toasts: t.toasts() });
             t.w.close();
         }
         {
@@ -3990,7 +3992,7 @@ run(async () => {
             for (const name of ['pause', 'unpause']) {
                 t.hub.deps.events.on(t.player, name, () => told.push(name));
             }
-            await wait(16000);
+            await wait(6000);
             t.back();
             await wait(2000);
             check('a stream broke off, its new stream refused until a tap: the break is over, and the book is shown as paused', /play_circle_filled/.test(button())
@@ -4266,7 +4268,7 @@ run(async () => {
         for (const how of ['a Pause', 'a Stop', 'something else picked, whose own request fails']) {
             // Anything the listener asks for meanwhile ends it: the book stays quiet, and never starts over a newer pick.
             const t = await brokenOff(NO);
-            await wait(5000);
+            await wait(3000);
             if (how === 'a Pause') {
                 t.pm.playPause(); // shown as playing: the press is a Pause
             } else if (how === 'a Stop') {
@@ -4307,7 +4309,7 @@ run(async () => {
         {
             // A page the phone froze: its timer runs hours later, and asks nothing then.
             const t = await brokenOff(NO);
-            await wait(5000);
+            await wait(3000);
             t.later(3 * 3600000);
             await wait(20000);
             check('a stream broke off, the page frozen for hours: nothing is asked as it wakes, and the book stands paused', t.asked.length === 0 && t.pm.errors.length === 1
@@ -4329,7 +4331,7 @@ run(async () => {
             check('a stream broke off, the server answers but no stream comes: nothing is asked after that', t.pm.errors.length === 4 && t.asked.length === 3, t.asked.length);
             t.w.close();
             const u = await brokenOff(NO);
-            await wait(31500);
+            await wait(16500);
             u.answer = NONE;
             await wait(15000);
             u.answer = NO;
@@ -4341,12 +4343,12 @@ run(async () => {
         {
             // An answer that isn't DogEar's (a proxy's page) is no answer; the browser back online asks at once.
             const t = await brokenOff(() => '<html>');
-            await wait(16500);
+            await wait(6500);
             check('a stream broke off, an answer that isn\'t DogEar\'s: no answer, so jellyfin-web isn\'t asked', t.asked.length === 1 && t.pm.errors.length === 1, t.pm.errors.length);
             t.answer = NO;
             t.w.dispatchEvent(new t.w.Event('online'));
             await wait(1000);
-            check('a stream broke off, the browser back online: asked at once, with no wait for the next 15 s', t.asked.length === 2 && t.pm.errors.length === 2,
+            check('a stream broke off, the browser back online: asked at once, with no wait for the next look', t.asked.length === 2 && t.pm.errors.length === 2,
                 { asked: t.asked.length, errors: t.pm.errors.length });
             t.back();
             await turns();
@@ -4429,11 +4431,11 @@ run(async () => {
             // whole five minutes.
             let n = 0;
             const t = await brokenOff(NO, { set: t => { t.w.performance.now = (now => () => now() + (n += 0.3))(t.w.performance.now.bind(t.w.performance)); } });
-            await wait(5000);
+            await wait(2000);
             t.later(-60000);
-            await wait(11000);
+            await wait(4000);
             const ms = t.asked.length === 1 ? /pausedMs=([^&]*)/.exec(t.asked[0].url)[1] : null;
-            check('a stream broke off, the clock set back, the page\'s own between whole milliseconds: the question carries whole milliseconds', /^\d+$/.test(ms) && +ms >= 15000 && +ms < 17000, ms);
+            check('a stream broke off, the clock set back, the page\'s own between whole milliseconds: the question carries whole milliseconds', /^\d+$/.test(ms) && +ms >= 5000 && +ms < 7000, ms);
             t.w.close();
         }
         {
@@ -4444,7 +4446,7 @@ run(async () => {
             // server starting again and again), with no record of a break at all: nothing is asked of DogEar's server.
             for (const [name, set, breaks] of [
                 ['a stream broke off, then a Pause, and the paused streams break off three times: the book isn\'t stopped, and a Play brings it back', brokenOff, async t => {
-                    await wait(16000);
+                    await wait(6000);
                     t.pm.playPause();
                     await wait(500);
                     t.back();
