@@ -36,8 +36,8 @@ commands*.
 `setup()` keeps its own clock (`t.clock`) for its window's `Date.now` and `performance.now`, and the timers of a second
 or more.
 - Wait with the suite's own helpers (`wait`, `waitFor`, `turns`, `t.clock`).
-- Beside the root's switches, run a new timing test under `VCLOCK_LATE=1`, and `VCLOCK_JITTER` and `VCLOCK_CPU` with
-  `VCLOCK_SEED=1` to `3`. Give one that fails under any switch, the root's included, a margin.
+- Beside the root's switches, run a new timing test under `VCLOCK_LATE=1`, and `VCLOCK_JITTER=3` and
+  `VCLOCK_CPU=2` with `VCLOCK_SEED=1` to `3`. Give one that fails under any switch, the root's included, a margin.
 
 ## DogEar's code
 
@@ -65,8 +65,8 @@ or more.
 **Around Jellyfin's players**
 
 `player.js` never acts on them (the root's `docs/players.md`). How it behaves there, with the reasons, Jellyfin's lines
-and the known limits, is in its comments. Before you change one of these, read its section or its functions' comments,
-and keep them in step with the code. The open limits are in dogear-limit-stop-while-loading and
+and the known limits, is in its comments. Before you change one of these, read the comments at every section and
+function its line names, and keep them in step with the code. The open limits are in dogear-limit-stop-while-loading and
 dogear-limit-start-on-its-way.
 - A player left behind by a song or a video, and when DogEar has playbackManager drop it: `leftBehind` and `letGoOther`;
   called from `watchStop` and `leftEmpty`, and by `startTimedOut` in `audiobooks.js`.
@@ -114,15 +114,15 @@ comments at the names.
   the server.
 - ***A stream that broke off*** (`audiobooks.js`, the section of that name; `player.js`'s *a file's end, a stop, an
   error*, `hub.lost`, `hub.askAgain`):
-  - DogEar's page, not the player, asks the server whether the book moved elsewhere. Only "not moved" has the player
-    report the break to jellyfin-web again.
+  - DogEar's page, not the player, asks the server whether the book moved elsewhere. Only "not moved" has the player try
+    again (`hub.askAgain`).
   - The record (`lost`) says what is shown and asked; what the stream does is the player's to say (`hub.brokeOff`).
   - The book shows as playing meanwhile, with a message at the second try and one at giving up (the user's decision).
-  - The player keeps from jellyfin-web what it would answer by stopping the book: a file's end too, until DogEar's
-    server has answered (`ended`, `broke`).
-  - A direct play's break: the player loads the same address again itself (`loadAgain`), at once only at the first break
-    or after a minute played (a connection that drops again and again would have it load without end). The third ask in
-    a row goes to jellyfin-web's conversion.
+  - A try again reports the break to jellyfin-web, which asks for a new stream. The player keeps from it what it would
+    answer by stopping the book: a file's end too, until DogEar's server has answered (`ended`, `broke`).
+  - A direct play's break isn't reported: the player loads the same address again itself. `loadAgain`'s comment says
+    when, and when jellyfin-web's conversion gets its turn. Never at once at every break: a connection that drops again
+    and again would have it load without end.
   - When the sound stopped (`brokenOff.left`) is noted once: a place picked since doesn't move it (tried, taken out).
   - Two probes pin both sides ("random runs" in `player.test.js` and `audiobooks.test.js`).
 - **One rule each says whether something still counts**: `waiting()` for a held Play, `reconnecting()` for a break. Add
