@@ -455,16 +455,18 @@
             // stands paused. A new stream that fails before it plays leaves that as it was; one that plays ends it
             // (element). A place picked since doesn't move it: DogEar's own seeks (the smart rewind, a credits skip)
             // come as the listener's do, and a question cut short by one would miss a move elsewhere.
-            // loads: in a row, whatever the stream: a place picked meanwhile brings another, which has to play to end the row.
-            var now = hub.clock(), last = brokenOff || {}, minute = playedMs() >= 60000, over = minute || (last.stream !== opts && playedMs() >= 1000);
-            brokenOff = { at: now, stream: opts, end: end, loads: (!over && last.loads) || 0, left: last.left || (startPaused && leftAt) || silenced || now };
-            if (!end && minute) {
+            var now = hub.clock(), since = silenced || now, last = brokenOff || {}, played = playedMs();
+            // loads: in a row. A stream that played a minute ends the row, and so does another one than the last (a place
+            // picked meanwhile brings it) that played at all.
+            var loads = played >= (last.stream === opts ? 60000 : 1000) ? 0 : last.loads || 0;
+            brokenOff = { at: now, stream: opts, end: end, loads: loads, left: last.left || (startPaused && leftAt) || since };
+            if (!end && played >= 60000) {
                 uncounted();
             }
             // taken: the break is DogEar's (its answer): it asks for it, or, the book paused, a Play will. One that
             // isn't (a SyncPlay group, a book it doesn't follow, no page) is jellyfin-web's alone, as without this
             // player's asking.
-            return (brokenOff.taken = heard && !!tellDogEar('streamLost', { left: brokenOff.left, at: silenced || now, ended: !!end }));
+            return (brokenOff.taken = heard && !!tellDogEar('streamLost', { left: brokenOff.left, at: since, ended: !!end }));
         }
 
         // A new stream whose start failed (name: its play()'s error) with no failure to answer jellyfin-web with:
