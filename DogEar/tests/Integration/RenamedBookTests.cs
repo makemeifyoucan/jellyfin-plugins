@@ -205,22 +205,65 @@ static class RenamedBookTests
         // Jellyfin couldn't answer once, and the pass is made again; also with files of the same names, whose items stay.
         foreach (var (what, one, two) in new[] { ("files of their own names", "one ", "two "), ("files of the same names", "", "") })
         {
+            foreach (var (first, second) in new[] { ("A", "B"), ("B", "A") })
+            {
+                foreach (var fails in new[] { "an item", "the users" })
+                {
+                    using var s = new Shelf();
+                    s.Put(first, Named(one, 0));
+                    s.Put(second, Named(two, 5000));
+                    await s.Pass();
+                    var had = (await s.Give(first), await s.Give(second));
+                    await s.Pass();
+                    s.FailItem = fails == "an item" ? s.FileId(first, 1) : null;
+                    s.FailUsers = fails == "the users";
+                    var (a, b) = (s.Take(first), s.Take(second));
+                    s.Put("C", b.Select(f => f.Tagged(fails == "an item" ? 1 : 0)));
+                    s.Put(second, a.Select(f => f.Tagged(fails == "an item" ? 1 : 0)));
+                    await s.Pass();
+                    s.FailItem = null;
+                    s.FailUsers = false;
+                    await s.Pass();
+                    await s.Pass();
+                    var now = (s.Say(second), s.Say("C"));
+                    check($"renamed books: {second} to C and {first} to {second}, {what}, Jellyfin can't tell of {fails} at first: each record follows its book", now == had, $"{now}, not {had}");
+                }
+            }
+        }
+
+        // The one that takes the name waits as long as the one that had it does.
+        foreach (var (what, one, two) in new[] { ("files of their own names", "one ", "two "), ("files of the same names", "", "") })
+        {
             using var s = new Shelf();
             s.Put("A", Named(one, 0));
             s.Put("B", Named(two, 5000));
             await s.Pass();
             var had = (await s.Give("A"), await s.Give("B"));
             await s.Pass();
-            s.FailItem = s.FileId("A", 1);
-            var (a, b) = (s.Take("A"), s.Take("B"));
-            s.Put("C", b.Select(f => f.Tagged()));
+            var (a, b) = (s.Take("A"), s.Take("B").Select(f => f.Tagged()).ToArray());
+            s.Put("C", b.Select(f => f with { Minutes = null }));
             s.Put("B", a.Select(f => f.Tagged()));
             await s.Pass();
-            s.FailItem = null;
             await s.Pass();
+            s.Read("C", b);
             await s.Pass();
             var now = (s.Say("B"), s.Say("C"));
-            check($"renamed books: B to C and A to B, {what}, in a pass that is made again: each record follows its book", now == had, $"{now}, not {had}");
+            check($"renamed books: B to C and A to B, {what}, C not read by Jellyfin yet: each record follows its book", now == had, $"{now}, not {had}");
+        }
+
+        // Another book put where one was that waits, and renamed too before that one is told.
+        using (var s = new Shelf())
+        {
+            var had = await s.Start(Three);
+            var now = s.Take("Book").Select(f => f.Tagged()).ToArray();
+            s.Put("Old", now.Select(f => f with { Minutes = null }));
+            s.Put("Book", Named("other ", 9000));
+            await s.Pass();
+            s.Put("New", s.Take("Book"));
+            await s.Pass();
+            s.Read("Old", now);
+            await s.Pass();
+            check("renamed book: another put in its folder and renamed too while the first waits: the record follows the first", s.Say("Old") == had && s.Say("New").StartsWith("New, not favourite, no speed, no place, no bookmarks", StringComparison.Ordinal), $"{s.Say("Old")} | {s.Say("New")}");
         }
 
         // One-file books: the file is the book, and the record is kept by its folder.
@@ -257,17 +300,33 @@ static class RenamedBookTests
             check($"renamed book: to the name of one deleted before, files named {(name.Length > 0 ? "otherwise" : "the same")}: its record follows it", s.Say("Now") == had, s.Say("Now"));
         }
 
-        // Some of its files renamed: Jellyfin deletes the old items first, then makes the new ones (Folder.cs v12.4 line 555).
+        // A file deleted lately doesn't hide what becomes of the others.
         using (var s = new Shelf())
         {
-            var had = await s.Start(Three);
+            await s.Start(Three);
             var files = s.Take("Book");
-            s.Put("Book", files.Take(1).Append(new("0.mp3", 90_001, 1)));
+            s.Put("Book", files.Skip(1));
             await s.Pass();
-            s.Put("Book", files.Select((f, i) => i == 0 ? f : f.Tagged() with { Name = f.Name.Replace(".", " new.", StringComparison.Ordinal) }));
+            await s.Give("Book"); // a place in the third, the second now
+            await s.Pass();
+            s.Put("Book", [files[1], files[2].Tagged() with { Name = "3 new.mp3" }]);
             await s.Pass();
             await s.Pass();
-            check("renamed files: a pass before Jellyfin has made their new items: the record stays the book's", s.Say("Book") == had, s.Say("Book"));
+            check("renamed files: one with new tags, soon after another was deleted: its place is in it still", s.Say("Book").Contains("place 2 at 4", StringComparison.Ordinal), s.Say("Book"));
+        }
+
+        using (var s = new Shelf())
+        {
+            Track[] five = [new("01.mp3", 1_000_001, 10.1), new("02.mp3", 1_000_002, 20.2), new("03.mp3", 1_000_003, 30.3), new("04.mp3", 1_000_004, 40.4), new("05.mp3", 1_000_005, 50.5)];
+            s.Put("Book", five);
+            await s.Pass();
+            s.Put("Book", [five[1] with { Name = "01.mp3" }, five[2] with { Name = "02.mp3" }, five[4]]);
+            await s.Pass();
+            await s.Give("Book"); // a place in the second
+            await s.Pass();
+            s.Put("Book", [five[1] with { Name = "01.mp3" }, five[2].Tagged() with { Name = "02.mp3" }, five[4]]);
+            await s.Pass();
+            check("renamed files: two deleted, the others renumbered, then new tags in one: its place stays in it", s.Say("Book").Contains("place 2 at 4", StringComparison.Ordinal), s.Say("Book"));
         }
 
         // Its new files come one by one: first the file is the book, then the folder.

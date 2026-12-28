@@ -252,9 +252,11 @@ public sealed class RenameTracker : IHostedService
             _waits = _went.Waits;
 
             // Where a file of a book is in it now, by a key stored earlier. Null: it isn't in the book (its files may be
-            // moving, others left behind), or Jellyfin is still reading the book, and what it has says nothing yet.
+            // moving, others left behind), or it can't be said yet: Jellyfin is still reading the book, or the one that was
+            // there before waits (WentBooks.Waiting).
             (int Index, FileKey? Key)? Now(Guid bookId, FileKey key) =>
-                (keyed.Find(key, bookId) ?? _went.InBook(bookId, key)) is Guid id && files[id] is var (book, index) && !keyed.SeenBeingRead(book) ? (index, book.KeyAt(index)) : null;
+                !_went.Waiting(bookId) && (keyed.Find(key, bookId) ?? _went.InBook(bookId, key)) is Guid id && files[id] is var (book, index) && !keyed.SeenBeingRead(book)
+                    ? (index, book.KeyAt(index)) : null;
 
             TakeOverJellyfins(books, keyed);
             var moved = MovePositions(files, keyed); // before RefreshKeys: by the keys the places were stored with
@@ -307,15 +309,20 @@ public sealed class RenameTracker : IHostedService
     {
         FileKey? TiedFile(Guid id, FileKey? stored)
         {
+            if (_went.Waiting(id))
+            {
+                return null; // the book there now is another
+            }
+
             var first = byId.GetValueOrDefault(id)?.KeyAt(0);
             return stored is null || stored == first ? first : now(id, stored)?.Key; // the first file's as a rule: no search
         }
 
-        _store.RefreshKeys(id => files.TryGetValue(id, out var at) && !keyed.SeenBeingRead(at.Book) ? keyed.KeyOf(id) : null, TiedFile);
+        _store.RefreshKeys(id => files.TryGetValue(id, out var at) && !_went.WaitingFile(id) && !keyed.SeenBeingRead(at.Book) ? keyed.KeyOf(id) : null, TiedFile);
         _books.Listening.RefreshKeys(TiedFile);
         if (_overrides.RefreshKeys(
-            (path, stored) => byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null,
-            (path, chapters) => byPath.GetValueOrDefault(path) is not { } book || keyed.SeenBeingRead(book) ? null
+            (path, stored) => !_went.WaitingAt(path) && byPath.GetValueOrDefault(path) is { } book ? TiedFile(book.Id, stored) : null,
+            (path, chapters) => byPath.GetValueOrDefault(path) is not { } book || _went.WaitingAt(path) || keyed.SeenBeingRead(book) ? null
                 : chapters.For(book.FileKeys()) // its files, in another order perhaps
                     ?? (PlacesNow(book, chapters.Files) is { } at ? chapters.Moved(book.FileKeys(), at) : null)
                     ?? _went.Chapters(book, chapters)))
@@ -425,7 +432,7 @@ public sealed class RenameTracker : IHostedService
         foreach (var (user, item, pos) in stored)
         {
             var key = pos.Key!; // ! : picked
-            if (files.TryGetValue(item, out var at) && !keyed.BeingRead(at.Book)
+            if (files.TryGetValue(item, out var at) && !_went.WaitingFile(item) && !keyed.BeingRead(at.Book)
                 && (_went.File(item) is { } went && went != item ? went : keyed.InBook(key, at.Book) ?? keyed.Elsewhere(key, at.Book)) is Guid other)
             {
                 moves.Add((user, item, other, key));
@@ -434,14 +441,22 @@ public sealed class RenameTracker : IHostedService
 
         // A book's places move together or not at all: when one has to wait, the others would take its room. So a book waits
         // for one that is being read, and one with a file that went to it waits for it in turn.
-        while (moves.RemoveAll(m => files[m.From].Book is var from && (keyed.SeenBeingRead(from) || keyed.WaitsFor(files[m.To].Book, from))) > 0)
+        while (moves.RemoveAll(m => files[m.From].Book is var from && (keyed.SeenBeingRead(from) || keyed.WaitsFor(files[m.To].Book, from)) && Again(m.From, m.To)) > 0)
         {
+        }
+
+        // What is told of a file is told once: a place that has to wait has the pass made again (WentBooks.Remember).
+        bool Again(Guid from, Guid to)
+        {
+            _unread |= _went.File(from) == to;
+            return true;
         }
 
         foreach (var (user, item, pos) in stored.Where(p => !files.ContainsKey(p.Item)))
         {
             var key = pos.Key!; // ! : picked
-            if (_went.WaitingFile(item) || (_went.File(item) ?? keyed.FindGone(key)) is not Guid target || !Gone(item))
+            if (_went.WaitingFile(item) || (_went.File(item) ?? keyed.FindGone(key)) is not Guid target || !Gone(item)
+                || (keyed.SeenBeingRead(files[target].Book) && Again(item, target)))
             {
                 continue;
             }
@@ -487,7 +502,7 @@ public sealed class RenameTracker : IHostedService
         var moved = 0;
         foreach (var (user, book, id, key) in _store.BookmarksOf((book, key) => books.TryGetValue(book, out var its) && keyed.Elsewhere(key, its) is not null))
         {
-            if (!keyed.BeingRead(books[book]) && keyed.Elsewhere(key, books[book]) is Guid file && files[file] is var (to, index)
+            if (!_went.Waiting(book) && !keyed.BeingRead(books[book]) && keyed.Elsewhere(key, books[book]) is Guid file && files[file] is var (to, index)
                 && _store.MoveBookmark(user, book, id, to.Id, index, to.KeyAt(index)))
             {
                 moved++;

@@ -29,8 +29,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     // The books there as the last pass saw them, by their ids.
     private readonly Dictionary<Guid, Last> _last = new();
 
-    // The books missed by a pass that aren't told yet, and since when: gone, or there still without some of their files. Another
-    // book can be at the id of one.
+    // The books that are gone and aren't told yet, and since when. Another book can be at the id of one that waits.
     private readonly Dictionary<Guid, (Last Was, DateTime Since)> _missed = new();
 
     // The items files had, and have now, told in a pass that is made again: places may not have moved in it. Until one is whole.
@@ -40,11 +39,11 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
 
     private readonly Dictionary<Guid, Book> _to = new(); // by the old id, when it isn't the book's still
     private readonly Dictionary<Guid, Last> _from = new(); // by the book it is now
-    private readonly List<Last> _parted = new(); // the books that are there still, some of their files not where they were
     private readonly Dictionary<Guid, Guid> _files = new();
     private readonly List<(Guid Id, string Path, Book To)> _moves = new();
     private readonly HashSet<Guid> _waiting = new(); // the books that wait to be told
     private readonly HashSet<Guid> _mayBe = new(); // the new ones they may be, not read yet
+    private readonly HashSet<Guid> _waitingFiles = new(); // the items of those that wait
     private IReadOnlyDictionary<Guid, Book> _books = new Dictionary<Guid, Book>();
     private IReadOnlyDictionary<Guid, (Book Book, int Index)> _index = new Dictionary<Guid, (Book, int)>();
     private DateTime _now;
@@ -74,34 +73,32 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         (_books, _index, _now) = (books, index, now);
         _to.Clear();
         _from.Clear();
-        _parted.Clear();
         _files.Clear();
         _moves.Clear();
         _waiting.Clear();
         _mayBe.Clear();
+        _waitingFiles.Clear();
         foreach (var was in _last.Values.Where(w => !StillThere(w)).ToList())
         {
-            _missed[was.Id] = (was, now);
+            _missed.TryAdd(was.Id, (was, now)); // where one waits still, what is stored is that one's
             _last.Remove(was.Id);
         }
 
-        var missed = _missed.Values.Select(m => m.Was).ToLookup(StillThere);
-        var back = missed[true].Select(w => w.Id).ToHashSet();
-        _parted.AddRange(missed[true].Concat(_last.Values.Where(w => !back.Contains(w.Id))).Where(w => w.Files.Exists(f => !index.ContainsKey(f.Id)) && !converted(books[w.Id])));
-        foreach (var was in _parted.Where(w => !beingRead(books[w.Id])))
+        var missed = _missed.Values.Select(m => m.Was).ToLookup(StillThere); // one can be back
+        foreach (var was in _last.Values.Concat(missed[true]).DistinctBy(w => w.Id))
         {
-            Take(was, books[was.Id]);
+            if (was.Files.Exists(f => !index.ContainsKey(f.Id)) && !converted(books[was.Id]) && !beingRead(books[was.Id]))
+            {
+                Take(was, books[was.Id]); // the same book, some of its files under new names
+            }
         }
 
         Tell(missed[false].ToList(), beingRead, converted);
         PutInOrder();
-        foreach (var (old, then) in _told)
+        _waitingFiles.UnionWith(_waiting.SelectMany(id => WaitingBook(id).Files).Select(f => f.Id));
+        foreach (var (old, file) in _told.Select(t => (t.Key, File(t.Value) ?? t.Value)).Where(t => index.ContainsKey(t.Item2)).ToList())
         {
-            var file = File(then) ?? then;
-            if (index.ContainsKey(file))
-            {
-                _files.TryAdd(old, file);
-            }
+            _files.TryAdd(old, file);
         }
     }
 
@@ -253,7 +250,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     public bool WaitingAt(string path) => _waiting.Any(id => WaitingBook(id).Path == path);
 
     /// <summary>The same by the item of a file it had.</summary>
-    public bool WaitingFile(Guid file) => _waiting.Any(id => WaitingBook(id).Files.Exists(f => f.Id == file));
+    public bool WaitingFile(Guid file) => _waitingFiles.Contains(file);
 
     /// <summary>The chapters set on the book this one was, on its files as they are now; null when they weren't its files.</summary>
     public ChapterEdit? Chapters(Book book, ChapterEdit edit)
@@ -289,21 +286,9 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             _last[book.Id] = new(book.Id, book.Key, book.Files.Select((f, i) => new LastFile(f.Id, f.Path, book.KeyAt(i), Length(f))).ToList(), since);
         }
 
-        // Jellyfin deletes the items of files that have new names before it makes the new ones (Folder.cs v12.4 lines 555-610),
-        // and a pass can come in between: the book is kept as it was, for a while.
-        var parted = _parted.Where(w => w.Files.Exists(f => !_index.ContainsKey(f.Id) && File(f.Id) is null)).ToDictionary(w => w.Id);
-        foreach (var (id, was) in parted)
+        foreach (var (id, _) in _missed.Where(m => _books.ContainsKey(m.Key) ? !_waiting.Contains(m.Key) : IsTold(m.Value.Was)).ToList())
         {
-            _missed[id] = (was, GoneAt(was));
-        }
-
-        foreach (var (id, (was, since)) in _missed.ToList())
-        {
-            var stays = parted.ContainsKey(id) ? _now - since < RenameTracker.ReadWithin : _books.ContainsKey(id) ? _waiting.Contains(id) : !IsTold(was);
-            if (!stays)
-            {
-                _missed.Remove(id);
-            }
+            _missed.Remove(id);
         }
     }
 
