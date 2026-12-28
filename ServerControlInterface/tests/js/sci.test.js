@@ -118,13 +118,22 @@ function statusReads(server) {
     return server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
 }
 
+// The server's plan as /Status and its own answer have it, with its id: another for each plan a test puts there.
+const planIds = new Map();
+function planOf(server) {
+    if (server.plan && !planIds.has(server.plan)) {
+        planIds.set(server.plan, 'plan-' + (planIds.size + 1));
+    }
+    return server.plan && Object.assign({ Id: planIds.get(server.plan) }, server.plan);
+}
+
 function statusOf(server) {
     return {
         BootId: server.boot, InContainer: server.inContainer !== false, PendingRestart: 'pendingRestart' in server ? server.pendingRestart : server.waiting.length > 0,
         WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
         // The start running now: the newest entry's, once the server has noted it (readyUtc set: not yet).
         ReadyUtc: server.readyUtc || (server.history[0] ? server.history[0].ReadyUtc : null),
-        Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
+        Plan: planOf(server), TypicalSeconds: server.typical, History: server.history,
         CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint, Alerts: server.alerts
     };
 }
@@ -238,6 +247,10 @@ function fakeFetch(server) {
                 if (server.restartStatus) {
                     return respond(server.restartStatus, {});
                 }
+                if ((body.BootId && body.BootId !== server.boot)
+                    || (body.Mode !== 'now' && 'Replaces' in body && server.plan && body.Replaces !== planOf(server).Id)) {
+                    return respond(412, {}); // asked of the start before this one, or of another plan than there is
+                }
                 if (body.Mode === 'now') {
                     server.restartRequests++;
                     return respond(204, null);
@@ -246,7 +259,7 @@ function fakeFetch(server) {
                 if (server.restartAnswerLost) { // taken, but the answer never came: the connection's failure, or a proxy's status
                     return typeof server.restartAnswerLost === 'number' ? respond(server.restartAnswerLost, {}) : Promise.reject(new TypeError('Failed to fetch'));
                 }
-                return respond(200, server.plan);
+                return respond(200, planOf(server));
             };
             const delay = server.restartDelay;
             server.restartDelay = 0;
@@ -261,11 +274,11 @@ function fakeFetch(server) {
             if (server.cancelStatus) {
                 return respond(server.cancelStatus, {});
             }
-            if (/[?&]missed=true/.test(url) && !(server.plan && server.plan.Missed)) {
-                return respond(404, {}); // another plan since, or none: only a missed one is dismissed
-            }
+            const one = /[?&]plan=([^&]*)/.exec(url);
             const answer = () => {
-                server.plan = null;
+                if (!one || (server.plan && one[1] === planOf(server).Id)) { // the one named, not another since
+                    server.plan = null;
+                }
                 return respond(204, null);
             };
             return server.deleteDelay ? wait(server.deleteDelay).then(answer) : answer();
@@ -529,6 +542,7 @@ run(async () => {
         again.send();
         await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
         t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog(), 500); // once the server says it is the same start
         check('xhr: Now lets Jellyfin\'s own request go', t.xhrSent.length === 2 && t.xhrSent[1] === again && t.server.restartRequests === 0);
 
         // Jellyfin's older ApiClient sends with fetch: held the same way.
@@ -2825,8 +2839,62 @@ run(async () => {
         await shut(t);
     }
     {
+        // Cancel restart on a card from before another administrator's plan took the place of the one it shows: the new one
+        // stays, and is shown. Shown, its own Cancel restart cancels it. Two alike but for their ids: told apart all the same.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        const said = () => (t.card() ? t.card().textContent : 'no card');
+        const cancel = () => t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
+        await until(cancel);
+        server.plan = { Mode: 'countdown', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
+        t.click(cancel());
+        await until(() => t.card() && /Asked by Sam/.test(t.card().textContent), 500);
+        check('card: Cancel restart with another restart planned meanwhile: that one stays, and is shown', !!server.plan && /Restart scheduled/.test(said()) && /Asked by Sam/.test(said()) &&
+            !/Didn't cancel/.test(said()), said() + ' / ' + JSON.stringify(server.plan));
+        server.plan = Object.assign({}, server.plan);
+        await t.w.ServerControlInterface.refresh();
+        t.click(cancel());
+        await until(() => !t.card(), 500);
+        check('card: ...and cancelled once it is the one shown', !t.card() && !server.plan, said());
+        await shut(t);
+    }
+    {
+        // Cancel restart as Jellyfin restarts or stops (409): the plan is gone too, so its card goes. Which of the two it is
+        // isn't guessed: Jellyfin says it in a moment.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card() && t.card().querySelector('[data-sci="cancelPlan"]'));
+        server.cancelStatus = 409;
+        server.plan = null;
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card(), 500);
+        const gone = !t.card() && !t.w.ServerControlInterface.state().status.Plan;
+        announce(t, 'ServerShuttingDown');
+        check('card: Cancel restart with a stop under way (409): the plan goes, and what Jellyfin then says is followed', gone && !!t.card() && /shutting down/i.test(t.card().textContent),
+            gone + ' / ' + (t.card() ? t.card().textContent : 'no card'));
+        await shut(t);
+    }
+    {
+        // ...and with the restart card off, nothing follows it: Jellyfin's own toast says it wasn't cancelled.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        const toasts = [];
+        t.w.Dashboard = { alert: words => toasts.push(words) };
+        await until(() => t.card() && t.card().querySelector('[data-sci="cancelPlan"]'));
+        server.cancelStatus = 409;
+        server.plan = null;
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card(), 500);
+        check('card: ...with the restart card off, a toast says so', !t.card() && toasts.join() === 'Jellyfin is already restarting or shutting down.', toasts.join() || 'nothing said');
+        delete t.w.Dashboard;
+        await shut(t);
+    }
+    {
         // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. So with a
-        // proxy's 404, Jellyfin's route gone for a moment. The plugin's own, the plan already gone, counts as cancelled.
+        // proxy's 404, Jellyfin's route gone for a moment. One already gone counts as cancelled.
         const server = makeServer();
         server.plan = { Mode: 'idle', By: 'admin' };
         server.cancelStatus = 403;
@@ -2853,13 +2921,14 @@ run(async () => {
         t.click(b);
         await wait(50);
         check('card: ...nor when only the cancel met it: it stays', !!t.card() && /Didn't cancel/.test(t.card().textContent) && !!t.w.ServerControlInterface.state().status.Plan, t.card() && t.card().textContent);
-        server.plan = null; // the plugin's own: no plan left to cancel
+        server.cancelStatus = 0;
+        server.plan = null; // cancelled elsewhere meanwhile
         const held = t.w.ServerControlInterface.state().status;
         if (b) {
             t.click(b);
         }
         await until(() => !t.card());
-        check('card: ...and a plan already gone (404) counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
+        check('card: ...and a plan already gone counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
         check('card: ...in a status of its own: one taken before the cancel still holds the plan', !!held.Plan);
         await shut(t);
     }
@@ -2958,6 +3027,9 @@ run(async () => {
 
     // The health alerts: what the server's check every few minutes found, on administrators' dashboard pages until
     // dismissed on this device.
+    // The alerts dismissed on this device for a server, as the server names them.
+    const seenOn = (t, server = 'srv1') => Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs') || '{}').alertsSeen || {})
+        .filter(k => k.startsWith(server + '|')).map(k => k.slice(server.length + 1));
     {
         const server = makeServer();
         const disk = { Key: 'disk:media:Error', Problem: true, Text: 'Low disk: /media has 2 GB left.' };
@@ -2965,7 +3037,7 @@ run(async () => {
         const task = { Key: 'task:Scan:1', Problem: false, Text: 'Scan media library failed at 03:00.' };
         server.alerts = [disk, folder, task];
         const t = await open({ server, timing: { forgetAfter: 400 } });
-        const seen = () => Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs') || '{}').alertsSeen || {}).join();
+        const seen = () => seenOn(t).join();
         await until(() => t.card() && /Server health/.test(t.card().textContent));
         const texts = () => Array.from(t.card().querySelectorAll('.sciDetail p')).map(p => p.textContent);
         check('alerts: the card on a dashboard page, with what is wrong',
@@ -3057,12 +3129,28 @@ run(async () => {
         // before it (jellyfin-web opens on its home page or a route of its own before the dashboard).
         const server = makeServer();
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
-        const t = await open({ server, hash: '#/home', prefs: { alertsSeen: { ffmpeg: Date.now() } } });
-        t.w.location.hash = '#/dashboard';
-        await until(() => statusReads(server) > 0);
-        await wait(60);
-        check('alerts: dismissed on an earlier page load: still dismissed', !t.card() && Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs')).alertsSeen).join() === 'ffmpeg',
-            t.w.localStorage.getItem('sci-prefs'));
+        for (const [when, key, still] of [['', 'srv1|ffmpeg', true], [' by a version that didn\'t say on which server', 'ffmpeg', false]]) {
+            const t = await open({ server, hash: '#/home', prefs: { alertsSeen: { [key]: Date.now() } } });
+            const before = statusReads(server);
+            t.w.location.hash = '#/dashboard';
+            await until(() => statusReads(server) > before);
+            await wait(60);
+            check('alerts: dismissed on an earlier page load' + when + (still ? ': still dismissed' : ': told again, as it may have been another\'s'), !t.card() === still &&
+                seenOn(t).join() === (still ? 'ffmpeg' : ''), t.w.localStorage.getItem('sci-prefs'));
+            await shut(t);
+        }
+    }
+    {
+        // Another server at the same address (another base URL) shares this device's storage: what was dismissed there is
+        // still told here, and dismissing it here leaves that as it was.
+        const server = makeServer();
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        const t = await open({ server, prefs: { alertsSeen: { 'srv2|ffmpeg': Date.now() } } });
+        await until(() => t.card(), 500);
+        check('alerts: one dismissed on another server at the same address is told on this one', !!t.card() && /FFmpeg is missing/.test(t.card().textContent), t.w.localStorage.getItem('sci-prefs'));
+        t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: ...dismissed here, it goes, and stays dismissed there', !t.card() && seenOn(t).join() === 'ffmpeg' && seenOn(t, 'srv2').join() === 'ffmpeg', t.w.localStorage.getItem('sci-prefs'));
         await shut(t);
     }
     {
@@ -3144,9 +3232,9 @@ run(async () => {
         server.alerts = ['A', 'B', 'C', 'D'].map(alert);
         const t = await open({ server });
         await until(() => t.card() && /Server health/.test(t.card().textContent));
-        t.w.localStorage.setItem('sci-prefs', JSON.stringify({ alertsSeen: { A: Date.now() } })); // another tab's Dismiss
+        t.w.localStorage.setItem('sci-prefs', JSON.stringify({ alertsSeen: { 'srv1|A': Date.now() } })); // another tab's Dismiss
         t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
-        const seen = Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs')).alertsSeen).sort().join();
+        const seen = seenOn(t).sort().join();
         check('alerts: Dismiss marks those this card shows, not one another tab\'s Dismiss moved up', seen === 'A,B,C' && !!t.card() && /D is wrong/.test(t.card().textContent),
             seen + ' / ' + (t.card() && t.card().textContent));
         await shut(t);
@@ -3318,20 +3406,182 @@ run(async () => {
         t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);
     }
+    // The Restart dialog open through a restart nobody told the page of (Docker's, say).
+    for (const [mode, held] of [['now', false], ['idle', false], ['now', true]]) { // held: a restart another part of the page asks for
+        // With the restart card off, nothing follows the server: the dialog stays, and what it asks for isn't done to the new
+        // start until it is asked again, the dialog showing that start.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        let answered = null;
+        if (held) {
+            t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+        } else {
+            t.w.ServerControlInterface.openRestartDialog();
+        }
+        await until(() => t.dialog() && /DogEar 0\.9\.2\.0/.test(t.dialog().textContent), 500);
+        t.click(t.dialog().querySelector('[data-mode="' + mode + '"]'));
+        server.boot = 'boot-2';
+        server.waiting = [];
+        const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
+        t.click(go());
+        // A double click: the second press comes once it shows the server as it is now, before anyone has read that.
+        await wait(200);
+        const twice = !!go() && go().disabled;
+        if (go()) { t.click(go()); }
+        await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent) && !go().disabled, 2000);
+        const words = t.dialog() ? t.dialog().textContent : 'no dialog';
+        check('dialog: ' + (held ? 'another\'s request held, ' : '') + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
+            twice && /has restarted, or another restart was scheduled, since this opened, so nothing was done/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
+        if (go()) { t.click(go()); }
+        await until(() => !t.dialog() && (!held || answered), 500);
+        check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
+        await shut(t);
+    }
+    // ...and a request held for it: not sent to a start without the plugin (which only the first look needs to say); sent as
+    // it was when the server doesn't say which start it runs, as Jellyfin answers it (a slow server restarts, one starting
+    // refuses).
+    for (const [what, change, words, sent] of [
+        ['the plugin gone since', server => { let asked = 0; Object.defineProperty(server, 'noPlugin', { get: () => asked++ < 2 }); }, /isn't loaded on the server/, null],
+        ['the plugin not answering', server => { server.bodySilent = true; }, null, 204],
+        ['Jellyfin starting', server => { server.state = 'starting'; }, null, 503]]) {
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        let answered = null;
+        t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        change(server);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => (words ? t.dialog() && words.test(t.dialog().textContent) : answered), 2000);
+        check('dialog: another\'s request held, ' + what + (words ? ': not sent, and it says so' : ': sent, and answered ' + sent), (words ? !!t.dialog() && words.test(t.dialog().textContent) : !t.dialog()) &&
+            answered === sent && server.restartRequests === (sent === 204 ? 1 : 0),
+            answered + ' / ' + (t.dialog() ? t.dialog().textContent : 'no dialog'));
+        await shut(t);
+    }
     {
-        // Someone is watching: the dialog picks a warning first, and says what Now would do.
+        // The page only asks which start it is, nothing sent yet: Cancel and Escape still close the dialog, and another
+        // choice picked meanwhile is what counts.
+        for (const what of ['cancel', 'Escape', 'idle', 'now']) {
+            const server = makeServer();
+            const t = await open({ server });
+            let answered = null;
+            t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+            await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+            server.pingDelay = 200;
+            t.click(t.dialog().querySelector('[data-act="go"]'));
+            if (what === 'Escape') {
+                t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            } else {
+                t.click(t.dialog().querySelector(what === 'cancel' ? '[data-act="cancel"]' : '[data-mode="' + what + '"]'));
+            }
+            await wait(400);
+            const go = t.dialog() && t.dialog().querySelector('[data-act="go"]');
+            check('dialog: another\'s request held, Now pressed, then ' + what + ' before it was sent: ' + (what === 'now' ? 'it is, once' : 'it isn\'t'), what === 'now' ? server.restartRequests === 1 && !t.dialog() && answered === 204 : !server.restartRequests &&
+                (what === 'idle' ? !!go && !go.disabled && /When nobody is watching/i.test(go.textContent) && answered === null : !t.dialog() && answered === 'AbortError'), answered + ' / ' + (go && go.outerHTML));
+            server.pingDelay = 0;
+            await wait(300); // the card's last delayed look
+            await shut(t);
+        }
+    }
+    {
+        // Pressed before the dialog's own look answered, which is of a newer start than the page knew: not sent to that one.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        await t.w.ServerControlInterface.refresh();
+        let answered = null;
+        server.boot = 'boot-2';
+        server.statusDelay = 100;
+        server.pingDelay = 200;
+        t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { answered = r.status; }, e => { answered = e.name; });
+        await until(() => t.dialog(), 500);
+        t.click(t.dialog().querySelector('[data-mode="now"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => answered || /nothing was done/.test(t.dialog().textContent), 1000);
+        check('dialog: another\'s request held, pressed before it says what the server runs now, a newer start: nothing done', !server.restartRequests && !answered && !!t.dialog(), server.restartRequests + ' ' + answered);
+        await shut(t);
+    }
+    {
+        // The page heard of a restart from a quick check, which brings no status: its dialog is of that start, though its own
+        // look fails.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        await t.w.ServerControlInterface.refresh();
+        server.boot = 'boot-2';
+        server.statusStatus = 503;
+        new t.w.WebSocket('ws://srv/socket?api_key=tok').dispatchEvent(new t.w.Event('close'));
+        await wait(8000);
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /Couldn't ask the server/.test(t.dialog().textContent), 500);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog() || /nothing was done/.test(t.dialog().textContent), 500);
+        check('dialog: a restart the page heard of before it opened isn\'t one since', server.restartRequests === 1 && !t.dialog(), t.dialog() && t.dialog().textContent);
+        await shut(t);
+    }
+    {
+        // Its own look failed (Jellyfin going down as it opened): the start the page knew is still the one asked for.
+        const server = makeServer();
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        await t.w.ServerControlInterface.refresh();
+        server.statusStatus = 503;
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && /Couldn't ask the server/.test(t.dialog().textContent), 500);
+        server.boot = 'boot-2';
+        const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
+        t.click(go());
+        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent) && !go().disabled, 2000);
+        const refused = !server.restartRequests && !!go() && !go().disabled;
+        t.click(go());
+        await until(() => !t.dialog(), 500);
+        check('dialog: Jellyfin restarted since it opened, its own look having failed: nothing done, until it is asked again', refused && server.restartRequests === 1 && !t.dialog(), refused + ' ' + server.restartRequests);
+        await shut(t);
+    }
+    for (const first of [null, { Mode: 'idle', By: 'admin' }]) {
+        // Another administrator scheduled a restart since the dialog opened: it isn't replaced before it is shown.
+        const server = makeServer();
+        server.plan = first;
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        server.plan = { Mode: 'at', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
+        t.click(t.dialog().querySelector('[data-mode="countdown"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.dialog() && /since this opened, so nothing was done/.test(t.dialog().textContent) && /Already scheduled/.test(t.dialog().textContent) && !t.dialog().querySelector('[data-act="go"]').disabled, 2000);
+        const kept = server.plan.By === 'Sam' && !!t.dialog() && /Already scheduled: .*This replaces it/.test(t.dialog().textContent);
+        if (t.dialog()) {
+            t.click(t.dialog().querySelector('[data-act="go"]'));
+        }
+        await until(() => !t.dialog(), 500);
+        check('dialog: a restart scheduled by another since it opened (' + (first ? 'in place of the one it shows' : 'none before') + '): kept and shown, replaced once asked again', kept && server.plan.Mode === 'countdown',
+            kept + ' ' + JSON.stringify(server.plan));
+        await shut(t);
+    }
+    {
+        // With the card on, the refusal is how the page hears of that restart: the card tells of it, and the dialog goes.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog('now');
+        await until(() => t.dialog() && /DogEar 0\.9\.2\.0/.test(t.dialog().textContent), 500);
+        server.boot = 'boot-2';
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.card() && /is back/.test(t.card().textContent), 1000);
+        check('dialog: ...with the restart card on, the card tells of that restart, and the dialog goes', !server.restartRequests && !t.dialog() && !!t.card() && /Jellyfin is back/.test(t.card().textContent),
+            server.restartRequests + ' ' + !!t.dialog() + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // Someone is watching: the dialog still picks Now, once it can say what that would interrupt.
         const server = makeServer();
         server.streams = [{ User: 'Sam', Device: 'Living room TV', Title: 'Show · Episode', Transcoding: true }];
         server.tasks = [{ Name: 'Scan media library', Progress: 60.4 }];
         const t = await open({ server });
         t.w.ServerControlInterface.openRestartDialog();
+        const before = !t.dialog().querySelector('[aria-checked="true"]') && t.dialog().querySelector('[data-act="go"]').disabled;
         await until(() => /Sam/.test(t.dialog().textContent));
         check('watching: names who and what', /1 person is watching/.test(t.dialog().textContent) && /Living room TV: Show · Episode/.test(t.dialog().textContent) &&
             /transcoding/.test(t.dialog().textContent), t.dialog().textContent);
         check('watching: names running tasks', /Scan media library \(60%\)/.test(t.dialog().textContent));
-        check('watching: a warning first is picked', t.dialog().querySelector('[data-mode="countdown"]').getAttribute('aria-checked') === 'true');
-        t.click(t.dialog().querySelector('[data-mode="now"]'));
-        check('watching: Now says it interrupts the stream', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now, interrupting 1 stream');
+        check('watching: nothing picked, and nothing to press, before the dialog says who is watching', before);
+        check('watching: Now is picked', t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true' && t.dialog().querySelectorAll('[aria-checked="true"]').length === 1);
+        check('watching: ...and says it interrupts the stream', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now, interrupting 1 stream');
         // Keyboard: arrows move the choice, Escape closes.
         const radio = t.dialog().querySelector('[data-mode="now"]');
         radio.focus();

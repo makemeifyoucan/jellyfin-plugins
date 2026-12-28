@@ -9,6 +9,9 @@ public sealed class UpdatesReport
 {
     public DateTime CheckedUtc { get; set; }
 
+    /// <summary>Gets or sets the start the server runs (<see cref="RestartService.BootId"/>), for the page's Restart….</summary>
+    public string BootId { get; set; } = string.Empty;
+
     public string ServerVersion { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the newest stable Jellyfin, or null when it couldn't be read.</summary>

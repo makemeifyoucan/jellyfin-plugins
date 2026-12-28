@@ -17,7 +17,7 @@ const fullStatus = {
     WaitingPlugins: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }, { Name: 'Old', Version: '1.0', Status: 'Deleted' }],
     FailedPlugins: [{ Name: 'Broken', Version: '2.0', Status: 'Malfunctioned' }],
     Streams: [{ User: 'Sam' }], Tasks: [],
-    Plan: { Mode: 'idle', By: 'admin', CreatedUtc: iso(now) },
+    Plan: { Id: 'p1', Mode: 'idle', By: 'admin', CreatedUtc: iso(now) },
     TypicalSeconds: 24.6,
     History: [
         { StoppedUtc: iso(now - 60000), ReadyUtc: iso(now - 35000), Seconds: 25, Kind: 'restart', By: 'admin', How: 'idle', FailedPlugins: ['Broken 2.0'] },
@@ -136,7 +136,7 @@ run(async () => {
         check('Restart… opens the page script\'s dialog', shown.opened === 1 && !shown.asked);
         doc.querySelector('#sciCancel').click();
         await wait(20);
-        check('Cancel restart: DELETE on the server', shown.ajax.length === 1 && shown.ajax[0].type === 'DELETE' && /ServerControlInterface\/Restart$/.test(shown.ajax[0].url));
+        check('Cancel restart: DELETE on the server, of the plan shown', shown.ajax.length === 1 && shown.ajax[0].type === 'DELETE' && /ServerControlInterface\/Restart\?plan=p1$/.test(shown.ajax[0].url), JSON.stringify(shown.ajax));
         check('Cancel restart: the page script\'s corner card follows at once (it said a restart was scheduled)', shown.cornered === 1, shown.cornered);
         check('no errors', errors.length === 0, errors.join(' | '));
         check('colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(html) &&
@@ -149,17 +149,31 @@ run(async () => {
         check('intro: the health alerts as what they are, a corner card (no sound)', /see in a corner card when a health check turns bad/.test(intro) && !/\bhear\b/.test(intro), intro);
     }
     {
-        const missed = { History: [], Plan: { Mode: 'at', By: 'admin', AtUtc: iso(now - 36e5), Missed: true } };
+        const missed = { History: [], Plan: { Id: 'p1', Mode: 'at', By: 'admin', AtUtc: iso(now - 36e5), Missed: true } };
         const { doc, shown, state, errors } = await open(missed);
         const plan = doc.querySelector('#sciPlan').textContent, button = doc.querySelector('#sciCancel');
         check('plan: a missed restart: says so, with its time, and offers Dismiss', /^Missed: Jellyfin didn't restart on .*\d.*\. The server was asleep then, or its clock was changed\.Asked by admin\.$/.test(plan) &&
             button.textContent === 'Dismiss' && !button.classList.contains('hide'), plan + ' / ' + button.textContent);
-        state.status = { History: [], Plan: { Mode: 'idle', By: 'Sam' } }; // another administrator's, planned meanwhile
+        state.status = { History: [], Plan: { Id: 'p2', Mode: 'idle', By: 'Sam' } }; // another administrator's, planned meanwhile
         button.click();
         await wait(20);
-        check('plan: Dismiss asks for the missed one alone, and shows one planned meanwhile', shown.ajax.length === 1 && /\/Restart\?missed=true$/.test(shown.ajax[0].url) && shown.ajax[0].type === 'DELETE' &&
+        check('plan: Dismiss asks for the missed one alone, and shows one planned meanwhile', shown.ajax.length === 1 && /\/Restart\?plan=p1$/.test(shown.ajax[0].url) && shown.ajax[0].type === 'DELETE' &&
             shown.alerts.length === 0 && /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && button.textContent === 'Cancel restart' && errors.length === 0,
             JSON.stringify(shown.ajax) + shown.alerts.join(' | ') + doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // Another administrator's plan took the place of the one shown, and no answer of the plugin's came: nothing to say
+        // but the new one.
+        const { doc, shown, state, errors } = await open({ History: [], Plan: { Id: 'p1', Mode: 'idle', By: 'admin' } }, { ajaxFails: 404 });
+        const button = doc.querySelector('#sciCancel');
+        button.click();
+        await wait(20);
+        const refused = shown.alerts.join(' | ');
+        state.status = { History: [], Plan: { Id: 'p2', Mode: 'at', By: 'Sam', AtUtc: iso(now + 36e5) } };
+        button.click();
+        await wait(20);
+        check('plan: Cancel restart refused: said while that plan is still there, not once another has taken its place, which is shown', /wasn't cancelled/.test(refused) && shown.alerts.length === 1 &&
+            /Asked by Sam/.test(doc.querySelector('#sciPlan').textContent) && !button.classList.contains('hide') && errors.length === 0, shown.alerts.join(' | ') + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
         const { doc, shown, errors } = await open({ History: [], Plan: null });
@@ -508,6 +522,16 @@ run(async () => {
             errors.length === 0, shown.alerts.join(' | ') + ' / ' + errors.join(' | '));
     }
     {
+        // Asked of the start the page shows: Jellyfin restarted since, so it isn't restarted again, and the page shows it now.
+        const { doc, shown, state } = await open({ BootId: 'boot-1', History: [], Plan: null }, { confirm: true, ajaxFails: 412 });
+        const gets = shown.gets;
+        state.status = { BootId: 'boot-2', History: [], Plan: null };
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, Jellyfin restarted since the page was drawn (412): nothing done, said, the state asked again', JSON.parse(shown.ajax[0].data).BootId === 'boot-1' &&
+            /already restarted/.test(shown.alerts.join()) && shown.alerts.length === 1 && shown.gets === gets + 1, shown.ajax[0].data + ' ' + shown.alerts.join(' | '));
+    }
+    {
         const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 502 });
         doc.querySelector('#sciRestart').click();
         await wait(20);
@@ -665,7 +689,7 @@ run(async () => {
         check('maintenance: a change that couldn\'t be saved is said, on and off', said.join('|') === 'Couldn\'t be <saved>.|Couldn\'t be <saved>.', said.join('|'));
     }
     {
-        // Cancel restart answered 404: no plan left to cancel (the card or another page cancelled it, or it ran), as wanted.
+        // Cancel restart answered 404 by a proxy: with the plan there still, or gone meanwhile (cancelled elsewhere), as wanted.
         const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
         const { doc, shown, errors } = await open(state, { withScript: true, ajaxFails: 404 });
         doc.querySelector('#sciCancel').click();
@@ -675,8 +699,17 @@ run(async () => {
         state.Plan = null;
         doc.querySelector('#sciCancel').click();
         await wait(20);
-        check('Cancel restart answered 404 (no plan left): nothing said, the corner card follows, spinner gone', shown.alerts.length === 0 && shown.cornered === 1 &&
+        check('Cancel restart answered 404 by a proxy, the plan gone all the same: nothing said, the corner card follows, spinner gone', shown.alerts.length === 0 && shown.cornered === 1 &&
             shown.loading === 0 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.cornered);
+    }
+    {
+        // The plan came due as Cancel was pressed: the server has no plan either way, so its 409 is said.
+        const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        const { doc, shown } = await open(state, { withScript: true, ajaxFails: 409 });
+        state.Plan = null;
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart with the restart under way (409): says so', shown.alerts.join() === 'Jellyfin is already restarting or shutting down.' && shown.loading === 0, shown.alerts.join(' | '));
     }
     {
         const { doc } = await open({ History: [] });

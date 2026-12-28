@@ -27,6 +27,7 @@ function hlsWith(answer) {
                 }
             }, 1);
         }
+        loadtimeout() { this.abort(); this.callbacks.onTimeout(); }
         abort() { clearTimeout(this.request); }
         destroy() { this.abort(); this.callbacks = null; }
     }
@@ -42,7 +43,7 @@ async function segmentAsked(answer, opts = {}) {
     const config = Object.assign({}, hls.Hls.DefaultConfig), loader = new ((opts.playlist ? config.pLoader : config.fLoader) || config.loader)(config);
     t.video._hlsPlayer = { config, destroy() {} };
     if (opts.before) { opts.before(t); }
-    loader.load(Object.assign({ url: opts.url || SEGMENT }, opts.playlist ? { type: opts.playlist } : {}), { loadPolicy: { maxLoadTimeMs: 120000, errorRetry: null, timeoutRetry: null } }, { onSuccess: () => heard.push('loaded'), onError: e => heard.push('error ' + e.code) });
+    loader.load(Object.assign({ url: opts.url || SEGMENT }, opts.playlist ? { type: opts.playlist } : { frag: {} }), { loadPolicy: { maxLoadTimeMs: 120000, errorRetry: null, timeoutRetry: null } }, { onSuccess: () => heard.push('loaded'), onError: e => heard.push('error ' + e.code) });
     return { t, w: t.w, heard, loader, asked: hls.asked };
 }
 
@@ -106,7 +107,8 @@ async function playing(answers, opts = {}) {
             win.Dashboard = { alert: text => notes.push(text) };
             win.fetch = (url, init = {}) => {
                 asked.push(Object.assign({ url }, init));
-                const status = answers.length > 1 ? answers.shift() : answers[0];
+                let status = answers.length > 1 ? answers.shift() : answers[0];
+                if (typeof status === 'function') { status = status(); }
                 if (status === 'silence') { return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('AbortError')))); }
                 return fetched(status);
             };
@@ -276,7 +278,7 @@ test('server-wait', async check => {
     }
 });
 
-// ---------------------------------------------------------------- playlists, and what the server refuses for good
+// ---------------------------------------------------------------- playlists, and the note
 
 const NOTE = 'Connection lost. Playback goes on by itself when it is back.';
 const TV_LIST = 'http://srv/videos/c1/main.m3u8?api_key=k';
@@ -310,6 +312,283 @@ test('server-wait', async check => {
     dry.loader.destroy();
     playingOn.loader.destroy();
 });
+
+// ---------------------------------------------------------------- a stream gone silent
+
+// A connection that died without closing: the element dry at its place, 'waiting' said, no error.
+const dry = t => { t.media.state(t.el).readyState = 2; t.el.dispatchEvent(new t.w.Event('waiting')); };
+const progress = t => t.el.dispatchEvent(new t.w.Event('progress'));
+async function silentStream(answers, opts) {
+    const t = await playing(answers, opts);
+    dry(t);
+    return t;
+}
+test('server-wait', async check => {
+    for (const film of [false, true]) {
+        const t = await silentStream([0, 'silence', 503, 200], { film }), url = t.el.src, kind = film ? 'a film' : 'a song';
+        await wait(9000);
+        const early = t.asked.length;
+        await wait(7000);
+        check('silent: ' + kind + ' is asked for after 15 s with nothing coming', !early && t.asked.length === 1 && t.asked[0].method === 'HEAD' && t.asked[0].url === url, early + ' ' + t.asked.length);
+        await wait(20000);
+        check('silent: ' + kind + ' plays on from its place once the server answers, nobody told of an error', t.reloads() === 1 && t.el.src === url && !t.el.paused && t.el.currentTime === 60 && !t.heard() && t.starts() === 1 && t.asked.length === 4, [t.reloads(), t.el.paused, t.el.currentTime, t.heard(), t.asked.length].join());
+        check('silent: ' + kind + ': the note is said, once, and it is counted', t.notes.join('|') === NOTE && appliedCount(t.w, 'server-wait') === 1, t.notes.length + ' ' + appliedCount(t.w, 'server-wait'));
+        t.media.advance(t.el, 30);
+        await wait(60000);
+        check('silent: ' + kind + ' is asked for no more after it', t.asked.length === 4 && t.reloads() === 1, t.asked.length);
+    }
+});
+test('server-wait', async check => {
+    // Not silent: a slow connection, one that goes on by itself, a sound output that stands still with all it needs.
+    const slow = await silentStream([200]);
+    for (let i = 0; i < 30; i++) { await wait(10000); progress(slow); }
+    check('silent: a stream that comes slowly is left alone', !slow.asked.length && !slow.reloads(), slow.asked.length);
+    const starts = await silentStream([200]);
+    for (let i = 0; i < 12; i++) { await wait(9000); progress(starts); starts.media.state(starts.el).readyState = 4; starts.media.advance(starts.el, 2); await wait(1000); dry(starts); }
+    check('silent: nor one that starts and stops', !starts.asked.length && !starts.reloads(), starts.asked.length);
+    const full = await silentStream([200]);
+    full.media.state(full.el).readyState = 4;
+    await wait(60000);
+    check('silent: nor one that stands still with enough to play', !full.asked.length, full.asked.length);
+    const back = await silentStream([503]);
+    await wait(20000);
+    const asked = back.asked.length;
+    progress(back);
+    back.media.state(back.el).readyState = 4;
+    back.media.advance(back.el, 1);
+    await wait(60000);
+    check('silent: one that goes on by itself while the server is asked is not loaded again', asked > 0 && back.asked.length <= asked + 1 && !back.reloads(), asked + ' ' + back.asked.length + ' ' + back.reloads());
+    const later = back.asked.length;
+    dry(back);
+    await wait(16000);
+    check('silent: and is asked for the next time it goes silent', back.asked.length === later + 1, later + ' ' + back.asked.length);
+});
+test('server-wait', async check => {
+    // Data that comes just as the server answers: the stream plays, and isn't started again.
+    const t = await silentStream(['silence', 200]);
+    await wait(16000);
+    progress(t);
+    t.media.state(t.el).readyState = 4;
+    t.media.advance(t.el, 1);
+    await wait(30000);
+    check('silent: fed before the server answers: not loaded again', t.asked.length === 1 && !t.reloads(), t.asked.length + ' ' + t.reloads());
+});
+test('server-wait', async check => {
+    // Pause and Play.
+    const t = await silentStream([200]);
+    await wait(6000);
+    t.pm.pause();
+    await wait(60000);
+    const quiet = !t.asked.length;
+    t.el.play().catch(() => {}); // the element says 'waiting' again, dry as it is
+    await wait(17000);
+    check('silent: paused, it is left alone; played again, it comes back', quiet && t.reloads() === 1 && !t.el.paused && t.el.currentTime === 60, quiet + ' ' + t.reloads());
+    const held = await silentStream([503, 503, 200]);
+    await wait(16000);
+    held.pm.pause();
+    await wait(20000);
+    check('silent: paused while the server is asked: loaded again, paused at its place', held.reloads() === 1 && held.el.paused && held.el.currentTime === 60, held.reloads() + ' ' + held.el.paused);
+});
+test('server-wait', async check => {
+    // A seek meanwhile, on the same dead connection.
+    for (const at of [3000, 17000]) {
+        const t = await silentStream([503, 503, 200]);
+        await wait(at);
+        t.pm.seek(1200000000, t.audio);
+        t.media.state(t.el).readyState = 2;
+        await wait(60000);
+        check('silent: a seek after ' + at + ' ms: it plays on from there', t.reloads() === 1 && t.el.currentTime === 120 && !t.el.paused, t.reloads() + ' ' + t.el.currentTime);
+    }
+});
+test('server-wait', async check => {
+    // Something comes while the server is asked, and then nothing more: asked for afresh.
+    const t = await silentStream([() => { if (t.asked.length === 1) { progress(t); } return 200; }]);
+    await wait(17000);
+    const early = t.reloads();
+    await wait(45000);
+    check('silent: again, after a moment in which it wasn\'t: loaded again', !early && t.reloads() === 1, early + ' ' + t.reloads() + ' ' + t.asked.length);
+});
+test('server-wait', async check => {
+    // It stutters just before the connection dies: a second played on, dry again as it is looked at.
+    const t = await silentStream([200]);
+    await wait(2000);
+    progress(t);
+    t.media.advance(t.el, 1);
+    dry(t);
+    await wait(30000);
+    check('silent: after a stutter: loaded again', t.reloads() === 1 && t.el.currentTime === 61, t.reloads() + ' ' + t.el.currentTime);
+    // The server found away, what the user does doesn't make the wait begin again.
+    for (const [name, act] of [['a seek', x => { x.pm.seek(1200000000 + x.asked.length * 10000000, x.audio); x.media.state(x.el).readyState = 2; }], ['a few bytes', progress]]) {
+        let status = 503;
+        const x = await silentStream([() => status]);
+        await wait(17000);
+        for (let i = 0; i < 3; i++) { act(x); await wait(20000); }
+        status = 200;
+        await wait(3000);
+        check('silent: ' + name + ' while the server is away: loaded again at once it is back', x.reloads() === 1, x.reloads() + ' ' + x.asked.length);
+    }
+    // With no places to go to, only slow for all that is known: let be for a minute, then Jellyfin's to start again.
+    const slow = await silentStream([200]);
+    slow.media.seekables = () => [];
+    await wait(50000);
+    const letBe = slow.asked.length > 0 && !slow.heard();
+    await wait(20000);
+    check('silent: with no places to go to, the server there: Jellyfin is told after a minute', letBe && slow.heard() === 'NETWORK_ERROR' && !slow.reloads(), letBe + ' ' + slow.heard() + ' ' + slow.reloads());
+    const gone = await silentStream([404]);
+    await wait(25000);
+    check('silent: a file the server hasn\'t any more: Jellyfin is told', gone.heard() === 'NETWORK_ERROR', gone.heard());
+    // Coming again by itself as the server is asked: not cut off, however dry yet.
+    const comes = await silentStream(['silence', 200]);
+    await wait(16000);
+    for (let i = 0; i < 40; i++) { await wait(1000); progress(comes); }
+    check('silent: one that comes again, slowly, is not started again', !comes.reloads() && comes.asked.length > 1, comes.reloads() + ' ' + comes.asked.length);
+    // Paused and played again while the server is away: loaded again once.
+    let there = false;
+    const twice = await silentStream([() => (there ? 200 : 503)]);
+    await wait(17000);
+    twice.pm.pause();
+    await wait(6000);
+    twice.el.play().catch(() => {});
+    dry(twice);
+    await wait(40000);
+    there = true;
+    await wait(12000);
+    check('silent: paused and played while it waits: loaded again once', twice.reloads() === 1, twice.reloads());
+});
+test('server-wait', async check => {
+    // Loaded again, and silent again: a slow server gets longer each time, a dead connection is still seen.
+    const t = await silentStream([200]), at = [];
+    t.media.defaultDuration = undefined; // nothing comes of a load
+    const from = Date.now();
+    t.el.addEventListener('emptied', () => at.push(Math.round((Date.now() - from) / 5000) * 5));
+    await wait(245000);
+    // each may come a look (5 s) late, on a busy machine
+    check('silent: loaded again after 15 s, then 30, 60 and 120 more', at.length === 4 && [15, 30, 60, 120].every((s, i) => { const gap = at[i] - (at[i - 1] || 0); return gap === s || gap === s + 5; }), at.join());
+    t.media.metadata(t.el, 180);
+    progress(t);
+    await wait(100);
+    t.media.advance(t.el, 5);
+    await wait(10000);
+    dry(t);
+    await wait(17000);
+    check('silent: once it has played on, after 15 s again', at.length === 5 && t.el.currentTime === 65, at.join() + ' ' + t.el.currentTime);
+});
+test('server-wait', async check => {
+    // Handed to Jellyfin, whose retry takes its time: not handed again meanwhile.
+    const told = await silentStream([503, 200], { film: true });
+    told.media.seekables = () => [];
+    await wait(19000);
+    const once = told.pm.errors.length;
+    await wait(20000);
+    check('silent: handed to Jellyfin once, however long its retry takes', once === 1 && told.pm.errors.length === 1, once + ' ' + told.pm.errors.length);
+    // One refusal in passing (a disk waking up): asked once more before Jellyfin hears of it.
+    for (const status of [500, 404]) {
+        const t = await silentStream([status, 200]);
+        await wait(25000);
+        check('silent: one ' + status + ' in passing: loaded again, Jellyfin hearing nothing', t.reloads() === 1 && !t.heard(), t.reloads() + ' ' + t.heard());
+    }
+    // It comes again in bursts, ten seconds apart, before the server has answered.
+    const bursts = await silentStream(['silence', 200]);
+    await wait(17000);
+    for (let i = 0; i < 12; i++) { progress(bursts); await wait(10000); }
+    check('silent: one that comes again in bursts is not started again', !bursts.reloads() && bursts.asked.length > 1, bursts.reloads() + ' ' + bursts.asked.length);
+});
+test('server-wait', async check => {
+    // The error comes at last, while the server is asked: its connection is what died.
+    const t = await silentStream([503, 200]);
+    await wait(16000);
+    t.media.fail(t.el, 2);
+    await wait(10000);
+    check('silent: given up by the browser meanwhile: loaded again, once, Jellyfin hearing nothing', t.reloads() === 1 && !t.heard() && t.el.currentTime === 60 && !t.el.paused, t.reloads() + ' ' + t.heard());
+});
+test('server-wait', async check => {
+    // What the server refuses, or can't be taken up at a place, is Jellyfin's, once the server is there.
+    for (const [name, after, answers, before] of [
+        ['gone', 16000, [503, 404], () => {}],
+        ['with no places to go to', 16000, [503, 200], t => t.media.setSeekable(t.el, [])]
+    ]) {
+        const t = await playing(answers);
+        before(t);
+        dry(t);
+        await wait(after);
+        const early = t.pm.errors.length;
+        await wait(5000);
+        check('silent: a stream ' + name + ': Jellyfin is told, once the server is back', !early && t.pm.errors.length === 1 && t.pm.errors[0].type === 'NETWORK_ERROR', JSON.stringify(t.pm.errors));
+    }
+    const paused = await silentStream([503, 404]);
+    await wait(16000);
+    paused.pm.pause();
+    await wait(10000);
+    const quiet = !paused.pm.errors.length;
+    paused.el.play().catch(() => {});
+    await wait(1000);
+    check('silent: the same, paused meanwhile: at the user\'s Play', quiet && paused.pm.errors.length === 1 && !paused.w.__webClientFixes.failed.length, quiet + ' ' + paused.pm.errors.length + ' ' + paused.w.__webClientFixes.failed);
+});
+test('server-wait', async check => {
+    for (const [name, opts, before] of [
+        ['HLS the browser plays itself', { film: true, src: 'http://srv/videos/f1/master.m3u8?api_key=k' }],
+        ['another address', { src: 'http://elsewhere/a.mp3' }],
+        ['a stream still loading', {}, t => { t.audio.streamInfo.started = false; }],
+        ['another plugin\'s player', { players: p => [p.another('otherplayer')] }],
+        ['a SyncPlay group', {}, t => { t.pm.syncPlayEnabled = true; }],
+        ['the fix off', { fixes: ['wake-audio'] }]
+    ]) {
+        const t = await playing([200], opts);
+        if (before) { before(t); }
+        dry(t);
+        await wait(60000);
+        check('silent: ' + name + ' is left alone', !t.asked.length && !t.reloads() && !t.heard(), t.asked.length + ' ' + t.reloads());
+    }
+    for (const [name, meanwhile] of [['Stop', t => t.pm.stop()], ['Next', t => t.pm.nextTrack()], ['a stream change on its way', t => { t.audio.isChangingStream = true; }]]) {
+        for (const at of [6000, 16000]) {
+            const t = await silentStream([503]);
+            await wait(at);
+            const asked = t.asked.length;
+            meanwhile(t);
+            await wait(60000);
+            check('silent: ' + name + ' after ' + at + ' ms ends it', t.asked.length <= asked + 1 && !appliedCount(t.w, 'server-wait') && !t.heard(), asked + ' ' + t.asked.length);
+        }
+    }
+});
+test('server-wait', async check => {
+    // A phone's hidden page: its timers may run once a minute.
+    const t = await playing([200]), later = t.w.setTimeout.bind(t.w);
+    t.w.setTimeout = (fn, ms, ...a) => later(fn, ms >= 1000 ? Math.max(ms, 60000) : ms, ...a);
+    dry(t);
+    await wait(130000);
+    check('silent: on a hidden page, seen at the second look', t.reloads() === 1, t.reloads() + ' ' + t.asked.length);
+});
+// A segment on its way through hls.js, which has given it size bytes so far.
+async function segmentComing(opts = {}) {
+    const s = await segmentAsked(() => 200, opts);
+    clearTimeout(s.loader.request);
+    s.loader.stats = { loaded: 0, loading: { end: 0 } };
+    s.loader.callbacks.onTimeout = () => s.heard.push('timeout');
+    return s;
+}
+test('server-wait', async check => {
+    const s = await segmentComing();
+    await wait(60000);
+    const early = s.heard.length; // its first byte is hls.js's to wait for
+    for (let i = 1; i <= 6; i++) { s.loader.stats.loaded = i * 1000; await wait(10000); }
+    check('silent hls: a segment that hasn\'t begun, or comes slowly, is left alone', !early && !s.heard.length, early + ' ' + s.heard.join());
+    await wait(12000);
+    check('silent hls: one that stops coming times out, for hls.js to ask again', s.heard.join() === 'timeout', s.heard.join());
+    for (const [name, change, opts] of [
+        ['one that has come', x => { x.loader.stats.loading.end = 5; }], ['one given up', x => x.loader.destroy()],
+        ['one of an hls.js that isn\'t the player\'s', x => { x.t.video._hlsPlayer = null; }],
+        ['the first playlist', () => {}, { playlist: 'manifest' }], ['a playlist, which has a limit of its own', () => {}, { playlist: 'level' }]
+    ]) {
+        const x = await segmentComing(opts);
+        x.loader.stats.loaded = 1000;
+        await wait(6000);
+        change(x);
+        await wait(60000);
+        check('silent hls: ' + name + ' is left alone', !x.heard.length && !x.w.__webClientFixes.failed.length, x.heard.join() + ' ' + x.w.__webClientFixes.failed);
+    }
+});
+
+// ---------------------------------------------------------------- what the server refuses for good
 
 // A film converted on the fly (or opts.live, a channel) at 1:00, whose stream the server refuses for good, as jellyfin-web
 // has it then: hls.js ended, its element empty, and nobody told (bindEventsToHlsPlayer, 275-292). opts.between(t): what
@@ -425,36 +704,62 @@ const showItem = id => Object.assign(filmItem(id), { Type: 'Episode' });
 const LIMIT = 300000;
 // jellyfin-web 12.4's playbackManager with items playing, the first one started. Each play asks the server for its item
 // first (getItem, playbackmanager.js 2681), through fetch, the answer being server.status (fetched), or server.fetch()'s: the fake doesn't
-// ask, so a player's getDeviceProfile, which the play waits for as well, does. asked: the ids asked for since the first
+// ask, so a player's getDeviceProfile, which the play waits for as well, does; and after it for the album of an item with
+// one (3036), as for a song's stream's kind (HEAD) with opts.hls. play({ ids }) asks for the items ('items'). server.only:
+// a list of what the server is away for, the rest answered. asked: the ids asked for since the first
 // item; starts: the items started; notes, spinner (shown or not); said(): Jellyfin's error messages.
 async function queue(items, opts = {}) {
-    const server = { status: 200 }, asked = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
+    const server = { status: 200 }, asked = [], caches = [], signals = [], starts = [], notes = [], spinner = { on: false, show() { this.on = true; }, hide() { this.on = false; } };
     const t = await jellyfinPlayback(opts.fixes || ['server-wait'], {
-        players: opts.players, app: opts.app,
-        pm: Object.assign({ loading: spinner }, opts.pm),
+        players: opts.players, app: opts.app, hls: opts.hls,
+        head: url => t.w.fetch(url, { method: 'HEAD' }).then(r => (r.status < 400 ? 'audio/mpeg' : Promise.reject(r))),
+        pm: Object.assign({ loading: spinner, library: { picked: songItem('picked'), other: songItem('other') } }, opts.pm),
+        made: pm => {
+            const play = pm.play;
+            pm.play = function (o) {
+                if (!o.ids || o.ids[0] === 'photo1') { return play.call(pm, o); }
+                if (opts.reports) { t.w.fetch('http://srv/WebClientFixes/AppliedAll', { method: 'POST' }).catch(() => {}); } // another fix's, in the same turn
+                if (opts.other) { t.w.fetch('http://srv/Another/State').catch(() => {}); }
+                const lists = [];
+                for (let i = 0; i < o.ids.length; i += 40) { lists.push(o.ids.slice(i, i + 40)); } // as getItems.ts splits them
+                const played = Promise.all(lists.map(ids => t.w.fetch('http://srv/Users/u1/Items?Ids=' + ids).then(r => (r.status < 400 ? r : Promise.reject(r)))))
+                    .then(() => play.call(pm, Object.assign({}, o, { ids: o.ids.slice(0, 1) })));
+                return opts.mute ? void played.catch(() => {}) : played;
+            };
+        },
         before: win => {
             win.Loading = spinner;
-            win.Dashboard = { alert: text => notes.push(text) };
-            win.fetch = url => {
-                asked.push(/Items\/([^/?]+)$/.exec(url)[1]);
-                if (server.fetch) { return server.fetch(); }
-                return fetched(server.status);
+            win.ApiClient = { getUrl: path => 'http://srv/' + path };
+            win.Dashboard = { alert: text => notes.push(text), showLoadingMsg: () => spinner.show(), hideLoadingMsg: () => spinner.hide() };
+            win.fetch = (url, init = {}) => {
+                const what = init.method === 'HEAD' ? 'stream' : /Items\?/.test(url) ? 'items' : /([^/?]+)$/.exec(url)[1];
+                if (what !== 'Enabled') { asked.push(what); caches.push(init.cache || ''); signals.push(init.signal); }
+                if (what === 'State') { return new Promise(() => {}); }
+                const status = server.only && what !== 'Enabled' && !server.only.includes(what) ? 200 : server.status;
+                if (server.fetch || status === 'silence') {
+                    return new Promise((yes, no) => { // given up as asked, as a real one
+                        if (init.signal) { init.signal.addEventListener('abort', () => no(new win.TypeError('aborted'))); }
+                        if (server.fetch) { server.fetch(what, init, url).then(yes, no); }
+                    });
+                }
+                return fetched(status).catch(() => { throw new win.TypeError('Failed to fetch'); });
             };
         }
     });
     t.pm.getPlayers().forEach(player => {
         const profile = player.getDeviceProfile;
+        const ask = id => t.w.fetch('http://srv/Users/u1/Items/' + id).then(r => (r.status < 400 ? r : Promise.reject(r)));
         player.getDeviceProfile = function (item, options) {
-            return options ? profile.apply(this, arguments) : t.w.fetch('http://srv/Users/u1/Items/' + item.Id).then(r => (r.status < 400 ? profile.apply(this, arguments) : Promise.reject(r)));
+            return options ? profile.apply(this, arguments) : ask(item.Id).then(() => opts.between && wait(opts.between)).then(() => item.AlbumId && ask(item.AlbumId)).then(() => profile.apply(this, arguments));
         };
     });
     t.w.Events.on(t.pm, 'playbackstart', (e, player, state) => starts.push(state.NowPlayingItem.Id));
     t.pm.play({ items });
     await until(() => starts.length);
     await wait(10);
-    asked.length = 0;
+    asked.length = caches.length = signals.length = 0;
     return Object.assign(t, {
-        server, asked, starts, notes, spinner,
+        server, asked, caches, signals, starts, notes, spinner,
         said: () => t.pm.messages.join(),
         next: () => t.pm.nextTrack(t.pm.getCurrentPlayer()),
         previous: () => t.pm.previousTrack(t.pm.getCurrentPlayer()),
@@ -473,7 +778,7 @@ const songs = () => ['song1', 'song2', 'song3'].map(songItem), shows = () => ['s
 // The same, its server away, and Next pressed: waiting for ms.
 async function waiting(items, opts = {}, ms = 5000) {
     const t = await queue(items, opts);
-    t.server.status = opts.status == null ? 0 : opts.status;
+    Object.assign(t.server, { status: opts.status == null ? 0 : opts.status, only: opts.only });
     t.next();
     await wait(ms);
     return t;
@@ -624,15 +929,15 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     // A phone's signal gone: a request can hang for minutes on the dead connection.
     const t = await waiting(songs(), { status: 'silence' }, 9000), early = t.asked.length === 1 && !t.notes.length;
-    await wait(4000);
-    check('next: a request without an answer: said after ten seconds, and asked again', early && t.asked.length === 2 && t.notes.length === 1 && !t.said(), t.detail());
+    await wait(14000);
+    check('next: a request without an answer: said once a ping has none either, and asked again', early && t.asked.length === 2 && t.notes.length === 1 && !t.said(), t.detail());
     await t.back(12500);
     check('next: it plays once the server is back', t.starts.join() === 'song1,song2' && !t.said(), t.detail());
     // A slow server's answer still counts, however late.
     const slow = await queue(songs()), answers = [];
     slow.server.fetch = () => new Promise(resolve => answers.push(() => resolve({ status: 200, ok: true })));
     slow.next();
-    await wait(16000);
+    await wait(26000);
     answers[0]();
     await wait(100);
     check('next: an answer that comes after the next asking still plays it', slow.asked.length === 2 && slow.starts.join() === 'song1,song2', slow.detail());
@@ -949,6 +1254,605 @@ test('server-wait', async check => {
     await t.back();
     check('Previous while an episode waits: the video player stays, and its full screen', !destroyed && t.starts.join() === 'show1,show2,show1', destroyed + ' ' + t.detail());
 });
+// ---------------------------------------------------------------- the next song's later requests
+
+const albumSongs = () => songs().map(s => Object.assign(s, { AlbumId: 'album1' }));
+const LATER = [['its album', 'album1'], ['its stream', 'stream']];
+// Songs of an album, its server away from the next one's request for what on (its album, its stream): waiting for ms.
+const goesAway = (what, opts, ms) => waiting(albumSongs(), Object.assign({ hls: true, only: [what] }, opts), ms);
+test('server-wait', async check => {
+    for (const [name, what] of LATER) {
+        for (const status of [0, 503, 'silence']) {
+            const t = await goesAway(what, { status }, 30000), waits = t.starts.length === 1 && !t.said() && t.notes.length === 1 && !t.spinner.on;
+            await t.back(12500);
+            check('later: the server gone (' + status + ') as the next song asks for ' + name + ': it waits, and plays', waits && t.starts.join() === 'song1,song2' && !t.said(), waits + ' ' + t.detail());
+            const asked = t.asked.length;
+            await wait(20000);
+            t.server.only = null;
+            t.next();
+            await wait(100);
+            check('later: and the queue goes on (' + name + ', ' + status + ')', t.starts.join() === 'song1,song2,song3' && asked < t.asked.length && !t.said(), t.detail());
+        }
+        const gone = await goesAway(what, { status: 404 }, 1000);
+        check('later: a refusal of ' + name + ' is Jellyfin\'s', gone.asked.filter(a => a === what).length === 1 && !gone.notes.length, gone.detail());
+        const long = await goesAway(what, {}, LIMIT + 10000), asked = long.asked.length;
+        await wait(20000);
+        check('later: given up after five minutes (' + name + ')', long.asked.length === asked, long.detail());
+    }
+});
+test('server-wait', async check => {
+    for (const [name, what] of LATER) {
+        for (const [set, fixes] of EVERY) {
+            const stopped = await goesAway(what, { fixes });
+            stopped.stop();
+            await wait(1000);
+            const asked = stopped.asked.length, empty = !stopped.pm._currentPlayer;
+            await stopped.back(20000);
+            check('later, ' + set + ': a Stop while a song waits for ' + name + ' ends it', empty && stopped.starts.length === 1 && stopped.asked.length === asked && !stopped.said(), empty + ' ' + stopped.detail());
+            pick(stopped, songItem('picked'));
+            await wait(3000);
+            check('later, ' + set + ': and something picked after it plays (' + name + ')', stopped.starts.join() === 'song1,picked', stopped.detail());
+            const t = await goesAway(what, { fixes });
+            t.server.status = 200;
+            pick(t, songItem('picked'));
+            await wait(5000);
+            check('later, ' + set + ': something picked while a song waits for ' + name + ' plays alone', t.starts.join() === 'song1,picked' && !t.said(), t.detail());
+            const next = await goesAway(what, { fixes });
+            next.next();
+            await next.back();
+            check('later, ' + set + ': Next while a song waits for ' + name + ': that one plays', next.starts.join() === 'song1,song2' && !next.said(), next.detail());
+        }
+    }
+    // A song that has started asks for nothing the fix holds: an album page's own request is the page's.
+    const t = await queue(albumSongs(), { hls: true });
+    t.next();
+    await wait(1000);
+    t.server.status = 0;
+    const failed = await t.w.fetch('http://srv/Users/u1/Items/album1').then(() => false, () => true);
+    check('later: a page asking for the album of what plays hears the failure itself', failed && !t.notes.length, t.detail());
+});
+
+test('server-wait', async check => {
+    // The song's album is asked for once: a page that asks for it as well, while the song loads, hears for itself.
+    for (const [name, end] of [['a Stop', t => t.stop()], ['something picked', t => pick(t, songItem('picked'))]]) {
+        const t = await queue(albumSongs(), { hls: true });
+        let asked = 0;
+        t.media.defaultDuration = undefined; // its stream brings nothing
+        t.server.fetch = what => (what === 'album1' && ++asked > 1 ? new Promise((yes, no) => { setTimeout(no, 4000, new TypeError('Failed to fetch')); }) : Promise.resolve({ status: 200, ok: true }));
+        t.next();
+        await wait(1000);
+        let page = 'none';
+        t.w.fetch('http://srv/Users/u1/Items/album1').then(() => { page = 'answered'; }, () => { page = 'refused'; });
+        await wait(2000);
+        end(t);
+        await wait(9000);
+        check('later: a page asking for the song\'s album meanwhile isn\'t left without an answer by ' + name, page === 'refused', page + ' ' + t.detail());
+    }
+    // Back, and slow: 30 s over each item.
+    const slow = await waiting(songs(), { status: 503 }, 1000);
+    slow.server.fetch = what => new Promise(yes => { setTimeout(yes, what === 'Enabled' ? 5 : 30000, { status: 200, ok: true }); });
+    await wait(40000);
+    check('next: a server that takes 30 s over it once it is back: it plays', slow.starts.join() === 'song1,song2' && !slow.said(), slow.detail());
+});
+
+// ---------------------------------------------------------------- Play pressed while the server is away
+
+const picks = (t, id = 'picked', more) => { t.answer = 'none'; Promise.resolve(t.pm.play(Object.assign({ ids: [id], serverId: 'srv1' }, more))).then(() => { t.answer = 'played'; }, e => { t.answer = e; }); };
+const listOf = n => Array.from({ length: n }, (x, i) => (i ? 'more' + i : 'picked'));
+const playTheme = t => Promise.resolve(t.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY)));
+// Play pressed on an album or the like (over a song playing; opts.idle: with nothing playing), the server away.
+async function pressed(opts = {}, ms = 5000) {
+    const t = await queue(songs(), opts);
+    if (opts.idle) { t.pm.stop(); await wait(1000); t.asked.length = 0; }
+    t.server.status = opts.status == null ? 0 : opts.status;
+    t.spinner.on = true; // jellyfin-web's, at the press
+    picks(t, 'picked', opts.options);
+    await wait(ms);
+    return t;
+}
+test('server-wait', async check => {
+    for (const [name, opts] of [['over a song', {}], ['with nothing playing', { idle: true }], ['with every fix', { fixes: SCRIPT_FIXES }], ['with the server starting', { status: 503 }]]) {
+        const t = await pressed(opts), quiet = t.starts.length === 1 && t.notes.join('|') === NOTE && !t.spinner.on && !t.said() && (opts.idle || !t.lastElement().paused);
+        await wait(100000);
+        await t.back();
+        check('play ' + name + ': it waits, a note said and no spinner, and starts once the server is back', quiet && t.starts.join() === 'song1,picked' && t.answer === 'played' && !t.said() && appliedCount(t.w, 'server-wait') === 1, quiet + ' ' + t.answer + ' ' + t.detail());
+        const asked = t.asked.length;
+        await wait(20000);
+        check('play ' + name + ': once', t.starts.length === 2 && t.asked.length === asked, t.detail());
+    }
+});
+test('server-wait', async check => {
+    for (const [name, end] of [['a Stop', t => t.stop()], ['a Stop naming no player', t => t.pm.stop()]]) {
+        const t = await pressed();
+        end(t);
+        await t.back(20000);
+        check('play: ' + name + ' ends the wait', t.starts.length === 1 && t.answer instanceof t.w.TypeError, t.answer + ' ' + t.detail());
+    }
+    // The page's theme song plays, and jellyfin-web stops it as the page is left (stopIfPlaying, naming no player).
+    const page = await queue(songs());
+    page.pm.stop();
+    await wait(1000);
+    await playTheme(page);
+    page.server.status = 0;
+    picks(page);
+    await wait(3000);
+    page.pm.stop();
+    await page.back(10000);
+    check('play: not the stop of a page\'s theme song as it is left', page.starts[page.starts.length - 1] === 'picked', page.answer + ' ' + page.detail());
+    // The same, the theme song stopped by the user's Stop key first: jellyfin-web's own stop still comes.
+    const key = await queue(songs()), stopKey = () => key.pm.stop();
+    key.pm.stop();
+    await wait(1000);
+    await playTheme(key);
+    key.w.document.addEventListener('keydown', stopKey);
+    key.w.document.dispatchEvent(new key.w.Event('keydown'));
+    await wait(1000);
+    key.server.status = 0;
+    picks(key);
+    await wait(3000);
+    key.w.document.addEventListener('viewshow', stopKey);
+    key.w.document.dispatchEvent(new key.w.Event('viewshow'));
+    await wait(3000);
+    const kept = key.answer === 'none';
+    key.w.document.dispatchEvent(new key.w.Event('keydown'));
+    await key.back(10000);
+    check('play: nor once the user had stopped the theme song; their Stop key ends it', kept && key.starts[key.starts.length - 1] === 'theme' && key.answer instanceof key.w.TypeError, kept + ' ' + key.answer + ' ' + key.detail());
+    // Its menu's Stop, the theme song playing.
+    const menu = await queue(songs());
+    menu.pm.stop();
+    await wait(1000);
+    await playTheme(menu);
+    menu.server.status = 0;
+    picks(menu);
+    await wait(3000);
+    const entry = menu.w.document.body.appendChild(menu.w.document.createElement('button'));
+    entry.className = 'actionSheetMenuItem';
+    entry.setAttribute('data-id', 'stopPlayback');
+    entry.click();
+    await wait(300); // the menu closes first
+    menu.pm.stop();
+    await menu.back(10000);
+    check('play: a Stop in the menu of the bar ends it, a theme song playing', menu.starts[menu.starts.length - 1] === 'theme' && menu.answer instanceof menu.w.TypeError, menu.answer + ' ' + menu.detail());
+    // The Stop of the Android app's notification: from outside the page, so no event.
+    const app = await queue(songs(), { app: true });
+    app.w.NavigationHelper = {}; // set before its playbackManager is (NavigationPlugin.js)
+    app.w.NavigationHelper.playbackManager = app.pm;
+    app.pm.stop();
+    await wait(1000);
+    await playTheme(app);
+    app.server.status = 0;
+    picks(app);
+    await wait(3000);
+    app.w.NavigationHelper.playbackManager.stop();
+    await app.back(10000);
+    check('play: a Stop in the Android app\'s notification ends it, a theme song playing', app.starts[app.starts.length - 1] === 'theme' && app.answer instanceof app.w.TypeError, app.answer + ' ' + app.detail());
+    // A theme song that never played, the queue waiting: there is none to stop.
+    const none = await waiting(songs());
+    playTheme(none).catch(() => {});
+    picks(none);
+    await wait(3000);
+    none.pm.stop();
+    await none.back(20000);
+    check('play: a Stop ends it after a theme song that was not played', none.starts.join() === 'song1', none.answer + ' ' + none.detail());
+    const idle = await pressed({ idle: true });
+    idle.pm.stop();
+    await idle.back(20000);
+    check('play: so does one with nothing playing', idle.starts.length === 1, idle.detail());
+    const twice = await queue(songs());
+    twice.pm.stop();
+    await wait(1000);
+    await playTheme(twice);
+    await twice.pm.play({ items: [songItem('other')] });
+    await wait(1000);
+    twice.server.status = 0;
+    picks(twice);
+    await wait(3000);
+    twice.pm.stop();
+    await twice.back(10000);
+    check('play: but the user\'s, once something else has started after a theme song', twice.starts[twice.starts.length - 1] === 'other', twice.detail());
+    const two = await pressed();
+    picks(two, 'other');
+    await wait(5000);
+    await two.back(20000);
+    check('play: something else picked takes its place', two.starts.join() === 'song1,other', two.detail());
+    const long = await pressed({}, LIMIT + 5000), asked = long.asked.length;
+    await long.back(20000);
+    check('play: given up after five minutes, with a word', long.notes.length === 2 && /Press Play again/.test(long.notes[1]) && long.starts.length === 1 && long.asked.length === asked && long.answer instanceof long.w.TypeError, long.detail());
+    const theme = await pressed({ idle: true });
+    playTheme(theme).catch(() => {});
+    await theme.back(10000);
+    check('play: a page\'s theme song doesn\'t end the wait', theme.starts[theme.starts.length - 1] === 'picked', theme.detail());
+});
+test('server-wait', async check => {
+    // Pressed soon after another wait's note: the press has its own.
+    const t = await waiting(songs());
+    t.server.status = 0;
+    picks(t);
+    await wait(5000);
+    check('play: the note is said for the press, however soon after another', t.notes.length === 2, t.detail());
+    await t.back(6000);
+    check('play: picked while the next song waits: it plays, and that song never does', t.starts.join() === 'song1,picked' && !t.said(), t.detail());
+    // The song playing ends meanwhile.
+    const ends = await pressed();
+    ends.media.finish(ends.lastElement());
+    await wait(5000);
+    await ends.back(6000);
+    check('play: the song before it ends meanwhile: the pick plays, not the next one', ends.starts.join() === 'song1,picked' && !ends.said(), ends.detail());
+    // The pick turns out to be gone: the queue goes on.
+    const gone = await waiting(songs());
+    picks(gone);
+    await wait(3000);
+    gone.server.fetch = what => Promise.resolve({ status: what === 'items' ? 404 : 200, ok: true });
+    await wait(8000);
+    check('play: a pick the server then refuses leaves the queue to go on', gone.starts.join() === 'song1,song2' && gone.answer.status === 404, gone.answer + ' ' + gone.detail());
+});
+test('server-wait', async check => {
+    for (const [name, opts, status, before] of [
+        ['refused with 404', {}, 404], ['refused with 500', {}, 500], ['another plugin\'s play', { aspectRatio: 'other-1' }, 0],
+        ['a SyncPlay group\'s', {}, 0, x => { x.pm.syncPlayEnabled = true; }]
+    ]) {
+        const x = await queue(songs());
+        if (before) { before(x); }
+        x.server.status = status;
+        picks(x, 'picked', opts);
+        await wait(5000);
+        check('play: ' + name + ' is left alone', x.asked.join() === 'items' && x.answer !== 'none' && !x.notes.length, x.answer + ' ' + x.detail());
+    }
+});
+test('server-wait', async check => {
+    // A row of a long list: its items are asked for 40 at a time, all in the play's own turn.
+    const ids = listOf(100);
+    const t = await pressed({ options: { ids } }), notes = t.notes.length;
+    await wait(60000);
+    await t.back(5000);
+    check('play: a row of a list of 100: it waits, and plays', t.starts.join() === 'song1,picked' && notes === 1 && t.notes.length === 1 && appliedCount(t.w, 'server-wait') === 1, notes + ' ' + t.answer + ' ' + t.detail());
+    const stopped = await pressed({ options: { ids } });
+    stopped.stop();
+    await wait(1000);
+    const asked = stopped.asked.length;
+    await stopped.back(20000);
+    check('play: and a Stop ends it all', stopped.starts.length === 1 && stopped.asked.length === asked, asked + ' ' + stopped.asked.length);
+    // A play that says nothing of when it settles, as another script may have made it.
+    const mute = await queue(songs(), { mute: true });
+    mute.server.status = 0;
+    mute.pm.play({ ids: ['picked'], serverId: 'srv1' });
+    await wait(3000);
+    mute.pm.play({ ids: ['other'], serverId: 'srv1' });
+    await wait(3000);
+    await mute.back(5000);
+    check('play: one that answers with no promise is held, and ended by the next, too', mute.starts.join() === 'song1,other', mute.detail());
+    const others = await pressed({ other: true, status: 200 }, 500);
+    check('play: another script\'s request in its turn is its own', others.starts.join() === 'song1,picked', others.detail());
+    const reports = await pressed({ reports: true });
+    await reports.back(5000);
+    check('play: waits too with a report of the fixes\' own sent in its turn', reports.starts.join() === 'song1,picked', reports.detail());
+});
+test('server-wait', async check => {
+    // The server has just started, and takes 15 s over each answer.
+    const t = await waiting(songs(), { status: 503 }, 3000);
+    t.server.fetch = () => new Promise(yes => { setTimeout(yes, 15000, { status: 200, ok: true }); });
+    await wait(50000);
+    check('next: a server slow to answer after a refusal is heard', t.starts.join() === 'song1,song2' && !t.said(), t.detail());
+});
+test('server-wait', async check => {
+    // The answers come while the ping is out, which then fails: what reads them is left alone.
+    const t = await queue(songs()), answer = { status: 200, ok: true };
+    t.server.fetch = what => new Promise((yes, no) => { setTimeout(what === 'Enabled' ? no : yes, { Enabled: 3000, items: 12000 }[what] || 5, answer); });
+    picks(t, 'picked', { ids: listOf(100) });
+    await wait(14000);
+    const aborted = t.signals.filter(signal => signal && signal.aborted).length;
+    check('play: a list answered as the server is asked whether it is there: not given up', t.starts.join() === 'song1,picked' && !aborted, aborted + ' ' + t.detail());
+});
+// A Shuffle with a filter on, of two albums, the server away; ms after it.
+async function filteredShuffle(ms = 20000) {
+    const t = await queue(songs(), { fixes: ['server-wait', 'filtered-play'] });
+    Object.assign(t.pm, {
+        translateItemsForPlayback: async items => items,
+        getItemsForPlayback: (id, q) => t.w.fetch('http://srv/Users/u1/Items?ParentId=' + q.ParentId).then(res => (res.status < 400 ? { Items: [songItem('of-' + q.ParentId)] } : Promise.reject(res)))
+    });
+    t.server.status = 0;
+    t.spinner.on = true;
+    picks(t, undefined, { ids: undefined, items: ['a', 'b'].map(Id => ({ Id, Type: 'MusicAlbum', IsFolder: true, ServerId: 'srv1' })), queryOptions: { ParentId: 'lib', SortBy: ['Random'] } });
+    await wait(ms);
+    return t;
+}
+test('server-wait', async check => {
+    // Shuffle with a filter on, two albums: filtered-play asks for their songs, and calls play after.
+    const t = await filteredShuffle(), waits = t.starts.length === 1 && t.notes.join('|') === NOTE && !t.spinner.on;
+    await t.back();
+    check('play: a filtered Shuffle waits too, and plays all of it', waits && t.starts.length === 2 && /^of-/.test(t.starts[1]) && t.pm._playQueueManager.getPlaylist().length === 2, waits + ' ' + t.answer + ' ' + t.detail());
+    const stopped = await filteredShuffle();
+    stopped.stop();
+    await stopped.back(10000);
+    check('play: and a Stop ends it', stopped.starts.length === 1 && stopped.answer instanceof stopped.w.TypeError, stopped.answer + ' ' + stopped.detail());
+});
+// A press on a page that asks for a list first, and plays it once it comes: opts.el, what is clicked (its attributes);
+// opts.menu, an entry of a menu clicked before.
+async function pressedOn(opts) {
+    const t = await queue(songs()), url = 'http://srv' + (opts.url || '/Playlists/p1/Items?UserId=u1');
+    t.server.status = 0;
+    const ask = () => t.w.fetch(url).then(res => (res.status < 400 ? t.pm.play({ items: [songItem('listed'), songItem('second')] }) : Promise.reject(res))).catch(e => { t.failed = e; });
+    const el = t.w.document.body.appendChild(t.w.document.createElement('button'));
+    Object.entries(opts.el || {}).forEach(([name, value]) => el.setAttribute(name, value));
+    if (opts.later) { el.addEventListener('click', () => { setTimeout(ask, 300); }); } else { el.addEventListener('click', ask); }
+    el.click();
+    await wait(5000);
+    return t;
+}
+test('server-wait', async check => {
+    for (const [name, opts] of [
+        ['a song in a playlist', { el: { class: 'listItem itemAction', 'data-action': 'playallfromhere' } }],
+        ['"Play from here" in its menu', { el: { class: 'actionSheetMenuItem', 'data-id': 'playallfromhere' }, later: true }],
+        ['a list\'s Play', { el: { class: 'btnPlay' }, url: '/Users/u1/Items?Limit=300' }],
+        ['a tab\'s Play All', { el: { class: 'btnPlayAll' }, url: '/Users/u1/Items/lib' }],
+        ['a list\'s Shuffle', { el: { class: 'btnShuffle' }, url: '/Users/u1/Items?SortBy=Random' }],
+        ['a list of artists\'s Play', { el: { class: 'btnPlay' }, url: '/Artists?UserId=u1' }],
+        ['a list of recordings\' Play', { el: { class: 'btnPlay' }, url: '/LiveTv/Recordings?UserId=u1' }],
+        ['an instant mix from a card', { el: { class: 'card itemAction', 'data-action': 'instantmix' }, url: '/Items/a1/InstantMix?UserId=u1' }],
+        ['an instant mix', { later: true, url: '/Items/a1/InstantMix?UserId=u1' }]
+    ]) {
+        const t = await pressedOn(opts), waits = t.starts.length === 1 && t.notes.join('|') === NOTE;
+        await t.back();
+        check('press: ' + name + ' waits, and plays', waits && t.starts.join() === 'song1,listed' && !t.failed, waits + ' ' + t.failed + ' ' + t.detail());
+        const stopped = await pressedOn(opts);
+        stopped.stop();
+        await stopped.back(10000);
+        check('press: ' + name + ': a Stop ends it', stopped.starts.length === 1 && !!stopped.failed, stopped.detail());
+    }
+    for (const [name, opts] of [
+        ['a card opened', { el: { class: 'itemAction', 'data-action': 'link' }, url: '/Users/u1/Items/a1' }],
+        ['a menu\'s other entry', { el: { class: 'actionSheetMenuItem', 'data-id': 'edit' }, later: true, url: '/Users/u1/Items/a1' }],
+        ['a list\'s next page', { el: { class: 'btnNextPage' }, url: '/Users/u1/Items?StartIndex=100' }]
+    ]) {
+        const t = await pressedOn(opts);
+        check('press: ' + name + ' is left alone', !!t.failed && !t.notes.length && t.asked.length === 1, t.detail());
+    }
+});
+test('server-wait', async check => {
+    // "Play from here" of a page's own list calls play at once: the queue's next request isn't taken for its.
+    const t = await queue(songs());
+    t.server.status = 0;
+    const entry = t.w.document.body.appendChild(t.w.document.createElement('button'));
+    entry.className = 'actionSheetMenuItem';
+    entry.setAttribute('data-id', 'playallfromhere');
+    entry.addEventListener('click', () => picks(t));
+    entry.click();
+    await wait(1000);
+    t.media.finish(t.lastElement());
+    await wait(5000);
+    const waits = t.answer === 'none';
+    await t.back(6000);
+    check('press: "Play from here" that plays at once: it waits on as the song before it ends, and plays', waits && t.starts.join() === 'song1,picked' && !t.said(), waits + ' ' + t.detail());
+});
+test('server-wait', async check => {
+    // Jellyfin as it starts: its ping is answered, the rest refused.
+    for (const [name, press] of [['the next song', t => t.next()], ['a Play', t => picks(t)], ['a filtered Shuffle', null]]) {
+        const t = press ? await queue(songs()) : await filteredShuffle(1000);
+        let up = false;
+        t.server.fetch = what => fetched(up || what === 'Ping' ? 200 : 503);
+        if (press) { press(t); }
+        await wait(20000);
+        const waits = t.starts.length === 1 && !t.said() && t.notes.join('|') === NOTE;
+        up = true;
+        await wait(3000);
+        check('a server still starting: ' + name + ' waits, and plays', waits && t.starts.length === 2 && !t.said() && !t.pm.errors.length, waits + ' ' + t.detail());
+    }
+    // Refused in passing with the server there, then away, then refused once more as it returns.
+    for (const [name, gone] of [['away', 0], ['silent', 'silence']]) {
+        const t = await queue(songs());
+        let refuse = 1, away = false;
+        t.server.fetch = what => fetched(away ? gone : what === 'song2' && refuse-- > 0 ? 502 : 200);
+        t.next();
+        await wait(100);
+        away = true;
+        await wait(120000);
+        refuse = 1;
+        away = false;
+        await wait(25000);
+        check('next: refused once, ' + name + ' for a while, and refused once more: it plays', t.starts.join() === 'song1,song2' && !t.said(), t.detail());
+    }
+});
+test('server-wait', async check => {
+    // The next song refused by a proxy each time, as a pick is on its way, or once it is out of the queue.
+    const t = await queue(songs());
+    t.server.fetch = what => wait(what === 'items' ? 9000 : 5).then(() => fetched(what === 'song2' ? 502 : 200));
+    t.next();
+    await wait(1000);
+    picks(t);
+    await wait(20000);
+    check('next: refused each time as a pick is on its way: the pick plays, no error', t.starts.join() === 'song1,picked' && !t.said(), t.detail());
+    const out = await queue(songs());
+    out.server.fetch = what => fetched(what === 'song2' ? 502 : 200);
+    out.next();
+    await wait(1000);
+    out.pm.removeFromPlaylist([out.pm._playQueueManager.getPlaylist()[1].PlaylistItemId]);
+    await wait(5000);
+    check('next: refused each time, and taken out of the queue: the one after it plays', out.starts.join() === 'song1,song3' && !out.said(), out.detail());
+});
+test('server-wait', async check => {
+    // The menu's entry picked as the queue's next item waits: the fix's own ping isn't the press.
+    const t = await waiting(songs(), { status: 'silence' }, 1000), url = 'http://srv/Playlists/p1/Items?UserId=u1';
+    const entry = t.w.document.body.appendChild(t.w.document.createElement('button'));
+    entry.className = 'actionSheetMenuItem';
+    entry.setAttribute('data-id', 'playallfromhere');
+    await wait(8900);
+    entry.click();
+    await wait(300); // the ping goes in it
+    t.w.fetch(url).then(res => (res.status < 400 ? t.pm.play({ items: [songItem('listed')] }) : Promise.reject(res))).catch(() => {});
+    await wait(5000);
+    await t.back(25000);
+    check('press: "Play from here" as the next song waits: it plays, not that song', t.starts.join() === 'song1,listed' && !t.said(), t.detail());
+});
+test('server-wait', async check => {
+    // A list a proxy gives up each time, the server there: Jellyfin's, soon. In a filtered Shuffle, left out.
+    const gone = { status: 504, ok: false }, fine = { status: 200, ok: true };
+    const t = await queue(songs());
+    t.server.fetch = what => Promise.resolve(what === 'items' ? gone : fine);
+    picks(t);
+    await wait(10000);
+    const said = p => p.notes.length === 1 && /^The server took too long/.test(p.notes[0]) && !p.spinner.on;
+    check('play: a list the server\'s proxy refuses each time: left to Jellyfin, and said', t.answer.status === 504 && t.starts.length === 1 && said(t), t.answer + ' ' + t.notes + ' ' + t.detail());
+    const slow = await queue(songs());
+    slow.server.fetch = what => new Promise(yes => { setTimeout(yes, what === 'items' ? 60000 : 5, what === 'items' ? gone : fine); });
+    picks(slow);
+    await wait(75000);
+    check('play: the same after a minute each time', slow.answer.status === 504 && said(slow), slow.answer + ' ' + slow.notes + ' ' + slow.detail());
+    const next = await queue(songs());
+    next.server.fetch = what => Promise.resolve(what === 'song2' ? gone : fine);
+    next.next();
+    await wait(10000);
+    check('next: an item the server\'s proxy refuses each time: Jellyfin says so', next.said() === 'ErrorDefault', next.detail());
+    const mixed = await filteredShuffle();
+    mixed.server.fetch = (what, init, url) => Promise.resolve(/ParentId=a/.test(url) ? gone : fine);
+    await wait(6000);
+    check('play: in a filtered Shuffle, the rest plays', mixed.starts[1] === 'of-b', mixed.answer + ' ' + mixed.detail());
+    // Another device picked, and something played there, while it waits: no spinner left.
+    for (const [name, press] of [['a filtered Shuffle', filteredShuffle], ['a Play', ms => pressed({}, ms)]]) {
+        const cast = await press(1000), shown = cast.spinner.on;
+        const here = cast.pm.getCurrentPlayer;
+        cast.pm.getCurrentPlayer = () => ({ isLocalPlayer: false, name: 'tv' });
+        cast.spinner.show = () => {}; // as jellyfin-web leaves it for a play there (playbackmanager.js 2118-2125)
+        Promise.resolve(cast.pm.play({ ids: ['photo1'] })).catch(() => {});
+        await wait(1000);
+        cast.pm.getCurrentPlayer = here;
+        check('play: ' + name + ' given up for a play on another device: no spinner left', shown && !cast.spinner.on, shown + ' ' + cast.detail());
+    }
+});
+test('server-wait', async check => {
+    // A Stop just after a Next whose request hangs, the server there: nothing starts after it.
+    const t = await queue(songs()), answer = { status: 200, ok: true };
+    t.server.fetch = what => (what === 'song2' && t.asked.length < 2 ? new Promise(() => {}) : Promise.resolve(answer));
+    t.next();
+    await wait(3000);
+    t.stop();
+    await wait(30000);
+    check('next: a Stop while its request hangs, the server there: nothing starts after it', t.starts.length === 1 && t.asked.length === 1, t.detail());
+});
+test('server-wait', async check => {
+    // The album's page opened before the song has asked for its album (its playback info on the way): each hears its own.
+    const t = await queue(albumSongs(), { between: 1000 });
+    let page = 'none';
+    t.w.document.addEventListener('viewshow', () => {
+        t.w.fetch('http://srv/Users/u1/Items/album1').then(() => { page = 'answered'; }, () => { page = 'refused'; });
+    });
+    t.next();
+    await wait(500);
+    viewEvent(t.w.document.body, 'viewshow');
+    await wait(200);
+    const answered = page;
+    t.server.status = 0;
+    await wait(5000);
+    const waits = !t.said() && t.starts.length === 1;
+    await t.back(4000);
+    check('later: a page that asks for the album first: the song still waits for its own', waits && t.starts.join() === 'song1,song2' && answered === 'answered', answered + ' ' + waits + ' ' + t.detail());
+});
+test('server-wait', async check => {
+    // A request that hangs on a connection that died (jellyfin-web's API client sets its requests no limit).
+    const never = () => new Promise(() => {});
+    for (const [name, away] of [['back soon', 5000], ['back later', 60000]]) {
+        const t = await queue(songs());
+        t.server.fetch = never;
+        t.spinner.on = true;
+        picks(t);
+        await wait(away);
+        const quiet = t.starts.length === 1 && t.notes.length === (away > 30000 ? 1 : 0) && t.spinner.on === away < 30000;
+        t.server.fetch = null;
+        await t.back(13000);
+        check('play: its request hangs, the server ' + name + ': it plays', quiet && t.starts.join() === 'song1,picked' && !t.said(), quiet + ' ' + t.answer + ' ' + t.detail());
+    }
+    // Shuffle in a big library: the server is there, and takes its time.
+    const answer = { status: 200, ok: true };
+    for (const [name, takes, by, tries, ids] of [['a list', 28, 29, 2], ['a longer one', 45, 46, 3], ['one of 160', 45, 46, 7, listOf(160)], ['one of 300', 45, 101, 24, listOf(300)]]) {
+        const slow = await queue(songs());
+        slow.server.fetch = what => new Promise(yes => { setTimeout(yes, what === 'items' ? takes * 1000 : 5, answer); });
+        slow.spinner.on = true;
+        picks(slow, 'picked', ids && { ids });
+        await wait((takes - 1) * 1000);
+        const said = slow.notes.length + ' ' + slow.spinner.on;
+        await wait((by - takes + 1) * 1000);
+        check('play: ' + name + ' the server takes ' + takes + ' s over: no word of a lost connection, asked for seldom, and it plays', said === '0 true' && !slow.notes.length && slow.starts.join() === 'song1,picked' && slow.asked.filter(what => what === 'items').length <= tries, said + ' ' + slow.detail());
+    }
+    // Two in a row whose connections die.
+    const again = await queue(songs());
+    again.server.fetch = what => (what === 'items' && again.asked.filter(x => x === 'items').length < 3 ? never() : Promise.resolve(answer));
+    picks(again);
+    await wait(40000);
+    check('play: asked for again after two that hang', again.starts.join() === 'song1,picked', again.detail());
+    // Lists asked for in several requests, over a browser's six connections, all dead (some taken by others): let go of.
+    for (const [ids, others] of [[300, 0], [160, 2], [120, 3], [80, 4]]) {
+        let dead = true, busy = others;
+        const queued = [], full = await queue(songs());
+        const next = () => { while (busy < 6 && queued.length) { busy++; queued.shift()(); } };
+        full.server.fetch = (what, init) => new Promise(yes => {
+            const free = () => { busy--; next(); };
+            const go = () => {
+                if (!dead) { yes(answer); free(); return; }
+                if (init.signal) { init.signal.addEventListener('abort', free); }
+            };
+            queued.push(go);
+            if (init.signal) { init.signal.addEventListener('abort', () => { if (queued.includes(go)) { queued.splice(queued.indexOf(go), 1); } }); }
+            next();
+        });
+        picks(full, 'picked', { ids: listOf(ids) });
+        await wait(15000);
+        dead = false;
+        await wait(12000);
+        check('play: a list of ' + ids + ' whose requests took all of the browser\'s connections: let go of, and it plays', full.starts.join() === 'song1,picked', busy + ' ' + full.detail());
+    }
+    // Eight requests that hang, then a server that takes 45 s over each: the try that gets somewhere is let finish.
+    const parts = await queue(songs());
+    let sent = 0;
+    parts.server.fetch = what => (what === 'items' && ++sent <= 8 ? never() : new Promise(yes => { setTimeout(yes, what === 'items' ? 45000 : 5, answer); }));
+    picks(parts, 'picked', { ids: listOf(300) });
+    await wait(102000);
+    check('play: a try that some of the answers came to is not given up', parts.starts.join() === 'song1,picked' && !parts.notes.length, parts.detail());
+    // The connection works again after 12 s: heard of by the browser, or not.
+    for (const online of [false, true]) {
+        const t = await queue(songs());
+        let there = false;
+        t.server.fetch = () => new Promise(yes => { if (there) { setTimeout(yes, 100, answer); } });
+        picks(t);
+        await wait(online ? 3000 : 12000);
+        there = true;
+        if (online) { t.w.dispatchEvent(new t.w.Event('online')); }
+        await wait(online ? 1000 : 11000);
+        check('play: its request hangs, the connection back ' + (online ? 'and said to be' : 'at 12 s') + ': it plays soon', t.starts.join() === 'song1,picked', t.detail());
+    }
+    // The connection that carried it died, the server there all along.
+    const lost = await queue(songs());
+    lost.server.fetch = what => (what === 'items' && lost.asked.length === 1 ? never() : Promise.resolve(answer));
+    picks(lost);
+    await wait(12000);
+    check('play: asked for again on a connection that works', lost.starts.join() === 'song1,picked' && !lost.notes.length, lost.detail());
+    const hung = await queue(songs());
+    hung.server.fetch = what => (what === 'items' ? never() : Promise.resolve(answer)); // the server there: the list is asked for anew
+    picks(hung);
+    await wait(200000);
+    const lists = hung.signals.filter((signal, i) => hung.asked[i] === 'items'), open = lists.filter(signal => !signal || !signal.aborted).length;
+    hung.stop();
+    check('play: requests that hang are given up as another is made, but for the first and the last two', hung.asked.filter(what => what === 'items').length > 3 && open <= 3 && lists.every(signal => signal.aborted), hung.asked.length + ' ' + open);
+    const fresh = await queue(songs());
+    fresh.server.fetch = never;
+    picks(fresh);
+    await wait(25000);
+    fresh.stop();
+    const stopped = await queue(songs());
+    stopped.server.fetch = never;
+    stopped.spinner.on = true;
+    picks(stopped);
+    await wait(5000);
+    stopped.stop();
+    await wait(1000);
+    const over = stopped.answer instanceof stopped.w.TypeError && !stopped.spinner.on;
+    stopped.server.fetch = null;
+    await wait(20000);
+    check('play: asked for again past the browser\'s cache, which would keep it behind the one that hangs', fresh.caches.length > 1 && fresh.caches.slice(1).every(cache => cache === 'no-store'), fresh.caches.join());
+    check('play: a Stop ends one that hangs, and its spinner', over && stopped.starts.length === 1, over + ' ' + stopped.detail());
+    const book = await pressed();
+    Promise.resolve(book.pm.play({ items: [songItem('other')], aspectRatio: 'other-1' })).catch(() => {});
+    await book.back(10000);
+    check('play: another plugin\'s play takes its place too', !book.starts.includes('picked'), book.detail());
+});
 test('server-wait', async check => {
     const t = await playing([503, 200], { fixes: ['wake-audio'] }), s = await segmentAsked(() => 503, { fixes: ['wake-audio'] });
     t.media.fail(t.el, 2);
@@ -956,4 +1860,6 @@ test('server-wait', async check => {
     check('off: both failures are Jellyfin\'s', s.heard.join() === 'error 503' && t.pm.errors.length === 1 && !t.asked.length, s.heard.join() + ' ' + t.heard());
     const next = await waiting(songs(), { fixes: ['wake-audio'] }, 100);
     check('off: so is the next item\'s', next.said() === 'ErrorDefault' && next.asked.length === 1, next.detail());
+    const play = await pressed({ fixes: ['wake-audio'] });
+    check('off: and a Play\'s', play.asked.join() === 'items' && play.answer instanceof play.w.TypeError && play.spinner.on, play.detail());
 });
