@@ -2140,7 +2140,7 @@ run(async () => {
         w.close();
     }
     {
-        // ... the home rows': asked for again on a later way home
+        // ... the home rows': asked for again
         const { w, calls } = await setup('#/home');
         await wait(3200);
         const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
@@ -2155,17 +2155,14 @@ run(async () => {
         w.location.hash = '#/movies';
         await wait(200);
         w.location.hash = '#/home';
-        await wait(3200); // asked for (it throws), and the 3 s before the rows are asked for again
         const asked = homeAsks();
-        w.location.hash = '#/movies';
-        await wait(200);
-        w.location.hash = '#/home';
-        await wait(300);
-        check('... the home rows\' request throwing before it goes out: asked for again on a later way home', thrown > 1 && homeAsks() > asked, thrown + ' ' + asked + ' ' + homeAsks());
+        await wait(3200); // asked for (it throws), then again
+        check('... the home rows\' request throwing before it goes out: asked for again', thrown === 2 && homeAsks() === asked + 1, thrown + ' ' + asked + ' ' + homeAsks());
         w.close();
     }
-    // ---------------- the home rows refused (a server restarting): asked for again in 10 s, then 20, 40... up to the poll's
-    // 5 minutes, not first at the poll (dogear-bug-rows-failed-wait)
+    // ---------------- the home rows refused (a weak signal, a server restarting): asked for again at once when it was the
+    // load's early request, then in 1 s, 2, 4... up to the poll's 5 minutes, not first at the poll
+    // (dogear-bug-rows-failed-wait, dogear-bug-home-rows-late-first-request)
     const refuseHome = state => d => {
         const api = d.defaultView.ApiClient, getJSON = api.getJSON;
         api.getJSON = url => (/Audiobooks\/Home/.test(url) && ++state.asks && state.down ? REFUSED() : getJSON(url));
@@ -2174,30 +2171,36 @@ run(async () => {
         const state = { down: true, asks: 0 };
         const { w, doc } = await setup('#/home', { __before: refuseHome(state) });
         await wait(3200);
-        const homeAsks = () => state.asks, refused = homeAsks();
-        const noRows = doc.querySelectorAll('.abp-shelf').length === 0;
+        const refused = state.asks, noRows = doc.querySelectorAll('.abp-shelf').length === 0;
         state.down = false;
-        const realNow = w.Date.now.bind(w.Date);
-        w.Date.now = () => realNow() + 11000;
-        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 1500);
-        check('home rows refused on load, then answered: asked again within 10 s, and the rows show', refused >= 1 && noRows && homeAsks() === refused + 1
-            && doc.querySelectorAll('.abp-shelf').length > 0, { refused, asks: homeAsks(), noRows });
-        w.Date.now = realNow;
+        await wait(5200);
+        check('home rows refused on load, then answered: asked again within seconds, once, and the rows show', refused >= 2 && noRows && state.asks === refused + 1
+            && doc.querySelectorAll('.abp-shelf').length > 0, { refused, asks: state.asks, noRows });
+        w.close();
+    }
+    for (const settingsToo of [false, true]) {
+        // Only the load's first request fails, before the settings come or with their first request.
+        let homes = 0, settings = 0, asked = null, came = null;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Audiobooks\/Home/.test(url) && !homes++) { asked = win.performance.now(); return REFUSED(); }
+                return /Client\/Config/.test(url) && !settings++ && settingsToo ? REFUSED() : wait(100).then(() => getJSON(url));
+            };
+        } });
+        await waitFor(() => (came = doc.querySelectorAll('.abp-shelf').length > 0 ? w.performance.now() : null), 9000);
+        check('the first home rows request refused' + (settingsToo ? ', the settings\' too' : '') + ': the rows come ' + (settingsToo ? 'with the settings' : 'at once') + ', asked for once more',
+            came !== null && came - asked < (settingsToo ? 2500 : 900) && homes === 2, { ms: came === null ? 'never' : Math.round(came - asked), homes });
         w.close();
     }
     {
-        const state = { down: true, asks: 0 };
-        const { w } = await setup('#/home', { __before: refuseHome(state) });
-        await wait(3200);
-        const homeAsks = () => state.asks, first = homeAsks();
-        const realNow = w.Date.now.bind(w.Date), counts = [];
-        for (const ahead of [11000, 25000, 32000, 60000, 73000]) {
-            w.Date.now = () => realNow() + ahead;
-            await wait(1200);
-            counts.push(homeAsks() - first);
-        }
-        check('home rows refused each time: asked again after 10 s, then 20 s, then 40 s, not more often', counts.join(',') === '1,1,2,2,3', counts.join(','));
-        w.Date.now = realNow;
+        const state = { down: true, asks: 0 }, at = [];
+        const { w } = await setup('#/home', { __before: d => { refuseHome(state)(d); const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => { if (/Audiobooks\/Home/.test(url)) { at.push(win.performance.now()); } return getJSON(url); }; } });
+        await wait(20000);
+        const gaps = at.slice(1).map((t, i) => (t - at[i]) / 1000);
+        check('home rows refused each time: asked again at once, then after 1 s, 2, 4 and 8, not more often', gaps.length === 5 && gaps[0] < 1
+            && [1, 2, 4, 8].every((s, i) => gaps[i + 1] >= s && gaps[i + 1] < s + 1.5), gaps.map(g => g.toFixed(1)).join(','));
         w.close();
     }
     {

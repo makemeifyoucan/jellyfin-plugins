@@ -6869,8 +6869,9 @@
             }
             placeShelf();
         }, function () {
-            // Refused (a server restarting) or not sent: asked again in 10 s, 20, 40... up to the poll's 5 minutes.
-            shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 10000 };
+            // Refused (a server restarting) or not sent (a weak signal): asked again in 1 s, 2, 4... up to the poll's 5
+            // minutes, as TanStack Query, which jellyfin-web asks with, doubles its waits from 1 s.
+            shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 1000 };
             shelfLoaded();
         });
     }
@@ -9560,8 +9561,12 @@
         // A load that starts on home asks for the rows right away, alongside the settings, instead of after them (one
         // round trip fewer before the rows show). Skipped when the last settings seen on this device had every row off.
         if (isHome() && !earlyHome && store('homeRows') !== '0') {
-            earlyHome = { at: Date.now(), promise: api.get('Home') };
-            earlyHome.promise.catch(function () {});
+            var early = earlyHome = { at: Date.now(), promise: api.get('Home') };
+            early.promise.catch(function () {
+                if (earlyHome === early) {
+                    earlyHome = null; // failed before the settings came: asked again once they have, or with their next try
+                }
+            });
         }
         // An answer for a user who has since signed out (start() found someone else while it was on its way, or the
         // ApiClient has: a start() that threw before it looked): the settings of the one signed in now are asked for
