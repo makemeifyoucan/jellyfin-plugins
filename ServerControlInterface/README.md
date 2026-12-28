@@ -409,7 +409,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   first and 16 MB in all; the page says so, and when the newest entry it read was written, not whether every error is
   there: a log can end or change its format without a trace. The health alerts' findings, each with a key that changes
   only when the finding does, go to the dashboard's pages in `Status`, which they ask for every 5 minutes; a device
-  keeps the keys it dismissed in its local storage. When each failing task began to fail, which Jellyfin doesn't keep, is
+  keeps the keys it dismissed in its local storage, under this server's id. When each failing task began to fail, which Jellyfin doesn't keep, is
   in `plugins/configurations/ServerControlInterface/failing-tasks.json`.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check

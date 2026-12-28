@@ -1725,7 +1725,7 @@
             var p = prefs();
             p.alertsSeen = p.alertsSeen || {};
             alertsShown.forEach(function (k) { // those shown, even if another tab's Dismiss moved others up meanwhile
-                p.alertsSeen[k] = Date.now();
+                p.alertsSeen[seenKey(k)] = Date.now();
             });
             savePrefs(p);
             renderPlan();
@@ -1768,6 +1768,12 @@
         }
     }
 
+    // The name an alert is dismissed under: this server's own, as another at the same address (another base URL) shares the
+    // device's storage and can have the same alert.
+    function seenKey(k) {
+        return OPT.server + '|' + k;
+    }
+
     // The health alerts not dismissed on this device, but not on the health page, which shows them.
     function alertsToShow() {
         var all = status && status.Alerts;
@@ -1776,7 +1782,7 @@
         }
         var seen = prefs().alertsSeen || {};
         return all.filter(function (a) {
-            return !seen[a.Key];
+            return !seen[seenKey(a.Key)];
         });
     }
 
@@ -1794,9 +1800,11 @@
         Object.keys(seen).forEach(function (k) {
             if (now - seen[k] > T.forgetAfter) {
                 delete seen[k]; // not seen here for a day: maybe gone and back meanwhile
-            } else if (all.some(function (a) {
-                return a.Key === k;
-            })) {
+            }
+        });
+        all.forEach(function (a) {
+            var k = seenKey(a.Key);
+            if (seen[k] || seen[a.Key]) { // a.Key alone: dismissed by 0.6.0.0 or older, for whichever server; gone in a day
                 seen[k] = now;
             }
         });

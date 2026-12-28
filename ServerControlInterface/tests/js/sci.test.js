@@ -2994,6 +2994,9 @@ run(async () => {
 
     // The health alerts: what the server's check every few minutes found, on administrators' dashboard pages until
     // dismissed on this device.
+    // The alerts dismissed on this device for a server, as the server names them.
+    const seenOn = (t, server = 'srv1') => Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs') || '{}').alertsSeen || {})
+        .filter(k => k.startsWith(server + '|')).map(k => k.slice(server.length + 1));
     {
         const server = makeServer();
         const disk = { Key: 'disk:media:Error', Problem: true, Text: 'Low disk: /media has 2 GB left.' };
@@ -3001,7 +3004,7 @@ run(async () => {
         const task = { Key: 'task:Scan:1', Problem: false, Text: 'Scan media library failed at 03:00.' };
         server.alerts = [disk, folder, task];
         const t = await open({ server, timing: { forgetAfter: 400 } });
-        const seen = () => Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs') || '{}').alertsSeen || {}).join();
+        const seen = () => seenOn(t).join();
         await until(() => t.card() && /Server health/.test(t.card().textContent));
         const texts = () => Array.from(t.card().querySelectorAll('.sciDetail p')).map(p => p.textContent);
         check('alerts: the card on a dashboard page, with what is wrong',
@@ -3093,12 +3096,27 @@ run(async () => {
         // before it (jellyfin-web opens on its home page or a route of its own before the dashboard).
         const server = makeServer();
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
-        const t = await open({ server, hash: '#/home', prefs: { alertsSeen: { ffmpeg: Date.now() } } });
-        t.w.location.hash = '#/dashboard';
-        await until(() => statusReads(server) > 0);
-        await wait(60);
-        check('alerts: dismissed on an earlier page load: still dismissed', !t.card() && Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs')).alertsSeen).join() === 'ffmpeg',
-            t.w.localStorage.getItem('sci-prefs'));
+        for (const [when, key] of [['', 'srv1|ffmpeg'], [' by a version that kept no server with it', 'ffmpeg']]) {
+            const t = await open({ server, hash: '#/home', prefs: { alertsSeen: { [key]: Date.now() } } });
+            const before = statusReads(server);
+            t.w.location.hash = '#/dashboard';
+            await until(() => statusReads(server) > before);
+            await wait(60);
+            check('alerts: dismissed on an earlier page load' + when + ': still dismissed', !t.card() && seenOn(t).join() === 'ffmpeg', t.w.localStorage.getItem('sci-prefs'));
+            await shut(t);
+        }
+    }
+    {
+        // Another server at the same address (another base URL) shares this device's storage: what was dismissed there is
+        // still told here, and dismissing it here leaves that as it was.
+        const server = makeServer();
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        const t = await open({ server, prefs: { alertsSeen: { 'srv2|ffmpeg': Date.now() } } });
+        await until(() => t.card(), 500);
+        check('alerts: one dismissed on another server at the same address is told on this one', !!t.card() && /FFmpeg is missing/.test(t.card().textContent), t.w.localStorage.getItem('sci-prefs'));
+        t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: ...dismissed here, it goes, and stays dismissed there', !t.card() && seenOn(t).join() === 'ffmpeg' && seenOn(t, 'srv2').join() === 'ffmpeg', t.w.localStorage.getItem('sci-prefs'));
         await shut(t);
     }
     {
@@ -3180,9 +3198,9 @@ run(async () => {
         server.alerts = ['A', 'B', 'C', 'D'].map(alert);
         const t = await open({ server });
         await until(() => t.card() && /Server health/.test(t.card().textContent));
-        t.w.localStorage.setItem('sci-prefs', JSON.stringify({ alertsSeen: { A: Date.now() } })); // another tab's Dismiss
+        t.w.localStorage.setItem('sci-prefs', JSON.stringify({ alertsSeen: { 'srv1|A': Date.now() } })); // another tab's Dismiss
         t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
-        const seen = Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs')).alertsSeen).sort().join();
+        const seen = seenOn(t).sort().join();
         check('alerts: Dismiss marks those this card shows, not one another tab\'s Dismiss moved up', seen === 'A,B,C' && !!t.card() && /D is wrong/.test(t.card().textContent),
             seen + ' / ' + (t.card() && t.card().textContent));
         await shut(t);
