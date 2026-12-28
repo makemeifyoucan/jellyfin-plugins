@@ -11,7 +11,8 @@
  *              following the player [looking at the player · a change on its way] · when to look at the player ·
  *              where the player is in the book · the book's end [Jellyfin's queue after the book] ·
  *              reaching the player reliably [how long the player takes to respond] ·
- *              starting a book [what is queued with the book · watching the start until it plays] ·
+ *              starting a book [the connection test a light file doesn't need · what is queued with the book ·
+ *              watching the start until it plays] ·
  *              commands [seeks and skips · play and pause · Play after a long pause · a stream that broke off · chapters and stop] ·
  *              smart rewind · voice boost · speed · sleep timer ·
  *              next, previous and seeks by chapter [a press held until the server answers ·
@@ -561,8 +562,9 @@
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, whether a Play after one waits
     // (and a Pause asked meanwhile), a speed picked in Jellyfin's own controls, a file played to its end, how a start
-    // went, a seek landed, a Stop asked for, and its diagnostics. Once jellyfin-web has made it (ready), its playback
-    // events are hooked, and the settings asked for (a hidden page, which boot leaves alone).
+    // went, a seek landed, a Stop asked for, its diagnostics, and jellyfin-web's pluginManager handed over. Once
+    // jellyfin-web has made the player (ready), its playback events are hooked, and the settings asked for (a hidden
+    // page, which boot leaves alone).
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             // none in unheard end credits: it isn't a move back into the book (backFromEnd)
@@ -580,6 +582,7 @@
         hub.started = onStarted;
         hub.seeked = onSeeked;
         hub.log = diag;
+        hub.plugins = addStartWatch;
         hub.stopAsked = function () {
             creditsWaits.splice(0).forEach(function (over) { over(false); });
         };
@@ -587,6 +590,7 @@
             // each on its own: one that fails keeps no other from being hooked
             safely('player hook', hookPlayer);
             safely('sign-in hook', hookSignIn);
+            safely('connection test hook', hookConnectionTest);
             safely('queue watch', function () { watchQueue(player); });
             safely('pause watch', function () { watchPauseBetween(player); });
             tickSoon();
@@ -2362,6 +2366,86 @@
             diag('local play failed', String(e && e.message || e));
             tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
         }
+    }
+
+    // ---- the connection test a light file doesn't need
+    //
+    // Before every play and every change of file, jellyfin-web measures the connection and waits for the answer
+    // (`playbackmanager.js` 12.4 lines 2407 and 2606-2633, detectBitrate; `utils/bitrateTest.ts`). An answer is kept an
+    // hour, but under about 800 kbps the first test (500 KB) ends at its 5 s limit with none, so on a weak signal every
+    // one waits again. The answer only says from what bitrate on the server converts a file, and no finished test answers
+    // less than 560 kbps, 70% of those 800 (but by the mistake in Android's limit, jellyfin-web #8554, which has files
+    // converted that needn't be): it can't matter to a file under that. Heavier ones (FLAC) keep the test: on a weak
+    // signal they need it.
+    // jellyfin-web asks its plugins of type preplayintercept before each play, just before the test, with the item about
+    // to play (runInterceptors, lines 2400 and 2458-2496), however the play came: DogEar's start, Next, a file's end, a
+    // card of Jellyfin's. One of DogEar's notes there whether it is a light file for DogEar's player. jellyfin-web's
+    // setting for automatic quality then says no, once, and the quality it reads instead is the one it has for music on
+    // the server's network. The settings themselves stay as they are, and a quality the listener set by hand counts.
+    var LIGHT_BITRATE = 500000; // above any MP3 (320 kbps), under what a test can answer
+    // jellyfin-web's own number for "always play the file as it is" (appSettings.js 12.4 line 85). Not 0, none: it keeps the
+    // number for the file's next streams (a seek in a converted one), and for 0 reads the settings' then
+    // (playbackmanager.js lines 1383 and 1741), an old one maybe.
+    var NO_LIMIT = 150000000;
+    var untested = ''; // 'test': the play on its way needs no test; 'limit': it had none, and reads its limit next
+
+    // Whether an item is a file for DogEar's player here that no answer of the test could have converted. One from
+    // Jellyfin's lists (a playlist's) comes without its sources: not known, so it has the test. (Asking the server for
+    // them first was tried: one more request before each such file, in which another play or a Stop could come between.)
+    function isLight(item) {
+        var sources = item.MediaSources || [];
+        return playingHere() && !!hub.player && hub.player.canPlayItem(item) && sources.length > 0 && sources.every(function (s) {
+            return s.Bitrate > 0 && s.Bitrate <= LIGHT_BITRATE; // the server's own number, which it compares with the limit
+        });
+    }
+
+    // Last among them (jellyfin-web's own have priorities up to 10, and one can wait for the listener). It lets every play
+    // through: a refusal, or an error, would cancel it.
+    function StartWatch() {
+        this.name = 'DogEar Start Watch';
+        this.type = 'preplayintercept';
+        this.id = 'dogearstartwatch';
+        this.priority = 100;
+        // The note is made once jellyfin-web knows the server's network, which it asks for just before the test and keeps
+        // (getEndpointInfo): from there to its two settings read it waits for nothing, so another play at the same time
+        // can't read this one's note.
+        this.intercept = function (options) {
+            untested = ''; // a play before it that was refused never read its note
+            return Promise.resolve(safely('connection test', function () {
+                return isLight(options.item) && jellyfin('ServerConnections').getApiClient(options.item.ServerId).getEndpointInfo();
+            })).then(function (network) {
+                untested = network ? 'test' : '';
+            }, function () { /* no answer from the server: the play goes on, with the test */ });
+        };
+    }
+
+    // pluginManager loads a plugin given as a promise of its module (pluginManager.js 12.4, loadPlugin).
+    function addStartWatch(pluginManager) {
+        pluginManager.loadPlugin(Promise.resolve({ default: StartWatch }));
+    }
+
+    function hookConnectionTest() {
+        var settings = jellyfin('appSettings');
+        if (!settings || settings.__abpHooked || typeof settings.enableAutomaticBitrateDetection !== 'function' || typeof settings.maxStreamingBitrate !== 'function') {
+            return;
+        }
+        settings.__abpHooked = true;
+        var automatic = settings.enableAutomaticBitrateDetection, limit = settings.maxStreamingBitrate;
+        settings.enableAutomaticBitrateDetection = function (inNetwork, mediaType, value) {
+            var answer = automatic.apply(this, arguments);
+            if (untested !== 'test' || mediaType !== 'Audio' || value !== undefined) {
+                return answer;
+            }
+            untested = answer ? 'limit' : '';
+            return false;
+        };
+        settings.maxStreamingBitrate = function (inNetwork, mediaType, value) {
+            if (untested !== 'limit' || mediaType !== 'Audio' || value !== undefined) {
+                return limit.apply(this, arguments);
+            }
+            untested = '';
+            return NO_LIMIT;
+        };
     }
 
     // ---- what is queued with the book: kept through a start within it
@@ -6184,9 +6268,19 @@
     // The open menu, drawer or dialog on top of those jellyfin-web makes with MUI (its header's). MUI keeps closed ones in
     // the page: aria-hidden from the close on, MuiModal-hidden once they have faded out (@mui/material 6.5.0,
     // ModalManager.js 192, Modal.js 26).
+    // Not the side menu while it is only held ready, shut, for a swipe that may follow a touch at the screen's left edge
+    // (SwipeableDrawer.js, maybeSwiping): deaf to taps until it is open. Android takes a Back swipe over with a touchcancel,
+    // which MUI doesn't hear, so it is still held as Back comes; and jellyfin-web answers an Escape there by opening it
+    // (modern/AppLayout.tsx 12.4, 30-32, 58).
     function nativeMenu() {
-        var open = document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])');
-        return open[open.length - 1];
+        return Array.prototype.filter.call(document.querySelectorAll('.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])'), function (menu) {
+            var side = sideMenu(menu);
+            return !side || side.style.pointerEvents !== 'none';
+        }).pop();
+    }
+
+    function sideMenu(menu) {
+        return menu.querySelector('.MuiDrawer-paper');
     }
 
     // Back, the app's or a remote's, with such a menu open over one of DogEar's pages: it closes, as at an Escape
@@ -6196,6 +6290,13 @@
         // Not one under a dialog of Jellyfin's (its "end session?" over the cast menu): that closes first, by Jellyfin.
         var menu = topScreen() && !nativeDialog() && nativeMenu();
         if (menu) {
+            if (sideMenu(menu)) {
+                // After a Back swipe on the open side menu, MUI goes on following that touch, and the next drag on the page
+                // would pull the closed menu out again: it gets the touch's end, at the edge.
+                var end = new Event('touchend', { bubbles: true });
+                end.changedTouches = [{ pageX: 0, pageY: 0 }];
+                menu.dispatchEvent(end);
+            }
             menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         }
         return !!menu;

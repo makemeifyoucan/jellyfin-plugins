@@ -131,12 +131,19 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // What the book's item says of its match and narrators now. A book of one file has its people there, which a match picked
-    // or an edit in Jellyfin changes; those read as the job started stay when Jellyfin can't be asked.
+    // What the book's item says of its match, description, genres and narrators now, and what its files give besides. A book of
+    // one file has its people there, which a match picked or an edit in Jellyfin changes; those read as the job started stay
+    // when Jellyfin can't be asked.
     private void NoteMatch(PendingMigration m, Book book, BaseItem item)
     {
         m.Match = BookMetadataService.IdsOf(item);
-        m.MatchNarrators = m.Paths.Count == 1 ? BookMetadataService.NarratorsOn(item) : Array.Empty<string>();
+        if (m.Paths.Count == 1)
+        {
+            (m.Overview, m.Genres) = _books.OwnDetails(book, item);
+            (m.FileOverview, m.FileGenres) = BookService.FilesDetails(book);
+            m.MatchNarrators = BookMetadataService.NarratorsOn(item);
+        }
+
         if (!item.SupportsPeople)
         {
             return;
@@ -543,7 +550,7 @@ public sealed partial class M4bCombiner
             if (o is not null)
             {
                 FollowFiles(o, m, book);
-                o.KeepNarrators(BookService.NarratorsUnder(o.OwedMatch, m.Match.GetValueOrDefault(ProviderKeys.Match), m.MatchNarrators, m.FileMatch, () => m.FileNarrators));
+                KeepShown(o, m);
                 if (book.Id != m.OldBookId)
                 {
                     o.ItemMadeAgain(); // a folder whose files were each converted kept its item, and what is on it
@@ -557,6 +564,25 @@ public sealed partial class M4bCombiner
             BookService.ChaptersChanged();
             _index.Invalidate();
         }
+    }
+
+    // What the book shows where its record names none, as the record is now: its own item's, else its files' (as
+    // BookService.OverviewOf and NarratorsOf have it). Not the item's when another match has been picked since it was noted: a
+    // pick takes them off it. The files' description and genres count whatever match the files have, unlike their narrators:
+    // the page shows them so before (OverviewOf), and an edition's are nearly always the book's too.
+    private static void KeepShown(BookOverride o, PendingMigration m)
+    {
+        var match = m.Match.GetValueOrDefault(ProviderKeys.Match);
+        var own = (m.Overview, m.Genres, Narrators: m.MatchNarrators);
+        if (o.Match is { } pick && !string.Equals(pick.MatchId, match, StringComparison.OrdinalIgnoreCase))
+        {
+            (match, own) = (pick.MatchId, (null, Array.Empty<string>(), Array.Empty<string>()));
+        }
+
+        o.KeepShown(
+            own.Overview ?? m.FileOverview,
+            own.Genres.Length > 0 ? own.Genres : m.FileGenres,
+            BookService.NarratorsUnder(o.OwedMatch, match, own.Narrators, m.FileMatch, () => m.FileNarrators));
     }
 
     /// <summary>
@@ -766,6 +792,22 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the narrators the book's first file had, when the book becomes one file.</summary>
         public string[] FileNarrators { get; set; } = Array.Empty<string>();
+
+        /// <summary>
+        /// Gets or sets the description the book's own item had, when the book becomes one file (BookService.OwnDetails). With the
+        /// files', it is what the book shows under its record, as that is once the edits move (KeepShown). None in
+        /// entries written before it was kept, and so for the three below.
+        /// </summary>
+        public string? Overview { get; set; }
+
+        /// <summary>Gets or sets the genres the book's own item had, as <see cref="Overview"/>.</summary>
+        public string[] Genres { get; set; } = Array.Empty<string>();
+
+        /// <summary>Gets or sets the description the book's files gave it, when it becomes one file.</summary>
+        public string? FileOverview { get; set; }
+
+        /// <summary>Gets or sets the genres the book's files gave it, when it becomes one file.</summary>
+        public string[] FileGenres { get; set; } = Array.Empty<string>();
     }
 
     public sealed class PendingPosition

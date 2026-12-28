@@ -100,12 +100,16 @@ public sealed partial class BookService
     {
         // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
         // renders that, and a combine writes it to the tag.
-        var overview = Metadata.TextMatch.FromPlainText(req.Overview, OverviewOf(book));
-        var narrated = TryNarrators(book, _library.GetPeople) is not { Length: 0 }; // not known now: taken as emptied, as the dialog could read them
+        var description = OverviewOf(book);
+        var overview = Metadata.TextMatch.FromPlainText(req.Overview, description);
+        var shown = (
+            Overview: !string.IsNullOrWhiteSpace(description),
+            Genres: GenresOf(book).Length > 0,
+            Narrators: TryNarrators(book, _library.GetPeople) is not { Length: 0 }); // not known now: taken as shown, as the dialog could read them
         BringRecord(book); // after the read above: the dialog showed the item without it
 
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
-        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, narrated))!; // never null: Edited returns it
+        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, shown))!; // never null: Edited returns it
     }
 
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
@@ -135,7 +139,7 @@ public sealed partial class BookService
         }
     }
 
-    private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview, bool narrated)
+    private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview, (bool Overview, bool Genres, bool Narrators) shown)
     {
         // Each layout field is kept only where it differs from what the folders give, so a later rename of the author's
         // or the series' folder still shows: the edit dialog sends them all, whatever was changed. A record that pinned
@@ -164,12 +168,12 @@ public sealed partial class BookService
 
         o.Overview = overview;
         o.Genres = Names(req.Genres);
-        // Emptied, what the book's files give stays empty; left empty on a book whose files give none, what they are
-        // given later still shows (as the year above).
-        o.OverviewEmptied = o.Overview is null && FilesOverview(book, book.Files) is not null;
-        o.GenresEmptied = o.Genres.Length == 0 && FilesGenres(book, book.Files).Length > 0;
+        // Emptied, what the book showed stays empty, and what its files give; left empty on a book that showed none, what its
+        // files are given later still shows (as the year above). An item's own "" hides its files' description.
+        o.OverviewEmptied = o.Overview is null && (shown.Overview || o.OverviewEmptied || FilesOverview(book, book.Files) is not null);
+        o.GenresEmptied = o.Genres.Length == 0 && (shown.Genres || o.GenresEmptied);
         o.Narrators = Names(req.Narrators); // each whole: a name can hold a comma, and the dialog splits those typed
-        o.NarratorsEmptied = o.Narrators.Length == 0 && (narrated || o.NarratorsEmptied);
+        o.NarratorsEmptied = o.Narrators.Length == 0 && (shown.Narrators || o.NarratorsEmptied);
         o.Publisher = Trimmed(req.Publisher);
         o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
         o.TieTo(book.KeyAt(0), replace: true);
@@ -319,6 +323,7 @@ public sealed partial class BookService
     // they have it, and the cover's failure is thrown.
     private async Task PutBackAsync(Book book, BookOverride o)
     {
+        LeaveOutText(book, o);
         (string? coverFile, string? coverUrl) = o.Owed.HasFlag(RecordParts.Cover) ? (o.CoverFile, o.CoverAddress) : (null, null);
         var copy = _overrides.CoverCopy(coverFile);
         (byte[] Image, string MimeType)? downloaded = null;
@@ -368,6 +373,46 @@ public sealed partial class BookService
             Settle(book, o, now => now.Owed &= ~(RecordParts.Match | RecordParts.Edit));
             ExceptionDispatchInfo.Throw(coverFailed);
         }
+    }
+
+    // A copy that isn't a picture, owed to the item: 0.9.6.0 kept an uploaded cover as text (SaveCoverAsync), which shows as a
+    // broken picture. The book has no cover of its own then, and gets its match's: the copy goes, and so does its name, in
+    // the record and in <paramref name="o"/>, the caller's copy of it. One that can't be read now is left to the write.
+    // Limit (dogear-limit-cover-kept-text-reapplied): on a book that isn't renamed it stays, until a cover is uploaded.
+    private void LeaveOutText(Book book, BookOverride o)
+    {
+        if (!o.Owed.HasFlag(RecordParts.Cover) || o.CoverFile is not { } kept || _overrides.CoverCopy(kept) is not { } copy || !System.IO.File.Exists(copy))
+        {
+            return;
+        }
+
+        try
+        {
+            var head = new byte[64];
+            using var input = System.IO.File.OpenRead(copy);
+            if (Metadata.CoverDownloader.StartsAsPicture(head.AsSpan(0, input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false))))
+            {
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return; // the details mustn't wait for it, and the write that follows says why it can't be read, and is tried again
+        }
+
+        _logger.LogWarning("DogEar: the cover of '{Title}' isn't put back, as the copy kept of it ({Copy}) isn't a picture: upload it again in the book's edit dialog", book.Title, kept);
+        o.CoverFile = null;
+        _overrides.Update(book.Key, now =>
+        {
+            if (now?.CoverFile != kept)
+            {
+                return null; // another cover, set since
+            }
+
+            now.CoverFile = null;
+            return now;
+        });
+        DeleteCoverCopy(kept);
     }
 
     // The one write of a put-back (PutBackAsync), with one save at its end. Returns why the cover couldn't be saved, when
@@ -894,7 +939,7 @@ public sealed partial class BookService
         : head.Length >= 12 && head.StartsWith("RIFF"u8) && head[8..].StartsWith("WEBP"u8) ? ".webp"
         : null;
 
-    private static string MimeFor(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
+    internal static string MimeFor(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".png" => "image/png",
         ".webp" => "image/webp",

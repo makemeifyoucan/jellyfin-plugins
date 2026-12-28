@@ -341,6 +341,17 @@ public sealed partial class BookService
         return own is { Length: > 0 } ? own : edit.GenresEmptied ? Array.Empty<string>() : FilesGenres(book, files ?? book.Files);
     }
 
+    /// <summary>
+    /// The description and genres of the book's own item (<paramref name="item"/>, as it is now), for a change of the book's
+    /// files to keep (M4bCombiner.KeepShown). None while its record's are owed to it: it has another match's then, or an older
+    /// copy's.
+    /// </summary>
+    public (string? Overview, string[] Genres) OwnDetails(Book book, BaseItem item) =>
+        _overrides.ItemEdit(book.Key).Owed is null ? (item.Overview, item.Genres ?? Array.Empty<string>()) : (null, Array.Empty<string>());
+
+    /// <summary>The description and genres the book's files give it where its own item has none, for the same.</summary>
+    public static (string? Overview, string[] Genres) FilesDetails(Book book) => (FilesOverview(book, book.Files), FilesGenres(book, book.Files));
+
     // What the files give a book whose own item isn't one of them: none for a book that is its one file, whose item has
     // them itself.
     private static string? FilesOverview(Book book, IReadOnlyList<BaseItem> files) =>
