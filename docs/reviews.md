@@ -22,7 +22,7 @@ For code, tests, tools and docs alike:
    and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. Commit both
    before that round's other fixes. Before the final round, the next fix round starts after them. The final round, or
    after it the extra round, sees them with the rest. A redesign is not this: it becomes an item, or a question for the
-   user.
+   user (for a limit, always the question).
 
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
@@ -35,9 +35,12 @@ For code, tests, tools and docs alike:
   gets no round unless the user asks for one: tell the user what it changed, and any bug it fixed. What `/simplify`
   finds is not a finding, but a bug it finds is still a fix.
 - **Added work:** work added during the review starts it again from round 1; work added after it ended gets a review of
-  its own. The review's fixes and their `/simplify` are not added work; a new behaviour the review leads to is.
+  its own. The review's fixes and their `/simplify` are not added work, the fix of a limit included
+  (*Findings*); any other new behaviour the review leads to is.
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
+- **Flags:** `--include-pre-existing --include-nits` in every round. Without them the command leaves out bugs and limits
+  older than the batch, and nits.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
   range, and the round's level as its effort.
 
@@ -45,8 +48,8 @@ For code, tests, tools and docs alike:
 
 When a batch's or a whole plugin's review has ended (or the user said to go on after the stop) and the build passes, one
 question for all its work: "Push and merge?". Never one each for the push and the merge.
-- It says what the rounds found, which changes no round has read (or that there are none), and whether an area was
-  replaced with something simpler (step 5).
+- It says what the rounds found, which changes no round has read (or that there are none), whether an area was replaced
+  with something simpler (step 5), and each limit the review found that stays, with why.
 - A yes covers the push, the pull request and the merge of that work. Without a yes, push nothing.
 - After a yes, ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns
   up.
@@ -62,22 +65,32 @@ over 2,000 lines gets its own run, and the round is every lane's run; a fix roun
 
 ## Findings
 
-- Class each: an error (a bug, or a statement that is wrong), a gap (something the change should say, decide or test and
-  doesn't) or a nit (neither). Name the classes in the round's commit message, or, with no commit, in the item or the
-  report to the user.
+- Class each: an error (a bug, a limit, or a statement that is wrong), a gap (something the change should say, decide or
+  test and doesn't) or a nit (neither). Name the classes in the round's commit message, or, with no commit, in the item
+  or the report to the user.
 - Confirm each error and gap as step 2 of a batch's review says, and fix it yourself, nits included. Name any that
   proved wrong.
-- One that isn't yours to fix (`CLAUDE.md` *One plugin per conversation*) goes in an item in Plugin TODOs. It then
-  counts as a nit, and while that item is open, later rounds don't file or count it again.
-- One that needs the user's decision is put to the user, and the next round waits for the answer. The change made on the
-  answer is one of the review's fixes; when the review has ended, it gets a review of its own.
+- A limit is a case that the reviewed code should handle and doesn't, or handles badly. It counts as a bug, never as a
+  nit for being rare, also when it is older than the batch or already written down (a comment, an item, a `rejected`
+  ledger entry). Fix it in the same batch: never end a review by recording it instead. When its fix is a redesign or a
+  feature of its own (a new setting, button or page), ask the user, and don't just file it.
+- A limit stays only for one of these reasons, checked as a claim is (`CLAUDE.md` *Check claims*): nothing tells the
+  cases apart; it lies in Jellyfin or the device where the plugin can't reach (needing a device to test it is no
+  reason); a fix that was tried did more harm; or the user chose to keep it. Write the reason in its `known` item in
+  Plugin TODOs. It then counts as a nit, and later rounds don't file or count it again while that item is open. An older
+  item or ledger entry that gives none of these reasons doesn't excuse its limit: fix it.
+- A finding, a limit included, that isn't yours to fix (`CLAUDE.md` *One plugin per conversation*) goes in an item in
+  Plugin TODOs. It then counts as a nit, and while that item is open, later rounds don't file or count it again.
+- A finding that needs the user's decision is put to the user, and the next round waits for the answer. The change made
+  on the answer is one of the review's fixes; when the review has ended, it gets a review of its own.
 
 ## A document's review
 
 For a plan, or another document outside a batch, only when the user asks:
 - A fresh reviewer each round, always on the whole document, with the round's level as its effort: round 1 `xhigh`,
   later rounds `high`. Three rounds at most, no fix rounds, no `/simplify`, and none of a batch's steps 3 to 5.
-- Class, confirm and fix the findings as above. A round that finds only nits or none passes the document.
+- Class, confirm and fix the findings as above, except that a limit the document itself states is no error: it goes to
+  the user with the document. A round that finds only nits or none passes the document.
 - An error in the third round fails the document. With no error, fix what it found: the document has passed.
 - A plan that failed isn't read again: test its doubtful rules in a throwaway build, in a worktree of its own whose
   commits are never merged or pushed. Then correct the plan by what the round and the build showed, and bring it to the
