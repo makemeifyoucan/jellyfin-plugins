@@ -339,6 +339,48 @@ public sealed partial class BookService
             return true;
         });
 
+    /// <summary>
+    /// Puts Jellyfin's copy back after a play nobody heard anything of (<see cref="UnheardPlays"/>): to the plugin's record
+    /// or, for a file with none, to <paramref name="before"/>, what Jellyfin had when the play was asked for. Not once the
+    /// place was cleared by hand since: the copy goes too, then. <paramref name="dropMark"/>: as for
+    /// <see cref="PutBackJellyfinCopy"/>.
+    /// </summary>
+    /// <returns>False, with nothing done, when nobody knows what was there.</returns>
+    public bool PutBackUnheard(User user, BaseItem file, UnheardPlays.JellyfinCopy? before, bool dropMark)
+    {
+        if (_store.Get(user.Id, file.Id) is not null || _store.Cleared(user.Id, file.Id))
+        {
+            PutBackJellyfinCopy(user, file, dropMark);
+            return true;
+        }
+
+        if (before is not { } copy)
+        {
+            return false;
+        }
+
+        SaveCopy(user, file, UserDataSaveReason.PlaybackProgress, ud =>
+        {
+            (ud.Played, ud.PlaybackPositionTicks, ud.LastPlayedDate) = copy;
+            return true;
+        });
+        return true;
+    }
+
+    // What Jellyfin has of the user's place in a file; null when that can't be read.
+    private UnheardPlays.JellyfinCopy? CopyInJellyfin(User user, BaseItem file)
+    {
+        try
+        {
+            return LiveUserData(user, file, out _) is { } ud ? new(ud.Played, ud.PlaybackPositionTicks, ud.LastPlayedDate) : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read Jellyfin's own place in {Path}", file.Path);
+            return null;
+        }
+    }
+
     // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
     private bool ClearWatched(User user, BaseItem file) =>
         SaveCopy(user, file, UserDataSaveReason.TogglePlayed, ud =>

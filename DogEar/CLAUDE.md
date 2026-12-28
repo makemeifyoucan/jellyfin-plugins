@@ -108,6 +108,10 @@ comments at the names.
   doesn't guess it from Jellyfin's queue to set the book's place. (Auto-resume does read the queue, for a move back to
   file 1: `DeviceTurns.Moved`.) Another file's first 10 s aren't the book's place, unless it was picked or the file
   before it played to its end (`PlaybackMonitor.StillElsewhere`).
+- **A play nobody heard isn't the place** (`UnheardPlays`; the user's decision): left or stopped before its file loaded, or
+  failed to load. Told by what the server was asked for on that device, the play's id and its start. Not by a play being
+  short (audiobookshelf's rule): a chapter picked and stopped in its first seconds is the place. Not by no start being
+  seen, alone: a start's event can be handled after its report or Stop. "Play from beginning" clears the place once heard.
 - ***Play after a long pause*** (`audiobooks.js`; `player.js`'s `unpause`, `hub.playAsked`): Play on a book paused 30 s
   or more first asks the server whether its place moved elsewhere (another device, another tab of this one, a change by
   hand), and goes there if so. The page compares no places itself: a device that played on with no network is ahead of

@@ -24,7 +24,10 @@ public sealed partial class BookService
     // (NotePick). Long enough for a slow connection to load it.
     private readonly Storage.ExpiringCache<(Guid User, Guid Book, string Device), Pick> _picks = new(TimeSpan.FromMinutes(1), 1000);
 
-    // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
+    /// <summary>Gets the plays asked for that nobody heard anything of (<see cref="NoteAsked"/>).</summary>
+    public UnheardPlays Unheard { get; } = new();
+
+    // "Play from beginning" clears the listener's place once the book is really heard on their device, not when they ask:
     // a device that can't be reached, or a start that fails, leaves their place as it was. The value is the device asked
     // to play ("" when unknown: any device's start).
     private readonly Storage.ExpiringCache<(Guid User, Guid Book), string> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
@@ -228,6 +231,31 @@ public sealed partial class BookService
     public Pick? TakePick(Guid userId, Book book, Guid fileId, string? deviceId) =>
         _picks.TryTake((userId, book.Id, KeptDevice(deviceId)), out var picked) && picked.File == fileId ? picked : null;
 
+    /// <summary>
+    /// Notes where the server was asked to start a file on a device, whoever chose the place: left before it plays there, it
+    /// isn't the book's place (<see cref="UnheardPlays"/>). <paramref name="fromStart"/>: for a "Play from beginning".
+    /// </summary>
+    public void NoteAsked(User user, BaseItem file, long ticks, string? deviceId, bool fromStart = false) =>
+        Unheard.Asked(user.Id, deviceId, file.Id, ticks, fromStart, _store.Get(user.Id, file.Id) is null ? CopyInJellyfin(user, file) : null);
+
+    /// <summary>
+    /// A play of a file asked for on this device ended with nothing heard: what waited for it goes, the pick of the file,
+    /// when it never started, and the "Play from beginning".
+    /// </summary>
+    public void DropAsked(Guid userId, Book book, Guid fileId, string? deviceId, UnheardPlays.Told told)
+    {
+        var device = KeptDevice(deviceId);
+        if (told.NeverStarted)
+        {
+            _picks.TryTake((userId, book.Id, device), p => p.File == fileId);
+        }
+
+        if (told.NotFromStart)
+        {
+            _startOvers.TryTake((userId, book.Id), asked => asked == device);
+        }
+    }
+
     /// <summary>A file picked, and where in it (see <see cref="NotePick"/>).</summary>
     public readonly record struct Pick(Guid File, long? Ticks);
 
@@ -287,8 +315,8 @@ public sealed partial class BookService
     public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
 
     /// <summary>
-    /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
-    /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
+    /// A file of the book started playing for the user on this device, or, asked for there, was first heard
+    /// (<see cref="UnheardPlays.Told"/>): carries out their "Play from beginning", if one waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
     /// <returns>Whether the place was cleared.</returns>
     public bool StartedPlaying(Book book, User user, string? deviceId)

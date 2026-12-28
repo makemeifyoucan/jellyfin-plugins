@@ -4578,7 +4578,9 @@ await Task.Delay(100);
 Check("start over: a start on another device than the one asked leaves the place", phonePlan is not null && svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
 Started(againFiles[0], phone);
 await Task.Delay(100);
-Check("start over: ...and the asked device's start still clears it", !svc.GetResume(relisten, user).IsStarted);
+var untilHeard = svc.GetResume(relisten, user).PositionTicks;
+Raise("PlaybackProgress", Prog(againFiles[0], 0.01, on: phone));
+Check("start over: ...and the asked device's still clears it, once it is heard there", untilHeard == TimeSpan.FromMinutes(7).Ticks && svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(0.01).Ticks, $"{untilHeard} {svc.GetResume(relisten, user).PositionTicks}");
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
 svc.AwaitStartOver(relisten, user, null); // the device asked wasn't known
 Started(againFiles[0], phone);
@@ -5912,6 +5914,97 @@ void JellyfinReport(int file, double minutes)
     userData[(user.Id, againFiles[file].Id)].Played = played;
     stoppedNow += TimeSpan.FromSeconds(10);
     Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused: true, playSessionId: "tab"));
+}
+
+// ---------- a file asked for that nobody heard anything of (dogear-bug-unheard-pick-moves-place, seen live 28 Dec):
+// jellyfin-web tells of one left as it loads as stopped at the place it was to start from (playbackmanager.js v12.4 lines
+// 3614-3640), and maybe as started after that; one that didn't load it tells as started, and stopped there (lines
+// 2770-2779). Neither is the book's place.
+{
+    var finishedFor = svc.JustFinishedLifetime;
+    svc.JustFinishedLifetime = TimeSpan.Zero;
+
+    // What the page asks as a chapter is tapped, and what the player tells of it then, by play id. No minutes: a plain Play.
+    async Task Ask(int file, double? minutes, bool fromStart = false, bool pressed = false) => _ = minutes is { } m
+        ? await fromPixel.PlayAsync(relisten.Id, null, null, deliver: false, pressed: pressed, fileId: againFiles[file].Id, positionTicks: Min(m))
+        : await fromPixel.PlayAsync(relisten.Id, null, null, fromStart, deliver: false);
+    // Every play has an id of its own (`runs`: the case's), but for an app's, which sends none.
+    var runs = 0;
+    string? Id(string id) => id == "app" ? null : $"{id}{runs}";
+    void Begins(int file, double minutes, string id) => Raise("PlaybackStart", new PlaybackStartEventArgs { Item = againFiles[file], Users = new List<User> { user }, PlaybackPositionTicks = Min(minutes), Session = session, PlaySessionId = Id(id) });
+    void Tells(int file, double minutes, string id, bool paused = false) => Raise("PlaybackProgress", Prog(againFiles[file], minutes, paused, Id(id)));
+    void Stops(int file, double minutes, string id, bool completed = false) => Raise("PlaybackStopped", Stop(againFiles[file], minutes, completed, playSessionId: Id(id)));
+    void Later(double seconds) => stoppedNow += TimeSpan.FromSeconds(seconds);
+
+    // The place is at 5:00 in file 2 (index 1), set by hand, unless `place` says otherwise.
+    async Task Unheard(string what, string want, Func<Task> happens, Action? place = null)
+    {
+        runs++;
+        ResetLateStop();
+        svc.ResetProgress(relisten, user);
+        (place ?? (() => svc.SetPosition(relisten, user, Min(35))))();
+        await happens();
+        var is_ = PlaceNow();
+        Check($"unheard: {what}: the place is {want}", is_ == want, is_);
+    }
+
+    await Unheard("a chapter tapped and left before it loads", "1 5", async () => { await Ask(2, 10); Stops(2, 10, "dogear-u-1"); });
+    await Unheard("... told as started after its Stop, and again as it plays", "1 5", async () => { await Ask(2, 10); Stops(2, 10, "dogear-u-1"); Begins(2, 10, "dogear-u-1"); Later(10); Tells(2, 10, "dogear-u-1"); });
+    await Unheard("... its start handled before its Stop", "1 5", async () => { await Ask(2, 10); Begins(2, 10, "dogear-u-1"); Stops(2, 10, "dogear-u-1"); Later(10); Tells(2, 10, "dogear-u-1"); });
+    await Unheard("... its first report handled before its start", "1 5", async () => { await Ask(2, 10); Tells(2, 10, "dogear-u-1", paused: true); Begins(2, 10, "dogear-u-1"); Stops(2, 10, "dogear-u-1"); });
+    await Unheard("... in the file with the place", "1 5", async () => { await Ask(1, 20); Stops(1, 20, "dogear-u-1"); });
+    await Unheard("... it plays on after all", "2 11", async () => { await Ask(2, 10); Stops(2, 10, "dogear-u-1"); Begins(2, 10, "dogear-u-1"); Later(60); Tells(2, 11, "dogear-u-1"); });
+    await Unheard("two chapters tapped, both left", "1 5", async () => { await Ask(2, 10); await Ask(0, 20); Stops(2, 10, "dogear-u-1"); Begins(2, 10, "dogear-u-1"); Stops(0, 20, "dogear-u-2"); Begins(0, 20, "dogear-u-2"); });
+    await Unheard("two chapters of one file tapped, both left", "1 5", async () => { await Ask(2, 10); await Ask(2, 20); Begins(2, 10, "dogear-u-1"); Stops(2, 10, "dogear-u-1"); Stops(2, 20, "dogear-u-2"); });
+    await Unheard("a chapter in a file's last 30 s left: that file isn't finished", "1 5", async () => { await Ask(1, 29.8); Stops(1, 29.8, "dogear-u-1", completed: true); });
+    await Unheard("a plain Play, stepped back 5 s, left before it loads", "1 5", async () => { await Ask(1, null); Stops(1, 5 - (5 / 60d), "dogear-u-1"); });
+    await Unheard("Next's file left before it loads", "1 5", async () => { await Ask(2, 0, pressed: true); Stops(2, 0, "dogear-u-1"); });
+    await Unheard("a chapter of a book never played, left", "none", async () => { await Ask(2, 10); Stops(2, 10, "dogear-u-1"); Begins(2, 10, "dogear-u-1"); }, () => { });
+    await Unheard("a chapter of a finished book left", "finished", async () => { await Ask(0, 10); Stops(0, 10, "dogear-u-1"); }, () => svc.MarkFinished(relisten, user));
+    await Unheard("a chapter in the next file left, in a file's last minutes: that one isn't finished", "0 28",
+        async () => { Begins(0, 20, "dogear-u-1"); Later(480); await Ask(1, 10); Stops(0, 28, "dogear-u-1", completed: true); Stops(1, 10, "dogear-u-2"); Begins(1, 10, "dogear-u-2"); });
+
+    // The play it replaces, and what is really heard, count.
+    await Unheard("the Stop of the play it replaces", "1 6", async () => { Begins(1, 5, "dogear-u-1"); Later(60); await Ask(2, 10); Stops(1, 6, "dogear-u-1"); Stops(2, 10, "dogear-u-2"); });
+    await Unheard("... of the same file, at that very place", "1 6", async () => { Begins(1, 5, "dogear-u-1"); Later(60); await Ask(1, 6); Stops(1, 6, "dogear-u-1"); });
+    await Unheard("a chapter tapped and heard for 3 s", "2 10.05", async () => { await Ask(2, 10); Begins(2, 10, "dogear-u-1"); Later(3); Stops(2, 10.05, "dogear-u-1"); });
+    await Unheard("... after one left there", "2 10.05", async () => { await Ask(2, 10); Stops(2, 10, "dogear-u-1"); await Ask(2, 10); Begins(2, 10, "dogear-u-2"); Later(3); Stops(2, 10.05, "dogear-u-2"); });
+    await Unheard("a chapter that loaded and is left paused", "2 10", async () => { await Ask(2, 10); Begins(2, 10, "dogear-u-1"); Later(10); Tells(2, 10, "dogear-u-1", paused: true); Stops(2, 10, "dogear-u-1"); });
+    await Unheard("a chapter an app starts at 0:00, then moves to, left paused there", "2 10", async () => { await Ask(2, 10); Begins(2, 0, "app"); Later(5); Tells(2, 10, "app", paused: true); });
+
+    // A file that didn't load: its Stop has the id of a conversion tried next (seen live).
+    await Unheard("a chapter that didn't load", "1 5", async () => { await Ask(2, 10); Begins(2, 10, "dogear-u-1"); Tells(2, 10, "dogear-u-1", paused: true); Later(0.4); Stops(2, 10, "d7b4fe54"); Later(1); Tells(2, 10, "d7b4fe54", paused: true); });
+    await Unheard("... in a book with a place there, started by an app", "2 8", () => { Begins(2, 10, "app"); Tells(2, 10, "app", paused: true); Later(1); Stops(2, 10, "app"); return Task.CompletedTask; }, () => svc.SetPosition(relisten, user, Min(68)));
+
+    // What waited for its start goes with it, unless it is asked for again.
+    await Unheard("Play from beginning, its start handled before its Stop", "1 5", async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Stops(0, 0, "dogear-u-1"); Later(10); Tells(0, 0, "dogear-u-1"); });
+    await Unheard("Play from beginning that didn't load", "1 5", async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Tells(0, 0, "dogear-u-1", paused: true); Later(0.3); Stops(0, 0, "9631e5ac"); });
+    await Unheard("a chapter tapped, then Play from beginning, both left", "1 5", async () => { await Ask(2, 10); await Ask(0, null, fromStart: true); Begins(2, 10, "dogear-u-1"); Stops(2, 10, "dogear-u-1"); Stops(0, 0, "dogear-u-2"); });
+    await Unheard("Play from beginning, heard for 4 s", "0 " + (4 / 60d), async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(4); Stops(0, 4 / 60d, "dogear-u-1"); });
+    Check("unheard: ... clears the book's other places", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+    await Unheard("Play from beginning, its first report", "0 0.005", async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); Later(0.3); Tells(0, 0.005, "dogear-u-1"); });
+    await Unheard("Play from beginning in a transcoded play, whose Stop comes later", "0 0.1", async () => { Begins(1, 5, "conv-1"); Later(60); Tells(1, 6, "conv-1"); await Ask(0, null, fromStart: true); Begins(0, 0, "conv-2"); Tells(0, 0.005, "conv-2"); Stops(1, 6, "conv-1"); Later(6); Tells(0, 0.1, "conv-2"); });
+    await Unheard("Play from beginning, left before it loads, then a chapter", "2 6",
+        async () => { await Ask(0, null, fromStart: true); Stops(0, 0, "dogear-u-1"); Begins(0, 0, "dogear-u-1"); Begins(2, 5, "app"); Later(60); Tells(2, 6, "app"); });
+    Check("unheard: ... nor does that chapter's start clear the book's other places", RecordOf(1)?.P == Min(5), RecordOf(1)?.P.ToString());
+    await Unheard("a chapter at a file's start left, then Next to that file for 4 s", "1 5",
+        async () => { await Ask(2, 0); Stops(2, 0, "dogear-u-1"); Begins(2, 0, "app"); Later(4); Stops(2, 4 / 60d, "app"); });
+    await Unheard("a chapter at a file's start tapped twice, heard for 6 s", "2 0.1",
+        async () => { await Ask(2, 0); await Ask(2, 0); Stops(2, 0, "dogear-u-1"); Begins(2, 0, "dogear-u-1"); Begins(2, 0, "dogear-u-2"); Later(6); Stops(2, 0.1, "dogear-u-2"); });
+
+    // A book heard in Jellyfin alone: what Jellyfin had is put back. What it saves of the play comes before each event.
+    void InJellyfinAlone(double minutes, DateTime? date) { foreach (var f in againFiles) { InJellyfin(f, new UserItemData { Key = f.Id.ToString("N") }); ForgetChange(f.Id); } InJellyfin(againFiles[2], new UserItemData { Key = againFiles[2].Id.ToString("N"), PlaybackPositionTicks = Min(minutes), LastPlayedDate = date }); }
+    void Saves(int file, double minutes) => InJellyfin(againFiles[file], new UserItemData { Key = againFiles[file].Id.ToString("N"), PlaybackPositionTicks = Min(minutes), LastPlayedDate = DateTime.UtcNow });
+    var yesterday = DateTime.UtcNow.AddDays(-1);
+    await Unheard("heard in Jellyfin alone, another chapter of the file left", "2 20", async () => { await Ask(2, 10); Saves(2, 10); Stops(2, 10, "dogear-u-1"); Saves(2, 20); Begins(2, 10, "dogear-u-1"); }, () => InJellyfinAlone(20, yesterday));
+    Check("unheard: ... and Jellyfin's date of it is the one it had", userData[(user.Id, againFiles[2].Id)].LastPlayedDate == yesterday, userData[(user.Id, againFiles[2].Id)].LastPlayedDate?.ToString("O"));
+    await Unheard("heard in Jellyfin alone, two chapters of another file tapped, both left", "2 20",
+        async () => { await Ask(1, 10); Saves(1, 0); Begins(1, 10, "dogear-u-1"); await Ask(1, 15); Saves(1, 10); Stops(1, 10, "dogear-u-1"); Saves(1, 15); Stops(1, 15, "dogear-u-2"); }, () => InJellyfinAlone(20, yesterday));
+    await Unheard("heard in Jellyfin alone, a chapter tapped, the book marked unplayed, then left", "none", async () => { await Ask(2, 10); svc.MarkUnplayed(relisten, user); Saves(2, 10); Stops(2, 10, "dogear-u-1"); }, () => InJellyfinAlone(20, yesterday));
+
+    svc.JustFinishedLifetime = finishedFor;
+    svc.ResetProgress(relisten, user);
+    ResetLateStop();
 }
 
 PlaybackMonitor.ListeningClock = stoppedClock;

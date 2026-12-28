@@ -105,6 +105,11 @@ public sealed partial class PlaybackMonitor
                 continue;
             }
 
+            if (NeverHeard(e, playId, user, ref book, ref last, ref marked))
+            {
+                continue;
+            }
+
             if (StopOfPlayBefore(e, playId, user, ref book))
             {
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
@@ -171,6 +176,29 @@ public sealed partial class PlaybackMonitor
         return true;
     }
 
+    // Whether a Stop ends a play nobody heard anything of (UnheardPlays), with what Jellyfin had put back: the book stays
+    // where it was. One heard first now, with no report, is told of here (StartsOver). When nobody knows what that is, it counts, as any other.
+    private bool NeverHeard(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, ref LastPlace? last, ref bool marked)
+    {
+        if (e.PlaybackPositionTicks is not long ticks || e.Session is not { } session)
+        {
+            return false;
+        }
+
+        var told = _books.Unheard.Stopped(user.Id, session.DeviceId, e.Item.Id, playId, ticks, ListeningClock());
+        if (told.FromStart && StartsOver(e, playId, user, ref book, ref last))
+        {
+            marked = MarkedNow(e, user, last);
+        }
+
+        if ((told.NeverStarted || told.NotFromStart) && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } asked)
+        {
+            _books.DropAsked(user.Id, asked, e.Item.Id, session.DeviceId, told);
+        }
+
+        return told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked);
+    }
+
     // When what a late Stop tells was heard: just before the book's next start in this session, if one came since this
     // file's last report; null: now. A transcoded file's Stop is handled only once its transcode has ended
     // (PlaystateController.cs v12.4 lines 251-258), and dated then it would be the place over the file playing since
@@ -216,8 +244,8 @@ public sealed partial class PlaybackMonitor
     // place doesn't stand in for it when both name theirs. It is taken to have stood where it is since its device, in that
     // page, last changed the book, as far as progress.json tells: so what it tells first isn't the place when another play
     // changed the book after that (Outdated; dogear-bug-restart-old-place-back, seen live), and is otherwise.
-    // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone, and jellyfin-web does for
-    // a file stopped as it loads (playbackmanager.js v12.4 lines 2768-2770, 3571), a place its listener picked.
+    // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone. jellyfin-web does for a file
+    // stopped as it loads (playbackmanager.js v12.4 lines 2768-2770, 3571), which UnheardPlays tells apart.
     // Known limits (dogear-limit-first-report-after-restart): so a tab left paused, closed after a restart before its first
     // report, takes the place back, and finishes its file when it stood in its last 30 s; a place picked there before that
     // report counts only once it plays on; and the one report of an app that sends no start isn't the place once another

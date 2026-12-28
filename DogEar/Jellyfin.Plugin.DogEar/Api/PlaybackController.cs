@@ -101,7 +101,7 @@ public sealed class PlaybackController : DogEarControllerBase
             return error;
         }
 
-        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
+        // From the beginning: the listener's place is cleared once the book is really heard on the device asked, not now.
         // Any other play of the book drops one still waiting.
         if (!fromStart)
         {
@@ -125,6 +125,11 @@ public sealed class PlaybackController : DogEarControllerBase
         // What the book's start on that device finds waiting. Before a send: the start can come back first.
         void AwaitStart(string? device)
         {
+            if (plan.ItemIds.Length > 0)
+            {
+                Books.NoteAsked(user, book.Files[plan.StartIndex], plan.StartPositionTicks, device, fromStart);
+            }
+
             if (fromStart)
             {
                 Books.AwaitStartOver(book, user, device);

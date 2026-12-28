@@ -62,7 +62,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // FinishPrevious; dogear-bug-complete-stop-other-device-finishes).
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
-    // A "Play from beginning" carried out at a start (BookService.StartedPlaying), by user, session and book, for
+    // A "Play from beginning" carried out at a start, or once heard (BookService.StartedPlaying), by user, session and book, for
     // LateStopWindow. The Stop of the play before it on that device can come after the start when it was transcoded
     // (PlaystateController.cs v12.4 lines 251-258), with a play session id of its own then (lines 252-255), and isn't the
     // place (dogear-bug-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of
@@ -209,16 +209,26 @@ public sealed partial class PlaybackMonitor : IHostedService
         var playId = KeptId.Of(e.PlaySessionId);
         var page = PageOf(e.PlaySessionId);
 
-        // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
+        // A "Play from beginning" that waits for any start of the book on this device: now its listeners' place is cleared.
+        var left = false;
         foreach (var u in e.Users)
         {
             lock (_lateStop)
             {
+                if (_books.Unheard.Started(u.Id, e.Session.DeviceId, item.Id, playId, startedAt, ListeningClock(), out var before, out var asked))
+                {
+                    // Told after its Stop: nothing plays. Its Stop put back what Jellyfin has dated again now (SessionManager.cs
+                    // v12.4 lines 852-855).
+                    _books.PutBackUnheard(u, item, before, dropMark: false);
+                    left |= u == e.Users[0];
+                    continue;
+                }
+
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
-                if (_books.StartedPlaying(book, u, e.Session.DeviceId))
+                if (!asked) // one asked for once it is heard: StartsOver
                 {
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
+                    StartedOver(book, u, e.Session, playId);
                 }
 
                 NotePlayId((u.Id, e.Session.Id), playId);
@@ -242,7 +252,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         var user = e.Users[0];
         var config = Plugin.Config;
-        if (!config.AutoResumeOn())
+        if (left || !config.AutoResumeOn())
         {
             return;
         }
@@ -317,14 +327,28 @@ public sealed partial class PlaybackMonitor : IHostedService
             return;
         }
 
+        if (session is not null)
+        {
+            var told = _books.Unheard.Reported(user.Id, session.DeviceId, itemId, playId, pos, e.IsPaused, ListeningClock());
+            if (told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
+            {
+                return; // nothing of this play was heard yet
+            }
+
+            if (told.FromStart && StartsOver(e, playId, user, ref book, ref last))
+            {
+                marked = MarkedByReport(e, user, pos, runtime, last);
+            }
+        }
+
         CountListening(e, playId, user, ref book, pos, e.IsPaused, stopped: false);
         var playedElsewhere = PlayedElsewhereSince(e, user, ref book, last);
         var page = PageOf(e.PlaySessionId);
         DateTime? playing = e.IsPaused ? null : ListeningClock();
-        if (session is not null && last is { } before)
+        if (session is not null && last is { } known)
         {
             // Recorded below or not: the app's Stop can come there.
-            NotePlace((user.Id, session.Id, itemId), before with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
+            NotePlace((user.Id, session.Id, itemId), known with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
         }
 
         var existing = _store.Get(user.Id, itemId);
@@ -364,6 +388,33 @@ public sealed partial class PlaybackMonitor : IHostedService
         {
             NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing));
         }
+    }
+
+    // Carries out a "Play from beginning" that waits for the book on this device: its listener's place is cleared, and the
+    // plays before it are known by their ids from then on (_startedOver). Under _lateStop.
+    private bool StartedOver(Book book, User user, SessionInfo session, string? playId)
+    {
+        if (!_books.StartedPlaying(book, user, session.DeviceId))
+        {
+            return false;
+        }
+
+        _startedOver.Set((user.Id, session.Id, book.Id), new StartOver(_playIds.TryGet((user.Id, session.Id), out var ids) ? ids : [], playId));
+        return true;
+    }
+
+    // The same as its play is first heard, for one asked of the server: jellyfin-web reports a file as started that was left
+    // as it loads, or didn't load (UnheardPlays), and clearing the place then lost it, seen live. last: the play's last place,
+    // as it is with the book's others gone.
+    private bool StartsOver(PlaybackProgressEventArgs e, string? playId, User user, ref Book? book, ref LastPlace? last)
+    {
+        if ((book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known || !StartedOver(known, user, e.Session, playId))
+        {
+            return false;
+        }
+
+        last = last is { } place ? place with { At = DateTime.UtcNow, Heard = DateTime.UtcNow, MarkedAtStart = null, Elsewhere = false } : null;
+        return true;
     }
 
     // Whether a file in its first seconds, with the book's place in another, takes the place now, as the listener picked it:
