@@ -2861,22 +2861,21 @@ run(async () => {
         await shut(t);
     }
     {
-        // Cancel restart as the plan's own restart began: the server has no plan any more, but it wasn't cancelled. Followed
-        // as the restart it is; with the restart card off, the card goes with the plan rather than stay out of date.
-        for (const card of [true, false]) {
-            const server = makeServer();
-            server.plan = { Mode: 'idle', By: 'admin' };
-            const t = await open({ server, query: 'v=0.1.0.0&replace=1&card=' + (card ? 1 : 0) + '&reload=1&s=srv1' });
-            const cancel = () => t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
-            await until(cancel);
-            server.cancelStatus = 409;
-            server.plan = null;
-            t.click(cancel());
-            await wait(100);
-            check('card: Cancel restart with the restart under way (409), the restart card ' + (card ? 'on: it says Jellyfin is restarting' : 'off: it goes'),
-                card ? !cancel() && /Jellyfin is restarting/.test(t.card().textContent) : !t.card() && !t.w.ServerControlInterface.state().status.Plan, t.card() ? t.card().textContent : 'no card');
-            await shut(t);
-        }
+        // Cancel restart as Jellyfin restarts or stops (409): the plan is gone too, so its card goes. Which of the two it is
+        // isn't guessed: Jellyfin says it in a moment.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card() && t.card().querySelector('[data-sci="cancelPlan"]'));
+        server.cancelStatus = 409;
+        server.plan = null;
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card(), 500);
+        const gone = !t.card() && !t.w.ServerControlInterface.state().status.Plan;
+        announce(t, 'ServerShuttingDown');
+        check('card: Cancel restart with a stop under way (409): the plan goes, and what Jellyfin then says is followed', gone && !!t.card() && /shutting down/i.test(t.card().textContent),
+            gone + ' / ' + (t.card() ? t.card().textContent : 'no card'));
+        await shut(t);
     }
     {
         // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. So with a

@@ -1654,18 +1654,17 @@
 
     // Cancels, or dismisses, the planned restart with this id, never another planned since. Fails when it may still come: the
     // plugin has no 404 for it (gone already is as good), so that is a proxy's, or the plugin is gone and its plans with it.
-    // False when it is too late (409): Jellyfin restarts or stops, the plan's own restart perhaps.
+    // Too late (409: Jellyfin restarts or stops, the plan's own restart perhaps) it is gone as well: Jellyfin says which in a
+    // moment (watchSocket), or the connection goes, and the restart card follows that. With that card off, nothing says it.
     function cancelPlan(id) {
         return api('ServerControlInterface/Restart?plan=' + id, { method: 'DELETE' }).then(function (r) {
-            if (r.ok || r.status === 409) {
-                return r.ok;
+            return r.ok || r.status === 409 || (r.status === 404 && look().then(function (answer) {
+                return answer && answer.without;
+            }));
+        }).then(function (gone) {
+            if (!gone) {
+                throw new Error();
             }
-            return (r.status === 404 ? look() : Promise.resolve()).then(function (answer) {
-                if (!(answer && answer.without)) {
-                    throw new Error();
-                }
-                return true;
-            });
         });
     }
 
@@ -1706,15 +1705,12 @@
         } else if (what === 'cancelPlan' || what === 'dropMissed') {
             b.disabled = true;
             var id = b.getAttribute('data-plan'); // the plan this card shows: the status may hold another by now
-            cancelPlan(id).then(function (done) {
+            cancelPlan(id).then(function () {
                 // A look sent before this answer may have been read before the cancel (the server takes requests in
                 // any order): one sent now is the latest, so none of those is kept, and it shows what came since
                 // (another administrator's plan, say), as for a plan made from the dialog.
                 if (status && status.Plan && status.Plan.Id === id) { // not one a look has shown meanwhile
                     amendStatus('Plan', null);
-                }
-                if (!done) {
-                    follow('restart'); // gone, as its restart began
                 }
                 renderPlan();
                 keepFocus(b);
