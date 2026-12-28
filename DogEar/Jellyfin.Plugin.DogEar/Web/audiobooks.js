@@ -8266,6 +8266,26 @@
         s.mode = playerMode();
         s.parts = playerParts(s.el);
         render();
+        if (mobile && s.view.list) {
+            keepPlayingInList(s.parts.list);
+        }
+    }
+
+    // The player's chapter list to the chapter playing, in the middle: as the listener asks for the list. While it is open
+    // it stays where the listener scrolled it.
+    function showPlayingInList(list, behavior) {
+        var row = list.querySelector('.abp-current');
+        (row || list).scrollIntoView({ behavior: behavior, block: row ? 'center' : 'start' });
+    }
+
+    // ... and as a player is built again with it open (a phone's, back from the book's page): only the list itself scrolls,
+    // where it has a box of its own, not the page.
+    function keepPlayingInList(list) {
+        var row = list.querySelector('.abp-current');
+        if (row) {
+            var box = list.getBoundingClientRect(), at = row.getBoundingClientRect();
+            list.scrollTop += (at.top + at.bottom - box.top - box.bottom) / 2;
+        }
     }
 
     // The chapter's slider of a player just built: its drags and its seek.
@@ -8489,11 +8509,12 @@
             case 'info': openBook(d.Book.Id); break;
             case 'chapters':
             case 'playlist':
-                var list = s.el.querySelector('.abp-chapter-list');
-                if (isMobileLayout()) {
+                var list = s.el.querySelector('.abp-chapter-list'), mobile = isMobileLayout();
+                if (mobile) {
                     s.view.list = !list.classList.toggle('hide');
-                } else {
-                    list.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+                if (!mobile || s.view.list) {
+                    showPlayingInList(list, mobile ? 'auto' : 'smooth');
                 }
                 break;
             case 'prev': prevChapter(); break;

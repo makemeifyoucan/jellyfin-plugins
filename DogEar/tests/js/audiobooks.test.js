@@ -11168,6 +11168,45 @@ run(async () => {
         bed.w.close();
     }
 
+    // ---------------- the player's chapter list opens at the chapter playing (dogear-bug-chapter-list-opens-at-top)
+    for (const phone of [true, false]) {
+        const { w, doc } = await setup('#/home', phone ? { __htmlClass: 'layout-mobile' } : {});
+        const to = [];
+        w.HTMLElement.prototype.scrollIntoView = function (o) { to.push((this.dataset.chapter || this.className.split(' ').pop()) + ' ' + o.block); };
+        // jsdom lays nothing out: rows of 50 px in the list's own box, 100 px high, as on a phone held upright.
+        const rect = w.Element.prototype.getBoundingClientRect;
+        w.Element.prototype.getBoundingClientRect = function () {
+            const list = this.closest('.abp-chapter-list'), rows = list ? [...list.querySelectorAll('.listItem')] : [];
+            const at = rows.indexOf(this), top = at < 0 ? 0 : at * 50 - list.scrollTop;
+            return list && (at >= 0 || this === list) ? { top, bottom: top + (at < 0 ? 100 : 50), left: 0, right: 100, width: 100, height: at < 0 ? 100 : 50 } : rect.call(this);
+        };
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 25 * 60); // in the last of three chapters
+        await wait(1300);
+        await openQueue(w);
+        const act = async name => { doc.querySelector('.abp-player [data-act="' + name + '"]').click(); await wait(50); };
+        const list = () => doc.querySelector('.abp-player .abp-chapter-list');
+        await act(phone ? 'playlist' : 'chapters');
+        const what = phone ? 'phone: the list button' : 'computer: the chapter\'s name';
+        check('chapter list, ' + what + ' goes to the chapter playing', to.join() === '2 center', to.join());
+        list().scrollTop = 10;
+        playTo(w, a, 15 * 60);
+        await wait(1300);
+        check('chapter list, ' + what + ': where the listener scrolled it, it stays as another chapter plays', to.length === 1 && list().scrollTop === 10
+            && !!list().querySelector('.abp-current[data-chapter="1"]'), { to, top: list().scrollTop });
+        if (phone) {
+            playTo(w, a, 25 * 60);
+            await act('info');
+            await wait(300);
+            w.history.back();
+            await wait(400);
+            check('chapter list, the phone\'s player built again with it open (back from the book\'s page): at the chapter playing, the page not moved',
+                !list().classList.contains('hide') && list().scrollTop === 75 && to.length === 1, { top: list().scrollTop, to });
+            await act('playlist');
+            check('chapter list, the phone\'s list closed again: nothing moves', list().classList.contains('hide') && to.length === 1, to);
+        }
+        w.close();
+    }
+
     // ================================================================ pages and rows redraw only what changed
 
     // ---------------- a page underneath is fetched again when Back shows it, not while it's hidden
