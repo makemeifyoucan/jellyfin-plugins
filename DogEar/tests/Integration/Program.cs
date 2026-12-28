@@ -3891,6 +3891,44 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
             var named = new BookCandidate { Source = "Audible", Id = "B0FIRST001", Title = "Voiced", Narrators = { "First Voice" } };
             overrides.Set(b.Key, new BookOverride { Match = PickedMatch.Of(named, coverSaved: false), HasItemEdits = true, Overview = "Edited." });
         }, files: 1), "B0FIRST001 []");
+
+    // Its description and genres too (dogear-bug-combine-empties-details): written in the new file as the page shows them, and
+    // then emptied by the record. Seen live on 12.4 for a match without any, and for an edit saved in 0.11.0.0.
+    void Says(BaseItem item, string? overview, params string[] genres) => (item.Overview, item.Genres) = (overview, genres);
+    void FileSays(Book book, string? overview, params string[] genres) => Says((BaseItem)listRows.WithId(book.Files[0].Id)!, overview, genres); // ! : listed
+    void PickTold(Book book, BaseItem row, string id, string? overview = null, string[]? genres = null, bool owed = false)
+    {
+        if (!owed) { Matched(row, id); Says(row, overview, genres ?? []); } // else a scan has saved the item as it was before
+        var pick = new BookCandidate { Source = "Audible", Id = id, Title = "Told", Description = overview, Genres = (genres ?? []).ToList() };
+        overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(pick, coverSaved: false), owed); return o; });
+    }
+    void ToldIs(string what, (string Status, BookOverride? Record) made, string expected)
+    {
+        var said = made.Record is not { } r ? "no record" : r.HasItemEdits ? $"[{r.Overview}] [{string.Join(",", r.Genres ?? [])}]" : $"[{r.Match?.Description}] [{string.Join(",", r.Match?.Genres ?? [])}]";
+        Check("a combined book's description and genres, " + what, made.Status.StartsWith("done ", StringComparison.Ordinal) && made.Status.EndsWith(" left ", StringComparison.Ordinal) && said == expected, $"{made.Status} | {said}");
+    }
+
+    BookOverride Edit011() => new() { HasItemEdits = true, Overview = null, Genres = [], Narrators = [] }; // its dialog showed the files' as none
+    ToldIs("a picked match without any: its files'", await Voiced("Told Picked", (b, row) => { PickTold(b, row, "B0FIRST001"); FileSays(b, "From the file.", "Fantasy"); }), "[From the file.] [Fantasy]");
+    ToldIs("a picked match without genres: its own description, and its files' genres",
+        await Voiced("Told Half", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's."); FileSays(b, "From the file.", "Fantasy"); }), "[The match's.] [Fantasy]");
+    ToldIs("a picked match with both: its own", await Voiced("Told Whole", (b, row) => { PickTold(b, row, "B0FIRST001", "The match's.", ["Epic"]); FileSays(b, "From the file.", "Fantasy"); }), "[The match's.] [Epic]");
+    ToldIs("a picked match without any, which its item has got since: those",
+        await Voiced("Told Since", (b, row) => { PickTold(b, row, "B0FIRST001"); Says(row, "Found since.", "Epic"); FileSays(b, "From the file.", "Fantasy"); }), "[Found since.] [Epic]");
+    ToldIs("a match without any picked meanwhile: not those of the match before",
+        await Voiced("Told Repicked", (b, row) => PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]), (b, row) => PickTold(b, row, "B0SECOND01")), "[] []");
+    ToldIs("...its files' still",
+        await Voiced("Told Repicked Tagged", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b, "From the file.", "Fantasy"); }, (b, row) => PickTold(b, row, "B0SECOND01")), "[From the file.] [Fantasy]");
+    ToldIs("...still owed to its item, which has the match before: its files'",
+        await Voiced("Told Owed", (b, row) => { PickTold(b, row, "B0FIRST001", "The first match's.", ["Epic"]); FileSays(b, "From the file.", "Fantasy"); }, (b, row) => PickTold(b, row, "B0SECOND01", owed: true)), "[From the file.] [Fantasy]");
+    ToldIs("an edit of 0.11.0.0 without any: its files'", await Voiced("Told Edited", (b, _) => { overrides.Set(b.Key, Edit011()); FileSays(b, "From the file.", "Fantasy"); }), "[From the file.] [Fantasy]");
+    ToldIs("...given one in Jellyfin's own editor since: that one",
+        await Voiced("Told Edited Since", (b, row) => { overrides.Set(b.Key, Edit011()); Says(row, "Jellyfin's own."); FileSays(b, "From the file.", "Fantasy"); }), "[Jellyfin's own.] [Fantasy]");
+    ToldIs("emptied in an edit: none",
+        await Voiced("Told Emptied", (b, _) => { var o = Edit011(); (o.OverviewEmptied, o.GenresEmptied) = (true, true); overrides.Set(b.Key, o); FileSays(b, "From the file.", "Fantasy"); }), "[] []");
+    ToldIs("one file, a picked match without any: none", await Voiced("Told One", (b, row) => { Says(row, "From the file.", "Fantasy"); PickTold(b, row, "B0FIRST001"); }, files: 1), "[] []");
+    ToldIs("one file, an edit of 0.11.0.0 without any, and one given in Jellyfin's own editor as it is encoded: that one",
+        await Voiced("Told One Given", (b, _) => overrides.Set(b.Key, Edit011()), encoding: (_, row) => Says(row, "Jellyfin's own.", "Epic"), files: 1), "[Jellyfin's own.] [Epic]");
     await lister.StopAsync(default);
 }
 
@@ -6182,6 +6220,28 @@ await svc.EditAsync(TagBook(), TagSave(r => r.Publisher = "Tor"), default);
 tagParts[0].Overview = "Later, from the file.";
 index.Invalidate();
 Check("... shown empty and sent back so: none, so that what the files are given later shows", tagFolder.Overview is null && svc.OverviewOf(TagBook()) == "Later, from the file.", $"[{tagFolder.Overview ?? "none"}] [{svc.OverviewOf(TagBook())}]");
+// The book's own, emptied while a combine still waits for its new file: noted before the edit, they don't come back with it.
+overrides.Set(tagDir, new BookOverride());
+(tagFolder.Overview, tagFolder.Genres, tagFolder.LockedFields, tagParts[0].Overview, tagParts[0].Genres) = ("The folder's.", new[] { "Epic" }, Array.Empty<MetadataField>(), null, Array.Empty<string>());
+index.Invalidate();
+var tagCombine = new M4bCombiner.PendingMigration
+{
+    NewPath = tagParts[0].Path, NewPaths = new() { tagParts[0].Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = TagBook().FileKeys(),
+    Overview = tagFolder.Overview, Genres = tagFolder.Genres
+};
+await svc.EditAsync(TagBook(), TagSave(r => (r.Overview, r.Genres) = (null, Array.Empty<string>())), default);
+using (var tagCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { tagCombine })))))
+{
+    allItems.Remove(tagParts[1]);
+    index.Invalidate();
+    var tagApplied = await tagCombiner.ApplyPendingAsync(index.GetBooks());
+    Check("a combined book's description and genres, emptied in the edit dialog before the new file is listed: none",
+        tagApplied == 1 && overrides.Get(tagDir) is { HasItemEdits: true, Overview: null, Genres: null or { Length: 0 } }, $"{tagApplied} [{overrides.Get(tagDir)?.Overview}] [{string.Join(",", overrides.Get(tagDir)?.Genres ?? [])}]");
+    allItems.Add(tagParts[1]);
+}
+
+tagParts[0].Genres = new[] { "Fantasy" };
+(tagFolder.Genres, tagFolder.ProviderIds) = (Array.Empty<string>(), new());
 overrides.Set(tagDir, new BookOverride());
 (tagFolder.Overview, tagFolder.LockedFields, tagParts[0].Overview) = (null, Array.Empty<MetadataField>(), "<p><b>Best</b> &amp; new.</p>");
 index.Invalidate();
@@ -6217,7 +6277,7 @@ var silverNow = index.FindByAnyId(silver.Id)!; // ! : in the library
 await svc.EditAsync(silverNow, new EditRequest { Title = "Spinning Silver", Author = "Naomi Novik" }, default);
 index.Invalidate();
 Check("a book of one file: its description emptied in the dialog is gone from its item, and no file's is shown in its place",
-    silver.Overview is null && svc.ToDetail(index.FindByAnyId(silver.Id)!, user).Overview is null && overrides.Get(silverNow.Key) is { OverviewEmptied: false }, $"[{silver.Overview}]");
+    silver.Overview is null && svc.ToDetail(index.FindByAnyId(silver.Id)!, user).Overview is null && overrides.Get(silverNow.Key) is { OverviewEmptied: true }, $"[{silver.Overview}]");
 
 // ---------- an edit and a cover that couldn't be put back on a renamed book are tried again
 // (dogear-bug-edits-not-put-back, case 2). It was one try, logged. Seen live on 12.4 with a cover's address down at the

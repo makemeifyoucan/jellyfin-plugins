@@ -34,15 +34,16 @@ public sealed class BookOverride
     public string? Overview { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether the edit emptied the description the book's files give: a book of several
-    /// files shows its first file's where its own item has none (BookService.OverviewOf). Not in records of 0.11.0.0
-    /// and earlier, whose dialog showed that description as empty: theirs still shows.
+    /// Gets or sets a value indicating whether the edit emptied the description the book showed: a book of several files
+    /// shows its first file's where its own item has none (BookService.OverviewOf), and a combined one gets what it showed
+    /// (<see cref="KeepShown"/>). Not in records of 0.11.0.0 and earlier, whose dialog showed the files' as empty: theirs
+    /// still shows. In those of 0.12.0.0 only for a description the files give.
     /// </summary>
     public bool OverviewEmptied { get; set; }
 
     public string[]? Genres { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether the edit emptied the genres the book's files give, as <see cref="OverviewEmptied"/>.</summary>
+    /// <summary>Gets or sets a value indicating whether the edit emptied the genres the book showed, as <see cref="OverviewEmptied"/>.</summary>
     public bool GenresEmptied { get; set; }
 
     public string[]? Narrators { get; set; }
@@ -145,26 +146,27 @@ public sealed class BookOverride
     }
 
     /// <summary>
-    /// Keeps the narrators the book has under this record (BookService.NarratorsUnder), before the record goes on an item that holds people itself (a book combined
-    /// into one file): what is put on it, the edit or else the match, would empty them if it names none.
+    /// Keeps the description, genres and narrators the book has under this record (BookService.DetailsUnder and
+    /// NarratorsUnder), before the record goes on an item that has its own (a book combined into one file): what is put on
+    /// it, the edit or else the match, would empty those it names none of. What an edit emptied stays so.
     /// </summary>
-    public void KeepNarrators(string[] narrators)
+    public void KeepShown(string? overview, string[] genres, string[] narrators)
     {
-        if (narrators.Length == 0 || NarratorsEmptied)
-        {
-            return;
-        }
-
+        static string[]? Kept(string[]? own, bool emptied, string[] shown) => own is { Length: > 0 } || emptied || shown.Length == 0 ? own : shown;
         if (HasItemEdits)
         {
-            if (Narrators is not { Length: > 0 })
-            {
-                Narrators = narrators;
-            }
+            Overview ??= OverviewEmptied ? null : overview;
+            Genres = Kept(Genres, GenresEmptied, genres);
+            Narrators = Kept(Narrators, NarratorsEmptied, narrators);
         }
-        else if (Match is { Narrators.Length: 0 })
+        else if (Match is { } match)
         {
-            Match = Match with { Narrators = narrators };
+            Match = match with
+            {
+                Description = match.Description ?? overview,
+                Genres = Kept(match.Genres, false, genres)!, // ! : null only for none
+                Narrators = Kept(match.Narrators, false, narrators)!
+            };
         }
     }
 
@@ -289,7 +291,7 @@ public sealed record PickedMatch
     /// <summary>Gets the authors that go on the item (<see cref="BookMetadataService.Credited"/>).</summary>
     public string[] Authors { get; init; } = Array.Empty<string>();
 
-    /// <summary>Gets the narrators that go on the item: the match's, or those kept with it (<see cref="BookOverride.KeepNarrators"/>).</summary>
+    /// <summary>Gets the narrators that go on the item: the match's, or those kept with it (<see cref="BookOverride.KeepShown"/>), as for the description and genres.</summary>
     public string[] Narrators { get; init; } = Array.Empty<string>();
 
     public string? Description { get; init; }

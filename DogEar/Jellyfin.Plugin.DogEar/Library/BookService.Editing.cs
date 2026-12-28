@@ -100,12 +100,14 @@ public sealed partial class BookService
     {
         // The dialog showed the description as text (GetEditInfo). Not changed there, it keeps its HTML: Jellyfin's page
         // renders that, and a combine writes it to the tag.
-        var overview = Metadata.TextMatch.FromPlainText(req.Overview, OverviewOf(book));
+        var shown = OverviewOf(book);
+        var overview = Metadata.TextMatch.FromPlainText(req.Overview, shown);
+        var (described, sorted) = (!string.IsNullOrWhiteSpace(shown), GenresOf(book).Length > 0);
         var narrated = TryNarrators(book, _library.GetPeople) is not { Length: 0 }; // not known now: taken as emptied, as the dialog could read them
         BringRecord(book); // after the read above: the dialog showed the item without it
 
         // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
-        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, narrated))!; // never null: Edited returns it
+        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, (described, sorted, narrated)))!; // never null: Edited returns it
     }
 
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
@@ -135,7 +137,7 @@ public sealed partial class BookService
         }
     }
 
-    private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview, bool narrated)
+    private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview, (bool Overview, bool Genres, bool Narrators) shown)
     {
         // Each layout field is kept only where it differs from what the folders give, so a later rename of the author's
         // or the series' folder still shows: the edit dialog sends them all, whatever was changed. A record that pinned
@@ -164,12 +166,12 @@ public sealed partial class BookService
 
         o.Overview = overview;
         o.Genres = Names(req.Genres);
-        // Emptied, what the book's files give stays empty; left empty on a book whose files give none, what they are
-        // given later still shows (as the year above).
-        o.OverviewEmptied = o.Overview is null && FilesOverview(book, book.Files) is not null;
-        o.GenresEmptied = o.Genres.Length == 0 && FilesGenres(book, book.Files).Length > 0;
+        // Emptied, what the book showed stays empty, and what its files give; left empty on a book that showed none, what its
+        // files are given later still shows (as the year above).
+        o.OverviewEmptied = o.Overview is null && (shown.Overview || o.OverviewEmptied || FilesOverview(book, book.Files) is not null);
+        o.GenresEmptied = o.Genres.Length == 0 && (shown.Genres || o.GenresEmptied || FilesGenres(book, book.Files).Length > 0);
         o.Narrators = Names(req.Narrators); // each whole: a name can hold a comma, and the dialog splits those typed
-        o.NarratorsEmptied = o.Narrators.Length == 0 && (narrated || o.NarratorsEmptied);
+        o.NarratorsEmptied = o.Narrators.Length == 0 && (shown.Narrators || o.NarratorsEmptied);
         o.Publisher = Trimmed(req.Publisher);
         o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
         o.TieTo(book.KeyAt(0), replace: true);
