@@ -55,12 +55,11 @@ function itemInHand(player) {
     return !!stream && (!!stream.started || isReload(stream)) && !stream.ended && player !== pauseFailed;
 }
 
-// Rule 6: whether an item in hand is paused. While a change's stream loads, the emptied element may read paused for an
-// item that played (its button still shows Pause), and one that was paused no more once it is asked to play (its button
-// then shows Pause too): paused only when both say so.
+// Rule 6: whether an item in hand is paused, as its button shows it. While a change's stream loads, the emptied element
+// may read paused for an item that played: it counts as paused then only if the item was too.
 function handPaused(player) {
     var last = !player.streamInfo.started && lastOf(player);
-    return !!player.paused() && !(last && !last.paused);
+    return !!player.paused() && (!last || !!last.paused);
 }
 
 // Rule 1.
@@ -105,7 +104,9 @@ function noteCommand(pm, paused) {
 // Rules 4 to 6, at each play of one of Jellyfin's two web players: Jellyfin's own answer to the play comes after
 // this one, added to the same promise later.
 function earlyPausePlay(streamInfo, play, player) {
-    forgetLast(player, streamInfo);
+    if (!isReload(streamInfo)) {
+        player.__wcfLast = null; // another item's (shared/last-read.js)
+    }
     var last = lastOf(player), result = play(); // last: only for a change's stream, of an item that has played
     if (!result || typeof result.then !== 'function') {
         return result;
@@ -137,6 +138,7 @@ function earlyPausePlay(streamInfo, play, player) {
 }
 
 function hookEarlyPause(pm) {
+    noteReads(pm);
     ['play', 'nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
         beforeMethod(pm, name, function () {
             earlyPauseAsk(pm, name);
@@ -171,7 +173,6 @@ function hookEarlyPause(pm) {
 }
 
 FIXES['early-pause'] = function () {
-    withPlaybackManager(noteReads);
     withPlaybackManager(hookEarlyPause);
     onEachPlayer(function (player) {
         if (webPlayer(player)) {

@@ -35,9 +35,8 @@
 // Left as Jellyfin reads it:
 // - a position above 0: a conversion that starts at the place itself (transcodingOffsetTicks), the browser at the
 //   place before the item plays, an item that plays;
-// - an item that has played since its player was handed it, where a 0 may be the user's, gone back to the beginning.
-//   A change's stream (isReload) is of the item the player has, and is no new handing over: while that item still
-//   loads, it loads on;
+// - an item that has played since its player was handed it, at 0 with something loaded: the user may have gone back to
+//   its beginning;
 // - an item the server keeps no place for (BaseItem.cs v12.4 206: only videos, Video.cs 63, and audiobooks,
 //   AudioBook.cs 16): a song's report changes nothing there either way;
 // - players that may not say 'playing' (LOADING_PLAYERS are those whose code does, jellyfin-web's and mpv's).
@@ -55,14 +54,17 @@
 // at 0 though it was further on is the bug, read at a place while a change's stream loads and the player is still at 0
 // a clean pass. Counted at each stop, unless a progress report may have taken the item to 0:00 before it. Watching, the
 // bug is only told, and the fix is on from then on.
+
 // A player handed an item (above): not played, until the player says 'playing'. A player the page had before the fixes
 // has its play wrapped only at its first start (onEachPlayer): its first item is one it hasn't played either.
+// A change's stream (isReload) is of the item the player has, and is no new handing over: an item that still loads
+// loads on.
 function handedItem(stream, play, player) {
     if (!isReload(stream)) {
         player.__wcfItemPlayed = player.__wcfItemAtZero = false;
         // Noted now: a new press of Resume gives the item its own options while this stream loads or plays (2353).
         player.__wcfOpening = stream.item && stream.item.playOptions;
-        forgetLast(player, stream);
+        player.__wcfLast = null; // (shared/last-read.js)
     }
     return play();
 }
@@ -87,43 +89,36 @@ function openedPlace(stream) {
     return data.PlaybackPositionTicks || 0;
 }
 
-// A state of an item that has played. last: where the player last was, for one read with nothing loaded (noteRead).
-function changedState(state, player, last) {
-    var play = state.PlayState, stream = player.streamInfo;
-    if (last && last.ticks > 0) {
-        state.__wcfLoading = { bug: true, at: last.ticks };
-        if (repairing('loading-place')) {
-            play.PositionTicks = last.ticks;
-            state.__wcfLoading.counted = true;
-        }
-    } else if (play.PositionTicks > 0 && isReload(stream) && !stream.started && !player.currentTime() && !stream.transcodingOffsetTicks) {
-        state.__wcfLoading = { clean: true };
-    }
-}
-
-// Each state read (noteReads). args: getPlayerState's; naming its item, the read is the start report's. current: the
-// current player, another device's when the item is being moved there.
+// Each state read (noteReads). last: where the player last was, for one read with nothing loaded. args: getPlayerState's;
+// naming its item, the read is the start report's. current: the current player, another device's when the item is being
+// moved there.
 function loadingState(state, player, last, args, current) {
     var play = state && state.PlayState, item = play && placedItem(player);
     if (!item) {
         return;
     }
-    if (player.__wcfItemPlayed) {
-        changedState(state, player, last);
-        return;
-    }
-    var named = !!args[1], moved = !!current && !current.isLocalPlayer;
-    var atPlace = !!item.playOptions && item.playOptions.startPositionTicks > 0; // opened at a place: judged
+    var stream = player.streamInfo, played = player.__wcfItemPlayed;
+    // Judged: opened at a place or, once it has played, a change's stream loading.
+    var judged = played ? isReload(stream) && !stream.started : !!item.playOptions && item.playOptions.startPositionTicks > 0;
     if (play.PositionTicks > 0) {
-        if (atPlace && !player.currentTime() && !player.streamInfo.transcodingOffsetTicks) {
+        if (judged && !player.currentTime() && !stream.transcodingOffsetTicks) {
             state.__wcfLoading = { clean: true };
         }
         return;
     }
+    if (played) {
+        if (last && last.ticks > 0) {
+            state.__wcfLoading = { bug: true, at: last.ticks, counted: repairing('loading-place') };
+            if (repairing('loading-place')) {
+                play.PositionTicks = last.ticks;
+            }
+        }
+        return;
+    }
+    var named = !!args[1], moved = !!current && !current.isLocalPlayer;
     // 0, or NaN from a player already torn down
-    var read = state.__wcfLoading = { bug: atPlace };
+    var read = state.__wcfLoading = { bug: judged };
     if (repairing('loading-place')) {
-        var stream = player.streamInfo;
         play.Failed = true;
         play.PositionTicks = named || moved || stream.started ? openedPlace(stream) : null; // null: only a stop report (above)
         if (stream.started && play.PositionTicks === 0) { // a progress report may have said so: the place is gone

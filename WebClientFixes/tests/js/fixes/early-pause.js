@@ -276,13 +276,13 @@ test('early-pause', async check => {
     check('early-pause: Next as a paused video reloads, then its button (it shows Pause): the next video comes paused', reloading.pm.starts[1] === 'film2 paused' && reloading.count() === 1, reloading.pm.starts.join());
 });
 test('early-pause', async check => {
-    // Rule 6: a film or song's quality changed. before: as it is then ('pause': paused); during: what is pressed as the
+    // Rule 6: a film or song's quality changed. paused: it is paused then; during: what is pressed as the
     // new stream loads; again: changed a second time as it loads. came: paused or playing once it has loaded, how often
     // the script paused it, and the count.
-    const changed = async (fixes, { before, during, again, item = 'film', syncPlay } = {}) => {
+    const changed = async (fixes, { paused, during, again, item = 'film', syncPlay } = {}) => {
         const r = await earlyPauses(fixes, { syncPlay }), played = r[item](1), player = r.playerFor(played);
         await r.playing([played]);
-        if (before) { r.pm.pause(player); await elementTurns(); }
+        if (paused) { r.pm.pause(player); await elementTurns(); }
         const pauses = player.pauses;
         await r.changes(player);
         if (during) { r.pm[during](player); await elementTurns(); }
@@ -292,10 +292,10 @@ test('early-pause', async check => {
         r.came = `${player.quiet ? 'paused' : 'playing'} ${player.pauses - pauses - r.pressed} ${r.count()}`;
         return Object.assign(r, { player });
     };
-    const fix = ['early-pause'], paused = { before: true }, PAUSED = 'paused 1 1', PLAYS = 'playing 0 0';
-    const runs = await Promise.all([changed(fix, paused), changed('f=', paused), changed(fix, { before: true, item: 'song' }), changed(fix, { before: true, again: true }), changed(fix),
-        changed(fix, { during: 'pause' }), changed(fix, { during: 'pause', again: true }), changed('f=', { during: 'pause', again: true }), changed(fix, { before: true, during: 'unpause' }),
-        changed(fix, { before: true, syncPlay: true })]);
+    const fix = ['early-pause'], whilePaused = { paused: true }, PAUSED = 'paused 1 1', PLAYS = 'playing 0 0';
+    const runs = await Promise.all([changed(fix, whilePaused), changed('f=', whilePaused), changed(fix, { paused: true, item: 'song' }), changed(fix, { paused: true, again: true }), changed(fix),
+        changed(fix, { during: 'pause' }), changed(fix, { during: 'pause', again: true }), changed('f=', { during: 'pause', again: true }), changed(fix, { paused: true, during: 'unpause' }),
+        changed(fix, { paused: true, syncPlay: true })]);
     const [film, off, song, twice, playing, pressed, pressedTwice, pressedOff, resumed, group] = runs.map(r => r.came);
     check('early-pause: a paused film\'s quality changed: the new stream comes paused, counted once', film === PAUSED, film);
     check('early-pause: ...off: it plays on (Jellyfin\'s bug)', off === PLAYS, off);

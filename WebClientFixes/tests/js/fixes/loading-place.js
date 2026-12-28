@@ -18,6 +18,7 @@ const {
 const FIVE_MINUTES = 3000000000, LEFT = 'none failed', AT_PAGE = `${FIVE_MINUTES} failed`;
 const stopOf = r => (r.PositionTicks === null || r.PositionTicks === undefined ? 'none' : String(r.PositionTicks)) + (r.Failed ? ' failed' : '');
 const meanwhile = t => t.pm.reports.filter(r => r.ItemId === 'second' && r.kind !== 'stopped').map(r => `${r.kind} ${stopOf(r)}`);
+const toldOf = t => `stopped at ${t.stopped()} counted ${appliedCount(t.w, 'loading-place')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
 async function loadingAt(fixes, opts = {}) {
     const t = await firstStop(fixes, { slow: true, made: opts.made, updateVideoUrl: opts.updateVideoUrl }), start = 'start' in opts ? opts.start : FIVE_MINUTES;
     const item = id => Object.assign((opts.song || opts.book ? songItem : filmItem)(id), opts.book && { Type: 'AudioBook' }, { RunTimeTicks: 2 * FIVE_MINUTES, UserData: { PlaybackPositionTicks: opts.saved === undefined ? FIVE_MINUTES : opts.saved } });
@@ -54,7 +55,7 @@ async function loadingAt(fixes, opts = {}) {
             if (t.pm.held('playbackInfo')) { await t.fetched(); }
         }
     };
-    t.told = () => `stopped at ${t.stopped()} counted ${appliedCount(t.w, 'loading-place')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
+    t.told = () => toldOf(t);
     return t;
 }
 // No report with no position but a stop marked Failed: the server keeps a start or progress report's as the session's
@@ -145,12 +146,12 @@ test('loading-place', async check => {
     check('loading-place: with stream-stop, a Stop while the retry of an item opened at a chapter loads: no position and failed, stream-stop answering none over it', placeKept(both), both.told());
 });
 // jellyfin-web's film at 8:26 (streamStops) or, with opts.book, an audiobook, its quality changed and the new stream
-// loading, then another item picked. left(): its stop reports. opts.beginning: gone back to its beginning first.
+// loading, then another item picked. stopped(): its stop reports, as loadingAt's. opts.beginning: gone back to its beginning first.
 async function changedAndLeft(fixes, opts = {}) {
     const t = await streamStops(fixes, opts);
     if (opts.book) { t.pm.currentItem(t.player).Type = 'AudioBook'; }
-    t.left = () => t.pm.reports.filter(r => r.kind === 'stopped').map(stopOf).join();
-    t.told = () => `stopped at ${t.left()} counted ${appliedCount(t.w, 'loading-place')} checks ${checksOf(t)} failed ${t.w.__webClientFixes.failed}`;
+    t.stopped = () => t.pm.reports.filter(r => r.kind === 'stopped').map(stopOf).join();
+    t.told = () => toldOf(t);
     if (opts.beginning) { t.pm.seek(0); await followed(); }
     await t.change(); await t.info(); await t.encodings();
     t.loads = t.loading().length;
@@ -162,15 +163,15 @@ test('loading-place', async check => {
     // page knows that place better than the server does.
     const [on, off, checked, watched, book, song, beginning, other] = await Promise.all([['f=loading-place'], ['f='], ['f=&c=loading-place'], ['f=&c=&w=loading-place'],
         ['f=loading-place', { song: true, book: true }], ['f=&c=loading-place', { song: true }], ['f=&c=loading-place', { beginning: true }], ['f=&c=loading-place', { other: true }]].map(a => changedAndLeft(...a)));
-    const kept = (t, told = '') => t.loads === 1 && t.left() === String(AT_826) && appliedCount(t.w, 'loading-place') === 1 && checksOf(t) === told && quiet(t);
+    const kept = (t, checked) => t.loads === 1 && placeKept(t, checked, String(AT_826));
     check('loading-place: a film\'s quality changed at 8:26, another item picked while the new stream loads: stopped at 8:26, counted once', kept(on), on.told());
-    check('loading-place: ...off: at 0:00 (Jellyfin\'s bug)', off.loads === 1 && off.left() === '0', off.told());
+    check('loading-place: ...off: at 0:00 (Jellyfin\'s bug)', off.loads === 1 && off.stopped() === '0', off.told());
     check('loading-place: ...checking: the bug, and at 8:26', kept(checked, 'loading-place:bug'), checked.told());
-    check('loading-place: ...watching: this place lost, the bug reported', watched.left() === '0' && !appliedCount(watched.w, 'loading-place') && checksOf(watched) === 'loading-place:bug', watched.told());
+    check('loading-place: ...watching: this place lost, the bug reported', watched.stopped() === '0' && !appliedCount(watched.w, 'loading-place') && checksOf(watched) === 'loading-place:bug', watched.told());
     check('loading-place: ...an audiobook in the audio player: the same', kept(book), book.told());
-    check('loading-place: ...a song, which the server keeps no place for: left to Jellyfin', song.left() === '0' && untold(song), song.told());
-    check('loading-place: ...gone back to its beginning before the change: at 0:00, nothing counted or judged', beginning.left() === '0' && untold(beginning), beginning.told());
-    check('loading-place: ...another plugin\'s player: left alone', other.left() === '0' && untold(other), other.told());
+    check('loading-place: ...a song, which the server keeps no place for: left to Jellyfin', song.stopped() === '0' && untold(song), song.told());
+    check('loading-place: ...gone back to its beginning before the change: at 0:00, nothing counted or judged', beginning.stopped() === '0' && untold(beginning), beginning.told());
+    check('loading-place: ...another plugin\'s player: left alone', other.stopped() === '0' && untold(other), other.told());
 });
 test('loading-place', async check => {
     // stopped: a Stop there, with stream-stop, without which Jellyfin drops it: where the film was, not where the new
@@ -188,9 +189,9 @@ test('loading-place', async check => {
     const meanwhile = paused.progress().slice(-1)[0];
     await paused.elsewhere(); await followed();
     check('loading-place: a Stop as the new stream loads: where the film was, by then further on than where that stream starts', stopped.stopped().join() === String(AT_826 + 300000000) && appliedCount(stopped.w, 'loading-place') === 1 && quiet(stopped), stopped.stopped().join());
-    check('loading-place: a second change while the first one\'s stream loads, then another item picked: at 8:26', twice.left() === String(AT_826) && quiet(twice), twice.told());
-    check('loading-place: the new stream playing on for 20 s: where it is, nothing counted or judged', plays.left() === String(AT_826 + 200000000) && untold(plays), plays.told());
-    check('loading-place: paused while the new stream loads: reported at 8:26 then, and as it is left', meanwhile === AT_826 && paused.left() === String(AT_826), `${meanwhile} ${paused.told()}`);
+    check('loading-place: a second change while the first one\'s stream loads, then another item picked: at 8:26', twice.stopped() === String(AT_826) && quiet(twice), twice.told());
+    check('loading-place: the new stream playing on for 20 s: where it is, nothing counted or judged', plays.stopped() === String(AT_826 + 200000000) && untold(plays), plays.told());
+    check('loading-place: paused while the new stream loads: reported at 8:26 then, and as it is left', meanwhile === AT_826 && paused.stopped() === String(AT_826), `${meanwhile} ${paused.told()}`);
 });
 test('loading-place', async check => {
     // A converted film whose pieces fail: hls.js gives up, which empties the element, and Jellyfin asks the server for
