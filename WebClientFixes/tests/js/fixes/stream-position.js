@@ -119,16 +119,18 @@ test('stream-position', async check => {
 // reads what Jellyfin reads, as there is nothing right to keep.
 test('stream-position', async check => {
     // A change that reloads nothing (a text subtitle), then 20 s later a reload of the same video for another reason
-    // (the element failing: playbackManager's retry).
+    // (the element failing: playbackManager's retry), which starts where the film was by then: a change while that one
+    // loads is answered with its start, not with the first change's 8:26.
     const t = await streamChanges(['stream-position']);
     await subtitles(t, 3);
     await wait(20000);
+    t.media.advance(t.elem, 20);
     t.media.fail(t.elem, 3);
     await wait(10);
-    const retry = t.reads().length === 1;
+    const retry = t.reads().join() === String(AT_826 + 200000000);
     await t.reload();
     await audioTrack(t);
-    check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', retry && t.reads()[1] === 0 && !appliedCount(t.w, 'stream-position'), t.reads().join());
+    check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload: a change as Jellyfin\'s retry loads starts where that one does', retry && t.reads()[1] === AT_826 + 200000000 && appliedCount(t.w, 'stream-position') === 1, t.reads().join());
 });
 test('stream-position', async check => {
     // A change at 8:26 in one video, then the next video starting within seconds.
