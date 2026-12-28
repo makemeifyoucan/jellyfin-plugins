@@ -114,6 +114,10 @@ test('edge-swipe', async check => {
         const hit = s.tap();
         check(`edge-swipe: ...a tap while it fades out reaches the page`, hit === 'page' && s.menu() === 'fading', hit + ' ' + s.menu());
         check(`edge-swipe: ...and the page hears a move of the fix's only where it had one of the touch's`, s.moves === (xs.length > 1 ? xs.length : 0), s.moves);
+        const before = s.moves;
+        await s.swipe(330, 320, 300);
+        s.taken();
+        check(`edge-swipe: ...nor one at a later touch elsewhere, taken over too`, s.moves === before + 2, s.moves - before);
         const later = [];
         for (let i = 0; i < 12; i++) { await wait(50); later.push(s.tap()); }
         check(`edge-swipe: ...and every one after it`, later.every(hit => hit === 'page') && s.menu() === 'shut' && s.count() === 1, later.join() + ' ' + s.menu());

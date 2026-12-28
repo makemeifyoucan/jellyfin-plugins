@@ -13,21 +13,22 @@
 // with moves (setPosition gives it a transition of its visibility too).
 // Not checked after upgrades: finding out would mean leaving the menu held over the page, for the next tap to open.
 // Stepping in counts once per page load: every Back swipe would push the other fixes' entries out of the log.
-var menuTouchMoved = false; // whether the page got a move of the last touch the menu followed
+var menuTouch = 0; // the last touch: 1 when the side menu follows it, 2 once the page got a move of it, else 0
 
 function letMenuGo() {
-    var menu = document.querySelector('.MuiDrawer-root.MuiModal-root');
-    if (!menu) {
+    if (!menuTouch) {
         return;
     }
-    var held = sideMenuShut(menu) && !menu.matches('.MuiModal-hidden, [aria-hidden="true"]');
+    var menu = document.querySelector('.MuiDrawer-root.MuiModal-root:not(.MuiModal-hidden):not([aria-hidden="true"])');
+    var held = menu && sideMenuShut(menu);
     // A plain touchend opens or closes the menu when the touch was fast or came past half of it (handleBodyTouchEnd). A
     // move to no place leaves MUI no speed to go by. Only after a real move: jellyfin-web's lyrics stop following the
     // song at any (lyrics.js v12.4, 236 to 238 and 251).
-    if (menuTouchMoved) {
+    if (menuTouch === 2) {
         touchNowhere('touchmove');
     }
     touchNowhere('touchend');
+    menuTouch = 0;
     if (held && !W.applied['edge-swipe']) {
         applied('edge-swipe', 'let go of the side menu, held over the page after a Back swipe');
     }
@@ -36,11 +37,14 @@ function letMenuGo() {
 FIXES['edge-swipe'] = function () {
     addStyle('.wcf-edge-swipe .MuiDrawer-root.MuiModal-root[aria-hidden="true"] { pointer-events: none; }');
     ruleOn('edge-swipe');
-    var moved = function () { menuTouchMoved = true; };
+    var moved = function () { menuTouch = menuTouch && 2; };
     // On window, after MUI's own listener on the document, which marks a touch it follows.
     window.addEventListener('touchstart', function (e) {
-        if (e.defaultMuiPrevented && e.touches.length === 1) { // not a second finger beside the first
-            menuTouchMoved = false;
+        if (e.touches.length > 1) {
+            return; // a second finger: MUI goes on following the first
+        }
+        menuTouch = e.defaultMuiPrevented ? 1 : 0;
+        if (menuTouch) {
             document.addEventListener('touchmove', moved, { capture: true, passive: true, once: true });
         }
     }, { passive: true });
