@@ -318,6 +318,15 @@
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8285" target="_blank" rel="noopener">jellyfin-web #8285</a>.</div>
                                 </details>
                             </div>
+                            <div class="wcfFix" data-fix="edge-swipe">
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixEdgeSwipe"><span>First tap after a Back swipe opens the side menu (phones)</span></label></div>
+                                <div class="wcfResult"></div>
+                                <details class="fieldDescription wcfAbout">
+                                    <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
+                                    <div>After you go back with a swipe from the left edge of the screen, the first thing you tap doesn't open. The side menu opens instead, or nothing happens.</div>
+                                    <div>Touching that edge readies the side menu for a swipe of its own. When the phone takes the swipe for Back, Jellyfin's menu isn't told. A strip of it stays at the edge, and it waits over the page, where it takes your next tap. The fix tells it. This affects the Android app and Android browsers, on phones set to go back with a swipe. This fix isn't checked after upgrades, because checking would mean leaving the menu in the way. Not reported to Jellyfin.</div>
+                                </details>
+                            </div>
                             <div class="wcfFix" data-fix="home-empty">
                                 <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixHomeEmpty"><span>Home screen empty after a landscape video (phones)</span></label></div>
                                 <div class="wcfResult"></div>

@@ -41,8 +41,8 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         {
             // Only for the page, worked out once a request. Jellyfin's own response compression (its providers and options)
             // goes around the edit: the edit takes the device's Accept-Encoding off to get the plain page, and puts it back
-            // before writing the edited one. Inside a plugin that took it off already (DogEar, Home Load Probe), it has
-            // nothing to put back: that plugin decides. A copy of this plugin that stands aside for another Jellyfin runs
+            // before writing the edited one. Inside a plugin that took it off already (DogEar, Home Load Probe,
+            // Server Control Interface), it has nothing to put back: that plugin decides. A copy of this plugin that stands aside for another Jellyfin runs
             // leaves the page to that one, untouched.
             var compress = app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null;
             app.UseWhen(context => IsIndex(context.Request) && !Plugin.StandsAside, page =>
@@ -146,7 +146,8 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
 
         // The plain, full body is needed to edit it. What the device asked for is answered on the edited page: its
         // If-None-Match below, its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this one the
-        // same way (DogEar, Home Load Probe) has taken these off already: then the page goes to it plain and in full.
+        // same way (DogEar, Home Load Probe, Server Control Interface) has taken these off already: then the page goes to
+        // it plain and in full.
         var acceptEncoding = context.Request.Headers.AcceptEncoding;
         var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
         context.Request.Headers.Remove("Accept-Encoding");
