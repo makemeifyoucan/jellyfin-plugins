@@ -59,8 +59,9 @@ public sealed class BookOverride
     public PickedMatch? Match { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether a match picked in Identify started this record, and no pass of
-    /// RenameTracker has yet told that the book hadn't an earlier one, left at the path it had (<see cref="TakeOver"/>).
+    /// Gets or sets a value indicating whether a match picked in Identify started this record and the book may still have an
+    /// earlier one, left at the path it had, to take over (<see cref="TakeOver"/>). RenameTracker's pass clears it once it knows.
+    /// Limit: a record started at the new path by an edit or a cover doesn't get the earlier one, as before.
     /// </summary>
     public bool StartedByPick { get; set; }
 

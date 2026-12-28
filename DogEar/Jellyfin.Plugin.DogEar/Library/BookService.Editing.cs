@@ -275,15 +275,16 @@ public sealed partial class BookService
     // the write needs from outside Jellyfin (a cover's download) comes before it, as for every write (ItemWrites). Each
     // is put back as the book's record has it in the write, not as <paramref name="o"/> had it when the caller read
     // it: an edit an Identify has forgotten since, or a cover it has replaced, isn't put back over the match.
-    // The match and the edit don't wait for a cover whose address gives no answer (the edit did, and with the address gone
-    // for good it would never have come), or that can't be saved: they go on the item, the record notes that they have (BookOverride.Owed), so the
-    // tries that follow for the cover write nothing until they have it, and the cover's failure is thrown.
+    // The match and the edit don't wait for a cover whose address gives no answer, or that can't be saved: they go on the
+    // item, the record notes that they have (BookOverride.Owed), so the tries that follow for the cover write nothing until
+    // they have it, and the cover's failure is thrown.
     private async Task PutBackAsync(Book book, BookOverride o)
     {
         (string? coverFile, string? coverUrl) = o.Owed.HasFlag(RecordParts.Cover) ? (o.CoverFile, o.CoverAddress) : (null, null);
         var copy = _overrides.CoverCopy(coverFile);
         (byte[] Image, string MimeType)? downloaded = null;
         var detailsOwed = o.DetailsOwed;
+        Exception? coverFailed = null;
         if (copy is not null && !System.IO.File.Exists(copy))
         {
             copy = null;
@@ -312,23 +313,22 @@ public sealed partial class BookService
                 // CoverDownloader throws as not found): asked again, it would say the same.
                 _logger.LogWarning(ex, "DogEar: the cover of '{Title}' can't be put back, as its address no longer gives an image: set it again in the book's edit dialog", book.Title);
             }
-            catch (Exception) when (detailsOwed)
+            catch (Exception ex) when (detailsOwed)
             {
-                // No answer: the details alone, noted as on the item, and the failure goes to the caller.
-                await WriteBackAsync(book, o, null, null).ConfigureAwait(false);
-                DetailsBack();
-                throw;
+                coverFailed = ex; // no answer: the details alone
             }
         }
 
-        if ((detailsOwed || copy is not null || downloaded is not null)
-            && await WriteBackAsync(book, o, copy, downloaded).ConfigureAwait(false) is { } coverUnsaved)
+        if (detailsOwed || copy is not null || downloaded is not null)
         {
-            DetailsBack();
-            ExceptionDispatchInfo.Throw(coverUnsaved);
+            coverFailed = await WriteBackAsync(book, o, copy, downloaded).ConfigureAwait(false) ?? coverFailed;
         }
 
-        void DetailsBack() => Settle(book, o, now => now.Owed &= ~(RecordParts.Match | RecordParts.Edit));
+        if (coverFailed is not null)
+        {
+            Settle(book, o, now => now.Owed &= ~(RecordParts.Match | RecordParts.Edit));
+            ExceptionDispatchInfo.Throw(coverFailed);
+        }
     }
 
     // The one write of a put-back (PutBackAsync), with one save at its end. Returns why the cover couldn't be saved, when
@@ -356,14 +356,9 @@ public sealed partial class BookService
             Exception? coverUnsaved = null;
             try
             {
-                if (copy is not null && sameCover)
+                if (sameCover && (copy is not null || downloaded is not null))
                 {
-                    await SaveCoverCopyAsync(item, copy).ConfigureAwait(false);
-                    reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
-                }
-                else if (downloaded is { } image && sameCover)
-                {
-                    await _covers.SaveAsync(item, image).ConfigureAwait(false);
+                    await (copy is not null ? SaveCoverCopyAsync(item, copy) : _covers.SaveAsync(item, downloaded!.Value)).ConfigureAwait(false); // ! : one of the two
                     reason = (reason ?? 0) | ItemUpdateType.ImageUpdate;
                 }
             }

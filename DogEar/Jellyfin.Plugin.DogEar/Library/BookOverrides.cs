@@ -278,50 +278,47 @@ public sealed class BookOverrides : IDisposable
         }
     }
 
-    /// <summary>The matches picked in Identify that the books' items should have, by book path, and the records a pick started.</summary>
-    public (List<(string Key, PickedMatch Match)> OnItems, List<(string Key, FileKey? FirstFile)> Started) Picks()
+    /// <summary>The matches picked in Identify that the books' items should have (they aren't owed to them), by book path.</summary>
+    public List<(string Key, PickedMatch Match)> PicksOnItems()
     {
         lock (_lock)
         {
-            return (_items.Where(kv => kv.Value is { Match: not null, OwedMatch: null }).Select(kv => (kv.Key, kv.Value.Match!)).ToList(), // ! : picked
-                _items.Where(kv => kv.Value.StartedByPick).Select(kv => (kv.Key, kv.Value.FirstFile)).ToList());
+            return _items.Where(kv => kv.Value is { Match: not null, OwedMatch: null }).Select(kv => (kv.Key, kv.Value.Match!)).ToList(); // ! : picked
         }
     }
 
     /// <summary>Forgets a match picked in Identify, unless another has been since, or it is owed to the item.</summary>
-    public void ForgetPick(string key, PickedMatch match)
+    public void ForgetPick(string key, PickedMatch match) => Update(key, o =>
+    {
+        if (o is null || o.OwedMatch is not null || o.Match != match)
+        {
+            return null;
+        }
+
+        o.Match = null;
+        return o;
+    });
+
+    /// <summary>The records a pick started (<see cref="BookOverride.StartedByPick"/>), by book path, and the file each is tied to.</summary>
+    public List<(string Key, FileKey? FirstFile)> StartedByPick()
     {
         lock (_lock)
         {
-            if (_items.TryGetValue(key, out var o) && o.OwedMatch is null && o.Match == match)
+            return _items.Where(kv => kv.Value.StartedByPick).Select(kv => (kv.Key, kv.Value.FirstFile)).ToList();
+        }
+    }
+
+    /// <summary>Notes that the books of these records a pick started had none before.</summary>
+    public void NoneBefore(IEnumerable<string> keys)
+    {
+        lock (_lock)
+        {
+            var started = keys.Select(k => _items.GetValueOrDefault(k)).Where(o => o is { StartedByPick: true }).ToList();
+            started.ForEach(o => o!.StartedByPick = false); // ! : matched above
+            if (started.Count > 0)
             {
-                Forget(key, o);
                 Save();
             }
-        }
-    }
-
-    // Under the lock; the caller saves.
-    private void Forget(string key, BookOverride o)
-    {
-        o.Match = null;
-        if (o.IsEmpty)
-        {
-            _items.Remove(key);
-        }
-    }
-
-    /// <summary>Notes that these books, whose record a pick started, had none before (<see cref="BookOverride.StartedByPick"/>).</summary>
-    public void NoneBefore(IReadOnlyCollection<string> keys)
-    {
-        lock (_lock)
-        {
-            foreach (var o in keys.Select(k => _items.GetValueOrDefault(k)).OfType<BookOverride>())
-            {
-                o.StartedByPick = false;
-            }
-
-            Save();
         }
     }
 

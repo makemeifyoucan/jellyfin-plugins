@@ -593,7 +593,7 @@ public sealed class RenameTracker : IHostedService
     private int MoveOverrides(Dictionary<string, Book> books, FilesByKey keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
-        var started = _overrides.Picks().Started; // first: a record started from here on may still have an earlier one
+        var started = _overrides.StartedByPick(); // first: what is started from here on, the next pass looks at
         foreach (var (path, o) in _overrides.All(path => !books.ContainsKey(path)))
         {
             if (o.FirstFile is not { } first || keyed.FindGone(first) is not Guid fileId)
@@ -622,24 +622,19 @@ public sealed class RenameTracker : IHostedService
             moved++;
         }
 
-        // The file told to be there alone, and no record of it left elsewhere: the book had none. Not while Jellyfin still
-        // lists the old one too, or reads the new one.
-        var alone = started.Where(s => books.TryGetValue(s.Key, out var book) && s.FirstFile is { } first
-            && keyed.FindGone(first) is Guid id && files[id].Book.Id == book.Id).Select(s => s.Key).ToList();
-        if (alone.Count > 0)
-        {
-            _overrides.NoneBefore(alone);
-        }
+        // Those left had no earlier record. Not told while Jellyfin still lists the file at its old path too, or reads it.
+        _overrides.NoneBefore(started.Where(s => s.FirstFile is { } first && keyed.FindGone(first) is Guid id && files[id].Book.Key == s.Key).Select(s => s.Key));
 
         return moved;
     }
 
     // A match picked in DogEar whose item has another since: chosen in Jellyfin's own Identify, which writes on the item
-    // alone. The later choice is the book's, so the pick is forgotten rather than put over it at the next rename. The index's
-    // item can be older than the pick: it is asked of the item as Jellyfin has it (BookService.ForgetReplacedPickAsync).
+    // alone, or found by itself for another recording in the book's folder, or by an automatic run once the match's source
+    // no longer has it. The item's is the book's, so the pick is forgotten rather than put over it at the next rename. The
+    // index's item can be older than the pick: Jellyfin's is asked (BookService.ForgetReplacedPickAsync).
     private async Task ForgetReplacedPicksAsync(Dictionary<string, Book> books)
     {
-        foreach (var (path, match) in _overrides.Picks().OnItems)
+        foreach (var (path, match) in _overrides.PicksOnItems())
         {
             if (books.TryGetValue(path, out var book) && BookService.HasAnotherMatch(book.Representative, match))
             {
