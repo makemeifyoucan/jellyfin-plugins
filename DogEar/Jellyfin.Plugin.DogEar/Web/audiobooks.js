@@ -582,15 +582,15 @@
     // another device changes that setting: the server has a value it can't have without that.
     function settingsArrived(d, asked) {
         SETTINGS.forEach(function (name) {
-            var k = settingKnown(d, name), pick = k.pick, first = !k.asked;
+            var k = settingKnown(d, name), pick = k.pick;
             if (!d.Settings || asked < k.asked) {
                 return; // a later answer came first
             }
-            k.asked = asked;
             k.served = settingKept(d.Settings[name]);
-            if (first && pick) {
+            if (pick && !k.asked) {
                 pick.was.push(k.served); // picked before anything was known of it (anyones)
             }
+            k.asked = asked;
             if (pick && pick.failed && asked > pick.made && pick.was.indexOf(k.served) < 0) {
                 k.pick = null;
             }
@@ -867,7 +867,7 @@
     // they can't open stays as it is.
     function anyones(d) {
         return Object.assign({}, d, {
-            Book: Object.assign({}, d.Book, { IsFavorite: false, TimesFinished: 0, Progress: null, NextInSeries: false }),
+            Book: Object.assign({}, d.Book, { IsFavorite: false, Progress: null }),
             Bookmarks: [], NextBook: null, Settings: {},
             owed: { at: 0, asking: false }
         });
@@ -9990,7 +9990,7 @@
         // unless it plays here (anyones). A file in the player that isn't known as a book's is looked up again as this
         // user's (look).
         settingsKnown = {};
-        if (state.itemId && fileIndexOf(state.itemId) >= 0) {
+        if (fileIndexOf(state.itemId) >= 0) {
             state.detail = anyones(state.detail);
         } else {
             if (!state.itemId) {
