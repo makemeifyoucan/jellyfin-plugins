@@ -26,8 +26,8 @@ For code, tests, tools and docs alike:
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
   that, test it, and go on.
-- **The stop:** when that round finds something serious, such as a lost place or lost edits, fix it, run no further
-  round, and ask the question below with that finding first: push and merge, or another round.
+- **The stop:** when that round finds something serious, such as a lost place or lost edits, fix it, then ask the
+  user what follows: one more round on those fixes, or on to the question below. Do nothing else first, in a release too.
 - **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
   fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
   round, then a final round; once an extra round has run, only the second extra round. After that one, what it changes
@@ -42,12 +42,12 @@ For code, tests, tools and docs alike:
 
 ## The question at the end
 
-One question per batch, when its review has ended or stopped and its build passes: "Push and merge?". Never one each for
-a further round, the push and the merge.
+When a review has ended (or the user sent it on after the stop) and the build passes, one question for all its work:
+"Push and merge?". Never one each for the push and the merge.
 - It says what the rounds found, which changes no round has read (or that there are none), and whether an area was
   replaced with something simpler (step 5).
 - A yes covers the push, the pull request and the merge of that work. Without a yes, push nothing.
-- Ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns up.
+- After a yes, ask again only when merging `main` in then needs more than a plain merge, or a new serious error turns up.
 - For what a release will ship, the changes no round has read also go in the `release` item: the release's review still
   reads everything.
 - A release keeps its own steps (`CLAUDE.md` *Releasing*), without this question: the message with the zip says what the
