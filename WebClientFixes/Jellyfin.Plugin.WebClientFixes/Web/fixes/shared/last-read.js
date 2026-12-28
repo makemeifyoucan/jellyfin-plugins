@@ -9,8 +9,9 @@
 // second while an item plays) is noted on its player while it has something loaded: player.__wcfLast, { stream, ticks,
 // paused }. Something is loaded when its stream has started (a change's is marked so once its play is answered, 1815;
 // before that the position can be the old stream's still, or stream-position's answer, and paused the emptied
-// element's) and the position is
-// - above 0;
+// element's) and the player's own time is
+// - above 0: not the position, which can be an offset alone (server-wait puts the place there for Jellyfin's retry, on a
+//   player its stream has left empty);
 // - or 0, the player knowing how long the item is: at its beginning. Not for a change's stream before it has been above
 //   0: a Pause ends its play's wait, and it is marked started with nothing loaded.
 // loading-place answers a state read with nothing loaded with that place, and early-pause has a change's stream come
@@ -39,7 +40,7 @@ function noteRead(play, player) {
         return null;
     }
     var last = lastOf(player);
-    if (stream.started && (play.PositionTicks > 0 || ((!isReload(stream) || (last && last.stream === stream)) && player.duration()))) {
+    if (stream.started && (player.currentTime() > 0 || ((!isReload(stream) || (last && last.stream === stream)) && player.duration()))) {
         player.__wcfLast = { stream: stream, ticks: play.PositionTicks, paused: play.IsPaused };
         return null;
     }

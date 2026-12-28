@@ -336,6 +336,13 @@ test('server-wait', async check => {
     check('refused: the film goes on in its new stream', t.pm.changes.length === 1 && t.player.streamInfo !== t.stream && appliedCount(t.w, 'server-wait') === 1, t.pm.changes.length + ' ' + appliedCount(t.w, 'server-wait'));
 });
 test('server-wait', async check => {
+    // With early-pause, which keeps a pause through Jellyfin's retry: the emptied element reads paused, and Jellyfin
+    // reads its state as it is told (its timeupdate, a progress report), by then with the film's place, this fix's.
+    let read = null;
+    const t = await refused({ fixes: ['server-wait', 'early-pause'], between: t => t.w.Events.on(t.video, 'error', () => { read = t.pm.getPlayerState(t.video).PlayState; }) });
+    check('refused, with early-pause: a film that played goes on playing', read.IsPaused && read.PositionTicks === 600000000 && t.pm.changes.length === 1 && !t.video.paused() && !appliedCount(t.w, 'early-pause'), `${JSON.stringify(read)} ${t.pm.changes.length} ${t.video.paused()} ${appliedCount(t.w, 'early-pause')}`);
+});
+test('server-wait', async check => {
     for (const [name, between, errors] of [
         // jellyfin-web's PR 8958 tells playbackManager of it itself
         ['told by jellyfin-web already', t => t.w.Events.trigger(t.video, 'error', [{ type: 'SERVER_ERROR' }]), 1],
