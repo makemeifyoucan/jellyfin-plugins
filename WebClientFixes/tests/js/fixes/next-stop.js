@@ -1890,8 +1890,8 @@ test('next-stop', async check => {
     const queues = [['song0', 'song1'], ['song0', 'song1', 'song2']];
     const wrong = (await Promise.all(queues.flatMap(queue => ['f=next-stop', 'f=next-stop,skipped-load'].map(fixes => run([queue, fixes]))))).filter(Boolean);
     check('next-stop: a song starting in its own fade-out, after a Stop there and a pick, last in the queue or not: that pick plays, and a later one', !wrong.length, wrong.join(' | '));
-    // A film starting in its own player meanwhile, picked before the song that fades out: the Stop is nothing for the
-    // audio player any more, which would move the film's queue on. The song picked plays, and stays.
+    // A film still loading in its own player, picked before the song that fades out: the Stop ends it too. The song
+    // picked after plays, and stays.
     const t = await firstStop('f=next-stop', { slow: true, registered: true }), { pm } = t;
     const pick = items => { pm.play({ items }).catch(() => {}); return followed(); };
     pm.unhold('playbackInfo');
@@ -1905,11 +1905,11 @@ test('next-stop', async check => {
     t.media.metadata(film0, 180); await followed();
     const started = t.startedItems();
     await wait(1500);
-    const asked = pm.held('precheck'), queue = pm.playlist.map(i => i.Id).join(); // the song's play alone, the film's queue as it was
+    const asked = pm.held('precheck'); // the song's play alone
     pm.unhold('precheck'); while (pm.held('precheck')) { pm.release('precheck'); await followed(); }
     pm.unhold('playbackInfo'); while (pm.held('playbackInfo')) { await t.fetched(); }
     await t.arriveAll(); await wait(1500); await t.arriveAll();
-    check('next-stop: ...a film starting in its own player meanwhile: the song picked plays, and nothing after it', started === 'song0,film0' && asked === 1 && queue === 'film0,film1' && t.startedItems() === 'song0,film0,song3' && t.audio.streamInfo && t.audio.streamInfo.item.Id === 'song3' && pm.getCurrentPlayer() === t.audio && quiet(t), `${started}, asked ${asked}, queue ${queue}, ${t.detail()}`);
+    check('next-stop: ...a film loading in its own player since before that song: ended too, the song picked plays, and nothing after it', started === 'song0' && asked === 1 && t.startedItems() === 'song0,song3' && t.audio.streamInfo && t.audio.streamInfo.item.Id === 'song3' && pm.getCurrentPlayer() === t.audio && quiet(t), `${started}, asked ${asked}, ${t.detail()}`);
 });
 test('next-stop', async check => {
     // One item picked twice over a song (Resume, then Play from the beginning), both presses asked about within one

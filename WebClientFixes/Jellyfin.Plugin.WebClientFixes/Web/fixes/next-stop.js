@@ -371,6 +371,7 @@ function stopInMove(m, p, run) {
     m.player = p;
     m.heard = stopsWithoutNext;
     stopPlays(m);
+    endUnderWay(m, p); // a film handed to its player before the pick (skipped-load ends it there)
     setTimeout(function () {
         if (move === m) {
             endMove(m);
