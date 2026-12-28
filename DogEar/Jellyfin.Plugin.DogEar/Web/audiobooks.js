@@ -380,10 +380,17 @@
     }
 
     // The Pause a start takes along (playKeepingPause): one kept for the start on its way, or the book's own while no start is
-    // on its way (state.paused is then the old file's, and a start asked for since plays). Not a stream that ran out or
-    // failed, which stands paused of itself (hub.brokeOff), nor one whose Play waits (waiting). held: see keepPause.
+    // on its way (it is then the old file's, and a start asked for since plays). Not one whose Play waits (waiting). held:
+    // see keepPause.
     function pauseKept() {
-        return !waiting() && (state.planned.pause || (state.playing && state.paused && !planPending() && !hub.brokeOff() && { held: !!audioEl() }));
+        return !waiting() && (state.planned.pause || (state.playing && !planPending() && pausedNow() && { held: !!audioEl() }));
+    }
+
+    // Whether the listener's Pause stands on the file playing: the player's own word, as state.paused is only the last
+    // look's: a Next in the same moment as a Pause or a Play comes before the next. Not a stream that ran out or failed,
+    // which stands paused of itself (hub.brokeOff).
+    function pausedNow() {
+        return !!hub.player.paused() && !hub.brokeOff();
     }
 
     // ------------------------------------------------------------------ book data
@@ -3849,9 +3856,9 @@
         return held;
     }
 
-    // Paused: the player's own word, as state.paused is only the last look's. Not hours on, from a page the phone froze.
+    // Not hours on, from a page the phone froze.
     function pressStands(pm, h) {
-        return nothingAskedSince(h) && h.ended === endHandled(state.detail) && !(hub.player.paused() && !h.paused)
+        return nothingAskedSince(h) && h.ended === endHandled(state.detail) && !(pausedNow() && !h.paused)
             && playingId() === h.file && forOurPlayer(pm, hub.player) && elapsed(h.at) < ELSEWHERE_LATE_MS;
     }
 
@@ -3864,7 +3871,7 @@
         var first = !h;
         if (first) {
             h = held = { file: file, picks: hub.picks(), planned: state.planned, at: Date.now(),
-                ended: endHandled(state.detail), paused: hub.player.paused(), steps: 0, pick: null, clicked: false };
+                ended: endHandled(state.detail), paused: pausedNow(), steps: 0, pick: null, clicked: false };
         }
         if (pick) {
             h.pick = pick;

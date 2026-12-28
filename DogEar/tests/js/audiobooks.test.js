@@ -12835,9 +12835,12 @@ run(async () => {
         const next = press('nextTrack'), previous = press('previousTrack'), pickOf = i => t => pickInQueue(t, i).catch(() => {}), pauseIt = t => t.pm.pause();
         // The three-file book's second file plays. The server is away until t.up(): DogEar's question gets t.answer (NONE:
         // nothing, its own timeout), and what jellyfin-web asks for to play a file fails (down, called after each press).
-        const playing = async (answer, { queue = MULTI_IDS, at = 1 } = {}) => {
+        const playing = async (answer, { queue = MULTI_IDS, at = 1, method } = {}) => {
             const counts = [];
             const t = await setup('#/home', { __own: true, __play: placedPlay, __made: jf => counts.push(countCalls(jf, 'nextTrack'), countCalls(jf, 'previousTrack'), countCalls(jf, 'setCurrentPlaylistItem')) });
+            if (method) {
+                t.pmOptions.answer = () => method;
+            }
             await t.pm.play({ items: queue.map(t.itemFor), startIndex: at });
             await wait(1300);
             playTo(t.w, t.hub.element(), 60);
@@ -12916,7 +12919,10 @@ run(async () => {
             ['Next, Pause, then Next: a paused book\'s own', [next, pauseIt, next], 1, { at: 0, paused: true }],
             ['Next, Pause, then Previous: a paused book\'s own', [next, pauseIt, previous], 0, { paused: true }],
             ['Next, Pause, then a file picked', [next, pauseIt, pickOf(0)], 0, { paused: true }],
-            ['Pause and Next at once', [t => { t.pm.pause(); next(t); }], 2],
+            ['Pause and Next at once: a paused book\'s own', [t => { t.pm.pause(); next(t); }], 2, { paused: true, moves: 0 }],
+            ['Pause and Previous at once: a paused book\'s own', [t => { t.pm.pause(); previous(t); }], 0, { paused: true, moves: 0 }],
+            ['Pause and a file picked at once: a paused book\'s own', [t => { t.pm.pause(); return pickOf(2)(t); }], 2, { paused: true, moves: 0 }],
+            ['Play and Next at once, the book paused', [t => { t.pm.unpause(); next(t); }], 2, { before: pauseIt }],
             ['Next, Pause, then Play: this file', [next, pauseIt, t => t.pm.unpause()], 1, { moves: 0 }],
             ['Next into the next book queued', [next], single.Files[0].ItemId, { at: 2, queue: MULTI_IDS.concat(single.Files[0].ItemId) }],
             ['Next twice into the next book queued: its first file', [next, next], single.Files[0].ItemId, { at: 2, queue: MULTI_IDS.concat(single.Files[0].ItemId, SONG) }],
@@ -12977,6 +12983,24 @@ run(async () => {
             }
             await wait(6000);
             check(`the server slow to answer, the queue unreadable, ${what}`, t.file() === want && t.player.paused() === pause && t.hub.element().paused === pause, state(t));
+            t.w.close();
+        }
+        for (const [what, answer, want] of [['the server slow to answer', NO, 2], ['no answer', NONE, 1]]) {
+            // A converted file's old stream runs out while a seek's new one is on its way: no Pause of the listener's.
+            const t = await playing(answer, { method: 'Transcode' });
+            if (want === 2) {
+                t.up();
+                t.answerIn = 1500;
+            }
+            t.pm.hold('changeInfo');
+            t.pm.seek(200 * TICKS);
+            await wait(200);
+            next(t);
+            await wait(200);
+            t.media.finish(t.hub.element(), 65);
+            await wait(6000);
+            check(`${what}, a seek's stream on its way, Next, then the old stream runs out: ${want === 2 ? 'made' : 'a message'}`, t.file() === want
+                && t.toasted.filter(x => x === NOBODY).length === (want === 2 ? 0 : 1), state(t));
             t.w.close();
         }
         {
