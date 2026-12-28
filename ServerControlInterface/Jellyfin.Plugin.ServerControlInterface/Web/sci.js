@@ -42,7 +42,8 @@
  *   - a scheduled restart, maintenance mode and the health alerts: their card on the dashboard's pages, and sci-status.
  * - the dialog: the Restart dialog, and its shut-down form.
  *   - what it shows: what is happening on the server, the choices and what each would do, what follows a shutdown.
- *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
+ *   - opening it, choosing: the keyboard, a held request cancelled.
+ *   - sending: a held request let go, or the plugin's own, and the server's answer.
  * - the sidebar: this plugin's pages beneath Dashboard, on the dashboard's pages.
  * - start: who is signed in (again on each page and sign-in), picking up a restart in progress, waiting for jellyfin-web.
  */
@@ -2080,7 +2081,7 @@
         });
     }
 
-    // -------------------------------- opening it, choosing, sending
+    // -------------------------------- opening it, choosing
 
     // kind: 'restart' (the Restart dialog, the default) or 'shutdown' (its shut-down form).
     function openDialog(held, preset, kind) {
@@ -2269,6 +2270,8 @@
         d.mode = mode;
         updateDialog(d);
     }
+
+    // -------------------------------- sending
 
     // A held request of Jellyfin's own (a restart now, or a shutdown) goes as it was, its asker unnamed as for its own
     // button; otherwise the plugin's endpoint, which notes who asked.
