@@ -3849,9 +3849,10 @@
         return held;
     }
 
+    // Paused: the player's own word, as state.paused is only the last look's. Not hours on, from a page the phone froze.
     function pressStands(pm, h) {
-        return nothingAskedSince(h) && h.ended === endHandled(state.detail) && !(pausedShown() && !h.paused)
-            && playingId() === h.file && forOurPlayer(pm, hub.player) && elapsed(h.at) < ELSEWHERE_LATE_MS; // not hours on, from a page the phone froze meanwhile
+        return nothingAskedSince(h) && h.ended === endHandled(state.detail) && !(hub.player.paused() && !h.paused)
+            && playingId() === h.file && forOurPlayer(pm, hub.player) && elapsed(h.at) < ELSEWHERE_LATE_MS;
     }
 
     // Whether the press is held: step (1 or -1, with its click: clickOf) or pick (the queue entry's id).
@@ -3863,7 +3864,7 @@
         var first = !h;
         if (first) {
             h = held = { file: file, picks: hub.picks(), planned: state.planned, at: Date.now(),
-                ended: endHandled(state.detail), paused: pausedShown(), steps: 0, pick: null, clicked: false };
+                ended: endHandled(state.detail), paused: hub.player.paused(), steps: 0, pick: null, clicked: false };
         }
         if (pick) {
             h.pick = pick;

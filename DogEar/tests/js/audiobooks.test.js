@@ -12916,6 +12916,7 @@ run(async () => {
             ['Next, Pause, then Next: a paused book\'s own', [next, pauseIt, next], 1, { at: 0, paused: true }],
             ['Next, Pause, then Previous: a paused book\'s own', [next, pauseIt, previous], 0, { paused: true }],
             ['Next, Pause, then a file picked', [next, pauseIt, pickOf(0)], 0, { paused: true }],
+            ['Pause and Next at once', [t => { t.pm.pause(); next(t); }], 2],
             ['Next, Pause, then Play: this file', [next, pauseIt, t => t.pm.unpause()], 1, { moves: 0 }],
             ['Next into the next book queued', [next], single.Files[0].ItemId, { at: 2, queue: MULTI_IDS.concat(single.Files[0].ItemId) }],
             ['Next twice into the next book queued: its first file', [next, next], single.Files[0].ItemId, { at: 2, queue: MULTI_IDS.concat(single.Files[0].ItemId, SONG) }],
