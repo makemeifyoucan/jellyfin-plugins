@@ -37,9 +37,11 @@ var NEXT_HOLD = 30000;
 var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 var themeItems = {}; // by Id, the items of its theme plays
 var themeOwed = false; // jellyfin-web may owe its theme a stop: from a theme's play until something else starts, or that stop comes (themeStopAnswered)
-var themeLeft = false; // another page has been shown since the theme was asked for (themePages)
-var shownItem = null; // the item of the page shown (its Id), if it is one's
-var themePageItem = null; // that of the page the theme was asked for on
+var themeLeft = false; // a page that may stop the theme has been shown since the theme's own (themePages)
+var shownItem = null; // the item of the page shown (idOf), if it is one's
+var themePageItem = null; // that of the page the theme is of
+var themeAnswered = null; // that of the last page whose theme media the server answered for
+var shownAnswered = false; // whether it has for the page shown
 var themeTaken = false; // a stop taken for that one as an item picked over the theme was coming
 
 // ------------------------------------------------------------------ next-stop: the gap, the move and the players
@@ -193,14 +195,23 @@ function otherQueuedPlayer(player) {
 
 // Notes each page shown where jellyfin-web may stop its theme: any but those with supportsThemeMedia (line 128; the queue,
 // legacyRoutes/user.ts v12.4 54, and the video player, routes/video/index.tsx 86). Heard on the window: jellyfin-web's own
-// listener, on the document, may stop it at once.
+// listener, on the document, may stop it at once. And whose theme media the server last answered for: jellyfin-web plays it
+// in that answer's turn (lines 93-104), also with another item's page open by then, whose own answer, still to come, may
+// stop it.
 function themePages() {
+    onResponse(function (method, url) {
+        return (/\/Items\/([^/?]+)\/ThemeMedia/i.exec(url) || [])[1];
+    }, function (id) {
+        themeAnswered = idOf(id);
+        shownAnswered = shownAnswered || themeAnswered === shownItem;
+    });
     window.addEventListener('viewshow', function (e) {
         var detail = e.detail || {};
         if (detail.options && detail.options.supportsThemeMedia) {
             return;
         }
-        shownItem = (detail.params && detail.params.id) || null;
+        shownItem = idOf(detail.params && detail.params.id) || null;
+        shownAnswered = false;
         themeLeft = themeLeft || !shownItem || shownItem !== themePageItem; // back on the theme's own, it plays on (112)
     }, true);
 }
@@ -831,8 +842,8 @@ function endedLoad(streamInfo, play, player) {
             !bug('next-stop', 'Stop pressed while an item loaded: Jellyfin was about to have it playing')) {
             return false;
         }
-        // A channel's, unless the Stop's report named it: of two picks over nothing it names the first, whose late
-        // start made its own stream the player's.
+        // A channel's, unless closed at the Stop's report (reported): of two picks over nothing that is the first's, whose
+        // late start made its own stream the player's.
         closeLive(streamInfo);
         attempt('a player\'s play', letLoadGo, [load]); // failing, withheld all the same
         return true;
@@ -885,8 +896,8 @@ function hookPicks(pm) {
             move.notTheme = !theme; // what is coming isn't a theme's (themeStopAnswered)
         }
         if (theme) {
-            themeLeft = false;
-            themePageItem = shownItem;
+            themePageItem = themeAnswered || shownItem;
+            themeLeft = !!shownItem && shownItem !== themePageItem && !shownAnswered; // one with no item stops nothing later
             options.items.forEach(function (i) {
                 if (i && i.Id) {
                     themeItems[i.Id] = true;

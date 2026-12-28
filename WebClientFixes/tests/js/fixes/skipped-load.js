@@ -481,8 +481,8 @@ test('skipped-load', async check => {
 test('skipped-load', async check => {
     // A Live TV channel, its stream opened by the server, loading as something else is picked with nothing playing: a
     // song; another channel, or the same one again (an M3U one's stream then has one id for both); picked over a film,
-    // where Jellyfin stops the first for the second. Each stream that doesn't play is closed once, by a stop report
-    // that names it, or by the fix.
+    // where Jellyfin stops the first for the second. Each stream that doesn't play is closed once: by the fix, as
+    // a stop report naming one no start was reported of may not (an M3U one's, someone else watching it).
     const zap = async (fixes, over, second, opts) => {
         const t = await skips(fixes, Object.assign({ live: true }, opts));
         if (over) { t.heldBack.file = false; await t.pick(over); await until(() => t.now() === over.Id, 9000); await followed(); }
@@ -501,16 +501,24 @@ test('skipped-load', async check => {
     check('skipped-load: ...another channel: it plays, the first one\'s stream closed once, and its own by the Stop\'s report alone', other.playing === 'film2 film2' && other.ends() === 'encoding 1,close 1,report 2' && !other.sounding() && !other.failed(), other.playing + ' ' + other.detail());
     check('skipped-load: ...the same where the first one\'s play is never answered (hls.js\'s, once ended)', silent.playing === 'film2 film2' && silent.ends() === 'encoding 1,close 1,report 2' && !silent.failed(), silent.playing + ' ' + silent.detail());
     check('skipped-load: ...two streams with one id: each ended once', same.playing === 'film2 film2' && same.ends() === 'encoding 1,close 0,report 0' && !same.failed(), same.playing + ' ' + same.detail());
-    check('skipped-load: ...picked over a film: Jellyfin\'s own report closes the first one, not the fix', overFilm.playing === 'film2 film2' && /^(report 1,)?report 2,report 3$/.test(overFilm.ends()) && !overFilm.failed(), overFilm.playing + ' ' + overFilm.detail());
+    check('skipped-load: ...picked over a film: each stream closed once, the one that has started by the report', overFilm.playing === 'film2 film2' && /^report 1,encoding 2,close 2,report 3$/.test(overFilm.ends()) && !overFilm.failed(), overFilm.playing + ' ' + overFilm.detail());
     // A radio channel picked over a song, held at its HEAD request, then a film: the audio player, current till the film
-    // plays, is given the radio's stream to hold its place (rule 5) without the id its report has named already.
+    // plays, is given the radio's stream to hold its place (rule 5) without its id, closed already.
     const radio = await skips('f=skipped-load', { live: 'audio' });
     await radio.pick(song1); await until(() => radio.now() === 'song1', 9000); await followed();
     await radio.pickHeld('head', song2); await radio.pickHeld('file', film1); await radio.head(); await wait(500);
     const place = radio.audio.streamInfo;
     newQuality(radio); await until(() => /close/.test(radio.ends()), 9000); // a remote control's: loaded again for nothing, its stream opened anew
     await radio.pick(song3); await until(() => radio.now() === 'song3', 9000); await followed();
-    check('skipped-load: a radio channel dropped in the current player: its stream (the second) closed once, by the report that names it, and the one opened as its place is loaded again, by the fix', radio.ends() === 'report 1,report 2,encoding 3,close 3' && place.item.Id === 'song2' && !place.liveStreamId && radio.sounding() === 'song3' && !radio.failed(), radio.detail());
+    check('skipped-load: a radio channel dropped in the current player: its stream (the second) closed once, and the one opened as its place is loaded again too', radio.ends() === 'report 1,encoding 2,close 2,encoding 3,close 3' && place.item.Id === 'song2' && !place.liveStreamId && radio.sounding() === 'song3' && !radio.failed(), radio.detail());
+    // The same, loaded again before the film is picked, the server's answer to that coming after: the same stream.
+    const change = await skips('f=skipped-load', { live: 'audio', shared: true });
+    await change.pick(song1); await until(() => change.now() === 'song1', 9000); await followed();
+    await change.pickHeld('head', song2); change.pm.hold('changeInfo'); newQuality(change); await until(() => change.pm.held('changeInfo'), 9000);
+    await change.pickHeld('file', film1); await change.head(); await wait(500);
+    const before = change.ends(), handed = change.handed();
+    await change.answerChange(); await until(() => change.handed() > handed, 9000); await wait(1500);
+    check('skipped-load: ...its new quality\'s stream, asked for before, coming after: not closed a second time', before === 'report 0,encoding 2,close 0' && change.ends().split('close').length === 2 && !change.failed(), before + ' ' + change.detail());
 });
 test('skipped-load', async check => {
     // Left alone: a SyncPlay group; another plugin's player.

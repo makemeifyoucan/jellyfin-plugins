@@ -98,13 +98,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
 
 // Each stream players are handed from here on is a Live TV channel's, one the server has opened for it (its media source's
 // LiveStreamId, 12.4 2221 and 2858): 'live1', 'live2'..., or 'live' for all (shared: an M3U channel's viewers). Called once
-// the fixes have wrapped the players' play. A stream loaded again (changeStream) keeps the one it had (1720). Returns ends(): what ended each at the server, in order: 'report 1' (a stop
+// the fixes have wrapped the players' play. A stream loaded again (changeStream) keeps the one it had as that was asked for (1720). Returns ends(): what ended each at the server, in order: 'report 1' (a stop
 // report naming the first), or 'encoding 1' and 'close 1' (its play session's transcode, and LiveStreams/Close). With
 // shared, a report or a close says 0.
 function liveChannels(t, players, { shared } = {}) {
     const { w, pm } = t, ends = [], state = pm.getPlayerState, client = w.ApiClient, ajax = client.ajax;
-    const number = id => Number(id.slice(4));
-    let opened = 0;
+    const number = id => Number(id.slice(4)), change = pm.setMaxStreamingBitrate;
+    let opened = 0, asked = null;
     const live = (s, id) => {
         opened++;
         s.liveStreamId = id || (shared ? 'live' : 'live' + opened);
@@ -116,7 +116,8 @@ function liveChannels(t, players, { shared } = {}) {
         if (given && given.set) {
             Object.defineProperty(player, 'streamInfo', { configurable: true, enumerable: true, get: given.get, set(s) {
                 const had = given.get.call(this);
-                if (s && s.resetSubtitleOffset === false && had && had.liveStreamId) { live(s, had.liveStreamId); }
+                const id = asked ? asked.id : had && had.liveStreamId;
+                if (s && s.resetSubtitleOffset === false) { asked = null; if (id) { live(s, id); } }
                 given.set.call(this, s);
             } });
         }
@@ -125,9 +126,14 @@ function liveChannels(t, players, { shared } = {}) {
             return play.apply(this, arguments);
         };
     });
+    pm.setMaxStreamingBitrate = function () {
+        const now = pm.getCurrentPlayer();
+        asked = now && now.streamInfo ? { id: now.streamInfo.liveStreamId } : null;
+        return change.apply(this, arguments);
+    };
     pm.getPlayerState = function () {
         const st = state.apply(this, arguments);
-        if (st.MediaSource) { st.PlayState.LiveStreamId = st.MediaSource.LiveStreamId; }
+        if (st.MediaSource && st.PlayState.LiveStreamId === undefined) { st.PlayState.LiveStreamId = st.MediaSource.LiveStreamId; }
         return st;
     };
     w.Events.on(pm, 'playbackstop', (e, info) => {

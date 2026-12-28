@@ -3,6 +3,8 @@
  *   shared: playback: playbackManager, its players, media elements
  *   playback: playbackManager and its events
  *   playback: Jellyfin's players and media elements
+ *   playback: a stream the server opened, a channel's
+ *   playback: what a player holds, and what was asked for
  *   playback: hooks into plays and events
  */
 // ================================================================== shared: playback: playbackManager, its players, media elements
@@ -221,17 +223,18 @@ function liveStream(streamInfo) {
     return !!(streamInfo && streamInfo.liveStreamId); // createStreamInfo: its media source's LiveStreamId (line 2858)
 }
 
-// The stream the server opened for streamInfo ({ closed }: whether something has closed it): one for a play's stream and
-// for those the player is given as it is loaded again (noteStreams).
+// The stream the server opened for streamInfo ({ id, closed: whether something has closed it, started: whether a stream
+// of it has }): one for a play's stream, a copy that holds its place (holdPlace), and those the player is given as it is
+// loaded again (noteStreams).
 function opening(streamInfo) {
-    streamInfo.__wcfLive = streamInfo.__wcfLive || { closed: false };
+    streamInfo.__wcfLive = streamInfo.__wcfLive || { id: streamInfo.liveStreamId, closed: false, started: false };
     return streamInfo.__wcfLive;
 }
 
 // Closes the stream the server opened for a play a fix has refused, withheld or ended, as Jellyfin MPV Shim
 // (media.py, _close_stream) and Jellyfin for Kodi (player.py) do with theirs. Its transcode ends first, if one began: that
-// request leaves the stream open (TranscodeManager.cs v12.4 194-247). Not a stop report: one moves the session, and may
-// not close it (SessionManager.cs 325-360).
+// request leaves the stream open (TranscodeManager.cs v12.4 194-247). Not a stop report: one moves the session, and
+// doesn't close a stream of an id another session has started when this one hasn't (SessionManager.cs 325-360, 797).
 // Once for each stream opened, and not by its id: the server counts a stream's viewers (MediaSourceManager.cs
 // 1007), and two of one M3U channel have the same id, so a second close would end the other's. And never one Jellyfin's
 // own stop report names (reported). One that fails isn't tried again: whether the server had closed it, its answer lost,
@@ -249,13 +252,50 @@ function closeLive(streamInfo) {
     }).then(close, close).catch(noop);
 }
 
+// Whether playbackManager has reported a channel's stream as started, which maps this session to it on the server.
+function liveStarted(stream) {
+    return !!stream.started || opening(stream).started;
+}
+
+// playbackManager's reads of a player's state (getPlayerState), for its reports: each fn(state, player, named, moved)
+// may change what was read. named: the read names its item (the start report's). moved: another device's player is the
+// current one.
+var playerStateFns = null;
+
+function onPlayerState(fn) {
+    if (!playerStateFns) {
+        playerStateFns = [];
+        withPlaybackManager(function (pm) {
+            afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
+                var current = currentPlayer(pm);
+                callEach(playerStateFns, [state, args[0] || current, !!args[1], !!current && !current.isLocalPlayer], 'playbackManager.getPlayerState');
+            });
+        });
+    }
+    playerStateFns.push(fn);
+}
+
+// A channel stopped before its start was reported: that stop's report doesn't name its stream, which the server may or
+// may not close for it (closeLive); the fix closes it then (reported).
+function unnameLive(state, player, named) {
+    var stream = !named && player && player.streamInfo;
+    if (liveStream(stream) && !liveStarted(stream) && state && state.PlayState) {
+        state.PlayState.LiveStreamId = null;
+    }
+}
+
 // At a playbackstop: the stream its report names (2221), the player's or, for something else picked, the one it had
-// (3627), is the server's to close.
+// (3627), is the server's to close; one it doesn't name (unnameLive), the fix's.
 function reported(info) {
     var player = info && info.player, stream = player && (player.streamInfo || player.__wcfHad);
     var play = info && info.state && info.state.PlayState;
-    if (liveStream(stream) && play && play.LiveStreamId === stream.liveStreamId) {
+    if (!liveStream(stream) || !play) {
+        return;
+    }
+    if (play.LiveStreamId === stream.liveStreamId) {
         opening(stream).closed = true;
+    } else if (!liveStarted(stream)) {
+        closeLive(stream);
     }
 }
 
@@ -269,7 +309,8 @@ function noteStreams(player) {
         enumerable: true,
         get: function () { return stream; },
         set: function (next) {
-            if (isReload(next) && liveStream(stream) && next.liveStreamId === stream.liveStreamId) {
+            if (isReload(next) && stream && opening(stream).id === next.liveStreamId) {
+                opening(stream).started = liveStarted(stream);
                 next.__wcfLive = opening(stream);
             }
             player.__wcfHad = stream;

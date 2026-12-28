@@ -134,7 +134,7 @@ function tellDropped(load) {
 }
 
 // Rule 2: loads, which another item passes over: next is the player it is handed to (none if not known yet). In the
-// current player, the report of playbackManager's stop there has the server close a channel's stream.
+// current player, a channel's stream is closed at playbackManager's stop there (reported).
 function passLoads(loads, next) {
     loads.forEach(function (load) {
         var player = load.player;
@@ -207,6 +207,7 @@ function dropLoad(load) {
 // (early-pause: a Pause lost). And as one the server opened no stream for, closed already: neither its stop's report nor a
 // change of its stream names it (2221, 1720).
 function holdPlace(player, stream) {
+    opening(stream); // the copy's too: a change of it that comes late has the same (noteStreams)
     player.streamInfo = player.__wcfPlace = copyOf(stream, {
         started: false,
         ended: false,

@@ -84,7 +84,7 @@ function openedPlace(stream) {
     return data.PlaybackPositionTicks || 0;
 }
 
-// named: the read names its item (the start report's). moved: another device's player is the current one.
+// (onPlayerState)
 function loadingState(state, player, named, moved) {
     var play = state && state.PlayState, item = play && unplayedItem(player);
     if (!item) {
@@ -129,14 +129,11 @@ function loadingStop(e, info) {
 }
 
 function hookLoadingPlace(pm) {
-    afterMethod(pm, 'getPlayerState', null, function (self, args, state) {
-        var current = currentPlayer(pm);
-        loadingState(state, args[0] || current, !!args[1], !!current && !current.isLocalPlayer);
-    }, 'playbackManager.getPlayerState');
     onPlaybackEvent(pm, 'playbackstop', loadingStop);
 }
 
 FIXES['loading-place'] = function () {
+    onPlayerState(loadingState);
     withPlaybackManager(hookLoadingPlace);
     onEachPlayer(function (player) {
         if (loadingPlayer(player)) {

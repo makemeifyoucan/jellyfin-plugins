@@ -433,6 +433,7 @@ function songOrVideoPlayer(player) {
 // The plays numbered, from the first play after playbackManager is found, for the fixes that go by the numbers, which take
 // them out (step 3): this step into play is the first, so under every fix's.
 if (on['skipped-load'] || on['next-stop']) {
+    onPlayerState(unnameLive);
     withPlaybackManager(function (pm) {
         chainMethod(pm, 'play', function (play) {
             return function () {
