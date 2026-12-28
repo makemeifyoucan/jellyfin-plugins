@@ -73,14 +73,12 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     private static bool IsPlugins(Endpoint endpoint) => endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } action
         && (!Jellyfins.Contains(action.ControllerTypeInfo.Assembly.GetName().Name) || action.ActionName == "GetDashboardConfigurationPage");
 
-    // jQuery says when it asks, of the page's own server (by the value: an Android web view can put its app's name there). Of
-    // its requests only getScript's wait, which name a script and have a time in their address; JSONP's have a callback too.
-    // A script in HTML that jQuery puts in the page has neither, whatever its ending, and mustn't wait: jQuery asks for it
-    // synchronously (3.7.1, manipulation/_evalUrl.js), so the whole tab would freeze until Jellyfin is ready.
-    private static bool CanWait(HttpRequest request) => request.Headers["X-Requested-With"] == "XMLHttpRequest"
-        ? request.Headers.Accept.ToString().StartsWith("text/javascript", StringComparison.OrdinalIgnoreCase)
-            && request.Query.ContainsKey("_") && !request.Query.ContainsKey("callback")
-        : IsScriptOrStyle(request) || MightBeScript(request);
+    // Not when jQuery asks, which it says of requests to the page's own server (by the value: an Android web view can put its
+    // app's name there). A script in HTML that it puts in the page is asked for synchronously (3.7.1, manipulation/_evalUrl.js),
+    // so a wait would freeze the whole tab. Nor do its other requests need one: whatever calls jQuery is in a file that waited
+    // itself, or in a page from before the start.
+    private static bool CanWait(HttpRequest request) => request.Headers["X-Requested-With"] != "XMLHttpRequest"
+        && (IsScriptOrStyle(request) || MightBeScript(request));
 
     // By its ending, by what the browser says it is for (W3C Fetch Metadata, over https or to localhost), or by a style's Accept.
     private static bool IsScriptOrStyle(HttpRequest request) => HasEnding(request.Path.Value) || HasEnding(request.Query["name"])
