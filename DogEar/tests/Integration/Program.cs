@@ -3785,12 +3785,12 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     var revoicedRow = (Folder)listRows.WithId(revoiced.Id)!; // ! : listed above
     revoicedRow.ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0FIRST001", [ProviderKeys.Narrators] = "First Voice" };
     revoiced.Representative.ProviderIds = new(revoicedRow.ProviderIds);
-    var revoicedAt = 0;
+    var repicked = false;
     asSessionsAsked = () =>
     {
-        if (revoicedAt == 0 && ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(listerData), "combine-pending.json")?.Any(m => m.Narrators.Contains("First Voice")) == true)
+        if (!repicked && ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(listerData), "combine-pending.json")?.Any(m => m.Narrators.Contains("First Voice")) == true)
         {
-            revoicedAt++;
+            repicked = true;
             revoicedRow.ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0SECOND01" };
             overrides.Set(revoiced.Key, new BookOverride { Match = PickedMatch.Of(new BookCandidate { Source = "Audible", Id = "B0SECOND01", Title = "Listed Voice" }, coverSaved: false) });
         }
@@ -3798,8 +3798,8 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     var (revoicedStatus, revoicedNow) = await Change(revoiced, true);
     asSessionsAsked = null;
     var revoicedPick = revoicedNow is null ? null : overrides.Get(revoicedNow.Key)?.Match;
-    Check("...combined, the match picked meanwhile names no narrators: not the ones of the match before", revoicedAt == 1 && revoicedPick is { Id: "B0SECOND01", Narrators.Length: 0 },
-        $"{revoicedStatus.State} {revoicedStatus.Message} {revoicedAt} {revoicedPick?.Id} [{string.Join(",", revoicedPick?.Narrators ?? [])}]");
+    Check("...combined, the match picked meanwhile names no narrators: not the ones of the match before", repicked && revoicedPick is { Id: "B0SECOND01", Narrators.Length: 0 },
+        $"{revoicedStatus.State} {revoicedStatus.Message} {repicked} {revoicedPick?.Id} [{string.Join(",", revoicedPick?.Narrators ?? [])}]");
     await lister.StopAsync(default);
 }
 

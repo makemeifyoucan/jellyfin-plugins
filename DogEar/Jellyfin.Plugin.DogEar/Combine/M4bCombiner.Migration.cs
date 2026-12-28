@@ -121,7 +121,7 @@ public sealed partial class M4bCombiner
                 {
                     var before = recorded.Match.GetValueOrDefault(ProviderKeys.Match);
                     recorded.Match = BookMetadataService.IdsOf(item);
-                    if (before != recorded.Match.GetValueOrDefault(ProviderKeys.Match))
+                    if (recorded.NewPaths.Count == 1 && before != recorded.Match.GetValueOrDefault(ProviderKeys.Match))
                     {
                         recorded.Narrators = BookMetadataService.NarratorsOn(item); // not the ones the match before showed
                     }
@@ -737,7 +737,7 @@ public sealed partial class M4bCombiner
         /// <summary>Gets or sets the ids of the book's match online (empty when it had none, and in entries written before they were kept).</summary>
         public Dictionary<string, string> Match { get; set; } = new();
 
-        /// <summary>Gets or sets the narrators the book showed, when it becomes one file (empty in entries written before they were kept).</summary>
+        /// <summary>Gets or sets the narrators the book showed, or a match picked meanwhile names, when it becomes one file (empty in entries written before they were kept).</summary>
         public string[] Narrators { get; set; } = Array.Empty<string>();
     }
 

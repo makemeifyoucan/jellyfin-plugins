@@ -164,7 +164,7 @@ public sealed class BookOverride
         }
         else if (Match is { Narrators.Length: 0 })
         {
-            Match = Match.WithNarrators(shown);
+            Match = Match with { Narrators = shown };
         }
     }
 
@@ -276,16 +276,16 @@ public enum RecordParts
 /// <summary>A match picked in Identify: all of it that goes on the book's item. Replaced, never changed.</summary>
 public sealed record PickedMatch
 {
-    private ItemDetails? _details; // once for every reader: the book list asks for each owed book's
-
     public string Source { get; init; } = string.Empty;
 
     public string Id { get; init; } = string.Empty;
 
     public string Title { get; init; } = string.Empty;
 
+    /// <summary>Gets the authors that go on the item (<see cref="BookMetadataService.Credited"/>).</summary>
     public string[] Authors { get; init; } = Array.Empty<string>();
 
+    /// <summary>Gets the narrators that go on the item: the match's, or those kept with it (<see cref="BookOverride.KeepNarrators"/>).</summary>
     public string[] Narrators { get; init; } = Array.Empty<string>();
 
     public string? Description { get; init; }
@@ -325,7 +325,7 @@ public sealed record PickedMatch
         Isbn = c.Isbn
     };
 
-    /// <summary>The match as Identify had it, to be written as Identify writes one.</summary>
+    /// <summary>The match as Identify writes one: its fields and ids. Its people go on the item as they are here.</summary>
     public BookCandidate ToCandidate() => new()
     {
         Source = Source,
@@ -343,11 +343,8 @@ public sealed record PickedMatch
         Isbn = Isbn
     };
 
-    /// <summary>The same match, with these narrators, however many.</summary>
-    public PickedMatch WithNarrators(string[] narrators) => this with { Narrators = narrators, _details = null };
-
     /// <summary>What the book's item shows of the match once it is written.</summary>
-    public ItemDetails Details() => _details ??= new(
+    public ItemDetails Details() => new(
         Description,
         Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
         Publisher,
