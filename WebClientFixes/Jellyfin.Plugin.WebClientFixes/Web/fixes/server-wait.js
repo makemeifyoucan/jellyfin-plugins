@@ -497,12 +497,13 @@ function lookAt(w) {
 var NEXT_WAITS_FOR = 300000;
 // The last move, until its request is answered: { item, player, at, drop: lets go of its request, once it is asked for
 // (in this turn), waits: its request has failed, quiet: the spinner was hidden, ask: asks again, answered: called as its
-// request is, over: a Stop came, albumAsked: a song's album was asked for }
+// request is, over: a Stop came, albumAsked: a song's album was asked for, refusals: with
+// the server there }
 var heldMove = null;
 var loadingMove = null; // the last move, its last request answered: until its item starts, a song's next one is held as well
 var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
 // The plays on their way: { at, asked: their first requests, giveUp: of those, and while they are held, as heldMove's: drop,
-// waits, quiet, ask, answered }
+// waits, quiet, ask, answered, refusals }
 var picks = [];
 
 // Where a player is chosen for a play of item (onPlayChosen).
@@ -585,12 +586,18 @@ function asksForItem(url, item) {
 }
 
 // Whether a request is one a song's play makes after its item's: its album's, or its stream's HEAD.
-// Not a page's that asks for the album: made as the page shows (reload, itemDetails/index.js v12.4 1932-1943) or, a song's
-// being asked for once, after that one.
+// The album's page asks for it too, with the same call: that one comes in an event of the page's (viewshow: reload,
+// itemDetails/index.js v12.4 1932-1943), a song's in none, or in a request's (no node), and once.
 function asksForSong(method, url, move) {
-    var stream = /\/Audio\/([^/?]+)\//i.exec(url), song = move.item;
-    return method === 'HEAD' ? !!stream && idOf(stream[1]) === idOf(song.Id) :
-        method === 'GET' && !!song.AlbumId && !move.albumAsked && !(window.event && window.event.target && window.event.target.nodeType) && asksForItem(url, { Id: song.AlbumId });
+    var song = move.item, event = window.event, stream;
+    if (method === 'HEAD') {
+        stream = /\/Audio\/([^/?]+)\//i.exec(url);
+        return !!stream && idOf(stream[1]) === idOf(song.Id);
+    }
+    if (method !== 'GET' || !song.AlbumId || move.albumAsked || (event && event.target && event.target.nodeType)) {
+        return false;
+    }
+    return asksForItem(url, { Id: song.AlbumId });
 }
 
 // At each fetch (onFetchResult): the move's request, answered once the server has answered it.
@@ -712,7 +719,7 @@ function outOfTime(held) {
 // the server is there is asked by itself (/System/Ping): once the request has had ten seconds, and beside each try after a
 // refusal. If not, that is a refusal. If it is, the request has its time, from the last part of it that came, and is then
 // made again, on a connection that works, for twice as long. An answer still counts if it comes, from the first or the
-// last two tries.
+// last two tries. What a proxy refuses with the server there: refusedThere.
 function waitForAnswer(held, first, send, resolve) {
     var isPick = !held.item, last = first, tries = 1, patience = NO_ANSWER_AFTER, timer = null, silence = null, all = triesOf(held, first, send);
     var end = function (answer) {
@@ -785,7 +792,7 @@ function waitForAnswer(held, first, send, resolve) {
             if (status || !all.givenUp(asked)) {
                 heard(asked, status);
             }
-            refusedThere(held, status, function () { return last && end(asked); });
+            refusedThere(held, last && status, function () { return last && end(asked); });
         });
     };
     window.addEventListener('online', ask); // from the start: a request that hangs says nothing
@@ -855,10 +862,11 @@ function stopWhileHeld(pm, stop) {
 var playMade = null; // the play being made, in its own turn
 var asking = null; // the play that the request being made is for
 var themeOwner = false; // whether jellyfin-web has a theme song to stop (its currentOwnerId)
-var menuEntry = null, menuEntryAt = 0; // the last click's, if on one
+var menuEntry = null, menuClosing = null; // the last click's, if on one; its end
 var MENU_CLOSES = 2000; // a menu's entry is acted on by then
 var appAsks = false; // whether the Android app calls playbackManager
 var PLAY_FROM_HERE = 'playallfromhere';
+var INSTANT_MIX = /\/InstantMix\b/i;
 
 function playPicked(pm, options, play) {
     if (themePlay(options)) {
@@ -914,7 +922,7 @@ function playHeld(pick, play) {
     }
 }
 
-// Not another script's request, or a report of the fixes' own.
+// Not another script's request, or a report of the fixes' own. filtered-play's, in its play's turn, is /System/Ping.
 function asksForItems(input, init) {
     var path = typeof input === 'string' && fetchMethod(input, init) === 'GET' && serverPath(input);
     return !!path && (/^\/(users\/[^/]+\/)?(items|shows|playlists|artists|persons|livetv)\b/.test(path) || (!!playMade && path === '/system/ping'));
@@ -925,14 +933,14 @@ function asksForItems(input, init) {
 // instant mix (playbackmanager.js 4137-4156).
 function pressAsks(input) {
     var e = window.event, on = e && e.type === 'click' && e.target.closest && e.target.closest('[data-action],.btnPlay,.btnPlayAll,.btnShuffle');
-    return /\/InstantMix\b/i.test(input) ||
+    return INSTANT_MIX.test(input) ||
         (on ? (on.getAttribute('data-action') || PLAY_FROM_HERE) === PLAY_FROM_HERE : takeMenuEntry(PLAY_FROM_HERE));
 }
 
 // At each fetch, before it is sent.
 function noteAsking(input, init) {
     asking = null;
-    if (!foundPm || !(playMade || menuEntry || window.event || /\/InstantMix\b/i.test(input)) || !asksForItems(input, init)) {
+    if (!foundPm || !(playMade || menuEntry || window.event || INSTANT_MIX.test(input)) || !asksForItems(input, init)) {
         return undefined;
     }
     asking = playMade;
@@ -968,7 +976,7 @@ function holdPick(pick) {
     answerOnceBack(pick, answerOfAll(asked.map(function (a) { return a.result.then(came); })), function (signal) {
         return asked[0].send(signal).then(came).then(function (first) {
             if (serverIsAway(first.status)) {
-                return answerOfAll(asked.map(function () { return first; })); // theirs too, if it is passed on
+                return { status: first.status, all: asked.map(function () { return first; }) }; // if it is passed on
             }
             pick.giveUp.abort(); // asked before this one, and unanswered: their connections died
             return answerOfAll([first].concat(asked.slice(1).map(function (a) { return a.send(signal).then(came); })));
@@ -1013,12 +1021,13 @@ function stopsTheme(player) {
 function menuClicked(e) {
     var entry = e.target.closest && e.target.closest('.actionSheetMenuItem');
     menuEntry = entry ? entry.getAttribute('data-id') : null;
-    menuEntryAt = Date.now();
+    clearTimeout(menuClosing);
+    menuClosing = entry ? setTimeout(function () { menuEntry = null; }, MENU_CLOSES) : null;
 }
 
 // Whether the last click was on that entry of a menu: said once.
 function takeMenuEntry(id) {
-    var taken = menuEntry === id && Date.now() - menuEntryAt < MENU_CLOSES;
+    var taken = menuEntry === id;
     if (taken) {
         menuEntry = null;
     }

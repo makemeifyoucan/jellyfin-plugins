@@ -261,15 +261,11 @@ function playFiltered(pm, play, self, args, view) {
         }
     };
     // While the server is away the play waits for it, as play's own requests do: with this one of its turn (server-wait).
+    // First, though it takes a moment: what follows makes do with what is answered (its catches).
     var there = playMade ? window.fetch(window.ApiClient.getUrl('System/Ping')) : Promise.resolve();
     spinner('showLoadingMsg');
     return there.then(function () {
         return view ? wholeView(pm, options, view, shuffle, here) : options.items;
-    }, function (e) { // over: a Stop, another play
-        if (!playsHere(pm)) {
-            spinner('hideLoadingMsg');
-        }
-        throw e;
     }).then(function (found) {
         opened = found.some(opens);
         if (opened && !here) {
