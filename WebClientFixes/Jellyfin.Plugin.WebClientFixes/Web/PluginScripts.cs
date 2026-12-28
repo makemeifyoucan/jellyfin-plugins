@@ -84,16 +84,17 @@ public sealed class PluginScripts : MatcherPolicy, IEndpointSelectorPolicy
     // connections to the server, and its other requests wait too until Jellyfin is ready. There is no limit on how many wait:
     // one refused scripts, where several come from one route, or from devices behind one address. A player asks for a range.
     private static bool MightBeScript(HttpRequest request) => request.Headers.Accept.ToString() == "*/*"
-        && IsBrowser(request.Headers.UserAgent.ToString())
+        && MightBeBrowser(request.Headers.UserAgent.ToString())
         && !request.Headers.ContainsKey("Sec-Fetch-Dest")
         && !request.Headers.ContainsKey("Range")
+        && request.Headers["X-Requested-With"] != "XMLHttpRequest" // jQuery's; an Android web view can have its app's name there
         && !SignIns.Any(request.Headers.ContainsKey)
         && !request.Path.StartsWithSegments("/ServerControlInterface");
 
     // Not a command line's. Anything else may be a browser: apps that show Jellyfin's pages call themselves what they like
-    // ("JellyfinMediaPlayer 1.12.0 (...)": jellyfin-desktop v1.12.0, SystemComponent.cpp 217-222), and a monitor held for the
-    // start does less harm than a page without a plugin.
-    private static bool IsBrowser(string agent) => agent.Length > 0
+    // ("JellyfinMediaPlayer 1.12.0 (...)": jellyfin-desktop v1.12.0, SystemComponent.cpp 217-222), and a monitor or another
+    // program held for the start does less harm than a page without a plugin.
+    private static bool MightBeBrowser(string agent) => agent.Length > 0
         && !agent.StartsWith("curl/", StringComparison.OrdinalIgnoreCase) && !agent.StartsWith("Wget/", StringComparison.OrdinalIgnoreCase);
 
     private static bool HasEnding(string? name) => name is not null

@@ -44,11 +44,12 @@ static class PluginScriptsTests
                 Get(Script, ("Sec-Fetch-Dest", "script")), Get("/JellyfinEnhanced/looks", ("Sec-Fetch-Dest", "style")),
                 Get("/JellyfinEnhanced/looks", ("Accept", "text/css,*/*;q=0.1")), Get(Script, OverHttp), Get(Script, OverHttp[0], ("User-Agent", "JellyfinMediaPlayer 1.12.0 (linux-x86_64 6.1)")),
                 Get(Script, OverHttp[0], ("User-Agent", "a-jellyfin-shell/1.0")),
+                Get(Script, [.. OverHttp, ("X-Requested-With", "org.jellyfin.mobile")]), // an Android web view puts the app's name there
             };
             var refused = new[]
             {
                 Get(Script), Get(Script, ("Accept", "*/*"), ("User-Agent", "curl/8.5.0")), Get(Script, ("Accept", "*/*"), ("User-Agent", "Wget/1.21.4")), Get(Script, ("Accept", "*/*")), Get(Script, [.. OverHttp, ("Sec-Fetch-Dest", "empty")]), Get(Script, [.. OverHttp, ("Range", "bytes=0-")]),
-                Get(Script, [.. OverHttp, ("Authorization", "MediaBrowser Token=x")]), Get(Script, [.. OverHttp, ("X-Emby-Token", "x")]), Get(Script, ("Accept", "application/json"), OverHttp[1]),
+                Get(Script, [.. OverHttp, ("Authorization", "MediaBrowser Token=x")]), Get(Script, [.. OverHttp, ("X-Emby-Token", "x")]), Get(Script, [.. OverHttp, ("X-Requested-With", "XMLHttpRequest")]), Get(Script, ("Accept", "application/json"), OverHttp[1]),
                 Get("/ServerControlInterface/Ping", OverHttp), Get("/web/ConfigurationPage?name=Other", ("Accept", "text/html")), Get("/nobody/has/this.js"), server.Ask(root + Other, [], HttpMethod.Post),
             };
             await Settle(Task.WhenAll(refused));
