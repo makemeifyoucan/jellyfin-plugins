@@ -559,6 +559,13 @@ after one (the stale player 3 s after playback stops, say). The one exception is
 checking, it looks four times a second for at most 10 s after a video reads the subtitle setting, three times a page at
 most.
 
+While Jellyfin starts, a request for the script waits (`Web/ScriptAtStart.cs`): Jellyfin 12.4 sends its web pages 2 to 3
+seconds before it answers anything of a plugin's, with a 503 meanwhile, and a page never asks for a script again, so a
+page opened then ran without the fixes until it was reloaded. The page waits with the script, showing Jellyfin's logo,
+until Jellyfin is ready, 30 seconds at most: a start that takes longer still leaves such a page without the fixes. A
+device that has the script already doesn't ask for it, so its page doesn't wait: opened during the start on a fast
+device, it can still end on jellyfin-web's own "Server Unavailable" page, as without the plugin.
+
 Each device reports the fixes that stepped in to `POST /WebClientFixes/AppliedAll`, at most once a minute, and what is
 waiting as the page is hidden, every fix in one request with how many times it stepped in since the last report and its
 latest detail, so *Stepped in* counts every time (the counts are kept in

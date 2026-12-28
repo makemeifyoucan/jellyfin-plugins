@@ -3102,6 +3102,9 @@ await using (var rsProvider = rsLacking.BuildServiceProvider())
     Check("remote-sessions: the stand-in can't be made: Jellyfin's own listener stays", rsProvider.GetServices<IWebSocketListener>().Single() is SessionInfoWebSocketListener);
 }
 
+// ---------------- the script asked for while Jellyfin starts
+await ScriptAtStartTests.Run((name, ok, detail) => Check(name, ok, detail));
+
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
 
@@ -3731,7 +3734,13 @@ string SettingsIn(string root)
 var copyPaths = PathsIn(copiesDir);
 var settingsFile = SettingsIn(copiesDir);
 var settingsSaved = File.ReadAllText(settingsFile);
-var copyServer = Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersion" ? new Version(12, 4, 0) : null);
+var copyServerReady = true; // Jellyfin's start-up is done
+var copyServer = Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name switch
+{
+    "get_ApplicationVersion" => new Version(12, 4, 0),
+    "get_CoreStartupHasCompleted" => copyServerReady,
+    _ => null
+});
 
 // The plugin's own registration puts each server fix's filter on its action (the tests above register them by hand).
 var registered = new ServiceCollection();
@@ -3864,6 +3873,11 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     Check("copies: standing aside, the page goes out as Jellyfin's", await asidePage.Content.ReadAsStringAsync() == Page && asidePage.Headers.ETag?.Tag.StartsWith("\"wcf-", StringComparison.Ordinal) != true);
     var asideScript = await copiesHttp.GetAsync(asideBase + "/WebClientFixes/fixes.js?v=1");
     Check("copies: standing aside, its controller is left out", asideScript.StatusCode == HttpStatusCode.NotFound, asideScript.StatusCode.ToString());
+    copyServerReady = false;
+    var asideAtStart = copiesHttp.GetAsync(asideBase + "/WebClientFixes/fixes.js?v=1");
+    var asideWaited = await Task.WhenAny(asideAtStart, Task.Delay(5_000)) != asideAtStart;
+    copyServerReady = true;
+    Check("copies: standing aside, it holds no request for the script while Jellyfin starts", !asideWaited && (await asideAtStart).StatusCode == HttpStatusCode.NotFound);
     await asideApp.StopAsync();
     Check("copies: standing aside, its services listen to nothing and write nothing", heardAside.Count == 0 && Directory.GetFileSystemEntries(asideDir, "*", SearchOption.AllDirectories).Length == 0, Heard(heardAside));
 }

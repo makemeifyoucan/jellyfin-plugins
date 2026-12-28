@@ -21,6 +21,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton(sp => new FixRetirement(sp.GetRequiredService<IApplicationPaths>(), sp.GetRequiredService<ILogger<FixRetirement>>()));
         serviceCollection.AddHostedService<RetirementService>();
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
+        serviceCollection.AddTransient<IStartupFilter, ScriptAtStart>();
         serviceCollection.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
         // app-script-cache's sign-ins: one instance, fed by session events, read by the startup filter's requests.
