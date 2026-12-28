@@ -1,0 +1,555 @@
+// ---------------- A book's record follows it (dogear-bug-rename-retag-loses-place, dogear-bug-deleted-copy-record)
+// Its files renamed, moved, given new tags or deleted between two of RenameTracker's passes: its place, bookmarks, speed,
+// favourite, edits and edited chapters are the book's still. Over a stand-in for a library, whose items have the ids of their
+// paths, as Jellyfin's do (LibraryManager.cs v12.4 GetNewItemId). New tags change a file's size, not its length.
+using System.Security.Cryptography;
+using System.Text;
+using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.DogEar.Api;
+using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Metadata;
+using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Chapters;
+using MediaBrowser.Controller.Drawing;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging.Abstractions;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
+
+static class RenamedBookTests
+{
+    private static readonly long Minute = TimeSpan.FromMinutes(1).Ticks;
+
+    // A file on the shelf: its name, its size and its length in minutes (null: Jellyfin hasn't read it yet).
+    private readonly record struct Track(string Name, long Size, double? Minutes)
+    {
+        public Track Tagged(int by = 1) => this with { Size = Size + (4096 * by) };
+    }
+
+    private static readonly Track[] Three = [new("01.mp3", 1_000_001, 10.1), new("02.mp3", 1_000_002, 20.2), new("03.mp3", 1_000_003, 30.3)];
+    private static readonly Track[] One = [new("book.m4b", 5_000_001, 60.6)];
+
+    public static async Task Run(Action<string, bool, string?> check)
+    {
+        // One change between two passes: what the book had, it has where it is now.
+        async Task Follows(string what, Track[] files, Action<Shelf> change, string at, Func<string, string>? but = null)
+        {
+            using var s = new Shelf();
+            s.Put("Book", files);
+            s.Put("Other", files.Select(f => f with { Size = f.Size + 700_000, Minutes = f.Minutes + 3 }).ToArray());
+            await s.Pass();
+            var had = await s.Give("Book");
+            var others = await s.Give("Other");
+            await s.Pass();
+            change(s);
+            await s.Pass();
+            var wanted = but?.Invoke(had) ?? had;
+            check($"renamed book: {what}: its record follows it", s.Say(at) == wanted, $"{s.Say(at)}, not {wanted}");
+            await s.Pass();
+            s.Put("Again", s.Take(at));
+            await s.Pass();
+            check($"renamed book: {what}: ... and again when it is renamed later", s.Say("Again") == wanted, s.Say("Again"));
+            check($"renamed book: {what}: ... another book keeps its own", s.Say("Other") == others, s.Say("Other"));
+        }
+
+        await Follows("its folder", Three, s => s.Put("Now", s.Take("Book")), "Now");
+        await Follows("its folder, with new tags in every file", Three, s => s.Put("Now", s.Take("Book").Select((f, i) => f.Tagged(i + 1))), "Now");
+        await Follows("its folder, with new tags in the first file", Three, s => s.Put("Now", s.Take("Book").Select((f, i) => i == 0 ? f.Tagged() : f)), "Now");
+        await Follows("its folder and files, with new tags in every file", Three, s => s.Put("Now", s.Take("Book").Select(f => f.Tagged() with { Name = "Book " + f.Name })), "Now");
+        await Follows("its files alone, with new tags in every one", Three, s => s.Put("Book", s.Take("Book").Select(f => f.Tagged() with { Name = "Book " + f.Name })), "Book");
+        await Follows("two of its files alone, with new tags in them", Three, s => s.Put("Book", s.Take("Book").Select((f, i) => i == 0 ? f : f.Tagged() with { Name = f.Name.Replace(".", " new.", StringComparison.Ordinal) })), "Book");
+        await Follows("one file, its folder, with new tags", One, s => s.Put("Now", s.Take("Book").Select(f => f.Tagged())), "Now");
+        await Follows("one file, renamed alone, with new tags", One, s => s.Put("Book", s.Take("Book").Select(f => f.Tagged() with { Name = "Book (Unabridged).m4b" })), "Book");
+        await Follows("its folder, its first file deleted", Three, s => s.Put("Now", s.Take("Book").Skip(1)), "Now",
+            had => had.Replace("2 at", "1 at", StringComparison.Ordinal).Replace("One,Two,Three", "02,03", StringComparison.Ordinal));
+        await Follows("its folder, a copy of its first file left behind", Three, s =>
+        {
+            var files = s.Take("Book");
+            s.Put("Now", files);
+            s.Put("Book", files.Take(1));
+        }, "Now");
+        await Follows("its folder, another book put in its place", Three, s =>
+        {
+            s.Put("Now", s.Take("Book").Select(f => f.Tagged()));
+            s.Put("Book", [new("a.mp3", 9_000_001, 5), new("b.mp3", 9_000_002, 6)]);
+        }, "Now");
+        await Follows("one file, a second added to its folder", One, s => s.Put("Book", s.Take("Book").Append(new("extra.m4b", 9_000_001, 5))), "Book", had => had + ", chapters book,extra");
+        await Follows("one file, new tags in it and a second added to its folder, as another book isn't read yet", One, s =>
+        {
+            s.Put("Book", s.Take("Book").Select(f => f.Tagged()).Append(new("extra.m4b", 9_000_001, 5)));
+            s.Put("Unread", [new("unread.m4b", 9_000_002, null)]);
+        }, "Book", had => had + ", chapters book,extra");
+        await CopiesAsync(check);
+        await UnreadAsync(check);
+        await NotTheBookAsync(check);
+        await FavoritesAsync(check);
+        await FirstLookAsync(check);
+    }
+
+    // Two copies of a book, each with a record of its own.
+    private static async Task CopiesAsync(Action<string, bool, string?> check)
+    {
+        foreach (var renamedFirst in new[] { false, true })
+        {
+            using var s = new Shelf();
+            s.Put("Copy A", Three);
+            s.Put("Copy B", Three);
+            await s.Pass();
+            await s.Give("Copy A");
+            await s.Give("Copy B");
+            await s.Pass();
+            foreach (var rename in new[] { renamedFirst, !renamedFirst })
+            {
+                var files = s.Take(rename ? "Copy B" : "Copy A");
+                if (rename)
+                {
+                    s.Put("Now", files);
+                }
+
+                await s.Pass();
+            }
+
+            check($"renamed book: a copy of it deleted {(renamedFirst ? "after" : "before")}: it keeps its own edits", s.Say("Now").StartsWith("Copy B edited,", StringComparison.Ordinal), s.Say("Now"));
+        }
+
+        // A copy that came the same day, and stays as the first is renamed.
+        using (var s = new Shelf())
+        {
+            s.Put("Book", Three);
+            await s.Pass();
+            var had = await s.Give("Book");
+            s.Put("Copy", Three);
+            await s.Pass();
+            s.Put("Now", s.Take("Book"));
+            await s.Pass();
+            check("renamed book: a copy of it put there just before: the renamed one has its record, not the copy", s.Say("Now") == had && s.Say("Copy").StartsWith("Copy,", StringComparison.Ordinal), $"{s.Say("Now")} | {s.Say("Copy")}");
+        }
+
+        // A pass in the middle of the scan, or of a move from one drive to another.
+        using (var s = new Shelf())
+        {
+            s.Put("Book", Three);
+            await s.Pass();
+            var had = await s.Give("Book");
+            await s.Pass();
+            s.Put("Now", Three.Select(f => f.Tagged()));
+            await s.Pass();
+            s.Take("Book");
+            await s.Pass();
+            check("renamed book: seen under its new name before the old one is gone: its record follows it", s.Say("Now") == had, s.Say("Now"));
+        }
+
+        using (var s = new Shelf())
+        {
+            s.Put("Book", Three);
+            await s.Pass();
+            var had = await s.Give("Book");
+            await s.Pass();
+            var files = s.Take("Book");
+            s.Put("Other", [new("other.m4b", 9_000_009, 90)]);
+            await s.Pass();
+            s.Put("Now", files.Select(f => f.Tagged()));
+            await s.Pass();
+            check("renamed book: gone in one pass and there in the next: its record follows it", s.Say("Now") == had, s.Say("Now"));
+        }
+    }
+
+    // Jellyfin lists a new book before it reads its files: it has no lengths then.
+    private static async Task UnreadAsync(Action<string, bool, string?> check)
+    {
+        foreach (var (what, files) in new[] { ("several files", Three), ("one file", One) })
+        {
+            using var s = new Shelf();
+            s.Put("Book", files);
+            await s.Pass();
+            var had = await s.Give("Book");
+            await s.Pass();
+            var now = s.Take("Book").Select((f, i) => i == 1 ? f : f.Tagged()).ToArray(); // its record isn't to go in parts
+            s.Put("Now", now.Select(f => f with { Minutes = null }));
+            await s.Pass();
+            await s.Pass();
+            var waits = s.Say("Now");
+            s.Read("Now", now);
+            await s.Pass();
+            check($"renamed book: {what}, not read by Jellyfin yet: its record waits, and follows it whole", waits.StartsWith("Now,", StringComparison.Ordinal) && s.Say("Now") == had, $"{waits} | {s.Say("Now")}");
+        }
+
+        // Nothing else changes in the library, and nobody opens DogEar.
+        var (retry, within) = (RenameTracker.RetryAfter, RenameTracker.ReadWithin);
+        RenameTracker.RetryAfter = TimeSpan.FromMilliseconds(100);
+        using (var s = new Shelf())
+        {
+            s.Put("Book", One);
+            await s.Pass();
+            var had = await s.Give("Book");
+            await s.Pass();
+            await s.Tracker.StartAsync(default);
+            s.Put("Now", s.Take("Book").Select(f => f.Tagged() with { Minutes = null }));
+            s.Index.Invalidate();
+            s.Index.GetBooks();
+            await Task.Delay(300);
+            s.Read("Now", One);
+            for (var i = 0; i < 200 && s.Say("Now") != had; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            await s.Tracker.StopAsync(default);
+            check("renamed book: read by Jellyfin later, with nothing asked of DogEar: its record follows it by itself", s.Say("Now") == had, s.Say("Now"));
+        }
+
+        RenameTracker.RetryAfter = retry;
+        using (var s = new Shelf())
+        {
+            s.Put("Book", Three);
+            await s.Pass();
+            await s.Give("Book");
+            await s.Pass();
+            s.Put("Now", s.Take("Book").Select((f, i) => i == 0 ? f : f.Tagged() with { Minutes = null }));
+            await s.Pass();
+            var waits = s.Say("Now");
+            RenameTracker.ReadWithin = TimeSpan.Zero;
+            await s.Pass();
+            RenameTracker.ReadWithin = within;
+            check("renamed book: never read by Jellyfin: waited for a while only, then its first file tells",
+                waits.StartsWith("Now,", StringComparison.Ordinal) && s.Say("Now").StartsWith("Book edited, favourite, 1.5x", StringComparison.Ordinal), $"{waits} | {s.Say("Now")}");
+        }
+    }
+
+    // What looks like the book, and isn't.
+    private static async Task NotTheBookAsync(Action<string, bool, string?> check)
+    {
+        async Task Stays(string what, Track[] files, Track[] others, Action<Shelf>? change = null)
+        {
+            using var s = new Shelf();
+            s.Put("Book", files);
+            await s.Pass();
+            await s.Give("Book");
+            await s.Pass();
+            (change ?? (shelf => shelf.Take("Book")))(s);
+            s.Put("Now", others);
+            await s.Pass();
+            await s.Pass();
+            check($"gone book: {what}: that one has nothing of its record", s.Say("Now").StartsWith("Now, not favourite, no speed, no place, no bookmarks", StringComparison.Ordinal), s.Say("Now"));
+        }
+
+        await Stays("another recording of it", Three, Three.Select(f => f.Tagged() with { Minutes = f.Minutes + 0.01 }).ToArray());
+        await Stays("another book of one file", One, [new("book.m4b", 5_100_001, 60.7)]);
+        await Stays("another book cut into parts of the same length", [new("01.mp3", 1_000_001, 10), new("02.mp3", 1_000_002, 10)], [new("01.mp3", 2_000_001, 10), new("02.mp3", 2_000_002, 10)]);
+        await Stays("another book, most of its parts of the same size", [new("1.mp3", 1_000_001, 10), new("2.mp3", 1_000_001, 10), new("3.mp3", 700_001, 7)], [new("a.mp3", 1_000_001, 10), new("b.mp3", 1_000_001, 10), new("c.mp3", 800_001, 8)]);
+        await Stays("a copy of it, its own library left out in the settings", Three, Three, s => s.Hide("Book"));
+        await Stays("a copy of it with new tags, its own library left out in the settings", Three, Three.Select(f => f.Tagged()).ToArray(), s => s.Hide("Book"));
+
+        // DogEar's own convert, whose new files have the lengths of the old ones: it moves the record itself.
+        using (var s = new Shelf())
+        {
+            s.Put("Book", Three);
+            await s.Pass();
+            await s.Give("Book");
+            await s.Pass();
+            s.Books.RecordAwaited += book => book.FolderTitle == "Now";
+            s.Put("Now", s.Take("Book").Select(f => f.Tagged()));
+            await s.Pass();
+            check("gone book: converted by DogEar: the convert moves its record, not the pass", s.Say("Now").StartsWith("Now, not favourite, no speed, no place, no bookmarks", StringComparison.Ordinal), s.Say("Now"));
+        }
+
+        // A day later, and seen all that time by no pass.
+        using (var s = new Shelf())
+        {
+            s.Put("Book", Three);
+            await s.Pass();
+            var had = await s.Give("Book");
+            await s.Pass();
+            s.Take("Book");
+            s.Put("Other", One);
+            await s.Pass();
+            var recent = RenameTracker.Recent;
+            RenameTracker.Recent = TimeSpan.Zero;
+            s.Put("Now", Three.Select(f => f.Tagged()));
+            await s.Pass();
+            RenameTracker.Recent = recent;
+            check("gone book: one of its lengths that comes more than a day later: that one has nothing of its record", s.Say("Now") != had && s.Say("Now").StartsWith("Now, not favourite", StringComparison.Ordinal), s.Say("Now"));
+        }
+    }
+
+    // Jellyfin can't read or save the favourites as the book is found again.
+    private static async Task FavoritesAsync(Action<string, bool, string?> check)
+    {
+        foreach (var (what, fail) in new (string, Action<Shelf, bool>)[] { ("save the mark", (s, on) => s.FailSaves = on), ("list its users", (s, on) => s.FailUsers = on) })
+        {
+            using var s = new Shelf();
+            s.Put("Book", Three);
+            await s.Pass();
+            var had = await s.Give("Book");
+            await s.Pass();
+            s.Put("Now", s.Take("Book"));
+            fail(s, true);
+            await s.Pass();
+            var failed = s.Say("Now");
+            s.Put("Then", s.Take("Now"));
+            await s.Pass(); // renamed again before it worked
+            fail(s, false);
+            await s.Pass();
+            check($"renamed book: Jellyfin can't {what} at first: it is a favourite at a later pass", failed.Contains("not favourite", StringComparison.Ordinal) && s.Say("Then") == had, $"{failed} | {s.Say("Then")}");
+            s.SetFavorite("Then", false);
+            await s.Pass();
+            check($"renamed book: Jellyfin can't {what} at first: ... and taken off after that, it stays off", s.Say("Then").Contains("not favourite", StringComparison.Ordinal), s.Say("Then"));
+        }
+
+        using (var s = new Shelf())
+        {
+            s.Put("Book", Three);
+            await s.Pass();
+            await s.Give("Book");
+            await s.Pass();
+            s.Put("Now", s.Take("Book"));
+            s.FailSaves = true;
+            await s.Pass();
+            s.FailSaves = false;
+            s.Say("Now"); // reads the index, whose next rebuild would make a pass once the tracker is started
+            await s.Tracker.StartAsync(default); // it hears of a mark from then on
+            s.SetFavorite("Now", true);
+            s.SetFavorite("Now", false);
+            await s.Tracker.StopAsync(default);
+            await s.Pass();
+            check("renamed book: marked and unmarked by its listener before a second try: it stays off", s.Say("Now").Contains("not favourite", StringComparison.Ordinal), s.Say("Now"));
+        }
+    }
+
+    // The library as it was when Jellyfin started is what a change made while it was off goes by.
+    private static async Task FirstLookAsync(Action<string, bool, string?> check)
+    {
+        using var s = new Shelf { Ready = false };
+        s.Put("Book", Three);
+        var had = await s.Give("Book");
+        s.Index.Invalidate();
+        var reads = s.Reads;
+        await s.Tracker.StartAsync(default);
+        await Task.Delay(300);
+        var early = s.Reads - reads;
+        s.Ready = true;
+        for (var i = 0; i < 250 && s.Reads == reads; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        await Task.Delay(100);
+        await s.Tracker.StopAsync(default);
+        s.Put("Now", s.Take("Book").Select(f => f.Tagged()));
+        await s.Pass();
+        check("renamed book: while Jellyfin was off, scanned soon after it started: DogEar had looked as soon as it was ready, and its record follows it",
+            early == 0 && s.Say("Now") == had, $"{early} | {s.Say("Now")}");
+    }
+
+    // A library of one folder, with what DogEar and Jellyfin keep for its books.
+    private sealed class Shelf : IDisposable
+    {
+        private readonly string _data = Directory.CreateTempSubdirectory().FullName;
+        private readonly string _author; // its folder on the shelf
+        private readonly Dictionary<string, List<AudioBook>> _files = new();
+        private readonly Dictionary<string, Folder> _folders = new();
+        private readonly HashSet<string> _hidden = new();
+        private readonly Dictionary<Guid, UserItemData> _watched = new();
+        private readonly User _user = new("listener", "Default", "Default");
+        private readonly IUserDataManager _userData;
+        private readonly BookOverrides _overrides;
+        private readonly ProgressStore _store;
+        private readonly ListeningLog _listening;
+        private readonly ILibraryManager _before = BaseItem.LibraryManager;
+        private EventHandler<UserDataSaveEventArgs>? _saved;
+
+        public Shelf()
+        {
+            _author = _data + "/shelf/An Author/";
+            var library = new CollectionFolder { Id = Guid.NewGuid(), Name = "Shelf", Path = "/config/root/default/Shelf" };
+            var manager = Fake<ILibraryManager>.Create((m, a) => m.Name switch
+            {
+                "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Shelf", ItemId = library.Id.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = [_data + "/shelf"] } },
+                "GetItemList" when a is [InternalItemsQuery q] => Listed(q),
+                "GetItemById" or "RetrieveItem" when a is [Guid id] => _files.Values.SelectMany(f => f).Concat<BaseItem>(_folders.Values).Append(library).FirstOrDefault(i => i.Id == id),
+                "GetPeople" => new List<PersonInfo>(),
+                "GetItemIds" => _watched.Where(w => w.Value.IsFavorite).Select(w => w.Key).ToList(),
+                _ => Fakes.Nothing(m, a)
+            });
+            BaseItem.LibraryManager = manager;
+            var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? _data : Fakes.Nothing(m, a));
+            var users = Fake<IUserManager>.Create((m, a) => m.Name switch
+            {
+                "GetUserById" => _user,
+                "GetUsers" => FailUsers ? throw new InvalidOperationException("database is locked") : new[] { _user },
+                _ => Fakes.Nothing(m, a)
+            });
+            _userData = Fake<IUserDataManager>.Create((m, a) => m.Name switch
+            {
+                "add_UserDataSaved" => _saved += (EventHandler<UserDataSaveEventArgs>)a![0]!, // ! : an event's own method has its handler
+                "GetUserData" when a is [_, BaseItem i] => DataOf(i),
+                "SaveUserData" when a is [User user, BaseItem i, UserItemData d, UserDataSaveReason why, CancellationToken] => Save(user, i, d, why),
+                _ => Fakes.Nothing(m, a)
+            });
+            _overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
+            _store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
+            _listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
+            Index = new BookIndex(manager, _overrides, NullLogger<BookIndex>.Instance);
+            var providers = Fake<IProviderManager>.Create(Fakes.Nothing);
+            var covers = new CoverDownloader(Fake<System.Net.Http.IHttpClientFactory>.Create(Fakes.Nothing), providers);
+            Books = new BookService(
+                Index, _store, _userData, Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" ? Array.Empty<ChapterInfo>() : Fakes.Nothing(m, a)), Fake<ISessionManager>.Create(Fakes.Nothing), manager,
+                Fake<IImageProcessor>.Create(Fakes.Nothing), providers, covers, _overrides, new WatchState(_userData, manager, _store, Index, NullLogger<WatchState>.Instance), _listening, NullLogger<BookService>.Instance);
+            var host = Fake<IServerApplicationHost>.Create((m, a) => m.Name == "get_CoreStartupHasCompleted" ? Ready : Fakes.Nothing(m, a));
+            Tracker = new RenameTracker(Index, Books, _store, _overrides, manager, users, _userData, host, NullLogger<RenameTracker>.Instance);
+        }
+
+        public BookIndex Index { get; }
+
+        public BookService Books { get; }
+
+        public RenameTracker Tracker { get; }
+
+        public bool Ready { get; set; } = true;
+
+        public int Reads { get; private set; }
+
+        public bool FailUsers { get; set; }
+
+        public bool FailSaves { get; set; }
+
+        // A book of these files, read by Jellyfin.
+        public void Put(string name, IEnumerable<Track> files)
+        {
+            var folder = _author + name;
+            var alone = files.Count() == 1; // its folder is no item then: the file is the book (AudioResolver.cs v12.4 line 153)
+            _files[name] = files.Select(f => new AudioBook
+            {
+                Id = IdOf(folder + "/" + f.Name), Path = folder + "/" + f.Name, Name = Path.GetFileNameWithoutExtension(f.Name), Size = f.Size, RunTimeTicks = TicksOf(f),
+                IsInMixedFolder = !alone, DateLastRefreshed = DateTime.UtcNow
+            }).ToList();
+            _folders.Remove(name);
+            if (!alone)
+            {
+                _folders[name] = new Folder { Id = IdOf(folder), Path = folder, Name = name, DateLastRefreshed = DateTime.UtcNow };
+            }
+        }
+
+        // Takes a book away: its files, as they were.
+        public Track[] Take(string name)
+        {
+            _files.Remove(name, out var files);
+            _folders.Remove(name);
+            return files!.Select(f => new Track(Path.GetFileName(f.Path), f.Size!.Value, f.RunTimeTicks / (double)Minute)).ToArray(); // ! : a book put there, whose files have sizes
+        }
+
+        public void Read(string name, Track[] files)
+        {
+            foreach (var (item, file) in _files[name].Zip(files))
+            {
+                item.RunTimeTicks = TicksOf(file);
+            }
+        }
+
+        // Leaves a book's library out in the settings: Jellyfin and the disk have its files still.
+        public void Hide(string name)
+        {
+            _hidden.Add(name);
+            Directory.CreateDirectory(_author + name);
+            foreach (var item in _files[name])
+            {
+                using var file = File.Create(item.Path);
+                file.SetLength(item.Size!.Value); // ! : each file put there has one
+            }
+        }
+
+        public Task Pass()
+        {
+            Index.Invalidate();
+            return Tracker.MigrateAsync();
+        }
+
+        // All that can be kept for a book, in its second file when it has one.
+        public async Task<string> Give(string name)
+        {
+            Index.Invalidate();
+            var book = Of(name)!; // ! : put there
+            var at = Math.Min(1, book.Files.Count - 1);
+            SetFavorite(name, true);
+            await Books.EditAsync(book, new EditRequest { Title = name + " edited", Author = "An Author", Overview = "Kept" }, default);
+            _store.SaveSettings(_user.Id, book.Id, 1.5, null, null, book.KeyAt(0));
+            Books.SetPosition(book, _user, book.StartOf(at) + (4 * Minute));
+            _store.AddBookmark(_user.Id, book.Id, at, 2 * Minute, "mark", book.KeyAt(at));
+            if (at > 0)
+            {
+                Books.EditChapters(book, new[] { "One", "Two", "Three" }.Take(book.Files.Count).Select((t, i) => new ChapterEditDto { FileIndex = i, Title = t }).ToList());
+            }
+
+            Index.Invalidate();
+            return Say(name);
+        }
+
+        public void SetFavorite(string name, bool on)
+        {
+            var item = Of(name)!.Representative; // ! : put there
+            DataOf(item).IsFavorite = on;
+            Save(_user, item, DataOf(item), UserDataSaveReason.UpdateUserRating);
+        }
+
+        // What a book has: its title, whether it is a favourite (in Jellyfin and in DogEar), its speed, place, bookmarks and
+        // chapters.
+        public string Say(string name)
+        {
+            if (Of(name) is not { } book)
+            {
+                return name + " isn't listed";
+            }
+
+            var place = Books.GetResume(book, _user);
+            var marks = _store.GetBookmarks(_user.Id, book.Id).Select(b => $"{b.FileIndex + 1} at {b.PositionTicks / Minute}");
+            var favorite = DataOf(book.Representative).IsFavorite && Books.IsFavorite(_user, book);
+            return $"{book.Title}, {(favorite ? "favourite" : "not favourite")}, {(_store.GetSettings(_user.Id, book.Id).Book.Speed is { } speed ? speed + "x" : "no speed")}, "
+                + $"{(place.IsStarted ? $"place {place.FileIndex + 1} at {place.PositionTicks / Minute}" : "no place")}, {(marks.Any() ? "bookmark " + string.Join(" and ", marks) : "no bookmarks")}"
+                + (book.Files.Count > 1 ? $", chapters {string.Join(",", Books.GetChapters(book, out _).Select(c => c.Title))}" : string.Empty);
+        }
+
+        public void Dispose()
+        {
+            _saved = null;
+            BaseItem.LibraryManager = _before;
+            Index.Dispose();
+            _overrides.Dispose();
+            _store.Dispose();
+            _listening.Dispose();
+            Directory.Delete(_data, true);
+        }
+
+        private static Guid IdOf(string path) => new(MD5.HashData(Encoding.UTF8.GetBytes(path)));
+
+        private static long? TicksOf(Track file) => file.Minutes is { } minutes ? (long)(minutes * Minute) : null;
+
+        private Book? Of(string name) => Index.GetBooks().FirstOrDefault(b => b.FolderPath == _author + name);
+
+        private List<BaseItem> Listed(InternalItemsQuery q)
+        {
+            Reads++;
+            return (q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? _folders.Where(f => !_hidden.Contains(f.Key)).Select(f => (BaseItem)f.Value) : _files.Where(f => !_hidden.Contains(f.Key)).SelectMany(f => f.Value)).ToList();
+        }
+
+        private UserItemData DataOf(BaseItem item) => _watched.TryGetValue(item.Id, out var data) ? data : _watched[item.Id] = new UserItemData { Key = item.Id.ToString() };
+
+        private object? Save(User user, BaseItem item, UserItemData data, UserDataSaveReason why)
+        {
+            if (FailSaves)
+            {
+                data.IsFavorite = false; // the live copy was changed, and wasn't kept
+                throw new InvalidOperationException("database is locked");
+            }
+
+            _saved?.Invoke(this, new UserDataSaveEventArgs { UserId = user.Id, Item = item, UserData = data, SaveReason = why });
+            return null;
+        }
+    }
+}

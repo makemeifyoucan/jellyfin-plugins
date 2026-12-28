@@ -382,7 +382,7 @@ var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, libra
 var monitor = Arrivals.Monitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 svc.JustFinishedLifetime = TimeSpan.Zero; // reports right after a Mark played count at once here; the window has its own checks
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : m.Name == "GetUsers" ? new[] { userRef } : Common(m, a));
-RenameTracker Tracker() => new(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+RenameTracker Tracker() => new(index, svc, store, overrides, library, users, userDataMgr, Fakes.ReadyHost(), NullLogger<RenameTracker>.Instance);
 var renames = Tracker();
 await monitor.StartAsync(default);
 
@@ -7381,7 +7381,7 @@ var nestLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookIndex>.Instance))
 {
     overrides.Set(nestOld, new BookOverride { Title = "The Final Empire, edited", FirstFileSize = 2_330, FirstFileName = "book.m4b" });
-    var nestRenames = new RenameTracker(nestIndex, svc, store, overrides, nestLibrary, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+    var nestRenames = new RenameTracker(nestIndex, svc, store, overrides, nestLibrary, users, userDataMgr, Fakes.ReadyHost(), NullLogger<RenameTracker>.Instance);
     await nestRenames.MigrateAsync();
     var nestKeys = nestIndex.GetBooks().Select(b => b.Key).ToList();
     Check("a book's file moved into a folder in its old one: its edits follow", nestKeys is [var nestKey] && nestKey != nestOld && overrides.Get(nestKey)?.Title == "The Final Empire, edited", string.Join(",", nestKeys));
@@ -7465,6 +7465,7 @@ foreach (var (what, wanted, dsSteps) in new (string, string, Func<BaseItem[], IE
     await DiscsNow(dsFolders[1], dsSteps[^1](dsFiles).Select(f => (BaseItem)UpPart(dsDirs[1], f.Path[(dsDirs[0].Length + 1)..], f.Size!.Value)).ToArray()); // ! : as made above
     var dsNow = $"{store.GetBookmarks(user.Id, dsFolders[1].Id).FirstOrDefault()?.FileIndex} {store.GetSettings(user.Id, dsFolders[1].Id).Book.Speed} {overrides.Get(dsDirs[1])?.Title}";
     Check($"a book with a 01.mp3 on each disc, {what}, then renamed: its bookmark, speed and edits stay with its own file", dsNow == wanted + " 1.8 Edited", dsNow);
+    store.GetBookmarks(user.Id, dsFolders[1].Id).ToList().ForEach(b => store.DeleteBookmark(user.Id, dsFolders[1].Id, b.Id)); // the next one has most of its sizes, and is this book renamed
 }
 
 static IEnumerable<BaseItem> Resized(BaseItem[] discs, params long[] sizes)
@@ -11180,7 +11181,7 @@ var favRenames = new RenameTracker(index, svc, store, overrides, library, Fake<I
     "GetUsers" => favUsersFail ? throw new InvalidOperationException("database is locked") : new[] { favRenamer, favBystander },
     "GetUserById" => a![0] is Guid id && id == favRenamer.Id ? favRenamer : favBystander,
     _ => Common(m, a)
-}), userDataMgr, NullLogger<RenameTracker>.Instance);
+}), userDataMgr, Fakes.ReadyHost(), NullLogger<RenameTracker>.Instance);
 (Folder Folder, List<AudioBook> Files) FavFolder(string name)
 {
     var files = new[] { "01", "02" }.Select(n => Ab($"{Root}/Ann Leckie/{name}/{n}.mp3", 300)).ToList();
@@ -13347,6 +13348,7 @@ Check("settings page's status: admins only; names the settings file that can't b
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 Arrivals.UnitTests(Check);
 await SharedFolderTests.Run(Check);
+await RenamedBookTests.Run(Check);
 await LateStopTests.Run(Check);
 LongIdTests.Run(Check);
 await StartUpTests.Run(Check);

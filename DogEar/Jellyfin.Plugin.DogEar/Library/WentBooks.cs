@@ -1,0 +1,339 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace Jellyfin.Plugin.DogEar.Library;
+
+/// <summary>
+/// Which book a book of an earlier pass of <see cref="RenameTracker"/> is now, and which of its files is which. A file's own
+/// key (<see cref="FileKey"/>: size and name) tells nothing once its tags and its name were both changed before a scan, and a
+/// copy of the book has the same one. So this goes by the whole book:
+/// <list type="bullet">
+/// <item>a book that is gone is one that came within a day of it, and each that came is one book's alone: of two copies, the
+/// one that was there all along isn't taken for the one renamed;</item>
+/// <item>they are the same book when most of its files are there, or else most of their sizes, or else when all its files' lengths are the same,
+/// in the same order. New tags and a new cover leave a file's length as it was, to the microsecond (ffprobe: MP3 with and
+/// without a Xing header, M4B, Opus, FLAC); another recording's or another encode's isn't;</item>
+/// <item>and only once Jellyfin and the disk no longer have most of it where it was.</item>
+/// </list>
+/// More than one that fits: none does, and what is stored goes by the files' own keys (<see cref="FilesByKey"/>), as what is
+/// stored for a book gone before the server started does. Only in memory. Not thread-safe: used under the pass's gate.
+/// </summary>
+/// <param name="gone">Whether Jellyfin has no such item any more; null when it can't say.</param>
+internal sealed class WentBooks(Func<Guid, bool?> gone)
+{
+    // Lengths closer than this are the same, and one file's.
+    private static readonly long SameWithin = TimeSpan.FromMilliseconds(10).Ticks;
+
+    private readonly Dictionary<Guid, Last> _last = new();
+
+    // ---------- this pass (Look)
+
+    private readonly Dictionary<Guid, Book> _to = new();
+    private readonly Dictionary<Guid, Last> _from = new(); // by the book it is now
+    private readonly Dictionary<Guid, Guid> _files = new();
+    private readonly HashSet<Guid> _waiting = new(); // the books that wait to be told
+    private readonly HashSet<Guid> _mayBe = new(); // the new ones they may be, not read yet
+    private IReadOnlyDictionary<Guid, Book> _books = new Dictionary<Guid, Book>();
+    private DateTime _now;
+
+    /// <summary>Gets a value indicating whether a book waits for Jellyfin to read the files of one it may be now.</summary>
+    public bool Waits => _waiting.Count > 0;
+
+    /// <summary>The books that are another now: their old id, their old path, and the book.</summary>
+    public IEnumerable<(Guid Id, string Path, Book To)> Moves => _to.Where(t => t.Key != t.Value.Id).Select(t => (t.Key, _last[t.Key].Path, t.Value));
+
+    /// <summary>The books seen earlier that aren't in the library, with their first file then, until it is told what became of them.</summary>
+    public IEnumerable<(Guid Id, FileKey? First)> Gone => _last.Where(b => !_books.ContainsKey(b.Key)).Select(b => (b.Key, b.Value.Files[0].Key));
+
+    /// <summary>
+    /// Finds what became of each book of the passes before.
+    /// </summary>
+    /// <param name="books">Every book of the index, by its id.</param>
+    /// <param name="index">Every file of the index, by its item.</param>
+    /// <param name="now">When the index was read.</param>
+    /// <param name="beingRead">Whether Jellyfin is still reading a book's files anew: it is asked about at the next pass.</param>
+    /// <param name="converted">Whether a book's files are DogEar's own work, which moves what is stored itself (M4bCombiner).</param>
+    public void Look(IReadOnlyDictionary<Guid, Book> books, IReadOnlyDictionary<Guid, (Book Book, int Index)> index, DateTime now, Func<Book, bool> beingRead, Func<Book, bool> converted)
+    {
+        (_books, _now) = (books, now);
+        _to.Clear();
+        _from.Clear();
+        _files.Clear();
+        _waiting.Clear();
+        _mayBe.Clear();
+        var left = new List<Last>();
+        foreach (var (id, was) in _last)
+        {
+            if (!StillThere(was))
+            {
+                left.Add(was);
+            }
+            else if (was.Files.Any(f => !index.ContainsKey(f.Id)) && !converted(books[id]) && !beingRead(books[id]))
+            {
+                Take(was, books[id]); // the same book, some of its files under new names
+            }
+        }
+
+        if (left.Count == 0)
+        {
+            return; // nearly always
+        }
+
+        var came = books.Values.Where(b => Came(b) is not null).ToList();
+        foreach (var fits in new[] { ByItems(index, came), BySizes(left, came), ByLengths(came) })
+        {
+            var open = left.Where(w => !_to.ContainsKey(w.Id))
+                .ToDictionary(w => w, w => Likely(w, fits(w).Where(b => !_from.ContainsKey(b.Id))));
+            var wantedBy = open.SelectMany(w => w.Value.Select(b => (Was: w.Key, b.Id))).ToLookup(w => w.Id, w => w.Was);
+
+            // The one seen last first: a copy deleted earlier isn't the one renamed now.
+            foreach (var was in open.Keys.OrderByDescending(GoneAt))
+            {
+                if (open[was].Where(b => !_from.ContainsKey(b.Id)).Take(2).ToList() is [var to]
+                    && !wantedBy[to.Id].Any(o => o != was && GoneAt(o) == GoneAt(was) && !_to.ContainsKey(o.Id))
+                    && HasLeft(was, to) && !beingRead(to))
+                {
+                    if (converted(to))
+                    {
+                        _last.Remove(was.Id);
+                    }
+                    else
+                    {
+                        Take(was, to);
+                    }
+                }
+            }
+        }
+
+        // One not read yet may be a book by its lengths: it is waited for, not for ever, as some files are never measured.
+        foreach (var was in left.Where(w => !_to.ContainsKey(w.Id)))
+        {
+            foreach (var b in came.Where(b => !_from.ContainsKey(b.Id) && b.Files.Count == was.Files.Count && MayBeRead(b) && Near(was, b)))
+            {
+                _waiting.Add(was.Id);
+                _mayBe.Add(b.Id);
+            }
+        }
+    }
+
+    // ---------- what the pass asks
+
+    /// <summary>The book an old id is now; null when it isn't told, or it is the same still.</summary>
+    public Book? To(Guid id) => _to.TryGetValue(id, out var to) && to.Id != id ? to : null;
+
+    /// <summary>The item a file has now whose old one is gone; null when it isn't told.</summary>
+    public Guid? File(Guid old) => _files.TryGetValue(old, out var file) ? file : null;
+
+    /// <summary>The same for the file of a key stored with a book's old id.</summary>
+    public Guid? File(Guid book, FileKey key) => _to.ContainsKey(book) ? FileOf(_last[book], key) : null;
+
+    /// <summary>The file of a book as it is now that had this key in the book it was.</summary>
+    public Guid? InBook(Guid book, FileKey key) => _from.TryGetValue(book, out var was) ? FileOf(was, key) : null;
+
+    /// <summary>Whether a book is the one there was at its path before: the record kept for that path is its own.</summary>
+    public bool WasThere(Book book) => _from.TryGetValue(book.Id, out var was) && was.Path == book.Key;
+
+    /// <summary>Whether a new book may be one there was before, which isn't told yet as Jellyfin has yet to read its files.</summary>
+    public bool MayBe(Guid id) => _mayBe.Contains(id);
+
+    /// <summary>
+    /// Whether that is so of a book that is gone: what is stored for it stays where it is until then, or a part of it would
+    /// go by its files' keys and lose the rest.
+    /// </summary>
+    public bool Waiting(Guid id) => _waiting.Contains(id);
+
+    /// <summary>The same by the path it had.</summary>
+    public bool WaitingAt(string path) => _waiting.Count > 0 && _last.Values.Any(b => b.Path == path && _waiting.Contains(b.Id));
+
+    /// <summary>The chapters set on the book this one was, on its files as they are now; null when they weren't its files.</summary>
+    public ChapterEdit? Chapters(Book book, ChapterEdit edit)
+    {
+        if (!_from.TryGetValue(book.Id, out var was) || edit.For(was.Files.Select(f => f.Key).ToList()) is not { } then)
+        {
+            return null;
+        }
+
+        var at = was.Files.Select(f => FileNow(f.Id) is { } id ? book.IndexOf(id) : -1).ToList();
+        return at.Count == book.Files.Count && !at.Contains(-1) && at.Distinct().Count() == at.Count ? then.Moved(book.FileKeys(), at) : null;
+    }
+
+    /// <summary>Notes that what is stored for a book that is gone has moved, by its first file's key: it isn't looked for again.</summary>
+    public void Forget(Guid id) => _last.Remove(id);
+
+    /// <summary>The books as this pass saw them, for the next one. Not after a pass that is made again.</summary>
+    /// <param name="beingRead">Whether Jellyfin is still reading a book's files: it stays as it was.</param>
+    public void Remember(Func<Book, bool> beingRead)
+    {
+        var first = _last.Count == 0;
+        foreach (var (id, was) in _last.Where(b => !_books.ContainsKey(b.Key)).ToList())
+        {
+            if (_to.ContainsKey(id))
+            {
+                _last.Remove(id);
+            }
+            else
+            {
+                _last[id] = was with { GoneSince = GoneAt(was) };
+            }
+        }
+
+        foreach (var book in _books.Values.Where(b => !beingRead(b)))
+        {
+            var was = _last.GetValueOrDefault(book.Id);
+            if (was is not null && _waiting.Contains(book.Id))
+            {
+                _last[book.Id] = was with { GoneSince = GoneAt(was) }; // kept until it is told
+                continue;
+            }
+
+            // One the first pass finds may have been there all along.
+            var there = was is not null && (StillThere(was) || _from.GetValueOrDefault(book.Id) == was);
+            _last[book.Id] = new(book.Id, book.Key, book.Files.Select((f, i) => new LastFile(f.Id, f.Path, book.KeyAt(i), Length(f))).ToList(),
+                there ? was!.Since : first ? DateTime.MinValue : _now, null, (there && was!.Taken) || (_from.TryGetValue(book.Id, out var from) && from.Id != book.Id)); // ! : it is there
+        }
+    }
+
+    // ---------- which book fits
+
+    // A book that has one of its files where it was is there still.
+    private bool StillThere(Last was) => _books.TryGetValue(was.Id, out var book) && was.Files.Exists(f => book.IndexOf(f.Id) >= 0);
+
+    // When a pass first missed a book: now, unless an earlier one did.
+    private DateTime GoneAt(Last was) => was.GoneSince ?? _now;
+
+    // Since when a book is where it is; null when it is one there was before (Taken), or was there at the first pass.
+    private DateTime? Came(Book book)
+    {
+        if (!_last.TryGetValue(book.Id, out var was))
+        {
+            return _now;
+        }
+
+        return !StillThere(was) ? GoneAt(was) : was.Taken || was.Since == DateTime.MinValue ? null : was.Since;
+    }
+
+    // Of the books that fit one, those that came as it went or after that; when none did, those that came just before, as a
+    // pass can come between: a scan can add the new folder before it takes out the old one.
+    private List<Book> Likely(Last was, IEnumerable<Book> fits)
+    {
+        var near = fits.Where(b => Near(was, b)).ToList();
+        var since = near.Where(b => Came(b) >= GoneAt(was)).ToList();
+        return since.Count > 0 ? since : near;
+    }
+
+    private bool Near(Last was, Book book) => Came(book) is { } came && (GoneAt(was) - came).Duration() < RenameTracker.Recent;
+
+    private bool MayBeRead(Book book) => !Measured(book) && Came(book) is { } came && _now - came < RenameTracker.ReadWithin;
+
+    // Those that came with most of its files where they were: a second file beside a one-file book makes its folder the book.
+    private static Func<Last, IEnumerable<Book>> ByItems(IReadOnlyDictionary<Guid, (Book Book, int Index)> index, List<Book> came) =>
+        was => was.Files.Where(f => index.ContainsKey(f.Id)).GroupBy(f => index[f.Id].Book).Where(b => b.Count() * 2 > was.Files.Count && came.Contains(b.Key)).Select(b => b.Key);
+
+    // Those that came with the sizes of most of its files. Two sizes at least, for a book of several files: parts cut to one
+    // length can have the same size in any book.
+    private static Func<Last, IEnumerable<Book>> BySizes(List<Last> left, List<Book> came)
+    {
+        var wanted = left.SelectMany(w => w.Files).Select(f => f.Key?.Size).ToHashSet();
+        var bySize = came.SelectMany(b => b.FileKeys().OfType<FileKey>().Where(k => wanted.Contains(k.Size)).GroupBy(k => k.Size).Select(k => (Size: k.Key, Book: b, Count: k.Count())))
+            .ToLookup(k => k.Size);
+        return was => was.Files.Where(f => f.Key is not null).GroupBy(f => f.Key!.Size) // ! : picked
+            .SelectMany(size => bySize[size.Key].Select(k => (k.Book, Count: Math.Min(k.Count, size.Count()))))
+            .GroupBy(k => k.Book)
+            .Where(b => b.Sum(k => k.Count) * 2 > was.Files.Count && (b.Count() > 1 || was.Files.Count == 1))
+            .Select(b => b.Key);
+    }
+
+    private static Func<Last, IEnumerable<Book>> ByLengths(List<Book> came)
+    {
+        var byCount = came.Where(Measured).ToLookup(b => b.Files.Count);
+        return was => byCount[was.Files.Count].Where(b => SameLengths(was, b));
+    }
+
+    // All its files' lengths, in the same order; two lengths at least, for a book of several files, as for the sizes.
+    private static bool SameLengths(Last was, Book book) =>
+        was.Files.Count == book.Files.Count
+        && was.Files.Select((f, i) => f.Length is { } then && Length(book.Files[i]) is { } now && Math.Abs(then - now) < SameWithin).All(same => same)
+        && (was.Files.Count == 1 || was.Files.Max(f => f.Length) - was.Files.Min(f => f.Length) > SameWithin);
+
+    private static long? Length(MediaBrowser.Controller.Entities.BaseItem file) => file.RunTimeTicks is > 0 ? file.RunTimeTicks : null;
+
+    private static bool Measured(Book book) => book.Files.All(f => Length(f) is not null);
+
+    // Whether most of a book isn't where it was: not one whose library is left out in the settings, or whose drive is
+    // away, the other a copy of it. Asked only of a book that has somewhere to go.
+    private bool HasLeft(Last was, Book to)
+    {
+        var others = was.Files.Where(f => to.IndexOf(f.Id) < 0).ToList();
+        if (others.Count == 0)
+        {
+            return true; // they are all in it, where they were
+        }
+
+        // The book's own item first: gone, its files' are too, which are not asked for one by one then.
+        if ((_books.ContainsKey(was.Id) || gone(was.Id) != true) && others.Count(f => gone(f.Id) != true) * 2 >= was.Files.Count)
+        {
+            return false;
+        }
+
+        // On Windows a name that changed only its case is still there under the old one.
+        var now = to.Files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            return others.Count(f => !now.Contains(f.Path) && f.Key is { } key && FileKey.SizeOnDisk(f.Path) == key.Size) * 2 < was.Files.Count;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false; // can't tell: asked again at the next change in the library
+        }
+    }
+
+    // ---------- which file is which
+
+    // Takes the book for the one it was. When some files can't be told and Jellyfin hasn't measured them all, it waits
+    // instead: what is stored for a book moves in one pass.
+    private void Take(Last was, Book to)
+    {
+        var files = FilesNow(was, to);
+        if (files.Count < was.Files.Count && MayBeRead(was, to))
+        {
+            _waiting.Add(was.Id);
+            _mayBe.Add(to.Id);
+            return;
+        }
+
+        _to[was.Id] = to;
+        _from[to.Id] = was;
+        foreach (var (old, now) in files)
+        {
+            _files[old] = now;
+        }
+    }
+
+    // One still where it was counts from when its files went.
+    private bool MayBeRead(Last was, Book to) => was.Id == to.Id ? !Measured(to) && _now - GoneAt(was) < RenameTracker.ReadWithin : MayBeRead(to);
+
+    // By their keys when these tell every file apart, else by their place when all the lengths are the same, else those the
+    // keys tell: some files' tags can have changed, and others be gone.
+    private static Dictionary<Guid, Guid> FilesNow(Last was, Book to)
+    {
+        var now = to.Files.Select((f, i) => (f.Id, Key: to.KeyAt(i))).Where(f => f.Key is not null).Select(f => (f.Id, f.Key!)).ToList(); // ! : filtered
+        var byKey = was.Files.Select(f => (Old: f.Id, New: to.IndexOf(f.Id) >= 0 ? f.Id : f.Key is { } key ? RenameTracker.Match(now, key) : null))
+            .Where(f => f.New is not null).GroupBy(f => f.New!.Value).Where(f => f.Count() == 1).ToDictionary(f => f.First().Old, f => f.Key); // ! : filtered
+        return byKey.Count < was.Files.Count && SameLengths(was, to)
+            ? was.Files.Select((f, i) => (f.Id, i)).ToDictionary(f => f.Id, f => to.Files[f.i].Id)
+            : byKey;
+    }
+
+    private Guid? FileNow(Guid old) => _files.TryGetValue(old, out var now) ? now : null;
+
+    // The first of a key: files of the same size and name in two disc folders can't be told apart.
+    private Guid? FileOf(Last was, FileKey key) => was.Files.Find(f => f.Key == key) is { } file ? FileNow(file.Id) : null;
+
+    // A book as a pass saw it: where, its files, since when it was there, when a pass first missed it, and whether it is one
+    // there was before under another id.
+    private sealed record Last(Guid Id, string Path, List<LastFile> Files, DateTime Since, DateTime? GoneSince, bool Taken);
+
+    private sealed record LastFile(Guid Id, string Path, FileKey? Key, long? Length);
+}

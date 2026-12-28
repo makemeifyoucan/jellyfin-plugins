@@ -215,16 +215,24 @@ public sealed class BookOverrides : IDisposable
     /// move, so that a put-back that fails, or a server stopped before it, leaves them owed. A path that has its own edits
     /// keeps them, and the moved ones stay where they were.
     /// </summary>
-    public void Rekey(string from, string to)
+    /// <param name="from">The old path.</param>
+    /// <param name="to">The new one.</param>
+    /// <param name="change">What else changes in the record with the move: under the lock, so it does no I/O.</param>
+    /// <returns>Whether it moved.</returns>
+    public bool Rekey(string from, string to, Action<BookOverride>? change = null)
     {
         lock (_lock)
         {
             if (!_items.ContainsKey(to) && _items.Remove(from, out var o))
             {
                 o.ItemMadeAgain();
+                change?.Invoke(o);
                 _items[to] = o;
                 Save();
+                return true;
             }
+
+            return false;
         }
     }
 
@@ -233,8 +241,8 @@ public sealed class BookOverrides : IDisposable
     /// (<see cref="BookOverride.ItemMadeAgain"/>). What is owed already is owed to the new item, all of it: the one it was
     /// owed to may have had the edit, and only the cover still to come. But for a match picked for a file that isn't there
     /// any more: another recording has been put in the book's folder, which is matched anew, and the match is forgotten.
-    /// Not while the files are DogEar's own work (<c>Moving</c>: BookService.RecordMoves): the record follows
-    /// them then, and its match is owed to them. Returns whether a match is owed to any of them: the index shows its title
+    /// Not while the files are DogEar's own work, or the same ones with other names and tags (<c>Moving</c>:
+    /// BookService.RecordMoves, WentBooks): the record follows them then, and its match is owed to them. Returns whether a match is owed to any of them: the index shows its title
     /// and year.
     /// </summary>
     public bool ItemsMadeAgain(IReadOnlyCollection<(Book Book, bool Moving)> books)

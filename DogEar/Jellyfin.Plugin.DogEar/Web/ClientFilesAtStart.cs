@@ -91,7 +91,13 @@ public sealed class ClientFilesAtStart : IStartupFilter
     {
         using var enough = CancellationTokenSource.CreateLinkedTokenSource(gone, _lifetime.ApplicationStopping);
         enough.CancelAfter(ReadyWait);
-        while (!_host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
+        await ReadyAsync(_host, enough.Token).ConfigureAwait(false);
+    }
+
+    /// <summary>Ends once Jellyfin's start-up tasks are done, or when <paramref name="enough"/> is cancelled.</summary>
+    internal static async Task ReadyAsync(IServerApplicationHost host, CancellationToken enough)
+    {
+        while (!host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
         {
             await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
         }
