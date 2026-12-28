@@ -2827,6 +2827,8 @@
             return m ? m.at : 0;
         };
 
+        // jellyfin-web registers the player next, with its pluginManager, which DogEar gets.
+        watchRegistrations(events, function (pluginManager) { tellDogEar('plugins', pluginManager); });
         tellDogEar('ready', self);
     }
 
@@ -2864,7 +2866,7 @@
                 stop(); // on the list after all
             } else if (ev && typeof ev.trigger === 'function') {
                 stop();
-                watchRegistrations(ev);
+                watchRegistrations(ev, addTo);
             }
         };
         document.addEventListener('load', look, true);
@@ -2874,11 +2876,11 @@
 
     // Until the player is asked for, or the first plugin is registered: a job of the script's one wrapper of
     // Events.trigger (onTrigger), switched off then, the wrapper left for the player's guard on 'playbackstop' events.
-    function watchRegistrations(ev) {
+    function watchRegistrations(ev, then) {
         onTrigger(ev, 'registered', function (obj, args, pass) {
             if (obj && typeof obj.loadPlugin === 'function') {
                 offTrigger('registered');
-                setTimeout(addTo, 0, obj);
+                setTimeout(then, 0, obj);
             }
             return pass();
         });

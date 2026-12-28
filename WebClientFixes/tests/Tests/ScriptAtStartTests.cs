@@ -1,0 +1,103 @@
+// ---------------- A page opened while Jellyfin starts (wcf-bug-page-opened-during-start)
+// Every startup filter the plugin registers, as Jellyfin runs them, around a last step that answers as Jellyfin 12.4 does:
+// 503 until its start-up is done. The copy standing aside: Program.cs, among the two copies' tests.
+using System.Diagnostics;
+using Jellyfin.Plugin.WebClientFixes;
+using Jellyfin.Plugin.WebClientFixes.Web;
+using MediaBrowser.Controller;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
+using Microsoft.Extensions.Logging.Abstractions;
+
+static class ScriptAtStartTests
+{
+    private const string Script = "/WebClientFixes/fixes.js";
+
+    public static async Task Run(Action<string, bool, string?> check)
+    {
+        var server = new Server();
+        var held = new[] { Script, "/jellyfin/webclientfixes/fixes.js" }.Select(path => server.Get(path)).ToList();
+        (string Method, string Path)[] others = [("GET", "/WebClientFixes/Status"), ("POST", "/WebClientFixes/AppliedAll"), ("POST", Script), ("GET", "/Other" + Script + "/more"), ("GET", "/System/Info/Public"), ("GET", "/web/main.js")];
+        var refused = others.Select(o => server.Get(o.Path, o.Method)).ToList();
+        check("start-up: any request but one for the script gets Jellyfin's own answer at once", refused.All(r => r.IsCompletedSuccessfully && r.Result == 503), Say(refused));
+        await Task.Delay(300);
+        check("start-up: the script waits while Jellyfin starts, under a base URL too", held.All(r => !r.IsCompleted), Say(held));
+        server.Ready = true;
+        await Settle(Task.WhenAll(held));
+        check("start-up: it is sent once Jellyfin is ready", held.All(r => r.IsCompletedSuccessfully && r.Result == 200), Say(held));
+        var after = server.Get(Script);
+        check("start-up: nothing waits after that", after.IsCompletedSuccessfully && after.Result == 200, Say([after]));
+
+        // A start that never ends.
+        server = new Server();
+        check("start-up: the script waits 30 s at most", server.Filter.ReadyWait == TimeSpan.FromSeconds(30), server.Filter.ReadyWait.ToString());
+        server.Filter.ReadyWait = TimeSpan.FromMilliseconds(300);
+        var watch = Stopwatch.StartNew();
+        var limited = server.Get(Script);
+        await Settle(limited);
+        check("start-up: past that, it gets Jellyfin's own answer", limited.IsCompletedSuccessfully && limited.Result == 503 && watch.ElapsedMilliseconds >= 250, $"{Say([limited])} {watch.ElapsedMilliseconds} ms");
+        server.Filter.ReadyWait = TimeSpan.FromSeconds(30);
+        using var gone = new CancellationTokenSource();
+        var left = server.Get(Script, gone: gone.Token);
+        var stopped = server.Get(Script);
+        gone.Cancel();
+        await Settle(left);
+        check("start-up: the wait ends when the device has gone, for that device alone", left.IsCompleted && !stopped.IsCompleted, Say([left, stopped]));
+        server.Lifetime.StopApplication();
+        await Settle(stopped);
+        check("start-up: and when Jellyfin stops", stopped.IsCompleted, Say([stopped]));
+    }
+
+    // Ended, or given up on: a wait that never ends fails its check.
+    private static Task Settle(Task request) => Task.WhenAny(request, Task.Delay(10_000));
+
+    private static string Say(IEnumerable<Task<int>> requests) => string.Join(" ", requests.Select(r => r.IsCompletedSuccessfully ? r.Result.ToString() : r.Status.ToString()));
+
+    private sealed class Server
+    {
+        private readonly RequestDelegate _run;
+        private volatile bool _ready;
+
+        public Server()
+        {
+            var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? _ready : null);
+            var services = new ServiceCollection().AddLogging().AddSingleton(host).AddSingleton<IHostApplicationLifetime>(Lifetime);
+            new PluginServiceRegistrator().RegisterServices(services, host);
+            var provider = services.BuildServiceProvider();
+            var filters = provider.GetServices<IStartupFilter>().ToList();
+            Filter = filters.OfType<ScriptAtStart>().Single();
+            Action<IApplicationBuilder> build = app => app.Run(context =>
+            {
+                context.Response.StatusCode = _ready ? 200 : 503;
+                return Task.CompletedTask;
+            });
+            foreach (var filter in Enumerable.Reverse(filters))
+            {
+                build = filter.Configure(build);
+            }
+
+            var app = new ApplicationBuilder(provider);
+            build(app);
+            _run = app.Build();
+        }
+
+        public bool Ready { set => _ready = value; }
+
+        public ScriptAtStart Filter { get; }
+
+        public ApplicationLifetime Lifetime { get; } = new(NullLogger<ApplicationLifetime>.Instance);
+
+        // The answer's status.
+        public async Task<int> Get(string path, string method = "GET", CancellationToken gone = default)
+        {
+            var context = new DefaultHttpContext { RequestAborted = gone };
+            (context.Request.Method, context.Request.Path) = (method, path);
+            await _run(context);
+            return context.Response.StatusCode;
+        }
+    }
+}
