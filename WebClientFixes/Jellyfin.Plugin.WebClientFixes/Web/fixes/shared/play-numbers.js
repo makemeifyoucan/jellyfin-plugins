@@ -15,7 +15,7 @@
 //    plugin's to end. It only counts, in step 2, as something picked after the older plays. With no such player there
 //    (DogEar's didn't load), nothing reads the mark once the call has returned: the play is numbered as any other. A fix that holds a play
 //    before this step (filtered-play, while it asks what to queue) keeps the play's number from its press
-//    (keepPlayNumber); next-stop keeps one for each press of Next, Previous or a queue's entry, beside that play.
+//    (keepPlayNumber); a press of Next, Previous or a queue's entry has one beside its play (notePress).
 //    A video played from its start, which 12.4 may ask the server's intros for (getIntros, 265-270), goes on as a copy
 //    of the item handed over (ownItem): an intro played first reads the play's number from that item (step 2), where
 //    each play's options take the last one's place (2353), and a film's page hands over its one item at every press
@@ -38,7 +38,8 @@
 // (3222, 2761) and is taken for that play there, once: step 3 takes the number out.
 // Played from the queue while a press of it is still on its way, it has that press's number the same way: it is that
 // press's play for the fixes from then on, and the press's own stream has no number.
-// A play with no number (Next, a queue entry, an item's end, any of the above) is as it was without them.
+// A play with no number is as it was without them, but for that of a press of Next, Previous or a queue's entry
+// (notePress).
 // Two fixes go by the numbers: skipped-load (of two plays, the newer: olderPlay) and next-stop (a play asked for before
 // a Stop goes no further: playsNumbered at that Stop). server-wait goes by step 2 alone (onPlayChosen).
 var PLAY_NUMBER = /^wcf-play-(\d+)$/;
@@ -107,8 +108,8 @@ function playHanded(n) {
     }
 }
 
-// A play's number, kept from its press by a fix that holds the play before step 1: counted from then on, so that a
-// Stop pressed meanwhile comes after it. Never used when the fix drops the play.
+// A play's number, kept from its press by a fix that holds the play before step 1, or beside its play (notePress):
+// counted from then on, so that a Stop pressed meanwhile comes after it. Never used when the fix drops the play.
 function keepPlayNumber() {
     return ++playsNumbered;
 }
@@ -309,20 +310,17 @@ function notePress(pm, method, asked) {
     }
 }
 
-function pressFor(entry) {
-    return queuePresses.filter(function (p) { return p.entry === entry; })[0];
-}
-
-// The number of the last press that went on to a queue's entry (a stream's), its play not come yet, or 0. With one before
-// a Stop and one after it, both plays go on: which of the two is whose can't be told, and the later one is wanted.
-function pressOf(entry) {
-    var press = pressFor(entry);
-    return press ? press.n : 0;
+// The number of the last press that went on to item's entry in the queue, its play not come yet, or 0; with usersOnly, only
+// if it was the user's. With one before a Stop and one after it, both plays go on: which of the two is whose can't be told,
+// and the later one is wanted.
+function pressOf(item, usersOnly) {
+    var press = item && queuePresses.filter(function (p) { return p.entry === item.PlaylistItemId; })[0];
+    return press && (press.user || !usersOnly) ? press.n : 0;
 }
 
 // Its play has come.
-function pressCome(entry) {
-    queuePresses = queuePresses.filter(function (p) { return p.entry !== entry; });
+function pressCome(item) {
+    queuePresses = queuePresses.filter(function (p) { return !item || p.entry !== item.PlaylistItemId; });
 }
 
 // Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.

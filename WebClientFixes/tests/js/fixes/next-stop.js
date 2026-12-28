@@ -1393,7 +1393,7 @@ test('next-stop', async check => {
     // jellyfin-web still owes that stop, and it is not the user's.
     const t = await firstStop('f=next-stop', { slow: true });
     await filmOverTheme(t); await leave(t);
-    t.pm.hold('precheck'); t.pm.play({ items: [filmItem('film2')] }).catch(() => {}); await until(() => t.pm.held('precheck') > 0, 30000);
+    await heldBeforeAsked(t, [filmItem('film2')]);
     await t.pm.stop(); await followed();
     t.pm.unhold('precheck'); t.pm.release('precheck'); await until(() => t.pm.held('playbackInfo') > 0, 30000); await t.fetched();
     await until(() => t.loading().length > 0, 30000); const el = t.loading().pop(); if (el) { t.media.metadata(el, 180); await followed(); }
@@ -1513,7 +1513,7 @@ test('next-stop', async check => {
     // song picked plays: no player is left current holding nothing, where that pick would be lost (3617).
     const run = async (fixes, over) => {
         const { players } = unanswered('film1');
-        const t = await firstStop(fixes, { slow: true, registered: true, players: p => [Object.assign(p.another('dogearplayer'), { canPlayItem: item => /^book/.test(item.Id) })].concat(players(p)) });
+        const t = await firstStop(fixes, { slow: true, registered: true, players: p => { players(p); return BESIDE_BOOKS.players(p); } });
         await afterSong(t, songItem(over));
         await t.pick(filmItem('film1')); await t.fetched(); await until(() => t.loading().length > 0, 30000);
         await t.pm.stop(t.pm.getCurrentPlayer()); await followed(); await wait(1500);
@@ -1548,7 +1548,7 @@ test('next-stop', async check => {
     for (const again of [false, true]) {
         const t = await firstStop('f=&c=&w=next-stop', { slow: true, registered: true });
         await t.pick(filmItem('film1')); await t.fetched(); await until(() => t.loading().length > 0, 30000);
-        t.pm.hold('precheck'); t.pm.play({ items: [songItem('song2')] }).catch(() => {}); await until(() => t.pm.held('precheck') > 0, 30000);
+        await heldBeforeAsked(t, [songItem('song2')]);
         await t.pm.stop(); await followed();
         t.pm.unhold('precheck'); await t.pick(filmItem('film3')); await t.fetched(); await t.arriveAll();
         if (again) { const n = t.media.loads.length; newQuality(t); await until(() => t.media.loads.length > n, 30000); await t.arriveAll(); }

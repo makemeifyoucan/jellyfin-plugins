@@ -224,8 +224,8 @@ function liveStream(streamInfo) {
 // The stream the server opened for streamInfo ({ closed }: whether something has closed it): one for a play's stream and
 // for those the player is given as it is loaded again (noteStreams).
 function opening(streamInfo) {
-    streamInfo.__wcfOpening = streamInfo.__wcfOpening || { closed: false };
-    return streamInfo.__wcfOpening;
+    streamInfo.__wcfLive = streamInfo.__wcfLive || { closed: false };
+    return streamInfo.__wcfLive;
 }
 
 // Closes the stream the server opened for a play a fix has refused, withheld or ended, as Jellyfin MPV Shim
@@ -270,7 +270,7 @@ function noteStreams(player) {
         get: function () { return stream; },
         set: function (next) {
             if (isReload(next) && liveStream(stream) && next.liveStreamId === stream.liveStreamId) {
-                next.__wcfOpening = opening(stream);
+                next.__wcfLive = opening(stream);
             }
             player.__wcfHad = stream;
             stream = next;

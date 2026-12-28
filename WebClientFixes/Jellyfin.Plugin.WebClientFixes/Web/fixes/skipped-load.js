@@ -77,11 +77,10 @@
 // failed start apart in every case. One of the user's that has started in Jellyfin's players, picked first or last,
 // plays on beside the other, as Jellyfin has it: stopping it could stop the later pick, and would empty a queue both
 // are in. A play with no number (theme media, the next item as one ends) is told from the others by where it is. A newer
-// play
-// that fails once the older one was refused or dropped leaves nothing playing. A play is numbered as
-// playbackManager.play is called: what jellyfin-web asks the server for first (an instant mix, a trailer, a programme
-// of a channel) counts as picked when that answer comes. Lost as before: a pick made while the one before it, picked over
-// a playing item, loads in a player that isn't one of jellyfin-web's two.
+// play that fails once the older one was refused or dropped leaves nothing playing. A play is numbered as
+// playbackManager.play is called: what jellyfin-web asks the server for first (an instant mix, a trailer, a programme of a
+// channel) counts as picked when that answer comes. Lost as before: a pick made while the one before it, picked over a
+// playing item, loads in a player that isn't one of jellyfin-web's two.
 // In one player a later item takes the place of the other, as Jellyfin has it.
 // Left alone: a stream's reload (stream-stop and stream-early see to those); a SyncPlay group, which waits for each
 // start; photos and books, which play beside a song (handed to their player with no word to playbackManager: playOther,
@@ -260,19 +259,14 @@ function canEndNewest() {
 // stream is first handed over: a later press of its entry is another play's.
 function pickNumber(stream) {
     if (!('__wcfPick' in stream)) {
-        stream.__wcfPick = Math.max(playNumber(stream), usersPress(stream.item));
+        stream.__wcfPick = Math.max(playNumber(stream), pressOf(stream.item, true));
     }
     return stream.__wcfPick;
 }
 
-function usersPress(item) {
-    var press = item && item.PlaylistItemId && pressFor(item.PlaylistItemId);
-    return press && press.user ? press.n : 0;
-}
-
 // Rules 7 and 8, as a player is chosen for play n, which may be older with another plugin's mark.
 function playChosen(n, item) {
-    n = Math.max(n, usersPress(item));
+    n = Math.max(n, pressOf(item, true));
     if (!n) {
         return;
     }
@@ -375,9 +369,7 @@ function skipPlay(stream, play, player) {
     passLoads(openLoads.filter(function (load) {
         return endedBy(stream, load);
     }), player);
-    if (!fixing('next-stop') && stream.item) {
-        pressCome(stream.item.PlaylistItemId); // else next-stop's to say
-    }
+    pressCome(stream.item); // next-stop's nextPlay, around this step, has read it by now
     if (!webPlayer(player)) {
         return play();
     }
