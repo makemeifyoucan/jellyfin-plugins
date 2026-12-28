@@ -95,7 +95,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // was last recorded; when it was last heard; and whether it said it plays then. Outdated says which report or Stop
     // isn't the place by them. By file too, and for each of the device's pages that names itself (PageOf), the
     // latest heard first: tabs of one browser are one session, and one can be left paused as another plays, the same
-    // book too. Kept while the server runs, as a book can be left paused for days (after a restart: LastPlaceOrStanding):
+    // book too. Kept while the server runs, as a book can be left paused for days (when none is kept: LastPlaceOrStanding):
     // some 250 bytes a file played, and about 120 more for each further page of its last PagesKept. Under _lateStop.
     private readonly Dictionary<(Guid User, string Session, Guid Item), List<LastPlace>> _lastPlaces = new();
 

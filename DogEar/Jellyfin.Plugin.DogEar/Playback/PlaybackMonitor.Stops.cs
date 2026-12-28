@@ -109,7 +109,8 @@ public sealed partial class PlaybackMonitor
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
 
-            if (MovedOnSince(e, user, ref book))
+            var last = LastPlaceOf(e, user);
+            if (MovedOnSince(e, user, ref book, last))
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                 continue;
@@ -132,7 +133,6 @@ public sealed partial class PlaybackMonitor
                 }
             }
 
-            var last = LastPlaceOf(e, user);
             var unmoved = last?.Ticks == ticks; // stopped where it started: jellyfin-web reports a file it couldn't load so (below)
             var prior = _store.Get(user.Id, e.Item.Id);
             var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last)
@@ -197,8 +197,8 @@ public sealed partial class PlaybackMonitor
     }
 
     // The place this device's play of the file last gave (_lastPlaces), or null: its page's, or the latest heard, for a
-    // report or Stop that names no page (Jellyfin's idle Stop, a transcoded file, another player) and for a page's first
-    // report handled before its start.
+    // report or Stop that names no page (Jellyfin's idle Stop, a transcoded file, another player), and for a page none is
+    // kept of, unless a report asks (LastPlaceOrStanding).
     private LastPlace? LastPlaceOf(PlaybackProgressEventArgs e, User user)
     {
         if (e.Session is not { } session || !_lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var places))
@@ -211,9 +211,9 @@ public sealed partial class PlaybackMonitor
         return places[Math.Max(own, 0)];
     }
 
-    // The same for a report, with one made up for a play not heard since the server started (_lastPlaces is only in
-    // memory): a player left open sends no new start then. Another page's place doesn't stand in for it when both name
-    // theirs. It is taken to have stood where it is since its device, in that page, last changed the book, as far as
+    // The same for a report, with one made up for a play none is kept of: not heard since the server started (_lastPlaces is
+    // only in memory), as a player left open sends no new start then, or in a page past the last PagesKept. Another page's
+    // place doesn't stand in for it when both name theirs. It is taken to have stood where it is since its device, in that page, last changed the book, as far as
     // progress.json tells: so what it tells first isn't the place when another play changed the book after that (Outdated;
     // dogear-bug-restart-old-place-back, seen live), and is otherwise.
     // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone, and jellyfin-web does for
@@ -282,8 +282,7 @@ public sealed partial class PlaybackMonitor
     // Whether a Stop isn't the place, nor its file's end (Outdated), a change by hand counting too where it only repeats
     // its play's last place. Jellyfin's idle check raises such a Stop 5-10 min after an app died (SessionManager.cs v12.4
     // lines 639-662), and an app that sat paused sends one as it closes.
-    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) =>
-        Outdated(e, user, ref book, LastPlaceOf(e, user), byHand: true);
+    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book, LastPlace? known) => Outdated(e, user, ref book, known, byHand: true);
 
     // Whether a report isn't the place (Outdated). Unlike a Stop, one that repeats its play's last place still undoes a
     // change made by hand: Mark played on a book open here is undone by its next reports (the user's decision,
