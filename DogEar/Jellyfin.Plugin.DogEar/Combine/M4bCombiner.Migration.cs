@@ -446,8 +446,8 @@ public sealed partial class M4bCombiner
     // Mark played or unplayed, or a place set there meanwhile, is on the old files, and replaces what was recorded of that
     // listener in those files. Once for a migration: moving the places takes them off the old files, by hand as the store
     // sees it. A record from before the old files' starts were kept can't place them. A place set in a file the change left
-    // as it was alone doesn't count (the place recorded comes back: MoveToNewFiles). Known limit: the store doesn't
-    // know such a change after a restart in between, and the place recorded stands.
+    // as it was alone doesn't count (the place recorded comes back: MoveToNewFiles). Known limit: after a
+    // restart in between, the store no longer knows of a place cleared (Mark unplayed), and the one recorded stands.
     private void TakeChangesSince(PendingMigration m, Book book, IReadOnlyList<Guid> gone)
     {
         if (m.ChangesTaken || m.OldStarts.Count != m.OldFileIds.Count)

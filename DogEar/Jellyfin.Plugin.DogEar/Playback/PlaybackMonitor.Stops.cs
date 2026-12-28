@@ -87,7 +87,8 @@ public sealed partial class PlaybackMonitor
             || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
-            var marked = MarkedNow(e, user);
+            var last = LastPlaceOf(e, user);
+            var marked = MarkedNow(e, user, last);
             if (e.PlaybackPositionTicks is long stoppedAt)
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, playId))
@@ -109,7 +110,7 @@ public sealed partial class PlaybackMonitor
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
 
-            if (MovedOnSince(e, user, ref book))
+            if (MovedOnSince(e, user, ref book, last))
             {
                 _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
                 continue;
@@ -132,7 +133,6 @@ public sealed partial class PlaybackMonitor
                 }
             }
 
-            var last = LastPlaceOf(e, user);
             var unmoved = last?.Ticks == ticks; // stopped where it started: jellyfin-web reports a file it couldn't load so (below)
             var prior = _store.Get(user.Id, e.Item.Id);
             var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last)
@@ -197,8 +197,8 @@ public sealed partial class PlaybackMonitor
     }
 
     // The place this device's play of the file last gave (_lastPlaces), or null: its page's, or the latest heard, for a
-    // report or Stop that names no page (Jellyfin's idle Stop, a transcoded file, another player) and for a page's first
-    // report handled before its start.
+    // report or Stop that names no page (Jellyfin's idle Stop, a transcoded file, another player), and for a page none is
+    // kept of, unless a report asks (LastPlaceOrStanding).
     private LastPlace? LastPlaceOf(PlaybackProgressEventArgs e, User user)
     {
         if (e.Session is not { } session || !_lastPlaces.TryGetValue((user.Id, session.Id, e.Item.Id), out var places))
@@ -209,6 +209,34 @@ public sealed partial class PlaybackMonitor
         var page = PageOf(e.PlaySessionId);
         var own = page is null ? -1 : places.FindIndex(p => p.Page == page);
         return places[Math.Max(own, 0)];
+    }
+
+    // The same for a report, with one made up for a play none is kept of: not heard since the server started (_lastPlaces is
+    // only in memory), as a player left open sends no new start then, or in a page past the last PagesKept. Another page's
+    // place doesn't stand in for it when both name theirs. It is taken to have stood where it is since its device, in that
+    // page, last changed the book, as far as progress.json tells: so what it tells first isn't the place when another play
+    // changed the book after that (Outdated; dogear-bug-restart-old-place-back, seen live), and is otherwise.
+    // Not for a Stop: one with no start or report seen counts, as an app may send its Stop alone, and jellyfin-web does for
+    // a file stopped as it loads (playbackmanager.js v12.4 lines 2768-2770, 3571), a place its listener picked.
+    // Known limits (dogear-limit-first-report-after-restart): so a tab left paused, closed after a restart before its first
+    // report, takes the place back, and finishes its file when it stood in its last 30 s; a place picked there before that
+    // report counts only once it plays on; and the one report of an app that sends no start isn't the place once another
+    // play changed the book.
+    private LastPlace? LastPlaceOrStanding(PlaybackProgressEventArgs e, User user, ref Book? book)
+    {
+        var page = PageOf(e.PlaySessionId);
+        if (LastPlaceOf(e, user) is { } last && (page is null || last.Page is null || last.Page == page))
+        {
+            return last;
+        }
+
+        if (e.Session is not { } session || (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not { } known)
+        {
+            return null;
+        }
+
+        var since = _store.LastPlayedOn(user.Id, known.Files.Select(f => f.Id), session.DeviceId, page);
+        return new LastPlace(e.PlaybackPositionTicks, since, MarkedEarlier(e, user) ? DateTime.UtcNow : null, null, Page: page);
     }
 
     // Keeps the place a play gave as its page's last (_lastPlaces), the latest heard. Under _lateStop.
@@ -256,12 +284,12 @@ public sealed partial class PlaybackMonitor
     // Whether a Stop isn't the place, nor its file's end (Outdated), a change by hand counting too where it only repeats
     // its play's last place. Jellyfin's idle check raises such a Stop 5-10 min after an app died (SessionManager.cs v12.4
     // lines 639-662), and an app that sat paused sends one as it closes.
-    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: true);
+    private bool MovedOnSince(PlaybackStopEventArgs e, User user, ref Book? book, LastPlace? known) => Outdated(e, user, ref book, known, byHand: true);
 
     // Whether a report isn't the place (Outdated). Unlike a Stop, one that repeats its play's last place still undoes a
     // change made by hand: Mark played on a book open here is undone by its next reports (the user's decision,
     // dogear-limit-mark-played-playing-undone).
-    private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book) => Outdated(e, user, ref book, byHand: false);
+    private bool PlayedElsewhereSince(PlaybackProgressEventArgs e, User user, ref Book? book, LastPlace? known) => Outdated(e, user, ref book, known, byHand: false);
 
     // Whether what a report or a Stop tells was heard before the book was changed, as far as anyone knows, so that it isn't
     // the place:
@@ -286,9 +314,10 @@ public sealed partial class PlaybackMonitor
     // heard again standing still; a place picked there, paused, before the server heard of the play again, which the
     // next reports only repeat; and a client that reports less often than UnheardAfter (Jellyfin sets no interval),
     // which isn't the place while another device plays at once.
-    private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, bool byHand)
+    // known: the play's last place, as LastPlaceOf tells it of a Stop, and LastPlaceOrStanding of a report.
+    private bool Outdated(PlaybackProgressEventArgs e, User user, ref Book? book, LastPlace? known, bool byHand)
     {
-        if (e.Session is not { } session || LastPlaceOf(e, user) is not { } last)
+        if (e.Session is not { } session || known is not { } last)
         {
             return false;
         }
@@ -335,21 +364,35 @@ public sealed partial class PlaybackMonitor
     private static bool NearEnd(long ticks, long runtime) => runtime > 0 && ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5);
 
     // Whether Jellyfin's played mark on a file is this very Stop's, as it called the Stop a completion.
-    private bool MarkedNow(PlaybackStopEventArgs e, User user) => e.PlayedToCompletion && !MarkedBefore(e, user);
+    private bool MarkedNow(PlaybackStopEventArgs e, User user, LastPlace? last) => e.PlayedToCompletion && !MarkedBefore(e, user, last);
 
     // Whether Jellyfin's played mark on a file is this very report's: it marks a file played at one in its last
     // MaxAudiobookResume minutes (5 unless changed in its settings), but none in its first MinAudiobookResume, and one whose
     // length it doesn't know at every report (UserDataManager.cs v12.4 lines 491-515).
-    private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime) =>
-        (runtime <= 0 || (TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
-            && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume)))
-        && !MarkedBefore(e, user);
+    private bool MarkedByReport(PlaybackProgressEventArgs e, User user, long pos, long runtime, LastPlace? last) =>
+        MarksPlayed(pos, runtime) && !MarkedBefore(e, user, last);
+
+    private bool MarksPlayed(long pos, long runtime) =>
+        runtime <= 0 || (TimeSpan.FromTicks(pos).TotalMinutes >= _serverConfig.Configuration.MinAudiobookResume
+            && (pos >= runtime || TimeSpan.FromTicks(runtime - pos).TotalMinutes < _serverConfig.Configuration.MaxAudiobookResume));
+
+    // Whether Jellyfin's played mark on the file is from before a play whose start wasn't seen, by its first report since
+    // the server started. One that marks no file by itself finds the mark as it was. After any other the file is marked
+    // either way, and nothing tells by whom: the mark is taken for an earlier listen's while DogEar has a place for the
+    // file. Not for one last set by hand part-way in the file, which took the mark off (SetPosition): a file marked played by
+    // hand keeps its mark, also once a new listen opened it again, at 0 (Reopen). And in a file with no place the mark
+    // would have it count as heard. Known limit (dogear-limit-first-report-after-restart): a mark such a play set itself
+    // stays, which only Jellyfin's own pages show, and an earlier listen's is lost on a file DogEar has no place for.
+    private bool MarkedEarlier(PlaybackProgressEventArgs e, User user) =>
+        MarksPlayed(e.PlaybackPositionTicks ?? 0, e.Item.RunTimeTicks ?? 0)
+            ? _store.Get(user.Id, e.Item.Id) is { } place && !(place is { F: false, P: > 0 } && place.C?.H > place.C?.A)
+            : _books.PlayedInJellyfin(user, e.Item);
 
     // Whether the file was marked played as its play started, by an earlier listen, and hasn't been changed by hand since,
     // as every way to take the mark off is. Not one whose length Jellyfin doesn't know, which it marks and dates anew at
     // every report: that earlier listen's mark and date are lost (a limit), or the book's place would move there.
-    private bool MarkedBefore(PlaybackProgressEventArgs e, User user) =>
-        e.Item.RunTimeTicks > 0 && LastPlaceOf(e, user)?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
+    private bool MarkedBefore(PlaybackProgressEventArgs e, User user, LastPlace? last) =>
+        e.Item.RunTimeTicks > 0 && last?.MarkedAtStart is { } start && !_store.ChangedByHandSince(user.Id, e.Item.Id, start);
 
     // Whether a Stop is of the play before a "Play from beginning" in this session, handled after it (_startedOver).
     private bool StopOfPlayBefore(PlaybackStopEventArgs e, string? playId, User user, ref Book? book)
