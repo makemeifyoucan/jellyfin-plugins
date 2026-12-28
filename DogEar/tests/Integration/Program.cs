@@ -9027,11 +9027,11 @@ bool GoneWhenReopened(int file, double minutes, int markedMinutesAgo = 1)
     var bookM = Guid.NewGuid();
     log.Finish(user.Id, bookM, DateTime.UtcNow.AddMinutes(-markedMinutesAgo), undoable: true, from: (1, TimeSpan.FromMinutes(100).Ticks));
     var gone = log.Reopened(user.Id, bookM, (file, TimeSpan.FromMinutes(minutes).Ticks), TimeSpan.FromMinutes(10));
-    return gone == (log.TimesFinished(user.Id, bookM) == 0) && !log.UndoFinish(user.Id, bookM, TimeSpan.FromMinutes(10)) ? gone : throw new InvalidOperationException("one answer, and settled");
+    return gone == (log.TimesFinished(user.Id, bookM) == 0) ? gone : throw new InvalidOperationException("one answer");
 }
 
-Check("log: a finish marked by hand goes when a play puts the place back where it was, or further on", GoneWhenReopened(1, 100) && GoneWhenReopened(1, 101) && GoneWhenReopened(2, 1));
-Check("log: ...and stays when one starts again short of there, or much later", !GoneWhenReopened(1, 99) && !GoneWhenReopened(0, 200) && !GoneWhenReopened(1, 101, markedMinutesAgo: 11));
+Check("log: a finish marked by hand goes when a play puts the place back where it was, a rewind before, or further on", GoneWhenReopened(1, 100) && GoneWhenReopened(1, 98) && GoneWhenReopened(1, 101) && GoneWhenReopened(2, 1));
+Check("log: ...and stays when one starts again short of there, or much later", !GoneWhenReopened(1, 97) && !GoneWhenReopened(0, 200) && !GoneWhenReopened(1, 101, markedMinutesAgo: 11));
 Check("log: reports a fraction of a second apart add up", log.Snapshot(user.Id).Hours[HourOf(0)][bookB] == 2, log.Snapshot(user.Id).Hours[HourOf(0)][bookB].ToString());
 log.Finish(user.Id, bookA, nowUtc.AddDays(-30));
 log.Finish(user.Id, bookA, nowUtc.AddDays(-60));
@@ -9201,7 +9201,7 @@ svc.MarkUnplayed(slip, user);
 Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
 // Marked played, each in a book of its own; at 296 of its 300 minutes unless said.
 var markedBooks = 0;
-(AudioBook File, Book Book) MarkedAt(double minutes, string playId)
+(AudioBook File, Book Book) MarkedAt(double? minutes, string playId)
 {
     var title = $"Marked {++markedBooks}";
     var file = Ab($"{Root}/Martha Wells/{title}/{title}.m4b", 300, mixed: false, name: title);
@@ -9210,7 +9210,11 @@ var markedBooks = 0;
     index.Invalidate();
     var book = index.FindByAnyId(file.Id)!;
     Started(file, slipPhone, playId);
-    Raise("PlaybackProgress", Prog(file, minutes, playSessionId: playId, on: slipPhone));
+    if (minutes is { } reported)
+    {
+        Raise("PlaybackProgress", Prog(file, reported, playSessionId: playId, on: slipPhone));
+    }
+
     svc.MarkFinished(book, user);
     Thread.Sleep(20);
     return (file, book);
@@ -9242,9 +9246,18 @@ Check("finishes: ......or to its skipped end credits", listening.TimesFinished(u
 
 var fromStart = MarkedAt(3, "start1");
 Started(fromStart.File, playId: "start2");
-Raise("PlaybackProgress", Prog(fromStart.File, 1, playSessionId: "start2"));
+Raise("PlaybackProgress", Prog(fromStart.File, 0.5, playSessionId: "start2"));
 Raise("PlaybackProgress", Prog(fromStart.File, 4, playSessionId: "start2"));
 Check("finishes: ...marked early on, then played from the start past that place: the finish stays", listening.TimesFinished(user.Id, fromStart.Book.Id) == 1, listening.TimesFinished(user.Id, fromStart.Book.Id).ToString());
+
+foreach (var (minutes, back, what) in new (double?, double, string)[] { (200, 185, "skipped back in"), (null, 0.2, "marked before its first report") })
+{
+    var unheard = MarkedAt(minutes, "unheard" + minutes);
+    Raise("PlaybackProgress", Prog(unheard.File, back, paused: true, playSessionId: "unheard" + minutes, on: slipPhone));
+    var marksCounted = listening.TimesFinished(user.Id, unheard.Book.Id);
+    svc.MarkUnplayed(unheard.Book, user);
+    Check($"finishes: ...on a book left paused, {what}: Mark unplayed takes it back, as nothing was heard since", marksCounted == 1 && listening.TimesFinished(user.Id, unheard.Book.Id) == 0, $"{marksCounted} {listening.TimesFinished(user.Id, unheard.Book.Id)}");
+}
 
 // A play's first report can be handled before its Start, which is raised on the thread pool (SessionManager.cs v12.4 lines 826-834, 961).
 var elsewhereAnew = MarkedAt(296, "early1");
