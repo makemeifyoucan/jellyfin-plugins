@@ -120,9 +120,8 @@ public sealed partial class BookService
             : PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Writer || (p.Type is PersonKind.Narrator && owed is null)).Take(20).Select(ToPerson));
         if (owed is not null || !rep.SupportsPeople)
         {
-            // Those owed, none when an edit emptied them. Or a book of several files: Jellyfin keeps no people for its
-            // folder, so only an edit's narrators are known.
-            detail.People.AddRange(Named(owed?.Narrators ?? NarratorsOf(book), PersonKind.Narrator));
+            // Those owed, none when an edit emptied them. Or a book of several files: Jellyfin keeps none for its folder.
+            detail.People.AddRange(Named(NarratorsOf(book), PersonKind.Narrator));
         }
 
         long offset = 0;
@@ -175,46 +174,121 @@ public sealed partial class BookService
             : null;
     }
 
-    public string[] NarratorsOf(Book book) =>
-        _overrides.GetNarrators(book.Key) is { Length: > 0 } edited
-            ? edited
-            : PeopleOf(book.Representative).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    /// <summary>The book's narrators, for its page and the list; none when Jellyfin couldn't be asked.</summary>
+    public string[] NarratorsOf(Book book) => TryNarrators(book, ReadPeople) ?? Array.Empty<string>();
 
-    private IReadOnlyList<PersonInfo> PeopleOf(BaseItem rep)
-    {
-        if (_people.TryGetValue(rep.Id, out var hit) && hit.Saved == rep.DateLastSaved)
-        {
-            return hit.People;
-        }
+    /// <summary>
+    /// The book's narrators as Jellyfin has them now, or what it throws when it can't be asked: for what keeps them. Not
+    /// from the cache: Jellyfin saves a file's people after the file (MetadataService.cs v12.4 lines 314 and 324), so a page
+    /// opened in between keeps the ones before. <paramref name="files"/> as in <see cref="OverviewOf"/>.
+    /// </summary>
+    public string[] ReadNarrators(Book book, IReadOnlyList<BaseItem>? files = null) => Narrators(book, files ?? book.Files, _library.GetPeople);
 
-        if (TryPeople(rep) is not { } people)
-        {
-            return Array.Empty<PersonInfo>();
-        }
-
-        _people[rep.Id] = (rep.DateLastSaved, people);
-        return people;
-    }
-
-    // The item's people, or null when Jellyfin couldn't be asked.
-    private IReadOnlyList<PersonInfo>? TryPeople(BaseItem item)
+    // Null when Jellyfin couldn't be asked.
+    private string[]? TryNarrators(Book book, Func<BaseItem, IReadOnlyList<PersonInfo>> peopleOf)
     {
         try
         {
-            return _library.GetPeople(item);
+            return Narrators(book, book.Files, peopleOf);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "No narrators for {Id}", book.Id);
+            return null;
+        }
+    }
+
+    // The edit's, else the item's. Jellyfin keeps no people for a folder (BaseItem.cs v12.4 line 814, LibraryManager.cs line
+    // 3738): a book of several files has the ones NarratorsUnder finds.
+    private string[] Narrators(Book book, IReadOnlyList<BaseItem> files, Func<BaseItem, IReadOnlyList<PersonInfo>> peopleOf)
+    {
+        var rep = book.Representative;
+        var edit = _overrides.ItemEdit(book.Key);
+        if (rep.SupportsPeople && edit.Owed is { } owed)
+        {
+            return owed.Narrators; // not on the item yet
+        }
+
+        if (edit.Narrators is { Length: > 0 } edited)
+        {
+            return edited;
+        }
+
+        if (rep.SupportsPeople)
+        {
+            return NarratorsIn(peopleOf(rep));
+        }
+
+        return edit.NarratorsEmptied ? Array.Empty<string>()
+            : NarratorsUnder(edit.OwedMatch, MatchOf(rep), Metadata.BookMetadataService.NarratorsOn(rep), MatchOf(files[0]), () => NarratorsIn(peopleOf(files[0])));
+    }
+
+    /// <summary>
+    /// The narrators a book of several files has under its edit: its match's (<see cref="Metadata.ProviderKeys.Narrators"/>),
+    /// else its first file's, which are its tags' and those of the match the file got by itself. Not a file's with another
+    /// match than the book's: Identify changes the folder's alone, and which of them are its tags' can't be told then.
+    /// </summary>
+    /// <param name="pick">The picked match still owed to the item, which counts over the item's; null when none is.</param>
+    /// <param name="match">The id of the item's match.</param>
+    /// <param name="matched">The narrators the item's match names.</param>
+    /// <param name="fileMatch">The id of the first file's match.</param>
+    /// <param name="ofFile">The first file's narrators, asked for only when they count.</param>
+    public static string[] NarratorsUnder(PickedMatch? pick, string? match, string[] matched, string? fileMatch, Func<string[]> ofFile)
+    {
+        static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        var books = pick?.MatchId ?? match;
+        return pick is { Narrators.Length: > 0 } ? pick.Narrators
+            : matched.Length > 0 && Same(books, match) ? matched // the picked match's too, when they were found later
+            : string.IsNullOrEmpty(fileMatch) || string.IsNullOrEmpty(books) || Same(books, fileMatch) ? ofFile()
+            : Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// The first file's match and narrators, for a change of the book's files to keep (<see cref="NarratorsUnder"/>). None of
+    /// a book of one file whose item has its record's, which goes on the new file by itself. Throws when Jellyfin can't be asked.
+    /// </summary>
+    public (string? Match, string[] Narrators) FirstFileNarrators(Book book)
+    {
+        var edit = _overrides.ItemEdit(book.Key);
+        return book.Representative.SupportsPeople && (edit.Owed is not null || edit.Narrators is { Length: > 0 }) ? (null, Array.Empty<string>())
+            : (MatchOf(book.Files[0]), NarratorsIn(_library.GetPeople(book.Files[0])));
+    }
+
+    private static string? MatchOf(BaseItem item) => item.GetProviderId(Metadata.ProviderKeys.Match);
+
+    private static string[] NarratorsIn(IReadOnlyList<PersonInfo> people) =>
+        people.Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private IReadOnlyList<PersonInfo> PeopleOf(BaseItem item)
+    {
+        try
+        {
+            return ReadPeople(item);
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "No people for {Id}", item.Id);
-            return null;
+            return Array.Empty<PersonInfo>();
         }
+    }
+
+    private IReadOnlyList<PersonInfo> ReadPeople(BaseItem item)
+    {
+        if (_people.TryGetValue(item.Id, out var hit) && hit.Saved == item.DateLastSaved)
+        {
+            return hit.People;
+        }
+
+        var people = _library.GetPeople(item);
+        _people[item.Id] = (item.DateLastSaved, people);
+        return people;
     }
 
     // Items that are gone (books removed, or made again under new ids by a rename or a rescan) are dropped from the
     // people cache after each index rebuild, so it doesn't grow with every id seen since the server started.
     private void ForgetGonePeople()
     {
-        var live = _index.GetBooks().Select(b => b.Representative.Id).ToHashSet();
+        var live = _index.GetBooks().Select(b => (b.Representative.SupportsPeople ? b.Representative : b.Files[0]).Id).ToHashSet();
         foreach (var id in _people.Keys)
         {
             if (!live.Contains(id))

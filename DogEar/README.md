@@ -70,6 +70,7 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
   - The libraries are kept out of Jellyfin's Recently Added rows, for every user and in every app: the server answers an app that asks for the latest items without them. (An app that asks for audiobooks or ebooks by name still gets them.) Books in progress stay in Jellyfin's own Continue Listening, which lists the files of a book, not the book. (Up to 0.12, DogEar put the libraries in each user's "exclude from latest" list, which took them out of both rows. It takes them out of the lists again at its first start, about 20 seconds in, and leaves alone what a user excluded themselves.)
   - Jellyfin's own audiobook views show DogEar's pages instead. Opening the library, an author or series folder, or a book or chapter page from anywhere (header, sidebar, search, links) shows DogEar's page at the same address. So Back and Forward work as everywhere else. The ⋮ menu's **Open in Jellyfin** still reaches Jellyfin's own page.
 - **Metadata without logins or API keys:** Audible (its public catalog plus Audnexus), iTunes Search, Open Library and Google Books. Matching is automatic, and admins get an **Identify** screen.
+- **Narrators of a book in several files.** Jellyfin keeps no people for a folder, so DogEar shows the match's narrators, or the ones its first file has when the match names none. The ones you type in the edit dialog come first.
 
 Nothing in Jellyfin itself is changed. The server adds the player script to the web page in memory as it serves it, so it survives container rebuilds and server updates. The Android app loads the same page, so it gets the player too.
 
@@ -188,26 +189,31 @@ or Custom CSS that restyles Jellyfin restyles them too.
 
 ## Renames, moves and new files
 
-Jellyfin builds item ids from file paths, so a renamed or moved book becomes a new item. DogEar recognises each file by
-its size (and name) and moves its data across:
+Jellyfin builds item ids from file paths, so a renamed or moved book becomes a new item. DogEar finds the
+book again and moves its data across:
 - the listening position and finished state, also written back into Jellyfin's own watched state for the new items
 - bookmarks
-- who has the book as a favourite. DogEar knows this only for a book it saw since Jellyfin started: one renamed while
-  Jellyfin was off, or in the first minute after it started, may have to be marked again
-- edits and uploaded covers
+- who has the book as a favourite
+- its speed, voice boost and listening history
+- edits, edited chapters and uploaded covers
 - the match picked in Identify: its details and its cover, under your edits and your own cover. One picked in 0.12.0.0 or
   earlier isn't in DogEar's record yet: pick it once more to have it follow. A book matched by itself is matched anew, so
   putting a wrong folder name right gives it the right match. So is one whose files you replaced by another recording's,
   under other names
 
-This works when you rename a single m4b too, as long as no other audiobook file has exactly the same size. When the
-match is unclear, DogEar leaves the data alone rather than guess.
+It knows a book by all its files together: most of them have the size they had, or all of them the length they had. So
+a book can get a new name and new tags at once, lose a file, or be one of two copies. It also works for changes made
+while Jellyfin is off. A book is looked for among those that came within a day of its going.
+
+When it is unclear which book is the old one, DogEar leaves the data alone rather than guess. That is so for a book whose
+files are all equally long, when its folder's name and the tags of most files change before one scan: do one, scan the
+library, then do the other. A renamed book whose files Jellyfin hasn't read yet gets its data once they are, a minute or
+two after the scan as a rule.
 
 It also works inside a book. Put an intro first and renumber the files, and each place, finished mark and bookmark stays
 with its own file. Files of the same size can't be told apart: their places stay with the file name. Move some of a book's
 files to a folder of their own, and the bookmarks in them go along; the book's speed, history and edits stay where they
-were. Do that while Jellyfin runs: files moved while it was off can't be told from those of another copy of the book, and
-the bookmarks stay.
+were.
 
 Covers set from a URL are downloaded again. Uploaded covers are restored from a copy kept in DogEar's data folder.
 
@@ -227,6 +233,7 @@ and uninstalls only the copy that runs.
 
 - Progress and bookmarks: `<config>/plugins/configurations/Audiobooks/progress.json`. It also holds the speed and voice boost per book, and each user's default speed, last sleep timer and bedtime hour, so every device plays a book the same way. With each place it keeps what changed it last: the device (its id in Jellyfin, or a hash of a long one), which of that device's pages, and when. By that, a device left paused in a book doesn't put its old place back after a restart of the server. Places saved by 0.12.0.0 or earlier have none of it until the book is next played, and those versions still read the file.
 - Edits (chapter edits included), matches picked in Identify and cover copies: `overrides.json` and `covers/` in the same folder. An edit names its cover's copy by file name, so both can move with Jellyfin's data folder (0.11.0.0 and earlier wrote the whole path, which is still read, by its file name). When a book is renamed, moved or converted, or its library is removed and added again, Jellyfin makes its item again, and DogEar puts the match, the edit over it and the cover (your own, else the match's, from its address) back on it once Jellyfin has read the new item; when Jellyfin or the cover's address can't be reached just then, it tries again after a minute, at each later change in the library and after a restart, for up to 7 days. A match, an edit or a cover saved while Jellyfin scans the library, or refreshes a folder the book is in, is put on the item again once that is done, as Jellyfin may save the item as it was over it; DogEar's pages show the match or the edit meanwhile.
+- The match's narrators, for a book in several files: with the book's folder in Jellyfin's database, beside the match's ids (`AudiobooksNarrators`).
 - Listening history: `listening.json` in the same folder, per user. It holds the seconds listened per hour and book (kept 400 days), and when books were finished (kept), with how much of a finished book was heard since. It follows renames like progress does.
 - New in your series: `new-in-series.json` in the same folder. For each series someone has started, it holds the places Audible listed and the books found new.
 - `scan-state.json` in the same folder: books no source could match, and files already checked for chapters, so scans don't repeat the work. An unmatched book is searched again after 7 days (at the scheduled task's next run, within a day, or after a restart, when a source couldn't be reached), at once when you change its title or author, at the next library scan or daily run once you change the metadata sources, the region or the match threshold, and whenever you run the scheduled task with "overwrite" on. Each run of the scheduled task drops books and files no longer in the library. Delete the file to forget all of it.

@@ -382,7 +382,7 @@ var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, libra
 var monitor = Arrivals.Monitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 svc.JustFinishedLifetime = TimeSpan.Zero; // reports right after a Mark played count at once here; the window has its own checks
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : m.Name == "GetUsers" ? new[] { userRef } : Common(m, a));
-RenameTracker Tracker() => new(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+RenameTracker Tracker() => new(index, svc, store, overrides, library, users, userDataMgr, Fakes.ReadyHost(), NullLogger<RenameTracker>.Instance);
 var renames = Tracker();
 await monitor.StartAsync(default);
 
@@ -2533,7 +2533,7 @@ var n1 = svcPeople.NarratorsOf(credBook);
 var n2 = svcPeople.NarratorsOf(credBook);
 Check("narrators from people", n1.Length == 1 && n1[0] == "Nigel Planer");
 Check("narrators cached until the item changes", narratorCalls == 1, narratorCalls.ToString());
-credBook.Representative.DateLastSaved = DateTime.UtcNow.AddMinutes(1);
+credBook.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); // a book of several files: Jellyfin has them on its files
 svcPeople.NarratorsOf(credBook);
 Check("narrators re-read after a change", narratorCalls == 2);
 var flakyCalls = 0;
@@ -3365,6 +3365,10 @@ SetFavorite(user, mcItems[0], false);
 // Jellyfin's flag alone, given back to a file or folder that returned: no UserDataSaved, so DogEar's set doesn't have it.
 userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString(), IsFavorite = true };
 folders.Add(mcRep);
+// An edit without narrators, as the dialog of 0.12.0.0 saved one, over the ones the first file has.
+overrides.Set(mcDir, new BookOverride { HasItemEdits = true, Overview = "Edited.", Narrators = Array.Empty<string>() });
+keepPeople.Add(mcItems[0].Id);
+peopleOf[mcItems[0].Id] = new() { new PersonInfo { Name = "Part Reader", Type = PersonKind.Narrator } };
 Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
 var mcStatus = await Done(mcBook);
 folders.Remove(mcRep);
@@ -3377,6 +3381,9 @@ Keep(mcOut);
 var mcNewItem = FileItem(mcOut, 14, "Many Parts");
 Check("combine to Opus: position moved to the book position", await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") }) == 1
     && store.Get(user.Id, mcNewItem.Id)?.P == TimeSpan.FromSeconds(7).Ticks && store.Get(user.Id, mcItems[1].Id) is null);
+Check("combine to Opus: the narrators the book showed over an edit without any stay with it, or the edit put on the new file would empty them",
+    overrides.Get(mcDir) is { Narrators: ["Part Reader"] } && Tag(mcProbe, "composer") == "Part Reader", $"{string.Join(",", overrides.Get(mcDir)?.Narrators ?? [])} | {Tag(mcProbe, "composer")}");
+overrides.Set(mcDir, new BookOverride());
 Check("combine to Opus: a book Jellyfin has as a favourite (its folder) stays one as a file", userData.GetValueOrDefault((user.Id, mcNewItem.Id)) is { IsFavorite: true } && watch.IsFavorite(user, mcNewItem.Id));
 
 // ---------- each file converted on its own (to MP3), keeping the book's files; one already MP3 stays as it is
@@ -3693,13 +3700,13 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     }
     // Where the listener was last, as DogEar keeps it.
     string Place(Book? b) => b is null ? "no book" : b.Files.Select((f, i) => (File: i + 1, At: store.Get(user.Id, f.Id))).Where(x => x.At is not null).MaxBy(x => x.At!.T) is { At: { } at } last ? $"file {last.File} at {at.P / 1e7:0.0}" : "none";
-    async Task<(CombineStatusDto Status, Book? Now)> Change(Book book, bool oneFile, Action? between = null)
+    async Task<(CombineStatusDto Status, Book? Now)> Change(Book book, bool oneFile, Action? between = null, M4bCombiner? by = null)
     {
         reported.Clear();
         var interval = BookIndex.MinRebuildInterval;
         (listRows.Between, BookIndex.MinRebuildInterval) = (between, TimeSpan.Zero);
-        var refused = await lister.StartAsync(book, oneFile, AudioFormat.Aac, default);
-        var status = refused is null ? await Done(book, lister) : new CombineStatusDto { State = "refused", Message = refused };
+        var refused = await (by ?? lister).StartAsync(book, oneFile, AudioFormat.Aac, default);
+        var status = refused is null ? await Done(book, by ?? lister) : new CombineStatusDto { State = "refused", Message = refused };
         (listRows.Between, BookIndex.MinRebuildInterval) = (null, interval);
         return (status, listIndex.GetBooks().SingleOrDefault(b => b.Title == book.Title));
     }
@@ -3816,6 +3823,74 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     Check("a converted book's new files have the match their book had, and no other id",
         matchStatus.State == "done" && matchNow is { Files.Count: 2 } && matchNow.Files.All(f => f.ProviderIds is { Count: 1 } ids && ids[ProviderKeys.Match] == $"OpenLibrary:OL{picks}W"),
         $"{matchStatus.State} {matchStatus.Message} {string.Join(",", matchNow?.Files.Select(f => $"{f.ProviderIds?.Count} {f.GetProviderId(ProviderKeys.Match)}") ?? [])}, pick {picks}");
+
+    // Combined, what the book's record puts on the new file names the narrators the book showed, when it names none itself.
+    // As the places have been recorded, before the files move, meanwhile runs; as the first file is encoded, encoding does.
+    async Task<(string Status, BookOverride? Record)> Voiced(string title, Action<Book, BaseItem> given, Action<Book, BaseItem>? meanwhile = null, Action<Book, BaseItem>? encoding = null, int files = 2)
+    {
+        var book = await ListedBook(title, Enumerable.Repeat((".mp3", mp3Tone), files).ToArray());
+        var row = (BaseItem)listRows.WithId(book.Id)!; // ! : listed above
+        keepPeople.Add(book.Files[0].Id);
+        peopleOf[book.Files[0].Id] = new();
+        given(book, row);
+        listIndex.Invalidate();
+        var data = DataDirWith();
+        var encodes = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) =>
+        {
+            if (m.Name == "get_EncoderPath") { (var now, encoding) = (encoding, null); now?.Invoke(book, row); }
+            return m.Invoke(encoder, a);
+        });
+        using var voicing = LateCombiner(data, with: encodes, of: listIndex, listing: ListingWith(libMonitor, listLibrary));
+        await voicing.StartAsync(default);
+        asSessionsAsked = () =>
+        {
+            if (meanwhile is { } now && ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(data), "combine-pending.json") is { Count: > 0 }) { meanwhile = null; now(book, row); }
+        };
+        var (status, made) = await Change(book, files > 1, by: voicing);
+        (asSessionsAsked, failPeopleOf) = (null, null);
+        await voicing.StopAsync(default);
+        return ($"{status.State} {status.Message} left {(meanwhile is null ? "" : "meanwhile")}{(encoding is null ? "" : "encoding")}", made is null ? null : overrides.Get(made.Key));
+    }
+
+    void Matched(BaseItem row, string id, string? narrator = null) =>
+        row.ProviderIds = narrator is null ? new() { [ProviderKeys.Match] = "Audible:" + id } : new() { [ProviderKeys.Match] = "Audible:" + id, [ProviderKeys.Narrators] = narrator };
+    void OfFile(Book book, string name) => peopleOf[book.Files[0].Id] = new() { new PersonInfo { Name = name, Type = PersonKind.Narrator } };
+    void Unnamed(Book book, string id, bool owed = false) =>
+        overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = id, Title = "Voiced" }, coverSaved: false), owed); return o; });
+    void VoicedIs(string what, (string Status, BookOverride? Record) made, string expected)
+    {
+        var said = made.Record is null ? "no record" : $"{made.Record.Match?.Id} [{string.Join(",", (made.Record.HasItemEdits ? made.Record.Narrators : made.Record.Match?.Narrators) ?? [])}]";
+        Check("a combined book's narrators, " + what, made.Status.StartsWith("done ", StringComparison.Ordinal) && made.Status.EndsWith(" left ", StringComparison.Ordinal) && said == expected, $"{made.Status} | {said}");
+    }
+
+    VoicedIs("a match picked meanwhile that names none: not the ones of the match before",
+        await Voiced("Voice Repicked", (_, row) => Matched(row, "B0FIRST001", "First Voice"), (b, row) => { Matched(row, "B0SECOND01"); Unnamed(b, "B0SECOND01"); }), "B0SECOND01 []");
+    VoicedIs("...its files' still, which have no match",
+        await Voiced("Voice Repicked Tagged", (b, row) => { Matched(row, "B0FIRST001", "First Voice"); OfFile(b, "Tag Reader"); }, (b, row) => { Matched(row, "B0SECOND01"); Unnamed(b, "B0SECOND01"); }), "B0SECOND01 [Tag Reader]");
+    VoicedIs("the same match picked again meanwhile, which drops the edit: not the edit's",
+        await Voiced("Voice Undone", (b, row) =>
+        {
+            Matched(row, "B0FIRST001");
+            overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Narrators = new[] { "Typed Voice" } });
+        }, (b, _) => Unnamed(b, "B0FIRST001")), "B0FIRST001 []");
+    VoicedIs("a picked match that names none, still owed to its item: its files'",
+        await Voiced("Voice Owed", (b, _) => { Unnamed(b, "B0FIRST001", owed: true); OfFile(b, "Tag Reader"); }), "B0FIRST001 [Tag Reader]");
+    VoicedIs("an edit without any, and Jellyfin's database busy once it is encoded: its files'",
+        await Voiced("Voice Busy", (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
+            encoding: (b, _) => { b.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); ((BaseItem)listRows.WithId(b.Files[0].Id)!).DateLastSaved = b.Files[0].DateLastSaved; failPeopleOf = b.Files[0].Id; }), " [Tag Reader]"); // ! : not moved yet
+    // A book of one file, converted: its item has the people itself.
+    void PickedNone(Book book, BaseItem row) { Matched(row, "B0SECOND01"); Unnamed(book, "B0SECOND01"); peopleOf[book.Files[0].Id] = new(); }
+    VoicedIs("one file, a match picked as it is encoded that names none: none", await Voiced("Voice One Picked", (b, _) => OfFile(b, "Tag Reader"), encoding: PickedNone, files: 1), "B0SECOND01 []");
+    VoicedIs("...picked just before the files move", await Voiced("Voice One Late", (b, _) => OfFile(b, "Tag Reader"), PickedNone, files: 1), "B0SECOND01 []");
+    VoicedIs("one file, an edit without any, and one named in Jellyfin's own editor as it is encoded: that one",
+        await Voiced("Voice One Named", (b, _) => overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }), encoding: (b, _) => OfFile(b, "Jellyfin's Own"), files: 1), " [Jellyfin's Own]");
+    VoicedIs("one file, the picked match's narrator taken off in Jellyfin's own editor, then edited: none",
+        await Voiced("Voice One Taken Off", (b, row) =>
+        {
+            Matched(row, "B0FIRST001");
+            var named = new BookCandidate { Source = "Audible", Id = "B0FIRST001", Title = "Voiced", Narrators = { "First Voice" } };
+            overrides.Set(b.Key, new BookOverride { Match = PickedMatch.Of(named, coverSaved: false), HasItemEdits = true, Overview = "Edited." });
+        }, files: 1), "B0FIRST001 []");
     await lister.StopAsync(default);
 }
 
@@ -4055,7 +4130,7 @@ foreach (var (what, played, unmarked) in new[] { ("played long ago", new[] { 0, 
     var recorder = LateCombiner(DataDirWith());
     await recorder.StartAsync(default);
     typeof(M4bCombiner).GetMethod("RecordMigration", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)! // ! : there
-        .Invoke(recorder, new object[] { onlyOld, new[] { onlyNew }, Guid.NewGuid(), (Func<int, long>)onlyOld.StartOf });
+        .Invoke(recorder, new object[] { onlyOld, new[] { onlyNew }, Guid.NewGuid(), (Func<int, long>)onlyOld.StartOf, ((string?)null, Array.Empty<string>()) });
     await Task.Delay(20);
     store.Remove(user.Id, new[] { onlyOld.Files[unmarked].Id }); // as WatchState takes Jellyfin's own Mark unplayed
     var onlyItem = FileItem(onlyNew, 180, what);
@@ -6051,9 +6126,10 @@ string TagShown()
     return $"page [{d.Overview}] [{string.Join(",", d.Genres)}] card [{string.Join(",", svc.ToSummary(TagBook(), user, []).Genres)}] dialog [{e.Overview}] [{string.Join(",", e.Genres)}]";
 }
 // What the dialog shows, sent back as its Save does, with a change or two.
-EditRequest TagSave(Action<EditRequest> change)
+EditRequest TagSave(Action<EditRequest> change) => DialogSave(TagBook(), change);
+EditRequest DialogSave(Book book, Action<EditRequest> change)
 {
-    var e = svc.GetEditInfo(TagBook());
+    var e = svc.GetEditInfo(book);
     var req = new EditRequest { Title = e.Title, Author = e.Author, Series = e.Series, SeriesIndex = e.SeriesIndex, Year = e.Year, Overview = e.Overview, Genres = e.Genres, Narrators = e.Narrators, Publisher = e.Publisher, Asin = e.Asin };
     change(req);
     return req;
@@ -6424,12 +6500,12 @@ Check("an edit and a cover that waited long for Jellyfin to read their item, the
     madeWaited == OwedLeft + " saves 0" && madeFailed && await Comes(() => OwedState() == OwedBack), $"{madeWaited} | {madeFailed} | {OwedState()}");
 RenameTracker.ReadWithin = madeReadWithin;
 // A combiner with the book's files just converted, their places still to move: from a book of that id.
-M4bCombiner OwedConvert(Guid oldBookId, string? into = null)
+M4bCombiner OwedConvert(Guid oldBookId, string? into = null, string[]? narrators = null)
 {
     var convert = new M4bCombiner.PendingMigration
     {
         NewPath = into ?? owedParts[0].Path, NewPaths = into is null ? owedParts.Select(f => f.Path).ToList() : new() { into }, OldBookId = oldBookId,
-        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys()
+        OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid() }, OldKeys = OwedBook().FileKeys(), FileNarrators = narrators ?? Array.Empty<string>()
     };
     return LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { convert }))));
 }
@@ -6789,7 +6865,7 @@ await renames.MigrateAsync();
 
 // While an edit is owed to an item (Jellyfin hasn't read it, or a convert has just ended), the book's page and dialog
 // show it from its record: read from the item, the dialog showed none of it, and a save there wiped it for good.
-AudioBook OwedOne(string name) { var one = Ab($"{Root}/Owed Author/{name}/one.m4b", 10, mixed: false, name: name); one.Size = 45_000_001; return one; }
+AudioBook OwedOne(string name, long size = 45_000_001) { var one = Ab($"{Root}/Owed Author/{name}/one.m4b", 10, mixed: false, name: name); one.Size = size; one.RunTimeTicks += size; return one; } // a length of its own: a one-file book is known by it
 var owedOne = OwedOne("Owed One");
 allItems.Add(owedOne);
 index.Invalidate();
@@ -7632,7 +7708,7 @@ var nestLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 using (var nestIndex = new BookIndex(nestLibrary, overrides, NullLogger<BookIndex>.Instance))
 {
     overrides.Set(nestOld, new BookOverride { Title = "The Final Empire, edited", FirstFileSize = 2_330, FirstFileName = "book.m4b" });
-    var nestRenames = new RenameTracker(nestIndex, svc, store, overrides, nestLibrary, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+    var nestRenames = new RenameTracker(nestIndex, svc, store, overrides, nestLibrary, users, userDataMgr, Fakes.ReadyHost(), NullLogger<RenameTracker>.Instance);
     await nestRenames.MigrateAsync();
     var nestKeys = nestIndex.GetBooks().Select(b => b.Key).ToList();
     Check("a book's file moved into a folder in its old one: its edits follow", nestKeys is [var nestKey] && nestKey != nestOld && overrides.Get(nestKey)?.Title == "The Final Empire, edited", string.Join(",", nestKeys));
@@ -7716,6 +7792,7 @@ foreach (var (what, wanted, dsSteps) in new (string, string, Func<BaseItem[], IE
     await DiscsNow(dsFolders[1], dsSteps[^1](dsFiles).Select(f => (BaseItem)UpPart(dsDirs[1], f.Path[(dsDirs[0].Length + 1)..], f.Size!.Value)).ToArray()); // ! : as made above
     var dsNow = $"{store.GetBookmarks(user.Id, dsFolders[1].Id).FirstOrDefault()?.FileIndex} {store.GetSettings(user.Id, dsFolders[1].Id).Book.Speed} {overrides.Get(dsDirs[1])?.Title}";
     Check($"a book with a 01.mp3 on each disc, {what}, then renamed: its bookmark, speed and edits stay with its own file", dsNow == wanted + " 1.8 Edited", dsNow);
+    store.GetBookmarks(user.Id, dsFolders[1].Id).ToList().ForEach(b => store.DeleteBookmark(user.Id, dsFolders[1].Id, b.Id)); // the next one has most of its sizes, and is this book renamed
 }
 
 static IEnumerable<BaseItem> Resized(BaseItem[] discs, params long[] sizes)
@@ -8608,14 +8685,13 @@ Check("a renamed book whose picked match waits for Jellyfin to read its new item
 Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
 index.Invalidate();
 // A book of one file has people of its own, and its tags' or the other edition's until the match is put back.
-var pickOne = OwedOne("Pick One");
-pickOne.Size = 48_000_001;
+var pickOne = OwedOne("Pick One", 48_000_001);
 allItems.Add(pickOne);
 index.Invalidate();
 _ = await pickEdits.ApplyMetadataAsync(pickOne.Id, new MatchRequest { Source = "Audible", Id = "B0PICK0001" }, default);
 allItems.Remove(pickOne);
-pickOne = OwedOne("Pick One (1)");
-(pickOne.Size, pickOne.DateLastRefreshed) = (48_000_001, default);
+pickOne = OwedOne("Pick One (1)", 48_000_001);
+pickOne.DateLastRefreshed = default;
 PickMatchedByItself(pickOne);
 allItems.Add(pickOne);
 keepPeople.Add(pickOne.Id);
@@ -8636,6 +8712,186 @@ Check("a renamed book of one file: the picked match's author and narrator, shown
     pickPeopleWait == "Author Pick Author,Narrator Pick Voice dialog Pick Voice" && PickOf(pickOne) == Picked1 && string.Join(",", peopleOf[pickOne.Id].Select(p => $"{p.Type} {p.Name}")) == "Author Pick Author,Narrator Pick Voice",
     $"{pickPeopleWait} | {PickOf(pickOne)} | {string.Join(",", peopleOf[pickOne.Id].Select(p => $"{p.Type} {p.Name}"))}");
 allItems.Remove(pickOne);
+
+// ---------- a book of several files: its narrators, and its files' names (dogear-bug-metadata-review-low, 1 and 2).
+// Jellyfin keeps no people for its folder (LibraryManager.cs v12.4 line 3738), but does for its files. Seen live on 12.4:
+// the narrators of a match, and those in the files' tags, showed nowhere.
+var voiceDir = $"{Root}/Voice Author/Voiced";
+var voiceParts = new[] { UpPart(voiceDir, "01.mp3", 49_000_001), UpPart(voiceDir, "02.mp3", 49_000_002) };
+var voiceFolder = FolderAt(voiceDir);
+voiceFolder.ImageInfos = new[] { new ItemImageInfo { Path = "/voiced.jpg", Type = ImageType.Primary } };
+folders.Add(voiceFolder);
+allItems.AddRange(voiceParts);
+foreach (var part in voiceParts) { keepPeople.Add(part.Id); }
+void VoiceTags(int file, params string[] names)
+{
+    peopleOf[voiceParts[file].Id] = names.Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }).Append(new PersonInfo { Name = "Voice Author", Type = PersonKind.Author }).ToList();
+    voiceParts[file].DateLastSaved = voiceParts[file].DateLastSaved.AddMinutes(1);
+    index.Invalidate();
+}
+
+Book VoiceBook() => index.GetBook(voiceFolder.Id)!; // ! : in the library throughout
+string VoiceShown()
+{
+    index.Invalidate();
+    return $"page [{string.Join(",", svc.ToDetail(VoiceBook(), user).People.Where(p => p.Role == "Narrator").Select(p => p.Name))}] list [{string.Join(",", svc.NarratorsOf(VoiceBook()))}] dialog [{string.Join(",", svc.GetEditInfo(VoiceBook()).Narrators)}]";
+}
+
+string VoiceAll(string names) => $"page [{names}] list [{names}] dialog [{names}]";
+void VoiceIs(string what, string names)
+{
+    var shown = VoiceShown();
+    Check("narrators of a book of several files: " + what, shown == VoiceAll(names), shown);
+}
+
+Task VoiceSave(Action<EditRequest> change) => svc.EditAsync(VoiceBook(), DialogSave(VoiceBook(), change), default);
+
+VoiceTags(0);
+VoiceTags(1, "Second File");
+VoiceIs("none its first file or a match names", "");
+VoiceTags(0, "Tag Reader", "Tag Other");
+VoiceIs("no match: its first file's", "Tag Reader,Tag Other");
+failPeopleOf = voiceParts[0].Id;
+voiceParts[0].DateLastSaved = voiceParts[0].DateLastSaved.AddMinutes(1);
+index.Invalidate();
+var voiceFailed = Fails(() => svc.GetEditInfo(VoiceBook()));
+Check("...which Jellyfin can't give now: none on the page, a failure in the dialog, whose Save would keep none", voiceFailed && svc.NarratorsOf(VoiceBook()).Length == 0);
+await svc.EditAsync(VoiceBook(), new EditRequest { Title = "Voiced", Author = "Voice Author", Narrators = Array.Empty<string>() }, default);
+failPeopleOf = null;
+VoiceIs("emptied in the dialog while Jellyfin can't give them: they stay empty", "");
+bool Fails(Action ask)
+{
+    try { ask(); return false; } catch (InvalidOperationException) { return true; }
+}
+
+overrides.Set(voiceDir, new BookOverride());
+voiceFolder.LockedFields = Array.Empty<MetadataField>();
+var (voiceSearches, voiceCalls, voiceDown) = (0, 0, false);
+var voiceHttp = new AnswerHandler(u =>
+{
+    voiceCalls++;
+    voiceSearches += u.AbsolutePath == "/books/B0VOICE001" ? 1 : 0;
+    return u.AbsolutePath switch
+    {
+        "/1.0/catalog/products" => (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}]}]}"""),
+        "/books/B0VOICE001" when voiceDown => (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty),
+        "/1.0/catalog/products/B0VOICE001" => (System.Net.HttpStatusCode.OK, """{"product":{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}]}}"""),
+        "/books/B0VOICE001" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE001","title":"Voiced","authors":[{"name":"Voice Author"}],"narrators":[{"name":"Match Voice"},{"name":"Other, Jr."},{"name":"match voice"}],"summary":"Match text."}"""),
+        "/books/B0VOICE002" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE002","title":"Voiced","authors":[{"name":"Voice Author"}],"summary":"Nobody named."}"""),
+        "/books/B0VOICE003" => (System.Net.HttpStatusCode.OK, """{"asin":"B0VOICE003","title":"Voiced","authors":[{"name":"Voice Author"}],"narrators":[{"name":"Third Voice"}],"summary":"Third."}"""),
+        _ => (System.Net.HttpStatusCode.NotFound, string.Empty)
+    };
+});
+using var voiceState = new ScanState(paths, NullLogger<ScanState>.Instance);
+BookProcessor VoiceProc(ScanState state) => new(MetaWith(new NotFoundHandler(), voiceHttp), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance);
+async Task VoiceScan(ScanState? state = null) { ResponseCache.Clear(); index.Invalidate(); await VoiceProc(state ?? voiceState).FillMetadataAsync(VoiceBook(), false, default); }
+await VoiceScan();
+VoiceIs("a match's, each once, before the files'", "Match Voice,Other, Jr.");
+var voiceAsked = voiceSearches;
+await VoiceScan();
+Check("...and it isn't asked for again", voiceAsked > 0 && voiceSearches == voiceAsked, $"{voiceAsked} {voiceSearches}");
+voiceFolder.RemoveProviderId(ProviderKeys.Narrators); // as 0.12.0.0 matched it
+await VoiceScan();
+VoiceIs("a book matched before DogEar kept them gets them at the next scan", "Match Voice,Other, Jr.");
+Check("...with one more look at its match", voiceSearches == voiceAsked + 1, $"{voiceAsked} {voiceSearches}");
+// Such a book, complete, gets nothing else: not what was changed in Jellyfin, and never another match.
+async Task<string> VoiceLateScans(string match, bool down = false)
+{
+    voiceDown = down;
+    voiceFolder.RemoveProviderId(ProviderKeys.Narrators);
+    voiceFolder.SetProviderId(ProviderKeys.Match, "Audible:" + match);
+    voiceFolder.SetProviderId(ProviderKeys.Audible, match);
+    (voiceFolder.Overview, voiceFolder.Genres, voiceFolder.ProductionYear) = ("By hand.", Array.Empty<string>(), null);
+    var (asked, saves) = (voiceCalls, SavesOf(voiceFolder.Id));
+    await VoiceScan();
+    var once = voiceCalls - asked;
+    await VoiceScan();
+    voiceDown = false;
+    return $"{voiceFolder.GetProviderId(ProviderKeys.Match)} {voiceFolder.GetProviderId(ProviderKeys.Audible)} [{voiceFolder.Overview}] {voiceFolder.ProductionYear} asked {once > 0} again {voiceCalls - asked - once} saves {SavesOf(voiceFolder.Id) - saves}";
+}
+
+var voiceGone = await VoiceLateScans("B0GONE0001");
+Check("a book matched before DogEar kept the narrators, its match gone from Audible: it keeps the match, and isn't searched for", voiceGone == "Audible:B0GONE0001 B0GONE0001 [By hand.]  asked True again 0 saves 0", voiceGone);
+var voiceNone = await VoiceLateScans("B0VOICE002");
+Check("...one whose match names none: nothing changed on it", voiceNone == "Audible:B0VOICE002 B0VOICE002 [By hand.]  asked True again 0 saves 0", voiceNone);
+VoiceIs("a match that names none: its files'", "Tag Reader,Tag Other");
+await VoiceLateScans("B0VOICE001", down: true);
+VoiceIs("Audnexus down, and Audible's own record names none: its files'", "Tag Reader,Tag Other");
+var voiceRegion = Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion;
+Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = "uk";
+await VoiceScan();
+Jellyfin.Plugin.DogEar.Plugin.Config.AudibleRegion = voiceRegion;
+VoiceIs("...asked again at the next scan once the region changes", "Match Voice,Other, Jr.");
+await VoiceLateScans("B0VOICE001", down: true);
+using (var voiceLater = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance)) // as once the retry period is over
+{
+    await VoiceScan(voiceLater);
+}
+
+VoiceIs("...and after a while", "Match Voice,Other, Jr.");
+
+// The edit dialog: what it shows is kept, and emptied they stay empty.
+await VoiceSave(r => r.Publisher = "Tor");
+VoiceIs("another field saved: they stay", "Match Voice,Other, Jr.");
+await VoiceSave(r => r.Narrators = new[] { "Typed Voice" });
+VoiceIs("an edit's, before the match's", "Typed Voice");
+await VoiceSave(r => r.Narrators = Array.Empty<string>());
+VoiceIs("emptied in the dialog: none", "");
+await VoiceSave(r => r.Publisher = "Orbit");
+VoiceIs("...also after a later save of the dialog", "");
+overrides.Update(voiceDir, o => { o!.Owe(RecordParts.Edit); return o; }); // ! : edited above
+VoiceIs("...and while the edit is owed to its item", "");
+// A record of 0.12.0.0, whose dialog showed none and saved it so.
+overrides.Set(voiceDir, new BookOverride { HasItemEdits = true, Narrators = Array.Empty<string>() });
+VoiceIs("edited in 0.12.0.0, whose dialog showed none: the match's still show", "Match Voice,Other, Jr.");
+overrides.Set(voiceDir, new BookOverride());
+voiceFolder.LockedFields = Array.Empty<MetadataField>();
+await VoiceSave(r => r.Narrators = Array.Empty<string>());
+
+// Another match picked in Identify: its narrators, or none. The files keep the first match, which they got by themselves.
+var voiceEdits = new EditController(svc, users, MetaWith(new NotFoundHandler(), voiceHttp)) { ControllerContext = controller.ControllerContext };
+async Task VoicePick(int number) { ResponseCache.Clear(); _ = await voiceEdits.ApplyMetadataAsync(voiceFolder.Id, new MatchRequest { Source = "Audible", Id = $"B0VOICE00{number}" }, default); }
+voiceParts[0].SetProviderId(ProviderKeys.Match, "Audible:B0VOICE001");
+await VoicePick(3);
+VoiceIs("a match picked in Identify after they were emptied: that match's", "Third Voice");
+await VoicePick(2);
+VoiceIs("a match picked that names none: not the one before's, nor those of the match its files have", "");
+voiceParts[0].SetProviderId(ProviderKeys.Match, "Audible:B0VOICE002");
+VoiceIs("...its files' when they have the same match", "Tag Reader,Tag Other");
+overrides.Update(voiceDir, o => { o!.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = "B0VOICE003", Title = "Voiced", Narrators = { "Third Voice" } }, false), owed: true); return o; }); // ! : picked above
+VoiceIs("a match picked that is still owed to its item: that match's", "Third Voice");
+overrides.Update(voiceDir, o => { o!.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = "B0VOICE002", Title = "Voiced" }, false), owed: true); return o; }); // ! : as above
+voiceFolder.SetProviderId(ProviderKeys.Match, "Audible:B0VOICE001");
+voiceFolder.SetProviderId(ProviderKeys.Narrators, "Match Voice");
+VoiceIs("...one that names none: its files', of the same match, as once it is on the item", "Tag Reader,Tag Other");
+overrides.Set(voiceDir, new BookOverride());
+voiceFolder.RemoveProviderId(ProviderKeys.Narrators);
+voiceFolder.RemoveProviderId(ProviderKeys.Match);
+VoiceTags(0);
+svc.NarratorsOf(VoiceBook());
+peopleOf[voiceParts[0].Id].Add(new PersonInfo { Name = "Saved Later", Type = PersonKind.Narrator });
+var voiceLate = string.Join(",", svc.GetEditInfo(VoiceBook()).Narrators);
+Check("a page opened between Jellyfin's save of the file and of its people: the dialog has the people all the same", voiceLate == "Saved Later", voiceLate);
+
+// The files' own names are their chapters'. Jellyfin asks DogEar about each file, and got the book's title for it: seen live
+// on 12.4, every chapter of a new book lost its name with "online titles" on.
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = true;
+var voiceDisc = UpPart(voiceDir + "/Disc 2", "03.mp3", 49_000_003);
+voiceDisc.IsInMixedFolder = false; // alone in its disc's folder
+var voiceOne = Ab($"{Root}/Voice Author/Voiced Alone/one.m4b", 10, mixed: false);
+var voiceLoose = Ab($"{Root}/Voice Author/Voiced Loose.m4b", 10);
+allItems.AddRange(new[] { voiceDisc, voiceOne, voiceLoose });
+var voiceProvider = ProviderOf(new RouteHandler(new Dictionary<string, string> { ["/books/B0PICK0001"] = PickRecord("B0PICK0001", "Pick", 2011) }));
+AudioBookProvider ProviderOf(System.Net.Http.HttpMessageHandler audible) => new(MetaWith(new NotFoundHandler(), audible), index, covers, scanState, NullLogger<AudioBookProvider>.Instance);
+async Task<string> VoiceNamed(string path) =>
+    (await voiceProvider.GetMetadata(new SongInfo { Path = path, Name = "01", ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0PICK0001" } }, default)).Item is { } said ? $"{said.Name ?? "-"} {said.ProductionYear}" : "empty";
+var voiceNames = new List<string>();
+foreach (var item in new[] { voiceParts[0], voiceDisc, voiceOne, voiceLoose }) { voiceNames.Add(await VoiceNamed(item.Path)); }
+Check("online titles: a file of a book of several keeps its own name, a book of one file gets the match's title", voiceNames.SequenceEqual(new[] { "- 2011", "- 2011", "Pick Title 2011", "Pick Title 2011" }), string.Join(" | ", voiceNames));
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = false;
+allItems.RemoveAll(i => voiceParts.Contains(i) || i == voiceDisc || i == voiceOne || i == voiceLoose);
+folders.Remove(voiceFolder);
+index.Invalidate();
 
 // Its library removed and added again: Jellyfin makes the item again where it was.
 var pickTracker = Tracker();
@@ -8713,6 +8969,19 @@ foreach (var combined in new[] { false, true })
     await renames.MigrateAsync();
     Check(combined ? "a converted book with a new item: the picked match is put on it" : "a book of several files, each converted: its folder keeps its item, and the picked match isn't put over what was changed there since",
         pickApplied == 1 && owedFolder.Overview == (combined ? "Coverless text." : "Jellyfin's own.") && !PickOwed(), $"{pickApplied} {owedFolder.Overview} {PickOwed()}");
+}
+
+// A picked match that named no narrators, which the book showed all the same: its files', or its match's, asked again since.
+var pickUnnamed = overrides.Get(owedDir)!.Match!.ToCandidate(); // ! : picked above
+pickUnnamed.Narrators = new();
+overrides.Update(owedDir, o => { o!.Match = PickedMatch.Of(pickUnnamed, coverSaved: false); return o; }); // ! : as above
+var pickShown = Enumerable.Range(1, 6).Select(n => $"Voice {n}").ToArray(); // more than a match's five
+using (var pickCombiner = OwedConvert(Guid.NewGuid(), narrators: pickShown))
+{
+    await pickCombiner.ApplyPendingAsync(index.GetBooks());
+    await renames.MigrateAsync();
+    var pickVoices = string.Join(",", (peopleOf.GetValueOrDefault(owedFolder.Id) ?? new()).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name));
+    Check("...one that named no narrators: the ones the book showed go on with it, not none", pickVoices == string.Join(",", pickShown) && !PickOwed(), $"[{pickVoices}] {PickOwed()}");
 }
 
 // Its cover not saved at the put-back: the match goes on without it, once, and the cover once it can be saved.
@@ -11426,7 +11695,7 @@ var favRenames = new RenameTracker(index, svc, store, overrides, library, Fake<I
     "GetUsers" => favUsersFail ? throw new InvalidOperationException("database is locked") : new[] { favRenamer, favBystander },
     "GetUserById" => a![0] is Guid id && id == favRenamer.Id ? favRenamer : favBystander,
     _ => Common(m, a)
-}), userDataMgr, NullLogger<RenameTracker>.Instance);
+}), userDataMgr, Fakes.ReadyHost(), NullLogger<RenameTracker>.Instance);
 (Folder Folder, List<AudioBook> Files) FavFolder(string name)
 {
     var files = new[] { "01", "02" }.Select(n => Ab($"{Root}/Ann Leckie/{name}/{n}.mp3", 300)).ToList();
@@ -13594,6 +13863,7 @@ Check("settings page's status: admins only; names the settings file that can't b
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 Arrivals.UnitTests(Check);
 await SharedFolderTests.Run(Check);
+await RenamedBookTests.Run(Check);
 await LateStopTests.Run(Check);
 LongIdTests.Run(Check);
 LongIdTests.Devices(Check, svc, mist, user);

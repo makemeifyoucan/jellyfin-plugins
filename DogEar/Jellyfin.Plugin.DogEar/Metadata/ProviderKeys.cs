@@ -11,5 +11,11 @@ public static class ProviderKeys
     /// <summary>"source:id" of the match this plugin chose, so a refresh re-uses it.</summary>
     public const string Match = "AudiobooksMatch";
 
+    /// <summary>
+    /// The match's narrators, on the folder of a book of several files: Jellyfin keeps no people for one. One a line, written
+    /// and read by <see cref="BookMetadataService"/>.
+    /// </summary>
+    public const string Narrators = "AudiobooksNarrators";
+
     public const string Isbn = "ISBN";
 }

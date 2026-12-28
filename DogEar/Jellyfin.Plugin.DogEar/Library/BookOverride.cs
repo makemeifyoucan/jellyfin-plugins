@@ -47,6 +47,13 @@ public sealed class BookOverride
 
     public string[]? Narrators { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the edit emptied the narrators the book showed: a book of several files
+    /// shows its match's or its first file's without it (BookService.NarratorsOf). Not in records of 0.12.0.0 and earlier,
+    /// whose dialog showed those as none: theirs still show.
+    /// </summary>
+    public bool NarratorsEmptied { get; set; }
+
     public string? Publisher { get; set; }
 
     public string? Asin { get; set; }
@@ -138,6 +145,30 @@ public sealed class BookOverride
     }
 
     /// <summary>
+    /// Keeps the narrators the book has under this record (BookService.NarratorsUnder), before the record goes on an item that holds people itself (a book combined
+    /// into one file): what is put on it, the edit or else the match, would empty them if it names none.
+    /// </summary>
+    public void KeepNarrators(string[] narrators)
+    {
+        if (narrators.Length == 0 || NarratorsEmptied)
+        {
+            return;
+        }
+
+        if (HasItemEdits)
+        {
+            if (Narrators is not { Length: > 0 })
+            {
+                Narrators = narrators;
+            }
+        }
+        else if (Match is { Narrators.Length: 0 })
+        {
+            Match = Match with { Narrators = narrators };
+        }
+    }
+
+    /// <summary>
     /// Notes a match picked in Identify, saved on the item: the edit of its details goes (the layout fields stay), and
     /// so does the cover when the match brought one (<see cref="PickedMatch.CoverUrl"/>); otherwise it is still the book's.
     /// </summary>
@@ -152,6 +183,7 @@ public sealed class BookOverride
         Genres = null;
         GenresEmptied = false;
         Narrators = null;
+        NarratorsEmptied = false;
         Publisher = null;
         Asin = null;
         if (match.CoverUrl is not null)
@@ -242,18 +274,22 @@ public enum RecordParts
 }
 
 /// <summary>A match picked in Identify: all of it that goes on the book's item. Replaced, never changed.</summary>
-public sealed class PickedMatch
+public sealed record PickedMatch
 {
-    private ItemDetails? _details; // once for every reader: the book list asks for each owed book's
-
     public string Source { get; init; } = string.Empty;
 
     public string Id { get; init; } = string.Empty;
 
+    /// <summary>Gets the id the item has it by (<see cref="BookCandidate.MatchId"/>).</summary>
+    [JsonIgnore]
+    public string MatchId => Source + ":" + Id;
+
     public string Title { get; init; } = string.Empty;
 
+    /// <summary>Gets the authors that go on the item (<see cref="BookMetadataService.Credited"/>).</summary>
     public string[] Authors { get; init; } = Array.Empty<string>();
 
+    /// <summary>Gets the narrators that go on the item: the match's, or those kept with it (<see cref="BookOverride.KeepNarrators"/>).</summary>
     public string[] Narrators { get; init; } = Array.Empty<string>();
 
     public string? Description { get; init; }
@@ -281,8 +317,8 @@ public sealed class PickedMatch
         Source = c.Source,
         Id = c.Id,
         Title = c.Title,
-        Authors = c.Authors.ToArray(),
-        Narrators = c.Narrators.ToArray(),
+        Authors = BookMetadataService.Credited(c.Authors).ToArray(),
+        Narrators = BookMetadataService.Credited(c.Narrators).ToArray(),
         Description = c.Description,
         Year = c.Year,
         ReleaseDate = c.ReleaseDate,
@@ -293,7 +329,7 @@ public sealed class PickedMatch
         Isbn = c.Isbn
     };
 
-    /// <summary>The match as Identify had it, to be written as Identify writes one.</summary>
+    /// <summary>The match as Identify writes one: its fields and ids. Its people go on the item as they are here.</summary>
     public BookCandidate ToCandidate() => new()
     {
         Source = Source,
@@ -312,12 +348,12 @@ public sealed class PickedMatch
     };
 
     /// <summary>What the book's item shows of the match once it is written.</summary>
-    public ItemDetails Details() => _details ??= new(
+    public ItemDetails Details() => new(
         Description,
         Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
         Publisher,
-        BookMetadataService.Credited(Authors).ToArray(),
-        BookMetadataService.Credited(Narrators).ToArray(),
+        Authors,
+        Narrators,
         Asin);
 }
 
