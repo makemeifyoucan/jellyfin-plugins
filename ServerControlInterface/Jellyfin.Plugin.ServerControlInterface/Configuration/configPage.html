@@ -243,6 +243,7 @@
             var pluginId = 'cbf53e64-2d62-4883-9b0c-d1e8e0991e94';
             var page = document.querySelector('#ServerControlInterfacePage');
             var status = null;
+            var boot; // the start this page asks to restart: the one it last read, or that refused
             var loaded = false; // the settings read: until then Save would write switches the page never showed
             var reading = 0; // the latest settings read: shown again while one is out, an older answer fills nothing
             var refreshing = 0; // /Status requests out
@@ -390,6 +391,7 @@
 
             function show(s) {
                 status = s && typeof s === 'object' ? s : null;
+                if (status) { boot = status.BootId; }
                 draw();
                 drawMaintenance();
             }
@@ -559,11 +561,12 @@
                     return;
                 }
                 if (window.confirm('Restart Jellyfin now?')) {
-                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: status ? status.BootId : undefined }), contentType: 'application/json' }).then(function () {
+                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: boot }), contentType: 'application/json' }).then(function () {
                         q('sciCancel').classList.add('hide');
                         q('sciPlan').innerHTML = '<p><span class="sciDot"></span>Restarting now.</p>';
                     }, function (r) {
-                        if (r && r.status === 412) { // asked of the start the page showed
+                        if (r && r.status === 412) { // asked of the start the page showed: the one that runs is named
+                            r.json().then(function (b) { boot = b.BootId; }, function () { boot = undefined; });
                             Dashboard.alert('Jellyfin has already restarted since this page was opened, so it wasn\'t restarted again.');
                             refresh();
                             return;

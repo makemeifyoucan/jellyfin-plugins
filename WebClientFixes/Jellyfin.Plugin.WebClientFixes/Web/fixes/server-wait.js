@@ -40,6 +40,8 @@
 //    (onErrorInternal, htmlMediaHelper.js 112-119), and the stream's address asked for (HEAD) until the server answers.
 //    Then the element loads it again from its place, playing unless paused, at its speed. A Stop, or another stream, ends
 //    the wait.
+//    For rules 1 and 2, what is paused on a hidden page is asked for no more after a minute, until it is played or the
+//    page shown: a tab left so would ask all night.
 // 3. What the server refuses once it is there, playbackManager is told of (reportRefusal), so that its own retry plays on
 //    from that place. A channel whose stream the server no longer has is opened anew by that retry.
 // 4. The next item's requests are held back from jellyfin-web until the server answers them, for five minutes at most
@@ -47,7 +49,7 @@
 // 5. A stream that stands still with nothing more coming for 15 s is asked for again as one with an error is, and hls.js
 //    is told that such a segment has timed out ("a stream gone silent", below).
 // 6. What a Play asks for first is held in the same way ("Play pressed", below).
-// A note says so (jellyfin-web's toast) once playback stands still for it.
+// A note says so (jellyfin-web's toast) once playback stands still for it, unless it is paused.
 // Every failure but the server's being away (serverIsAway) is Jellyfin's to handle, and so is an element's once the
 // server is back where the stream can't be taken up at a place: a file converted as it is sent, or HLS played by the
 // browser itself.
@@ -57,7 +59,9 @@
 var ASK_EVERY = 2000;
 var SILENT_FOR = 15000, LOOK_EVERY = 5000; // a stream with nothing coming
 var NO_ANSWER_AFTER = 10000; // a request on a connection that died can hang for minutes; hls.js's own limit, too
+var REST_AFTER = 60000; // what is paused on a hidden page (rests)
 var ANSWERS_SOON = 1000;
+var pressesHeard = false; // hearPresses
 var passingOn = false; // an element's error handed on to jellyfin-web
 var stoodStillAt = 0; // when playback last stood still for the server
 var ANOTHER_BREAK = 90000; // so long after that, it is another time (a hidden page's timers run once a minute)
@@ -94,10 +98,40 @@ function startedPlayer() {
     return webPlayer(player) && player.streamInfo && player.streamInfo.started && !streamEnded(player) ? player : null;
 }
 
+// A failed try for a stream, paused or not. Whether it rests now, asked for again onceWanted: paused on a hidden page, the
+// server away for REST_AFTER. wait: what the time is kept on, 0 once the server has answered: a wait, or an hls.js's config.
+function rests(wait, paused) {
+    var now = Date.now();
+    wait.__wcfAwaySince = wait.__wcfAwaySince || now;
+    return document.hidden && paused && now - wait.__wcfAwaySince >= REST_AFTER;
+}
+
+// fn(), once el is played, or the page shown (shownToo). Returns what does so at once.
+function onceWanted(el, shownToo, fn) {
+    var over = function () {
+        el.removeEventListener('play', over);
+        document.removeEventListener('visibilitychange', shown);
+        fn();
+    };
+    var shown = function () {
+        if (!document.hidden) {
+            over();
+        }
+    };
+    el.addEventListener('play', over);
+    if (shownToo) {
+        document.addEventListener('visibilitychange', shown);
+    }
+    return over;
+}
+
 // Playback stands still for the server, said at each try: noted at the first, by jellyfin-web's toast (Dashboard.alert
-// with a text, dashboard.js v12.4 174-179).
-function standsStill() {
+// with a text, dashboard.js v12.4 174-179). Not of what is paused: it won't go on by itself.
+function standsStill(paused) {
     var now = Date.now(), another = now - stoodStillAt > ANOTHER_BREAK;
+    if (paused) {
+        return;
+    }
     stoodStillAt = now;
     if (another) {
         noteToUser('Connection lost. Playback goes on by itself when it is back.');
@@ -115,17 +149,20 @@ function noteToUser(text) {
 // Rule 1. config: the hls.js's the loader is for. shouldRetry hears of each failed try that hasn't timed out, and alone
 // decides (hls.js 1.6.16, src/utils/xhr-loader.ts). A refusal is asked for once more: a server that stops, its
 // conversions first, answers 500 for the segment being made (seen live on 12.4, ffmpeg stopped with it as systemd does)
-// or 404 (DynamicHlsController.cs v12.4 1980-1994).
-function waitForServer(config) {
+// or 404 (DynamicHlsController.cs v12.4 1980-1994). loader: hls.js counts a segment's 120 s from its first try, so that
+// the one that comes after a longer wait would be cut off at its first byte: each try has its own.
+function waitForServer(config, loader) {
     var told = false, refused = 0;
     return {
         maxNumRetry: Infinity, retryDelayMs: ASK_EVERY, maxRetryDelayMs: ASK_EVERY,
         shouldRetry: function (policy, tries, timedOut, response) {
             var player = playerOf(config);
-            if (!player || !serverPath(response.url)) {
+            if (!player) {
                 return false;
             }
+            loader.stats.loading.start = window.performance.now();
             if (!serverIsAway(response.code)) {
+                config.__wcfAwaySince = 0;
                 refused++;
                 if (refused < 2) {
                     return true;
@@ -134,11 +171,14 @@ function waitForServer(config) {
                 return false;
             }
             refused = 0;
+            if (restsUnwanted(player)) {
+                return false; // its loader is gone
+            }
             if (!told) {
                 told = true;
                 applied('server-wait', 'waited for the server to answer (' + response.code + ') with more of a video');
             } else if (runDry(player)) {
-                standsStill();
+                standsStill(loadElement(player).paused);
             }
             return true;
         }
@@ -149,6 +189,23 @@ function waitForServer(config) {
 function playerOf(config) {
     var player = startedPlayer(), hls = player && player._hlsPlayer;
     return hls && hls.config === config ? player : null;
+}
+
+// At a try of a player's hls.js that failed or timed out: whether it loads nothing more until the player is wanted again.
+// Its stopLoad ends all its loaders, and startLoad goes on from the place, as jellyfin-web has it do after an error
+// (htmlMediaHelper.js v12.4 314).
+function restsUnwanted(player) {
+    var hls = player._hlsPlayer, el = loadElement(player);
+    if (!el || !rests(hls.config, el.paused)) {
+        return false;
+    }
+    onceWanted(el, true, function () {
+        if (player._hlsPlayer === hls) {
+            hls.startLoad(el.currentTime);
+        }
+    });
+    hls.stopLoad();
+    return true;
 }
 
 // Whether a player has nothing more to play (readyState under HAVE_FUTURE_DATA).
@@ -163,12 +220,21 @@ function waitingLoader(Loader) {
     return function (config) {
         var loader = new Loader(config);
         beforeMethod(loader, 'load', function (self, args) {
-            if (args[0].type !== 'manifest') {
+            if (args[0].type !== 'manifest' && serverPath(args[0].url)) {
                 // the segment and playlist loaders' own copy, its retries taken out
-                args[1].loadPolicy.errorRetry = waitForServer(config);
+                args[1].loadPolicy.errorRetry = waitForServer(config, self);
                 if (args[0].frag) { // a playlist, short, has 20 s for all of it
                     timeOutSilence(self, config);
                 }
+                beforeMethod(args[2], 'onSuccess', function () { // the callbacks of this load alone
+                    config.__wcfAwaySince = 0;
+                }, 'a video\'s segment');
+            }
+        }, 'a video\'s segment');
+        beforeMethod(loader, 'loadtimeout', function (self) { // a try that a dead connection swallowed: its loader hears no more
+            var player = playerOf(config);
+            if (player && serverPath(self.context.url)) {
+                restsUnwanted(player);
             }
         }, 'a video\'s segment');
         return loader;
@@ -236,12 +302,14 @@ function reportRefusal(player, code) {
 
 // The retry asks for the stream the server had opened (1717, 1757), which it has no more after a restart: with no
 // LiveStreamId it opens the channel anew. And it takes the picture as it is again only for a stream that isn't a retry's
-// already (by its address, 3505-3523). Once a minute: a channel that fails as often is Jellyfin's to give up.
+// already (by its address, 3505-3523). An M3U channel gets the same id again: what is noted of the old one (opening) goes.
+// Its media source keeps the id, for a stop's report (2221) to close the channel should it have been opened by then.
+// Once a minute: a channel that fails as often is Jellyfin's to give up.
 function openAnew(player, stream) {
     var now = Date.now();
     if (now - (player.__wcfOpenedAnew || 0) > 60000) {
         player.__wcfOpenedAnew = now;
-        stream.liveStreamId = null;
+        stream.liveStreamId = stream.__wcfLive = null;
         stream.url = stream.url.replace(/&(TranscodeReasons|Allow(Video|Audio)StreamCopy)=[^&]*/gi, '');
     }
 }
@@ -249,8 +317,7 @@ function openAnew(player, stream) {
 // ------------------------------------------------------------------ server-wait: a file played as it is
 
 // Rule 2. The stream keeps its wait until it has loaded again: a load that fails, the server gone once more, goes back to
-// waiting. The browser says 4 for it (MEDIA_ERR_SRC_NOT_SUPPORTED), having nothing of the stream yet. Chromium pauses the
-// element too, and it stays paused, at its place: nothing tells that pause from the user's.
+// waiting. The browser says 4 for it (MEDIA_ERR_SRC_NOT_SUPPORTED), having nothing of the stream yet.
 function onMediaError(e) {
     var el = e.target;
     if (passingOn || !el.error) { // an image's, a script's
@@ -275,7 +342,34 @@ function newWait(player, el, silent) {
     return (stream.__wcfWait = {
         el: el, player: player, stream: stream, placed: before ? before.placed : hasPlace(el),
         error: el.error, silent: silent || null, refused: false,
-        wasAway: !!(before && before.silent) // its connection given up at last
+        wasAway: !!(before && before.silent), // its connection given up at last
+        plays: !!(before && before.plays), // for an error 4 (isPaused)
+        wake: null // what asks again at a Play
+    });
+}
+
+// Whether what waits is paused, for its element's pause after an error 4 isn't the user's: Chromium pauses it, and a Play
+// then fires no 'play' and does nothing. There the wait tells what was asked last (plays, hearPresses).
+function isPaused(wait) {
+    return wait.error && wait.error.code === 4 ? !wait.plays : wait.el.paused;
+}
+
+// Every play and pause called on what loads again, from its first load on: only then can an error 4 be a wait's.
+function hearPresses() {
+    if (pressesHeard) {
+        return;
+    }
+    pressesHeard = true;
+    ['play', 'pause'].forEach(function (name) {
+        beforeMethod(window.HTMLMediaElement.prototype, name, function (el) { // on the class: app-autoplay is there too
+            var player = startedPlayer(), wait = player && player.streamInfo.__wcfWait;
+            if (wait && wait.el === el) {
+                wait.plays = name === 'play';
+                if (wait.plays && wait.wake) {
+                    wait.wake();
+                }
+            }
+        }, 'a ' + name + ' while the server is away');
     });
 }
 
@@ -317,17 +411,31 @@ function askForStream(wait) {
     });
 }
 
+function askOnceWanted(wait, shownToo) {
+    wait.wake = onceWanted(wait.el, shownToo, function () {
+        wait.wake = null;
+        askForStream(wait);
+    });
+}
+
 function streamAnswered(wait, status) {
     var waited = wait.wasAway || wait.silent, away = serverIsAway(status), refused = !away && status >= 400;
     // One that can't be taken up at its place is Jellyfin's to start again, as another: only slow, for all that is known,
     // it has four times as long.
     var left = wait.silent && !away ? silenceLeft(wait.silent, wait.placed || wait.wasAway || refused ? 1 : 4) : 0;
+    if (!away) {
+        wait.__wcfAwaySince = 0;
+    }
     if (away) {
         if (waited) {
-            standsStill();
+            standsStill(isPaused(wait));
         }
         wait.wasAway = true;
-        setTimeout(askForStream, ASK_EVERY, wait);
+        if (rests(wait, isPaused(wait))) {
+            askOnceWanted(wait, true);
+        } else {
+            setTimeout(askForStream, ASK_EVERY, wait);
+        }
     } else if (refused && wait.silent && !wait.refused) { // asked for once more, as a segment is (waitForServer)
         wait.refused = true;
         setTimeout(askForStream, ASK_EVERY, wait);
@@ -335,11 +443,8 @@ function streamAnswered(wait, status) {
         setTimeout(askForStream, Math.max(left, ASK_EVERY), wait);
     } else if (waited && status < 400 && wait.placed) {
         loadAgain(wait);
-    } else if (waited && wait.el.paused && (!wait.error || wait.error.code === 2)) {
-        // Jellyfin's retry plays: asked for again once the user does (no 'play' comes from an element with a 4)
-        wait.el.addEventListener('play', function () {
-            askForStream(wait);
-        }, { once: true });
+    } else if (waited && isPaused(wait)) { // Jellyfin's retry plays: once the user does
+        askOnceWanted(wait, false);
     } else {
         wait.stream.__wcfWait = null;
         if (wait.silent) {
@@ -358,8 +463,9 @@ function streamAnswered(wait, status) {
 // Loading takes the speed back to 1x, and a file's audio track back to its first (where the element has the file's
 // tracks: Safari, some TVs).
 function loadAgain(wait) {
-    var el = wait.el, place = el.currentTime, speed = el.playbackRate, plays = !el.paused;
-    el.autoplay = plays;
+    var el = wait.el, place = el.currentTime, speed = el.playbackRate;
+    hearPresses();
+    wait.plays = el.autoplay = !isPaused(wait);
     el.src = el.src.split('#')[0]; // loads it; without the place it was opened at (#t=)
     el.currentTime = place; // before anything has loaded, where it will start
     el.playbackRate = speed;
@@ -371,7 +477,7 @@ function loadAgain(wait) {
         lookLonger(wait.silent);
         wait.silent = null;
     }
-    if (plays) {
+    if (wait.plays) {
         el.play().catch(noop);
     }
     applied('server-wait', 'went on with a stream at ' + clock(place * 10000000) + ' once the server answered');
@@ -885,8 +991,9 @@ var INSTANT_MIX = /\/InstantMix\b/i;
 
 function playPicked(pm, options, play) {
     if (themePlay(options)) {
-        if (heldMove) { // a page opened while the queue waits: answered as played, the page's end would stop the queue
-            return Promise.reject(new Error('the queue waits for the server'));
+        if (heldMove) {
+            // A page opened while the queue waits. Answered as played, its end would stop the queue; refused, nothing hears it.
+            return new Promise(noop);
         }
         var theme = play();
         if (theme && typeof theme.then === 'function') {

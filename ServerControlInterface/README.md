@@ -39,8 +39,9 @@ recordings are running, and which plugins are waiting for the restart. Then you 
 
 The dialog opens with **Now** chosen, whether or not someone is watching: most streams go on by themselves after a
 restart (*Playback during a restart*). When Jellyfin has restarted since the dialog opened, nothing is done until you have
-seen that and ask again. A restart another administrator scheduled meanwhile isn't replaced unseen either, but **Now**
-restarts whatever is scheduled.
+seen that and ask again (with the restart card on, the dialog closes and the card tells of that restart, once the
+server can be read). A restart another administrator scheduled meanwhile isn't replaced unseen either, but **Now** restarts
+whatever is scheduled.
 
 A scheduled restart is kept by the server, so you can close the page. While one is waiting, the dashboard shows it in the corner with **Cancel restart** and **Restart now…**, and the plugin's settings
 page lists it too. It is kept in memory: a restart for any other reason, a crash included, clears it. One the server
@@ -55,7 +56,8 @@ image's own supervisor, often starts Jellyfin again at once: Jellyfin's Docker g
 (`docker stop` or `podman stop`). Outside a container, it says Jellyfin stays stopped unless a service manager starts
 it again. The plugin can't see a restart policy or a service manager, so it never says which will happen. Then
 **Cancel**, **Restart instead** (the Restart dialog above), or **Shut down**, which Recent restarts lists with who
-asked.
+asked. As in the Restart dialog, nothing is done when Jellyfin has restarted since it opened, until you have seen that
+and ask again.
 
 The plugin also holds any other restart or shutdown request from the web client for the same dialog (axios and fetch
 both). If Jellyfin's page ever changes so a button isn't recognised, Jellyfin's own restart and shutdown still work,
@@ -118,8 +120,8 @@ Left to itself, Jellyfin waits up to 30 seconds, each time it stops, for a film 
   refuses the rest: on its own, a phone got the page without this plugin until it was loaded again, and a computer
   "Server Unavailable". The page now shows Jellyfin's logo until Jellyfin is ready, then opens as usual. A start of over
   30 seconds still says "Server Unavailable". This needs the dialog, the restart card, the health alerts or maintenance
-  mode on, as the page has nothing of this plugin otherwise. Another plugin's script waits only if that plugin has it
-  wait (DogEar does); otherwise it is missing until the page is loaded again.
+  mode on, as the page has nothing of this plugin otherwise. Another plugin's script waits only if that plugin, or Web
+  Client Fixes for it, has it wait; otherwise it is missing until the page is loaded again.
 
 What it doesn't cover:
 - A download is cut off as Jellyfin stops, even one that the 30 seconds would have been enough for. The browser may offer
@@ -194,7 +196,8 @@ worst first, each with what to do about it; then the detail:
   named.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
   asking for.
-- **Scheduled tasks that failed** the last time they ran, with the error.
+- **Scheduled tasks that failed** the last time they ran, with the error. A task whose last result Jellyfin
+  can't open is named too; the server's log says why.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
   of long logs only, and says how much, and when the newest entry it read was written. When that takes over 30
@@ -212,7 +215,8 @@ problem*, the first three findings, **Dismiss** (those shown; the rest come up) 
 finding stays quiet on that device until it changes (a disk from low to full, a task that fails again after it
 succeeded, another unclean start), or until that device hasn't had it from the server for a day: gone for a day and
 back, or a day without a look at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet, and so
-does a task that goes on failing, through a restart of Jellyfin too. While a drive or share doesn't answer, the card
+does a task that goes on failing, through a restart of Jellyfin too (unless Jellyfin can't read its last result by then:
+whether it succeeded meanwhile isn't known, so its next failure is told). While a drive or share doesn't answer, the card
 keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin waiting for a
 restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own, but a change to it
 that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the settings: no check
@@ -439,7 +443,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   it asks `Ping` once a second (giving up on an answer after 10 seconds), and at once when the tab comes back to the
   front. A page signed in to another server (jellyfin-web's `multiserver`, told by the server's id, which the script's
   address carries) shows nothing of this one. The build strips the script's comments; the plugin compresses it once at
-  the smallest size (about 16 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
+  the smallest size (about 17 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
 - With the dialog, the card and the health alerts all off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
   an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.
@@ -511,7 +515,8 @@ after it, and saves screenshots.
 
 `live-playback.js` plays a film of its own (300 MB, made once with ffmpeg) in a browser and restarts Jellyfin twice. It
 checks that Jellyfin is back within 15 seconds, that the film plays on without standing still, and that `PlaybackInfo`,
-asked as Jellyfin starts, waits for its answer.
+asked as Jellyfin starts, waits for its answer. A page opened then asks for sci.js without a version, and gets it once
+Jellyfin is ready.
 
 `live-shutdown.js` uses the dashboard's Shut down button. On a phone, the form opens instead of Jellyfin's confirm,
 Cancel leaves the server up, and Restart instead restarts it from the Restart dialog. On a desktop, Shut down stops

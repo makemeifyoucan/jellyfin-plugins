@@ -33,6 +33,16 @@ test('stream-stop', async check => {
     check('stream-stop: ...and that once', t.stops() === 1 && t.stopped().length === 1 && appliedCount(t.w, 'stream-stop') === 2);
 });
 test('stream-stop', async check => {
+    // Another plugin's listener reads the player's state as Jellyfin lets go of it, its stream gone.
+    const t = await streamStops(['stream-stop']), read = [];
+    t.w.Events.on(t.pm, 'playerchange', (e, now) => {
+        if (!now) { try { read.push(!!t.pm.getPlayerState(t.player)); } catch (error) { read.push(error.message); } }
+    });
+    await t.change(); await t.info(); await t.encodings();
+    await t.stop();
+    check('stream-stop: the player\'s state read as it is let go of', read.join() === 'true' && t.stops() === 1, read.join() + ' ' + t.stops());
+});
+test('stream-stop', async check => {
     // The quality changed, then a seek to 20 s on once the new stream has its first part (not playing yet), and a Stop:
     // where Jellyfin has the player, not where the new stream started.
     const t = await streamStops(['stream-stop']);

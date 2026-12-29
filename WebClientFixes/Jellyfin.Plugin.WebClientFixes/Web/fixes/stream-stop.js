@@ -86,7 +86,7 @@ function userStopped(player, changing, before, dispatch) {
                 return function (p) {
                     var state = own.apply(this, arguments);
                     var play = p === player && state && state.PlayState;
-                    if (play && !(play.PositionTicks > 0) && !play.Failed) { // else read right, or loading-place's
+                    if (play && player.streamInfo && !(play.PositionTicks > 0) && !play.Failed) { // else read right, or loading-place's
                         play.PositionTicks = placeOf(player);
                     }
                     return state;

@@ -126,6 +126,8 @@ function withPlayNumber(n, make) {
     }
 }
 
+// ------------------------------------------------------------------ a number for each play: its three steps
+
 // Step 1: the copy of its item, the first handed over, for a play 12.4 may ask the intros of. What else 12.4 goes by
 // (the user's setting, a channel, a recording in progress: 250-264, 266) only leaves a copy nothing needed.
 function ownItem(options) {
@@ -290,6 +292,8 @@ function playNumber(stream) {
     return stream.__wcfPlay;
 }
 
+// ------------------------------------------------------------------ a number for each play: a press's, and Jellyfin's own next item
+
 // Next, Previous and a queue's entry (nextTrack, previousTrack, setCurrentPlaylistItem) are plays too, each with a number:
 // playbackManager hands such a play the options the queue's item has (3099, 3222, 3250), one object for all its plays.
 // While the call runs, the item has a copy of them instead, with the press's number, which that play alone goes on with
@@ -297,26 +301,42 @@ function playNumber(stream) {
 // is such a press, but no pick of the user's (own).
 var presses = []; // their numbers
 var PRESSES_AT_MOST = 20;
-// Jellyfin's own last one: { n, newest: the newest play at the item's end, done: come, refused or failed }.
+// Jellyfin's own last one: { n, newest: the newest play at the item's end, done: come, refused or failed,
+// asked: Jellyfin's question for the user }.
 var ownPress = {};
 var PRESS_CHANGES = ['fullscreen', 'isFirstItem', 'mediaSourceId', 'startPositionTicks'];
+var endNow = null; // in the turn of an item's end with a next one: the ownPress to come
 var ownNext = null; // in the turn Jellyfin's own Next comes in, if it does: its ownPress
 var cancelling = false; // as a play is cancelled, until what ends it has run
 
-// At an item's end, with a next one. Jellyfin asks for the user right after this (3594-3599), then calls nextTrack, or
-// doesn't (a video with "Play next episode automatically" off, the queue emptied since): that turn is told by the same
-// question asked first, which the API client answers from its cache. In any other turn a Next is the user's, also one
-// that names no player (a keyboard's or a remote's: inputManager.js v12.4 126).
+// At an item's end, with a next one. Jellyfin asks for the user right after this, in the same turn (3594-3599), and once
+// that is answered calls nextTrack, or doesn't (a video with "Play next episode automatically" off, the queue emptied
+// since): that turn is told by the same answer, heard first (userAsked). The API client may have to ask the server for
+// the user (its own copy is dropped at each change of the user's settings), which takes as long as it takes. In any
+// other turn a Next is the user's, also one that names no player (a keyboard's or a remote's: inputManager.js v12.4 126).
 function ownNextComes() {
-    var end = { n: keepPlayNumber(), newest: newestPlay, done: false }; // numbered here: a Stop from here on is after it
-    window.ApiClient.getCurrentUser().then(function () {
-        ownNext = end;
-        setTimeout(function () {
-            if (ownNext === end) {
-                ownNext = null;
+    endNow = { n: keepPlayNumber(), newest: newestPlay, done: false }; // numbered here: a Stop from here on is after it
+    Promise.resolve().then(function () { endNow = null; });
+}
+
+// At each getCurrentUser of an API client's, user its answer. Others may ask at an item's end too, as they hear of it
+// (still-watching): Jellyfin's question is that turn's last (3578-3597).
+function userAsked(self, args, user) {
+    var end = endNow;
+    if (end) {
+        end.asked = user;
+        user.then(function () {
+            if (end.asked !== user) {
+                return;
             }
-        }, 0);
-    }, noop);
+            ownNext = end;
+            setTimeout(function () {
+                if (ownNext === end) {
+                    ownNext = null;
+                }
+            }, 0);
+        }, noop);
+    }
 }
 
 // At a playbackcancelled: what ends the play it was made for runs within this turn's promises (2408-2415). No timer:
@@ -425,6 +445,8 @@ function playOver(n) {
     playSettled(n);
 }
 
+// ------------------------------------------------------------------ a number for each play: the hooks
+
 // Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
 function songOrVideoPlayer(player) {
     return jellyfinPlayer(player) && (player.canPlayMediaType('Audio') || player.canPlayMediaType('Video'));
@@ -447,6 +469,9 @@ if (on['skipped-load'] || on['next-stop']) {
         }
         onPlaybackEvent(pm, 'playbackcancelled', noteCancelled);
     });
+    whenSet('ApiClient', function (client) { // on its class: each server has an API client of its own
+        afterMethod(Object.getPrototypeOf(client), 'getCurrentUser', null, userAsked);
+    });
 }
 
 // Step 2, for those and server-wait.
@@ -457,7 +482,9 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             // the item about to play, asked about already (3643).
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
-            if (next && (on['skipped-load'] || on['next-stop'])) {
+            // The next one's in another player, a second playbackstop follows its nextTrack, with the same state (3602-3608).
+            if (next && !info.state.__wcfEnded && (on['skipped-load'] || on['next-stop'])) {
+                info.state.__wcfEnded = true;
                 attempt('playbackstop', ownNextComes, []);
             }
             Promise.resolve().then(function () { askedAhead = null; });

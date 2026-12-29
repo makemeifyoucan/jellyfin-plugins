@@ -1,7 +1,7 @@
 // ================================================================ telling the server: after the sign-in, with a count (0.11)
 'use strict';
 const {
-    addMedia, appliedCount, buggyPm, noteTimers, pending, reported, runAll, runNext, setup, shiftClock, test, wait
+    addMedia, appliedCount, buggyPm, hidePage, noteTimers, pending, reported, runAll, runNext, setup, shiftClock, test, wait
 } = require('../shared');
 
 test('reports', async check => {
@@ -74,7 +74,7 @@ test('reports', async check => {
     const { w } = await setup(['wake-audio'], { apiClient: false });
     const looks = [], sent = [];
     noteTimers(w, looks, ms => ms >= 1000);
-    const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+    const hide = hidden => hidePage(w, hidden);
     const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
     a.className = 'mediaPlayerAudio hide';
     ctx.createMediaElementSource(a);
@@ -138,7 +138,7 @@ test('reports', async check => {
     await t.step('a');
     await t.step('b');
     const waited = t.applied().join() === '1' && pending(t.timers).length === 1;
-    const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+    const hide = hidden => hidePage(w, hidden);
     hide(true);
     await wait(50);
     check('report: the page hidden while a step waits for its minute: sent then', waited && t.applied().join() === '1,1', t.applied().join());
@@ -177,7 +177,7 @@ test('reports', async check => {
     t.answer = () => new Promise(resolve => { answer = resolve; });
     await t.step('a');
     await t.step('b');
-    const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+    const hide = hidden => hidePage(w, hidden);
     hide(true);
     hide(false);
     t.answer = () => Promise.resolve();

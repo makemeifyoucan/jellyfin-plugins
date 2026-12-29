@@ -28,14 +28,23 @@ const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 
 const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 async function jellyfinPlayback(fixes, opts = {}) {
-    let media = null, pm = null;
-    const users = []; // those who wait for the user with playbackManager, at its gate: answered first
+    let media = null, pm = null, jellyfinAsks = false, ended = null;
+    // apiClient.getCurrentUser: the promises that wait for the user with playbackManager, at its gate, are answered first.
+    // The fake's own question at an item's end goes to that gate alone, so it is asked for it below, in the same turn.
+    // opts.userAsked(answer): the API client has no user of its own, so each question goes to the server, and another than
+    // playbackManager asks too as an item ends, before it (still-watching does): answer() is that one's.
+    const users = [];
     const s = await setup(fixes, { audio: false, hash: opts.hash, ua: opts.ua, before: win => {
         media = installFakeMedia(win);
         media.defaultDuration = 180;
         if (opts.app) { win.NativeInterface = {}; }
         if (!opts.eventsLate) { eventsOf(win); }
-        if (win.ApiClient) { win.ApiClient.getCurrentUser = () => new win.Promise(resolve => { if (pm.userHeld) { users.push(resolve); } else { win.setTimeout(resolve, 0); } }); }
+        if (win.ApiClient) {
+            delete win.ApiClient.getCurrentUser; // its class's
+            Object.setPrototypeOf(win.ApiClient, { getCurrentUser: () => new win.Promise(resolve => {
+                if (opts.userAsked && !jellyfinAsks) { opts.userAsked(resolve); } else if (pm.userHeld) { users.push(resolve); } else { win.setTimeout(resolve, 0); }
+            }) });
+        }
         if (opts.before) { opts.before(win); }
     } });
     const w = s.w, deps = makeDeps(w, null, { profile: opts.profile || DIRECT_PLAY });
@@ -66,7 +75,18 @@ async function jellyfinPlayback(fixes, opts = {}) {
     const hand = () => { w.NavigationHelper = { playbackManager: pm }; };
     if (opts.registered) { players.forEach(player => pluginManager.register(player)); }
     if (opts.made) { opts.made(pm, { audio, video }); }
-    if (!opts.unseen) { w.Events.on(pm, 'playerchange', () => {}); }
+    if (!opts.unseen) {
+        w.Events.on(pm, 'playerchange', () => {});
+        w.Events.on(pm, 'playbackstop', (e, info) => { // after the fixes
+            if (!w.ApiClient || !w.ApiClient.getCurrentUser) { return; }
+            if (opts.userAsked && info.state.NextItem) { w.ApiClient.getCurrentUser(); }
+            jellyfinAsks = true;
+            try { // once for an end: not at the second stop, for a next item in another player
+                if (info.state.NextItem && info.state !== ended) { ended = info.state; w.ApiClient.getCurrentUser(); }
+            } catch (error) { /* a test's own event, or API client, that fails */ }
+            jellyfinAsks = false;
+        });
+    }
     // stopReports(): where each stop was reported, in seconds; starts(): how many starts were reported; started(n):
     // once there are more than n.
     const stopReports = () => pm.reports.filter(r => r.kind === 'stopped').map(r => r.PositionTicks / 10000000);

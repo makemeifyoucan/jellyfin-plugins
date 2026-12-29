@@ -82,7 +82,7 @@ public sealed class AndroidSignIns : IHostedService
         // All three are the app's own text, as long as a request's headers may be: kept at the lengths FixLog has.
         var id = KeptId.Of(session.DeviceId);
         var key = (session.RemoteEndPoint, id);
-        var signIn = new SignIn(id, string.IsNullOrEmpty(session.DeviceName) ? "an Android device" : FixLog.Clean(session.DeviceName, 100)!, FixLog.Clean(session.Client, 100)!, now);
+        var signIn = new SignIn(id, string.IsNullOrEmpty(session.DeviceName) ? "an Android device" : FixLog.Clean(session.DeviceName, 100), FixLog.Clean(session.Client, 100), now);
         lock (_lock)
         {
             // The one seen longest ago is a stale one while there are any (Find passes them over anyway).

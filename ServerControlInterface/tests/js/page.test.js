@@ -65,7 +65,7 @@ async function open(status, opts = {}) {
         ajax: o => {
             shown.ajax.push(o);
             const status = opts.ajaxFails === true ? 500 : opts.ajaxFails;
-            return status ? Promise.reject(Object.assign(new Error(String(status)), { status })) : Promise.resolve();
+            return status ? Promise.reject(Object.assign(new Error(String(status)), { status, json: () => Promise.resolve({ BootId: opts.runs }) })) : Promise.resolve();
         }
     };
     // opts.knows: the page script says what it knows (state(), as sci.js does), and its refresh() reads the server's state
@@ -523,13 +523,20 @@ run(async () => {
     }
     {
         // Asked of the start the page shows: Jellyfin restarted since, so it isn't restarted again, and the page shows it now.
-        const { doc, shown, state } = await open({ BootId: 'boot-1', History: [], Plan: null }, { confirm: true, ajaxFails: 412 });
+        const { doc, shown, state } = await open({ BootId: 'boot-1', History: [], Plan: null }, { confirm: true, ajaxFails: 412, runs: 'boot-2' });
         const gets = shown.gets;
         state.status = { BootId: 'boot-2', History: [], Plan: null };
         doc.querySelector('#sciRestart').click();
         await wait(20);
         check('Restart… without the page script, Jellyfin restarted since the page was drawn (412): nothing done, said, the state asked again', JSON.parse(shown.ajax[0].data).BootId === 'boot-1' &&
             /already restarted/.test(shown.alerts.join()) && shown.alerts.length === 1 && shown.gets === gets + 1, shown.ajax[0].data + ' ' + shown.alerts.join(' | '));
+        const read = shown.ajax.length;
+        state.status = new Error('503');
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('...asked again: of the start that runs, also when the state can\'t be read', JSON.parse(shown.ajax[read].data).BootId === 'boot-2' && JSON.parse(shown.ajax[read + 1].data).BootId === 'boot-2', shown.ajax[read + 1].data);
     }
     {
         const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 502 });

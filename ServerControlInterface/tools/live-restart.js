@@ -40,6 +40,16 @@ const out = path.resolve(process.argv[2] || 'live-restart');
 
         check(`${device}: Now hides the viewers' message`, !(await dialog.locator('[data-part="messageBox"]').isVisible()));
         if (device === 'desktop') {
+            // Asked of another start: refused, naming the one that runs, as the settings pages ask it and as the script does.
+            const named = await page.evaluate(async () => {
+                const data = JSON.stringify({ Mode: 'now', BootId: 'another' });
+                const url = ApiClient.getUrl('ServerControlInterface/Restart');
+                const pages = await ApiClient.ajax({ type: 'POST', url, data, contentType: 'application/json' }).then(() => 'taken', async r => r.status + ' ' + (await r.json()).BootId);
+                const script = await fetch(url, { method: 'POST', body: data, headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `MediaBrowser Token="${ApiClient.accessToken()}"` } });
+                const ping = await (await fetch(ApiClient.getUrl('ServerControlInterface/Ping'))).json();
+                return [pages, script.status + ' ' + (await script.json()).BootId, '412 ' + ping.bootId];
+            });
+            check('desktop: a restart asked of another start is refused, naming the one that runs', new Set(named).size === 1 && !/undefined/.test(named[0]), named.join(', '));
             // A restart in 30 minutes: it shows in the corner and on the settings page, and Cancel takes it back.
             await dialog.locator('[data-mode="countdown"]').click();
             await dialog.locator('[data-part="minutes"]').fill('30');

@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Plugins;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -15,7 +16,7 @@ using Microsoft.Extensions.Hosting;
 
 static class Playback
 {
-    private const string Item = "90e99a49212fb89643d3911610cce4a1";
+    internal const string Item = "90e99a49212fb89643d3911610cce4a1";
     private static readonly TimeSpan HostWait = TimeSpan.FromSeconds(6);
 
     public static async Task Run(Action<string, bool, string?> check)
@@ -140,14 +141,46 @@ static class Playback
             refused.StatusCode == HttpStatusCode.ServiceUnavailable && stillHeld && stopped < TimeSpan.FromSeconds(3),
             $"{(int)refused.StatusCode} held={stillHeld} {stopped.TotalSeconds:0.0} s");
         await held.ContinueWith(_ => { }, TaskScheduler.Default);
+
+        // A device that goes while its request waits: nobody is left to answer. Jellyfin's 503 would be written to a
+        // connection that has gone, which fails, and Jellyfin logs that as an error (12.4's ExceptionMiddleware.cs:77).
+        List<string> logged = [];
+        (app, url) = await StartAsync(root, () => false, around: new Around(async (context, rest) =>
+        {
+            try
+            {
+                await rest(context);
+                lock (logged) { logged.Add("over"); }
+            }
+            catch (Exception ex)
+            {
+                lock (logged) { logged.Add(ex.GetType().Name); }
+            }
+        }));
+        foreach (var path in new[] { $"/Videos/{Item}/stream.mp4", "/" + ScriptInjectionStartupFilter.ScriptPath })
+        {
+            using var gone = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await http.GetAsync(url + path, gone.Token).ContinueWith(_ => { }, TaskScheduler.Default);
+        }
+
+        await TwoCopies.Until(() => { lock (logged) { return logged.Count == 2; } });
+        check("playback: a request whose device goes while it waits, a player's or the script's, ends without an error", logged is ["over", "over"], string.Join(", ", logged));
+        await StopAsync(app);
     }
 
     // How many bytes an answer with an end has, sent over a second.
     private const long Finite = 10 * 1000;
 
-    private static Task<(WebApplication App, string Url)> StartAsync(string root, Func<bool> ready, Action? late = null) =>
+    private static Task<(WebApplication App, string Url)> StartAsync(string root, Func<bool> ready, Action? late = null, IStartupFilter? around = null) =>
         TwoCopies.Host(Directory.CreateDirectory(Path.Combine(root, "web")).FullName, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.Configure<HostOptions>(o => o.ShutdownTimeout = HostWait),
+            services =>
+            {
+                services.Configure<HostOptions>(o => o.ShutdownTimeout = HostWait);
+                if (around is not null)
+                {
+                    services.AddSingleton(around);
+                }
+            },
             services => services.AddSingleton<IStartupFilter>(new Around(async (context, _) => await Answer(context, late))), ready);
 
     private static async Task Answer(HttpContext context, Action? late)
