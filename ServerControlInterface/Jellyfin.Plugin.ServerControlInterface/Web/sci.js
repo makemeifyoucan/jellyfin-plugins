@@ -872,11 +872,11 @@
             mon.phase = 'starting';
             return;
         }
-        if (!known && !mon.wentDown && !(ping.without && mon.oldBoot)) {
+        if (!known && !mon.wentDown && !(ping.without && old)) {
             // No ids to compare (its first start unknown) and never seen down: still stopping. Not when the server is up
             // without the plugin: the start followed had it (its id is known), so this is another one, seen down or not (the
             // computer asleep meanwhile). The one answering is known from here on: a look that fails while it stops is no restart.
-            mon.firstSeen = ping.bootId;
+            mon.firstSeen = mon.firstSeen || ping.bootId;
             giveUp();
             return;
         }
@@ -2129,8 +2129,7 @@
             kind: kind,
             mode: preset || null,
             // At first of what the page knows, should the dialog's own look fail (bootNow: a quick check may have told of a
-            // newer start than the status). Refused as old, it is empty until the server is read again: if that fails,
-            // nothing is compared.
+            // newer start than the status). Refused as old, what the refusal named (refusedAsOld).
             asks: asksOf(bootNow, status && status.Plan),
             returnFocus: document.activeElement,
             onKey: function (e) {
@@ -2422,14 +2421,21 @@
     var NOW_SAYS = ' since this page last looked. See above what it says now, and send it again only if you still want to.';
     var RESTARTED = 'Jellyfin has restarted' + NOW_SAYS;
     var SCHEDULED = 'A restart was scheduled' + NOW_SAYS;
+    var EITHER = 'Jellyfin has restarted, or a restart was scheduled,' + NOW_SAYS;
 
     // Asked once more it is sent, whether or not the server can be read by then: of the start that refused this one, and in
     // place of the plan that was in its way, as it named them (told). A plan not said to be there stays. That start is the one a
     // restart is followed from too: from the old one (follow), that would be over at the first look, before Jellyfin has stopped.
+    // Naming nothing (a proxy put its own page in place of the answer), nothing is compared the next time.
     function refusedAsOld(d, told) {
+        if (!told.BootId) {
+            d.asks = {};
+            bootNow = null;
+            return failLooking(d, EITHER);
+        }
         var planned = !d.asks.BootId || d.asks.BootId === told.BootId; // of no start: only a plan refuses that
         d.asks = { BootId: told.BootId, Replaces: planned && told.Plan || '' };
-        bootNow = told.BootId || null;
+        bootNow = told.BootId;
         failLooking(d, planned ? SCHEDULED : RESTARTED);
     }
 

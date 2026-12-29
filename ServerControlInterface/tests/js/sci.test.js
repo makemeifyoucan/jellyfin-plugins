@@ -251,7 +251,7 @@ function fakeFetch(server) {
                 }
                 if ((body.BootId && body.BootId !== server.boot)
                     || (body.Mode !== 'now' && 'Replaces' in body && server.plan && body.Replaces !== planOf(server).Id)) {
-                    return respond(412, { BootId: server.boot, Plan: server.plan ? planOf(server).Id : null }); // asked of the start before this one, or of another plan than there is
+                    return respond(412, server.bare412 ? {} : { BootId: server.boot, Plan: server.plan ? planOf(server).Id : null }); // asked of the start before this one, or of another plan than there is
                 }
                 if (body.Mode === 'now') {
                     server.restartRequests++;
@@ -292,7 +292,7 @@ function fakeFetch(server) {
                 }
                 const boot = new URL(url).searchParams.get('boot');
                 if (boot && boot !== server.boot) {
-                    return respond(412, { BootId: server.boot, Plan: server.plan ? planOf(server).Id : null });
+                    return respond(412, server.bare412 ? {} : { BootId: server.boot, Plan: server.plan ? planOf(server).Id : null });
                 }
                 server.shutdownRequests = (server.shutdownRequests || 0) + 1;
                 return respond(204, null);
@@ -3739,6 +3739,24 @@ run(async () => {
         await shut(t);
     }
     {
+        // A proxy's own page in place of the refusal's answer: which of the two it was isn't known, and the next press goes.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog('idle');
+        await armed(t);
+        server.plan = { Mode: 'at', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
+        server.statusStatus = 503;
+        server.bare412 = true;
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => /again only if you still want to/.test(t.dialog().textContent), 500);
+        const words = t.dialog().querySelector('[data-part="error"]').textContent;
+        await armed(t);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog(), 500);
+        check('dialog: refused, the answer naming nothing: says either, and asked again it is done', /Jellyfin has restarted, or a restart was scheduled, since/.test(words) && !t.dialog() && server.plan.Mode === 'idle', words);
+        await shut(t);
+    }
+    for (const plugin of [true, false]) {
         // The page never knew the start (its looks failed): the one that answers first is the one about to stop, and a look
         // that fails while it stops doesn't make it the one after.
         const server = makeServer();
@@ -3759,8 +3777,9 @@ run(async () => {
         const said = () => (t.card() ? t.card().textContent : 'no card');
         const early = said();
         server.boot = 'boot-2';
+        server.noPlugin = !plugin;
         await until(() => /is back/.test(said()), 1000);
-        check('restart: of a start the page never knew, a look failing before it stops: not told as back, and the next start is', server.lastBody.BootId === undefined && /is restarting/.test(early) && /is back/.test(said()), [server.lastBody.BootId, early, said()].join(' | '));
+        check('restart: of a start the page never knew' + (plugin ? '' : ', up again without the plugin') + ', a look failing before it stops: not told as back, and the next start is', server.lastBody.BootId === undefined && /is restarting/.test(early) && /is back/.test(said()), [server.lastBody.BootId, early, said()].join(' | '));
         await shut(t);
     }
     {
