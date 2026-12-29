@@ -47,6 +47,8 @@ or more.
   - `audiobooks.js`'s one timer for the next moment that matters: a chapter, the sleep timer, the book's end
     (`scheduleWake`);
   - its settings' retry (`settingsFailed`): a page that never got them follows no book;
+  - its asking for another user's details of the book playing as they signed in (`askOwed`, every 5 s while
+    it plays, until they come or the server says they can't open it);
   - its one wait of a book's end at its skipped end credits (`queueBackOrStop`, 20 s at most);
   - its asking for a book whose stream broke off (`lostSoon`, 5 and 15 s after the break and every 15 s while
     its record stands, every 5 s for a file at its end): a locked phone's book comes back by itself;

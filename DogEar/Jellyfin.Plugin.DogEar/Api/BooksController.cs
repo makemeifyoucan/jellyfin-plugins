@@ -326,12 +326,19 @@ public sealed class BooksController : DogEarControllerBase
         return NoContent();
     }
 
+    /// <summary>Clears the book's place. <paramref name="ifFinished"/>: not of a book started again since a device
+    /// showed it as played.</summary>
     [HttpDelete("Books/{id}/Progress")]
-    public ActionResult ResetProgress([FromRoute] Guid id)
+    public ActionResult ResetProgress([FromRoute] Guid id, [FromQuery] bool ifFinished = false)
     {
         if (!TryResolveToChange(id, out var user, out var book, out var error))
         {
             return error;
+        }
+
+        if (ifFinished && Books.StartedAgain(book, user))
+        {
+            return NoContent();
         }
 
         return Books.MarkUnplayed(book, user) ? NoContent() : Unavailable("Jellyfin couldn't clear all of the book's progress just now. Try again.");

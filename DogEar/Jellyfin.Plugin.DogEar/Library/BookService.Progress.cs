@@ -204,6 +204,14 @@ public sealed partial class BookService
         return ResetProgress(book, user);
     }
 
+    /// <summary>
+    /// Whether a book isn't finished, or not any more. Not one whose place was cleared here and has none since, though
+    /// Jellyfin has a copy left: a Mark unplayed that couldn't clear them all (<see cref="ResetProgress"/>) can be tried
+    /// again.
+    /// </summary>
+    public bool StartedAgain(Book book, User user)
+        => !GetResume(book, user).IsFinished && !book.Files.All(f => _store.Cleared(user.Id, f.Id));
+
     /// <summary>Clears the book's progress.</summary>
     /// <returns>
     /// Whether Jellyfin's copies were cleared too: one it couldn't save (its database busy) is the file's place again, now

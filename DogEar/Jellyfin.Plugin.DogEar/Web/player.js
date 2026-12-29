@@ -476,9 +476,8 @@
         // - an empty retry: the file's end;
         // - any other new stream, of a break DogEar takes (broke: the file has played here, and its page asks): the
         //   connection's doing, whatever the element calls it. Chromium reports a stream cut off or refused as it starts
-        //   as not supported (seen live). Answered, jellyfin-web would retry at once, twice, and then stop the book
-        //   (playbackmanager.js 12.4 lines 1817 and 3512-3529). So it is a break, noted here when the element's error
-        //   hasn't yet (onError), and DogEar asks again.
+        //   as not supported (seen live). Answered, jellyfin-web would retry at once, twice, then stop the book
+        //   (playbackmanager.js 12.4 lines 1817, 3512-3529). So it is a break, noted here if not yet: DogEar asks again.
         function endedOrBroke(streamInfo, name) {
             if (emptyRetry(name)) {
                 self.isChangingStream = false; // or jellyfin-web lets the stop go unheard
@@ -1335,6 +1334,13 @@
         self.supports = function (feature) {
             return feature === 'PlaybackRate';
         };
+
+        // Jellyfin's skips (12.4 lines 3974-3996: the lock screen, a headset) are the player's own when it has these.
+        [['rewind', -1], ['fastForward', 1]].forEach(function (w) {
+            self[w[0]] = function (ms) {
+                return tellDogEar('skipAsked', w[1]) || deps.playbackManager.seekRelative(w[1] * ms * TICKS_PER_MS, self);
+            };
+        });
 
         // ---- the voice boost's sound path
 
@@ -2492,9 +2498,8 @@
         // Jellyfin's Pause and Play go to the player named or the current one (12.4 lines 4088-4118). While this player's
         // file is on its way, none is current, or Jellyfin's own with nothing loaded (leftBehind), and the Pause is lost.
         // It is passed on naming this player then: kept as between two files before play() arrives, the element paused
-        // while the file loads. So, once play() has come, are a skip (3974-3995) and a seek (watchSeeks). Not a speed:
-        // audiobooks.js puts the book's saved speed back once it knows the file (applySavedRate), a limit.
-        // [name, the player's argument, whether it waits for the file's play()]
+        // while the file loads. So, once play() has come, are a skip (3974-3995) and a seek (watchSeeks). Not a speed, a
+        // limit: applySavedSound puts the book's back. [name, the player's argument, whether it waits for the file's play()]
         var PASSED_ON = [['pause', 0], ['unpause', 0], ['playPause', 0], ['fastForward', 0, true], ['rewind', 0, true]];
         function watchPause(pm) {
             PASSED_ON.forEach(function (w) {

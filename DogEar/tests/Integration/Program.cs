@@ -5124,6 +5124,15 @@ svc.MarkUnplayed(relisten, user);
 PausedReport(1, 6);
 Check("left paused: another device's Mark unplayed, after it played on, stays", PlaceNow() == "none", PlaceNow());
 await Paused(1, 6);
+controller.ResetProgress(relisten.Id, ifFinished: true);
+Check("a book in progress, shown as played by a device: its Mark unplayed leaves the place", PlaceNow() == "1 6", PlaceNow());
+svc.MarkFinished(relisten, user);
+controller.ResetProgress(relisten.Id, ifFinished: true);
+Check("...a finished one's clears it", PlaceNow() == "none", PlaceNow());
+await Paused(1, 6);
+controller.ResetProgress(relisten.Id);
+Check("...and with no condition one in progress too", PlaceNow() == "none", PlaceNow());
+await Paused(1, 6);
 svc.MarkFinished(relisten, user);
 PausedReport(1, 6);
 Check("left paused: a Mark played with no other device's play is still undone by its reports (the user's decision)", PlaceNow() == "1 6", PlaceNow());
@@ -7508,6 +7517,13 @@ catch (InvalidOperationException) { }
 failUserDataSaveOf = null;
 Check("...and the page is told that it didn't all work", unplayedAnswer == "503", unplayedAnswer);
 Check("Mark unplayed while Jellyfin can't save one file's mark: the other files lose theirs", !userData[(user.Id, upMoved[2].Id)].Played, $"{userData[(user.Id, upMoved[2].Id)].Played}");
+userData[(user.Id, upMoved[0].Id)].Played = true; // as Jellyfin's database still has it
+controller.ResetProgress(upNow.Id, ifFinished: true);
+Check("...and tried again from the page, which shows the book as played still, that file loses its too", !userData[(user.Id, upMoved[0].Id)].Played, "still played");
+
+// Part-way in Jellyfin alone, never played with DogEar: a page that shows it as played still doesn't clear it.
+var elsewhereBook = BookOf("/away/Elsewhere", ["/away/Elsewhere/1.mp3", "/away/Elsewhere/2.mp3"]);
+Check("a book part-way in Jellyfin alone counts as started again", svc.StartedAgain(elsewhereBook, user), "not");
 
 // Mark played on a book of 1,200 files: the player's report of its first file, on its way, doesn't reopen it.
 var longBook = BookOf("/away/Long", Enumerable.Range(1, 1200).Select(n => $"/away/Long/{n:0000}.mp3"));

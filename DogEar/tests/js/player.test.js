@@ -1870,8 +1870,8 @@ run(async () => {
         done(t, 'seek: direct to the end');
     }
     // The position jellyfin-web reads (currentTime, its getCurrentTicks: `playbackmanager.js`, 12.4 line 2277) is where a
-    // seek on its way goes too. Its fast-forward and rewind (the now-playing bar, the lock screen, the keyboard) go on
-    // from there with no player.fastForward (seekRelative, lines 3974-3995 and 1681).
+    // seek on its way goes too. Its fast-forward and rewind go on from there where DogEar leaves them to it (seekRelative,
+    // line 1681).
     {
         const A = book('a1', 30), g = gatedProfile();
         const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
@@ -1890,6 +1890,21 @@ run(async () => {
         check('two skips in a transcode within the server\'s round trip: lands where the second goes', t.hub.position() === 690 * S
             && t.pm.getCurrentTicks() === 690 * S && last(t.rec.seeked).to === 690 * S, { pos: t.hub.position() / S, seeked: t.rec.seeked.map(s => s.to / S) });
         done(t, 'seek: two skips on their way');
+    }
+    // Jellyfin's fast-forward and rewind ask DogEar first (hub.skipAsked), and are Jellyfin's when it takes neither.
+    for (const [what, answer, at] of [['DogEar takes them', () => true, 600], ['DogEar lets them be', () => false, 630], ['no DogEar on the page', undefined, 630]]) {
+        const A = book('a1', 30), t = await setup({ items: { a1: A } }), asked = [];
+        t.hub.skipAsked = answer && (way => { asked.push(way); return answer(); });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.pm.fastForward();
+        await turns();
+        const forward = t.el().currentTime;
+        t.pm.rewind();
+        await turns();
+        check(`Jellyfin's fast-forward and rewind, ${what}`, asked.join() === (answer ? '1,-1' : '') && near(forward, at, 1)
+            && near(t.el().currentTime, at === 600 ? 600 : 620, 1), { asked, forward, back: t.el().currentTime });
+        done(t, 'seek: Jellyfin\'s skips, ' + what);
     }
     {
         const { t } = await seekWithStreamHeld(10, 30, 20);
