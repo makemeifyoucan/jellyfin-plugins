@@ -2017,7 +2017,7 @@
         d.part.cancel.disabled = !!d.busy;
         if (d.kind === 'shutdown') {
             go.textContent = watching ? 'Shut down, stopping ' + plural(watching, 'stream', 'streams') : 'Shut down';
-            d.part.restart.disabled = !!d.busy;
+            d.part.restart.disabled = !!(d.busy || d.gone);
             return;
         }
         d.part['desc-now'].textContent = watching
@@ -2045,7 +2045,7 @@
     // What is happening on the server, once it answers, and Now chosen if nothing is yet: watched or not, as most streams
     // go on by themselves after a restart. Nothing can be sent meanwhile (or until it can't be asked), so nobody presses the
     // button before seeing who is watching. Again (after a refusal, or no answer), nor for a second after that: a double
-    // click would answer what nobody has read yet.
+    // click would answer what nobody has read yet. again: what is said of that if Jellyfin still runs the start asked.
     function fillDialog(d, again) {
         d.filling = true;
         updateDialog(d);
@@ -2071,8 +2071,8 @@
             }
             d.status = s; // kept until a later look's answer is: that look may have failed, leaving the shared one older
             d.asked = mine;
-            if (again && d.asks.BootId && d.asks.BootId !== s.BootId) {
-                sayFailure(d, RESTARTED);
+            if (again && d.asks.BootId) {
+                sayFailure(d, d.asks.BootId === s.BootId ? again : RESTARTED);
             }
             d.asks = asksOf(s.BootId, s.Plan);
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
@@ -2321,7 +2321,7 @@
                     closeDialog(false);
                 }
                 follow('shutdown');
-            }, sendFailed(d));
+            }, sendFailed(d, 'shutdown'));
             return;
         }
         var body = { Mode: d.mode, BootId: d.asks.BootId, Replaces: d.asks.Replaces };
@@ -2351,7 +2351,7 @@
                 amendStatus('Plan', plan);
                 loadStatus().catch(function () { renderPlan(); });
             }
-        }, sendFailed(d));
+        }, sendFailed(d, mode));
     }
 
     // So its caller sees it succeed.
@@ -2382,12 +2382,14 @@
         });
     }
 
-    // The endpoint's refusal, in the dialog.
-    function sendFailed(d) {
+    // The endpoint's refusal, in the dialog. sent: 'shutdown', or the restart's mode. It never says that nothing was changed:
+    // an answer lost before may have been to a press the server took.
+    function sendFailed(d, sent) {
         // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
         // the same (a restart scheduled after all, say).
         var noAnswer = function () {
-            failLooking(d, 'No answer came back: the server may or may not have taken it, and may have restarted since. See above what it says now.');
+            var words = 'No answer came back: the server may or may not have taken it';
+            failLooking(d, words + ', and may have restarted since. See above what it says now.', words + '. See above what it says now.');
         };
         return function (e) {
             var code = e && e.status;
@@ -2402,18 +2404,19 @@
             } else if (!code || code > 500) {
                 noAnswer();
             } else if (code === 412) {
-                refusedAsOld(d, d.kind === 'shutdown' ? RESTARTED : OUT_OF_DATE);
+                refusedAsOld(d, sent === 'shutdown' || sent === 'now' ? RESTARTED : OUT_OF_DATE); // no plan is in a Now's way
             } else if (code === 409) { // the one asked for before, perhaps, whose answer was lost
                 dialogFail(d, 'Jellyfin is already restarting or shutting down.');
             } else {
-                dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
+                dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + ').');
             }
         };
     }
 
     // What the dialog shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
-    // another administrator's plan. It doesn't say whether what was asked was done: an answer lost before may have been.
-    var NOW_SAYS = ' since this opened. See above what it says now, and send it again only if you still want to.';
+    // another administrator's plan. It doesn't say whether what was asked was done: an answer lost before may have been. Nor
+    // that it came after the dialog opened: what that shows can be older, when its own look failed.
+    var NOW_SAYS = ' since this page last looked. See above what it says now, and send it again only if you still want to.';
     var RESTARTED = 'Jellyfin has restarted' + NOW_SAYS;
     var OUT_OF_DATE = 'Jellyfin has restarted, or a restart was scheduled,' + NOW_SAYS;
 
@@ -2423,12 +2426,13 @@
         failLooking(d, words);
     }
 
-    // What the server says now is asked for, and shown above the words.
-    function failLooking(d, words) {
+    // What the server says now is asked for, and shown above the words. same: said instead once it is known to run the same
+    // start still.
+    function failLooking(d, words, same) {
         d.busy = false;
         sayFailure(d, words);
         if (dialog === d) {
-            fillDialog(d, true);
+            fillDialog(d, same || words);
         }
     }
 
@@ -2456,7 +2460,7 @@
         d.busy = false;
         sayFailure(d, message);
         updateDialog(d);
-        giveFocus(d.part.go, d.focused);
+        giveFocus(d.gone ? d.part.cancel : d.part.go, d.focused);
     }
 
     function sayFailure(d, message) {
