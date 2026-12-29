@@ -28,7 +28,7 @@ const filmItem = id => ({ Id: id, Name: 'Film ' + id, Type: 'Movie', MediaType: 
 const newQuality = t => t.pm.setMaxStreamingBitrate({ enableAutomaticBitrateDetection: false, maxBitrate: 1000000 });
 const DIRECT_PLAY = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }, { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 async function jellyfinPlayback(fixes, opts = {}) {
-    let media = null, pm = null, jellyfinAsks = false;
+    let media = null, pm = null, jellyfinAsks = false, ended = null;
     // apiClient.getCurrentUser: the promises that wait for the user with playbackManager, at its gate, are answered first.
     // The fake's own question at an item's end goes to that gate alone, so it is asked for it below, in the same turn.
     // opts.userAsked(answer): the API client has no user of its own, so each question goes to the server, and another than
@@ -81,8 +81,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
             if (!w.ApiClient || !w.ApiClient.getCurrentUser) { return; }
             if (opts.userAsked && info.state.NextItem) { w.ApiClient.getCurrentUser(); }
             jellyfinAsks = true;
-            try {
-                if (info.state.NextItem) { w.ApiClient.getCurrentUser(); }
+            try { // once for an end: not at the second stop, for a next item in another player
+                if (info.state.NextItem && info.state !== ended) { ended = info.state; w.ApiClient.getCurrentUser(); }
             } catch (error) { /* a test's own event, or API client, that fails */ }
             jellyfinAsks = false;
         });

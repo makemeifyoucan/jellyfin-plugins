@@ -578,7 +578,7 @@ event (the stale player 3 s after playback stops, say). The ones that repeat run
   setting, three times a page at most;
 - `server-wait`, while the server is away with something playing, or with a Play's or the queue's next item due: every 2
   seconds until the server answers or the player moves on, and for an item that is due five minutes at most; for what is
-  paused while the page is hidden a minute, then no more (a file whose load failed, once a minute); and while what plays stands still, a look every 5 seconds;
+  paused while the page is hidden a minute, then no more; and while what plays stands still, a look every 5 seconds;
 - `keep-sign-in`, while the server can't answer the sign-in check at start-up: after 1 to 16 seconds, for 90 at most;
 - a report to the server: every 2 seconds until someone signs in, while the page is shown; one the server didn't take,
   once a minute (a check's result ten times at most).

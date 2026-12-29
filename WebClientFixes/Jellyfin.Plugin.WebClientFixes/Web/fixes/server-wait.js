@@ -110,23 +110,21 @@ function rests(wait, el) {
     return unwanted(el) && now - wait.__wcfAwaySince >= REST_AFTER;
 }
 
-// fn(), once what is unwanted is played or the page shown. With an error 4 (onMediaError) a Play fires no 'play', and does
-// nothing until the stream has loaded again: then in a minute, too.
+// fn(), once what is unwanted is played, or the page shown. Returns what does so at once.
 function onceWanted(el, fn) {
-    var timer = null;
-    var go = function (e) {
-        if (!e || !unwanted(el)) {
-            clearTimeout(timer);
-            el.removeEventListener('play', go);
-            document.removeEventListener('visibilitychange', go);
-            fn();
+    var over = function () {
+        el.removeEventListener('play', over);
+        document.removeEventListener('visibilitychange', shown);
+        fn();
+    };
+    var shown = function () {
+        if (!document.hidden) {
+            over();
         }
     };
-    if (el.error && el.error.code === 4) {
-        timer = setTimeout(go, REST_AFTER);
-    }
-    el.addEventListener('play', go);
-    document.addEventListener('visibilitychange', go);
+    el.addEventListener('play', over);
+    document.addEventListener('visibilitychange', shown);
+    return over;
 }
 
 // Playback stands still for the server, said at each try: noted at the first, by jellyfin-web's toast (Dashboard.alert
@@ -153,17 +151,20 @@ function noteToUser(text) {
 // Rule 1. config: the hls.js's the loader is for. shouldRetry hears of each failed try that hasn't timed out, and alone
 // decides (hls.js 1.6.16, src/utils/xhr-loader.ts). A refusal is asked for once more: a server that stops, its
 // conversions first, answers 500 for the segment being made (seen live on 12.4, ffmpeg stopped with it as systemd does)
-// or 404 (DynamicHlsController.cs v12.4 1980-1994).
-function waitForServer(config) {
+// or 404 (DynamicHlsController.cs v12.4 1980-1994). loader: hls.js counts a segment's 120 s from its first try, so that
+// the one that comes after a longer wait would be cut off at its first byte: each try has its own.
+function waitForServer(config, loader) {
     var told = false, refused = 0;
     return {
         maxNumRetry: Infinity, retryDelayMs: ASK_EVERY, maxRetryDelayMs: ASK_EVERY,
         shouldRetry: function (policy, tries, timedOut, response) {
             var player = playerOf(config);
-            if (!player || !serverPath(response.url)) {
+            if (!player) {
                 return false;
             }
+            loader.stats.loading.start = window.performance.now();
             if (!serverIsAway(response.code)) {
+                config.__wcfAwaySince = 0;
                 refused++;
                 if (refused < 2) {
                     return true;
@@ -221,9 +222,9 @@ function waitingLoader(Loader) {
     return function (config) {
         var loader = new Loader(config);
         beforeMethod(loader, 'load', function (self, args) {
-            if (args[0].type !== 'manifest') {
+            if (args[0].type !== 'manifest' && serverPath(args[0].url)) {
                 // the segment and playlist loaders' own copy, its retries taken out
-                args[1].loadPolicy.errorRetry = waitForServer(config);
+                args[1].loadPolicy.errorRetry = waitForServer(config, self);
                 if (args[0].frag) { // a playlist, short, has 20 s for all of it
                     timeOutSilence(self, config);
                 }
@@ -317,7 +318,8 @@ function openAnew(player, stream) {
 
 // Rule 2. The stream keeps its wait until it has loaded again: a load that fails, the server gone once more, goes back to
 // waiting. The browser says 4 for it (MEDIA_ERR_SRC_NOT_SUPPORTED), having nothing of the stream yet. Chromium pauses the
-// element too, and it stays paused, at its place: nothing tells that pause from the user's.
+// element too, and it stays paused, at its place: nothing tells that pause from the user's. Their
+// Play is heard (hearPlay).
 function onMediaError(e) {
     var el = e.target;
     if (passingOn || !el.error) { // an image's, a script's
@@ -332,6 +334,9 @@ function onMediaError(e) {
         return;
     }
     e.stopImmediatePropagation();
+    if (el.error.code === 4) {
+        hearPlay(el);
+    }
     askForStream(newWait(player, el));
 }
 
@@ -342,8 +347,27 @@ function newWait(player, el, silent) {
     return (stream.__wcfWait = {
         el: el, player: player, stream: stream, placed: before ? before.placed : hasPlace(el),
         error: el.error, silent: silent || null, refused: false,
-        wasAway: !!(before && before.silent) // its connection given up at last
+        wasAway: !!(before && before.silent), // its connection given up at last
+        wanted: false, wake: null // played with an error 4 (hearPlay); while it rests, what asks again
     });
+}
+
+// A Play of an element with an error 4 fires no 'play', and does nothing: its call is heard, for the stream to play once
+// it has loaded again.
+function hearPlay(el) {
+    if (el.__wcfPlayHeard) {
+        return;
+    }
+    el.__wcfPlayHeard = true;
+    beforeMethod(el, 'play', function () {
+        var player = startedPlayer(), wait = player && player.streamInfo.__wcfWait;
+        if (wait && wait.el === el && wait.error && wait.error.code === 4) {
+            wait.wanted = true;
+            if (wait.wake) {
+                wait.wake();
+            }
+        }
+    }, 'a Play while the server is away');
 }
 
 // Whether el can take its stream up at its place.
@@ -394,11 +418,14 @@ function streamAnswered(wait, status) {
     }
     if (away) {
         if (waited) {
-            standsStill(wait.el);
+            standsStill(wait.wanted ? null : wait.el);
         }
         wait.wasAway = true;
-        if (rests(wait, wait.el)) {
-            onceWanted(wait.el, function () { askForStream(wait); });
+        if (!wait.wanted && rests(wait, wait.el)) {
+            wait.wake = onceWanted(wait.el, function () {
+                wait.wake = null;
+                askForStream(wait);
+            });
         } else {
             setTimeout(askForStream, ASK_EVERY, wait);
         }
@@ -432,7 +459,7 @@ function streamAnswered(wait, status) {
 // Loading takes the speed back to 1x, and a file's audio track back to its first (where the element has the file's
 // tracks: Safari, some TVs).
 function loadAgain(wait) {
-    var el = wait.el, place = el.currentTime, speed = el.playbackRate, plays = !el.paused;
+    var el = wait.el, place = el.currentTime, speed = el.playbackRate, plays = !el.paused || wait.wanted;
     el.autoplay = plays;
     el.src = el.src.split('#')[0]; // loads it; without the place it was opened at (#t=)
     el.currentTime = place; // before anything has loaded, where it will start

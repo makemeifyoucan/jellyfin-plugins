@@ -1342,18 +1342,21 @@ test('skipped-load', async check => {
 });
 test('skipped-load', async check => {
     // Another asks for the user as the song ends (still-watching does), and has its answer after Jellyfin's Next has come. A
-    // Next on a keyboard (it names no player) in the turn of that answer is the user's, and plays.
-    let answer = null;
-    const t = await skips('f=skipped-load', { userAsked: resolve => { answer = answer || resolve; } }), { pm } = t;
-    await playQueue(t, [song1, song2, song3]);
-    t.media.finish(t.audio._mediaElement);
-    await until(() => t.sounding() === 'song2', 9000);
-    await wait(1000);
-    answer();
-    await turns();
-    pm.nextTrack();
-    await wait(3000);
-    check('skipped-load: Next pressed as another\'s question for the user is answered, after Jellyfin\'s own next song: the one after it plays', t.sounding() === 'song3' && t.now() === 'song3' && !t.failed(), t.detail());
+    // Next on a keyboard (it names no player) in the turn of that answer, in another queue by then, is the user's, and
+    // plays. A film next, in another player, has a second playbackstop, after Jellyfin's Next.
+    for (const next of [song2, film1]) {
+        const answers = [], t = await skips('f=skipped-load', { userAsked: resolve => answers.push(resolve) }), { pm } = t;
+        await playQueue(t, [song1, next]);
+        t.media.finish(t.audio._mediaElement);
+        await until(() => t.sounding() === next.Id, 9000);
+        await playQueue(t, [film2, song3]);
+        const asked = answers.length;
+        answers.forEach(answer => answer());
+        await turns();
+        pm.nextTrack();
+        await wait(3000);
+        check('skipped-load: Next pressed as another\'s question for the user is answered, after Jellyfin\'s own next item, ' + next.Id + ': the queue\'s next one plays', asked === (next === film1 ? 2 : 1) && t.sounding() === 'song3' && t.now() === 'song3' && !t.failed(), t.detail());
+    }
 });
 test('skipped-load', async check => {
     // Round 4: Jellyfin's own Next is told in the turn it comes in. An end it makes none after that counts (a page's second

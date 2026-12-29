@@ -482,7 +482,9 @@ if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
             // the item about to play, asked about already (3643).
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
-            if (next && (on['skipped-load'] || on['next-stop'])) {
+            // The next one's in another player, a second playbackstop follows its nextTrack, with the same state (3602-3608).
+            if (next && !info.state.__wcfEnded && (on['skipped-load'] || on['next-stop'])) {
+                info.state.__wcfEnded = true;
                 attempt('playbackstop', ownNextComes, []);
             }
             Promise.resolve().then(function () { askedAhead = null; });
