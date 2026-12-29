@@ -154,4 +154,10 @@ const handAnsweredXhr = () => class XMLHttpRequest {
     done(status, text) { if (this.aborted) { return; } this.readyState = 4; this.status = status; this.text = text; ['load', 'loadend'].forEach(t => (this.on[t] || []).forEach(fn => fn.call(this))); }
 };
 
-module.exports = { UA, jellyfinEvents, viewEvent, setup, addMedia, buggyPm, fakeRequests, xhrFetch, handAnsweredXhr };
+// The page hidden, or shown.
+function hidePage(w, hidden) {
+    Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true });
+    w.document.dispatchEvent(new w.Event('visibilitychange'));
+}
+
+module.exports = { UA, hidePage, jellyfinEvents, viewEvent, setup, addMedia, buggyPm, fakeRequests, xhrFetch, handAnsweredXhr };

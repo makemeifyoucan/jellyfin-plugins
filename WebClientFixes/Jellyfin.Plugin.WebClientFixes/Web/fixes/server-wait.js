@@ -94,29 +94,32 @@ function startedPlayer() {
     return webPlayer(player) && player.streamInfo && player.streamInfo.started && !streamEnded(player) ? player : null;
 }
 
-// fn(), or for what is paused on a hidden page, whose timers do nothing, once it is played or the page shown. Not after an
-// error 4 (onMediaError): there the browser may have paused what the user listens to, and a Play fires no 'play'.
-function onceWanted(el, fn) {
-    var asked = [[el, 'play'], [document, 'visibilitychange']], go = function () {
-        if (!unwanted(el)) {
-            asked.forEach(function (a) { a[0].removeEventListener(a[1], go); });
-            fn();
-        }
-    };
-    if (!unwanted(el)) {
-        return fn();
-    }
-    asked.forEach(function (a) { a[0].addEventListener(a[1], go); });
-}
-
+// Whether el is paused on a hidden page: nothing is asked for it there. Not with an error 4 (onMediaError): the browser
+// may have paused what the user listens to, and a Play fires no 'play'.
 function unwanted(el) {
     return document.hidden && !!el && el.paused && !(el.error && el.error.code === 4);
 }
 
+// fn(), once what is unwanted is played or the page shown.
+function onceWanted(el, fn) {
+    var go = function () {
+        if (!unwanted(el)) {
+            el.removeEventListener('play', go);
+            document.removeEventListener('visibilitychange', go);
+            fn();
+        }
+    };
+    el.addEventListener('play', go);
+    document.addEventListener('visibilitychange', go);
+}
+
 // Playback stands still for the server, said at each try: noted at the first, by jellyfin-web's toast (Dashboard.alert
-// with a text, dashboard.js v12.4 174-179).
-function standsStill() {
+// with a text, dashboard.js v12.4 174-179). el: the element, if one is known: paused, it won't go on by itself.
+function standsStill(el) {
     var now = Date.now(), another = now - stoodStillAt > ANOTHER_BREAK;
+    if (el && el.paused) {
+        return;
+    }
     stoodStillAt = now;
     if (another) {
         noteToUser('Connection lost. Playback goes on by itself when it is back.');
@@ -135,7 +138,7 @@ function noteToUser(text) {
 // decides (hls.js 1.6.16, src/utils/xhr-loader.ts). A refusal is asked for once more: a server that stops, its
 // conversions first, answers 500 for the segment being made (seen live on 12.4, ffmpeg stopped with it as systemd does)
 // or 404 (DynamicHlsController.cs v12.4 1980-1994).
-function waitForServer(config, loader) {
+function waitForServer(config) {
     var told = false, refused = 0;
     return {
         maxNumRetry: Infinity, retryDelayMs: ASK_EVERY, maxRetryDelayMs: ASK_EVERY,
@@ -153,13 +156,15 @@ function waitForServer(config, loader) {
                 return false;
             }
             refused = 0;
+            if (restsUnwanted(player)) {
+                return false; // its loader is gone
+            }
             if (!told) {
                 told = true;
                 applied('server-wait', 'waited for the server to answer (' + response.code + ') with more of a video');
-            } else if (runDry(player) && !loadElement(player).paused) {
-                standsStill();
+            } else if (runDry(player)) {
+                standsStill(loadElement(player));
             }
-            loader.__wcfAway = true;
             return true;
         }
     };
@@ -169,6 +174,23 @@ function waitForServer(config, loader) {
 function playerOf(config) {
     var player = startedPlayer(), hls = player && player._hlsPlayer;
     return hls && hls.config === config ? player : null;
+}
+
+// Whether a player's hls.js loads nothing more until the player is wanted again: unwanted, a try has failed or timed out.
+// Its stopLoad ends all its loaders, and startLoad goes on from the place, as jellyfin-web has it do after an error
+// (htmlMediaHelper.js v12.4 314).
+function restsUnwanted(player) {
+    var hls = player._hlsPlayer, el = loadElement(player);
+    if (!unwanted(el)) {
+        return false;
+    }
+    onceWanted(el, function () {
+        if (player._hlsPlayer === hls) {
+            hls.startLoad(el.currentTime);
+        }
+    });
+    hls.stopLoad();
+    return true;
 }
 
 // Whether a player has nothing more to play (readyState under HAVE_FUTURE_DATA).
@@ -185,18 +207,18 @@ function waitingLoader(Loader) {
         beforeMethod(loader, 'load', function (self, args) {
             if (args[0].type !== 'manifest') {
                 // the segment and playlist loaders' own copy, its retries taken out
-                args[1].loadPolicy.errorRetry = waitForServer(config, self);
+                args[1].loadPolicy.errorRetry = waitForServer(config);
                 if (args[0].frag) { // a playlist, short, has 20 s for all of it
                     timeOutSilence(self, config);
                 }
             }
         }, 'a video\'s segment');
-        chainMethod(loader, 'loadInternal', function (ask) { // each try, once aborted none
-            return function () {
-                var player = loader.__wcfAway && playerOf(config);
-                return player ? onceWanted(loadElement(player), ask.bind(loader)) : ask.call(loader);
-            };
-        });
+        beforeMethod(loader, 'loadtimeout', function () { // a try that a dead connection swallowed: its loader hears no more
+            var player = playerOf(config);
+            if (player) {
+                restsUnwanted(player);
+            }
+        }, 'a video\'s segment');
         return loader;
     };
 }
@@ -208,13 +230,13 @@ function waitingLoader(Loader) {
 function timeOutSilence(loader, config) {
     var had = 0, since = 0;
     var timer = setInterval(function () {
-        var stats = loader.stats, player = playerOf(config);
+        var stats = loader.stats;
         if (!loader.callbacks || !stats || stats.loading.end) { // destroyed, or loaded
             clearInterval(timer);
-        } else if (stats.loaded !== had || (player && unwanted(loadElement(player)))) {
+        } else if (stats.loaded !== had) {
             had = stats.loaded;
             since = Date.now();
-        } else if (had && Date.now() - since >= SILENT_FOR && player) {
+        } else if (had && Date.now() - since >= SILENT_FOR && playerOf(config)) {
             since = Date.now();
             loader.loadtimeout();
         }
@@ -352,8 +374,8 @@ function streamAnswered(wait, status) {
     // it has four times as long.
     var left = wait.silent && !away ? silenceLeft(wait.silent, wait.placed || wait.wasAway || refused ? 1 : 4) : 0;
     if (away) {
-        if (waited && !wait.el.paused) {
-            standsStill();
+        if (waited) {
+            standsStill(wait.el);
         }
         wait.wasAway = true;
         setTimeout(askForStream, ASK_EVERY, wait);
@@ -914,7 +936,8 @@ var INSTANT_MIX = /\/InstantMix\b/i;
 
 function playPicked(pm, options, play) {
     if (themePlay(options)) {
-        if (heldMove) { // a page opened while the queue waits: answered as played, the page's end would stop the queue; refused, nothing hears it
+        if (heldMove) {
+            // A page opened while the queue waits. Answered as played, its end would stop the queue; refused, nothing hears it.
             return new Promise(noop);
         }
         var theme = play();

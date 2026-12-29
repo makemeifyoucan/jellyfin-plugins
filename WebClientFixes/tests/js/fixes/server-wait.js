@@ -1,6 +1,6 @@
 // ================================================================== server-wait
 'use strict';
-const { appliedCount, appliedDetails, filmItem, jellyfinPlayback, setup, SCRIPT_FIXES, shiftClock, songItem, test, THEME_PLAY, transcoded, until, viewEvent, wait } = require('../shared');
+const { appliedCount, appliedDetails, filmItem, hidePage, jellyfinPlayback, setup, SCRIPT_FIXES, shiftClock, songItem, test, THEME_PLAY, transcoded, until, viewEvent, wait } = require('../shared');
 
 // The server's answer to a fetch: a status, 0 for a failure, or 'silence' for none at all.
 const fetched = status => (status === 'silence' ? new Promise(() => {}) : status ? Promise.resolve({ status, ok: status < 400 }) : Promise.reject(new TypeError('Failed to fetch')));
@@ -16,18 +16,20 @@ function hlsWith(answer) {
             asked.push(url);
             this.request = setTimeout(() => {
                 const code = answer(url), policy = this.options.loadPolicy.errorRetry;
-                if (code >= 200 && code < 300) {
+                if (code === 'silence') { // nothing in the ten seconds the first byte has
+                    this.request = setTimeout(() => this.loadtimeout(), 10000);
+                } else if (code >= 200 && code < 300) {
                     this.callbacks.onSuccess({ code });
                 } else if (policy && policy.shouldRetry(policy, this.retries, false, { url, code })) {
                     const delay = Math.min((policy.backoff === 'linear' ? 1 : 2 ** this.retries) * policy.retryDelayMs, policy.maxRetryDelayMs);
                     this.retries++;
                     this.request = setTimeout(() => this.loadInternal(), delay);
-                } else {
+                } else if (this.callbacks) {
                     this.callbacks.onError({ code });
                 }
             }, 1);
         }
-        loadtimeout() { this.abort(); this.callbacks.onTimeout(); }
+        loadtimeout() { if (this.callbacks) { this.abort(); this.callbacks.onTimeout(); } }
         abort() { clearTimeout(this.request); }
         destroy() { this.abort(); this.callbacks = null; }
     }
@@ -40,11 +42,19 @@ const SEGMENT = 'http://srv/videos/f1/hls1/main/12.mp4?api_key=k';
 async function segmentAsked(answer, opts = {}) {
     const hls = hlsWith(answer), t = await playing([200], { film: true, fixes: opts.fixes }), heard = [];
     t.w.Hls = hls.Hls;
-    const config = Object.assign({}, hls.Hls.DefaultConfig), loader = new ((opts.playlist ? config.pLoader : config.fLoader) || config.loader)(config);
-    t.video._hlsPlayer = { config, destroy() {} };
+    // Its stopLoad destroys the loaders, and its startLoad asks with new ones, as it does by itself after a timeout
+    // (stream-controller.ts, error-controller.ts).
+    const config = Object.assign({}, hls.Hls.DefaultConfig), made = [];
+    const load = () => {
+        const loader = new ((opts.playlist ? config.pLoader : config.fLoader) || config.loader)(config);
+        made.push(loader);
+        ask(loader);
+    };
+    const hlsPlayer = t.video._hlsPlayer = { config, started: [], destroy() {}, stopLoad() { made[made.length - 1].destroy(); }, startLoad(at) { this.started.push(at); load(); } };
     if (opts.before) { opts.before(t); }
-    loader.load(Object.assign({ url: opts.url || SEGMENT }, opts.playlist ? { type: opts.playlist } : { frag: {} }), { loadPolicy: { maxLoadTimeMs: 120000, errorRetry: null, timeoutRetry: null } }, { onSuccess: () => heard.push('loaded'), onError: e => heard.push('error ' + e.code) });
-    return { t, w: t.w, heard, loader, asked: hls.asked };
+    const ask = loader => loader.load(Object.assign({ url: opts.url || SEGMENT }, opts.playlist ? { type: opts.playlist } : { frag: {} }), { loadPolicy: { maxLoadTimeMs: 120000, errorRetry: null, timeoutRetry: null } }, { onSuccess: () => heard.push('loaded'), onError: e => heard.push('error ' + e.code), onTimeout: () => { heard.push('timeout'); load(); } });
+    load();
+    return { t, w: t.w, heard, loader: made[0], hls: hlsPlayer, asked: hls.asked };
 }
 
 test('server-wait', async check => {
@@ -142,18 +152,13 @@ test('server-wait', async check => {
     await wait(5000);
     check('element: a film paused meanwhile stays paused, at its place', t.reloads() === 1 && t.el.paused && !t.el.autoplay && t.el.currentTime === 60, [t.reloads(), t.el.paused, t.el.autoplay, t.el.currentTime].join());
 });
-// The page of t hidden, or shown.
-function hide(t, hidden) {
-    Object.defineProperty(t.w.document, 'hidden', { value: hidden, configurable: true });
-    t.w.document.dispatchEvent(new t.w.Event('visibilitychange'));
-}
 test('server-wait', async check => {
     // Paused, the page hidden, the server away for the night: it isn't asked, until the page is shown or the user plays.
-    for (const [how, on] of [['the page is shown', t => hide(t, false)], ['it is played, the page still hidden', t => t.pm.unpause()]]) {
+    for (const [how, on] of [['the page is shown', t => hidePage(t.w, false)], ['it is played, the page still hidden', t => t.pm.unpause()]]) {
         let status = 503;
         const t = await playing([() => status], { film: true });
         t.pm.pause();
-        hide(t, true);
+        hidePage(t.w, true);
         t.media.fail(t.el, 2);
         await wait(600000);
         const asked = t.asked.length;
@@ -164,25 +169,32 @@ test('server-wait', async check => {
         await wait(5000);
         check('element: paused on a hidden page, asked once, then no more until ' + how, asked === 1 && again > 2 && t.reloads() === 1 && t.el.currentTime === 60 && !t.heard(), [asked, again, t.reloads(), t.el.currentTime, t.heard()].join());
     }
-    const s = await segmentAsked(() => 503);
-    s.t.pm.pause();
-    hide(s.t, true);
-    await wait(600000);
-    const before = s.asked.length;
-    hide(s.t, false);
-    await wait(5000);
-    check('hls: paused on a hidden page, asked no more until it is shown', before < 3 && s.asked.length > before + 1 && !s.heard.length, before + ' ' + s.asked.length + ' ' + s.heard.join());
-    s.loader.destroy();
+    // A video converted on the fly: refused, or its requests swallowed by a connection that died.
+    for (const [how, status] of [['refused', 503], ['unanswered', 'silence']]) {
+        const t = await segmentAsked(() => status);
+        t.t.pm.pause();
+        hidePage(t.w, true);
+        await wait(600000);
+        const before = t.asked.length, stood = t.hls.started.length;
+        hidePage(t.w, false);
+        await wait(25000);
+        check('hls: paused on a hidden page, ' + how + ': asked no more until it is shown, then from its place', before < 3 && !stood && t.hls.started.join() === '60' && t.asked.length > before + 1 && !/error/.test(t.heard), [before, stood, t.hls.started.join('/'), t.asked.length, t.heard.join('/')].join());
+        t.hls.stopLoad();
+    }
     // Something that plays is asked for on a hidden page too: a phone's screen is locked meanwhile.
     const locked = await playing([503]);
-    hide(locked, true);
+    hidePage(locked.w, true);
     locked.media.fail(locked.el, 2);
     await wait(60000);
     check('element: a song that played is asked for on a hidden page', locked.asked.length > 25, locked.asked.length);
 });
 test('server-wait', async check => {
     // The note says that playback goes on by itself: not said of what is paused, which stays so.
-    const t = await playing([503], { film: true }), s = await segmentAsked(() => 503, { before: a => { a.t = a; Object.defineProperty(a.el, 'readyState', { value: 2, configurable: true }); a.pm.pause(); } });
+    const t = await playing([503], { film: true });
+    const s = await segmentAsked(() => 503, { before: a => {
+        Object.defineProperty(a.el, 'readyState', { value: 2, configurable: true });
+        a.pm.pause();
+    } });
     t.pm.pause();
     t.media.fail(t.el, 2);
     await wait(10000);
