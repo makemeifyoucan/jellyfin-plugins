@@ -238,18 +238,54 @@ test('server-wait', async check => {
         await wait(4000);
         check('element: paused on a hidden page, its load failed: asked for no more after a minute, until it is ' + how, !more && woken > 40 && woken < 50 && again.reloads() === 2 && again.el.paused === (how === 'shown') && again.el.currentTime === 60 && !again.heard(), [more, woken, again.reloads(), again.el.paused, again.el.currentTime, again.heard()].join());
     }
-    // Played with that error on a page shown, while the server is away: it plays once it is back.
-    {
-        const answers = [503, 200, 503, 503, 503, 503, 200], t = await playing(answers, { film: true });
+    // With that error the element is paused, whatever was asked last: a Play or a Pause meanwhile counts, through another
+    // failed load too, and a refusal is handed on to Jellyfin, whose retry plays, only for what is to play.
+    for (const [how, paused, presses, last = 200] of [
+        ['paused, then played', true, ['play']], ['played, then paused', false, ['pause']], ['paused, played and paused', true, ['play', 'pause']],
+        ['paused, its stream refused', true, [], 404], ['paused and played, its stream refused', true, ['play'], 404]
+    ]) {
+        let status = 503;
+        const t = await playing([() => status], { film: true }), plays = presses.length ? presses[presses.length - 1] === 'play' : !paused;
+        if (paused) { t.pm.pause(); }
+        const reload = async loads => { status = 200; await until(() => t.reloads() === loads, 9000); status = 503; await wait(5000); };
         t.media.fails = { [t.el.src]: 4 };
         t.media.fail(t.el, 2);
-        await until(() => t.reloads() === 1);
-        await wait(3000);
+        await wait(1000);
+        await reload(1);
+        presses.forEach(press => { const p = t.el[press](); if (p) { p.catch(() => {}); } });
+        await reload(2);
         t.media.fails = {};
-        const paused = t.el.paused;
-        t.el.play().catch(() => {});
-        await wait(10000);
-        check('element: a Play while the server is away, its load failed: it plays once the server is back', paused && t.reloads() === 2 && !t.el.paused && t.el.currentTime === 60 && !t.heard(), [paused, t.reloads(), t.el.paused, t.el.currentTime, t.heard()].join());
+        status = last;
+        await wait(5000);
+        check('element: its load failed twice, ' + how, (last === 200 ? t.reloads() === 3 && t.el.paused === !plays && t.el.currentTime === 60 && !t.heard() : !!t.heard() === plays), [t.reloads(), t.el.paused, t.el.currentTime, t.heard()].join());
+    }
+    // What played goes on being asked for on a hidden page, though the browser paused it: a locked phone's song.
+    {
+        let status = 503;
+        const t = await playing([() => status]);
+        hidePage(t.w, true);
+        t.media.fails = { [t.el.src]: 4 };
+        t.media.fail(t.el, 2);
+        await wait(1000);
+        status = 200;
+        await until(() => t.reloads() === 1, 9000);
+        status = 503;
+        await wait(200000);
+        t.media.fails = {};
+        status = 200;
+        await wait(3000);
+        check('element: a song that played, the page hidden, its load failed: it plays on as soon as the server is back', t.reloads() === 2 && !t.el.paused && !t.heard(), [t.reloads(), t.el.paused, t.heard()].join());
+    }
+    // A converted film refused between two spells of the server away: the minute starts anew.
+    {
+        const started = Date.now();
+        let last = 0, refused = 0;
+        const t = await segmentAsked(() => { last = (Date.now() - started) / 1000; return last > 50 && !refused++ ? 500 : 503; });
+        t.t.pm.pause();
+        hidePage(t.w, true);
+        await wait(300000);
+        check('hls: paused on a hidden page, a refusal between two spells: asked for a minute after it', last > 105 && last < 120 && !/error/.test(t.heard), last + ' ' + t.heard.join());
+        t.hls.stopLoad();
     }
     // Played as it rests, then paused again before the server is back: it stays paused, and rests again.
     {
@@ -332,8 +368,8 @@ test('server-wait', async check => {
     check('element: taken back to the start while it waits, it goes on from there', fragment && t.reloads() === 1 && t.el.currentTime === 0 && !t.el.paused, fragment + ' ' + t.reloads() + ' ' + t.el.currentTime);
 });
 test('server-wait', async check => {
-    // The server goes away again before the stream has loaded again: the browser says 4, not 2, and pauses it (the user's
-    // to play again: its pause looks like theirs).
+    // The server goes away again before the stream has loaded again: the browser says 4, not 2, and pauses it. That isn't
+    // the user's pause.
     const t = await playing([503, 200, 503, 503, 200]);
     t.pm.setPlaybackRate(1.5, t.audio);
     t.media.fails = { [t.el.src]: 4 };
@@ -343,7 +379,7 @@ test('server-wait', async check => {
     t.media.fails = {};
     const waiting = !t.heard();
     await wait(10000);
-    check('element: the server gone again as the stream loads again: waited for once more, and left paused at its place', waiting && !t.heard() && t.reloads() === 2 && t.el.paused && t.el.currentTime === 60 && t.el.playbackRate === 1.5, [waiting, t.heard(), t.reloads(), t.el.paused, t.el.currentTime, t.el.playbackRate].join());
+    check('element: the server gone again as the stream loads again: waited for once more, and played on from its place', waiting && !t.heard() && t.reloads() === 2 && !t.el.paused && t.el.currentTime === 60 && t.el.playbackRate === 1.5, [waiting, t.heard(), t.reloads(), t.el.paused, t.el.currentTime, t.el.playbackRate].join());
 });
 test('server-wait', async check => {
     const t = await playing([503, 200]);
