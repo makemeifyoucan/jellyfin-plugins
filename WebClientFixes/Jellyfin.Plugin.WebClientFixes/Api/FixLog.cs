@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
+using Jellyfin.Plugin.WebClientFixes.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using Microsoft.Extensions.Logging;
@@ -150,7 +151,7 @@ public sealed class FixLog : IDisposable
         }
 
         var at = now ?? DateTime.UtcNow;
-        var key = fix + "|" + Clean(deviceId ?? device, 100);
+        var key = fix + "|" + KeptId.Of(deviceId ?? device); // whole: two browsers of a kind have ids that differ only at the end
         lock (_lock)
         {
             // Each entry holds when its spacing ends, so fixes spaced differently (a minute, an hour) share the map

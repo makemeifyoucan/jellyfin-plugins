@@ -303,20 +303,37 @@ var PRESS_CHANGES = ['fullscreen', 'isFirstItem', 'mediaSourceId', 'startPositio
 var ownNext = null; // in the turn Jellyfin's own Next comes in, if it does: its ownPress
 var cancelling = false; // as a play is cancelled, until what ends it has run
 
-// At an item's end, with a next one. Jellyfin asks for the user right after this (3594-3599), then calls nextTrack, or
-// doesn't (a video with "Play next episode automatically" off, the queue emptied since): that turn is told by the same
-// question asked first, which the API client answers from its cache. In any other turn a Next is the user's, also one
-// that names no player (a keyboard's or a remote's: inputManager.js v12.4 126).
+// At an item's end, with a next one. Jellyfin asks for the user right after this, in the same turn (3594-3599), and once
+// that is answered calls nextTrack, or doesn't (a video with "Play next episode automatically" off, the queue emptied
+// since): that turn is told by the same answer, heard first. The API client may have to ask the server for the user (its
+// own copy is dropped at each change of the user's settings), which takes as long as it takes. In any other turn a Next
+// is the user's, also one that names no player (a keyboard's or a remote's: inputManager.js v12.4 126).
 function ownNextComes() {
     var end = { n: keepPlayNumber(), newest: newestPlay, done: false }; // numbered here: a Stop from here on is after it
-    window.ApiClient.getCurrentUser().then(function () {
-        ownNext = end;
-        setTimeout(function () {
-            if (ownNext === end) {
-                ownNext = null;
-            }
-        }, 0);
-    }, noop);
+    var holder = window.ApiClient; // the method's: every API client's, as the next item may be another server's
+    while (holder && !Object.prototype.hasOwnProperty.call(holder, 'getCurrentUser')) {
+        holder = Object.getPrototypeOf(holder);
+    }
+    if (!holder) {
+        return;
+    }
+    var ask = holder.getCurrentUser, asked = holder.getCurrentUser = function () {
+        var user = ask.apply(this, arguments);
+        user.then(function () {
+            ownNext = end;
+            setTimeout(function () {
+                if (ownNext === end) {
+                    ownNext = null;
+                }
+            }, 0);
+        }, noop);
+        return user;
+    };
+    Promise.resolve().then(function () {
+        if (holder.getCurrentUser === asked) {
+            holder.getCurrentUser = ask;
+        }
+    });
 }
 
 // At a playbackcancelled: what ends the play it was made for runs within this turn's promises (2408-2415). No timer:

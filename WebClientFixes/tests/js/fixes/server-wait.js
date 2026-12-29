@@ -142,6 +142,57 @@ test('server-wait', async check => {
     await wait(5000);
     check('element: a film paused meanwhile stays paused, at its place', t.reloads() === 1 && t.el.paused && !t.el.autoplay && t.el.currentTime === 60, [t.reloads(), t.el.paused, t.el.autoplay, t.el.currentTime].join());
 });
+// The page of t hidden, or shown.
+function hide(t, hidden) {
+    Object.defineProperty(t.w.document, 'hidden', { value: hidden, configurable: true });
+    t.w.document.dispatchEvent(new t.w.Event('visibilitychange'));
+}
+test('server-wait', async check => {
+    // Paused, the page hidden, the server away for the night: it isn't asked, until the page is shown or the user plays.
+    for (const [how, on] of [['the page is shown', t => hide(t, false)], ['it is played, the page still hidden', t => t.pm.unpause()]]) {
+        let status = 503;
+        const t = await playing([() => status], { film: true });
+        t.pm.pause();
+        hide(t, true);
+        t.media.fail(t.el, 2);
+        await wait(600000);
+        const asked = t.asked.length;
+        on(t);
+        await wait(5000);
+        const again = t.asked.length;
+        status = 200;
+        await wait(5000);
+        check('element: paused on a hidden page, asked once, then no more until ' + how, asked === 1 && again > 2 && t.reloads() === 1 && t.el.currentTime === 60 && !t.heard(), [asked, again, t.reloads(), t.el.currentTime, t.heard()].join());
+    }
+    const s = await segmentAsked(() => 503);
+    s.t.pm.pause();
+    hide(s.t, true);
+    await wait(600000);
+    const before = s.asked.length;
+    hide(s.t, false);
+    await wait(5000);
+    check('hls: paused on a hidden page, asked no more until it is shown', before < 3 && s.asked.length > before + 1 && !s.heard.length, before + ' ' + s.asked.length + ' ' + s.heard.join());
+    s.loader.destroy();
+    // Something that plays is asked for on a hidden page too: a phone's screen is locked meanwhile.
+    const locked = await playing([503]);
+    hide(locked, true);
+    locked.media.fail(locked.el, 2);
+    await wait(60000);
+    check('element: a song that played is asked for on a hidden page', locked.asked.length > 25, locked.asked.length);
+});
+test('server-wait', async check => {
+    // The note says that playback goes on by itself: not said of what is paused, which stays so.
+    const t = await playing([503], { film: true }), s = await segmentAsked(() => 503, { before: a => { a.t = a; Object.defineProperty(a.el, 'readyState', { value: 2, configurable: true }); a.pm.pause(); } });
+    t.pm.pause();
+    t.media.fail(t.el, 2);
+    await wait(10000);
+    check('element: no note while it is paused', !t.notes.length, t.notes.join());
+    check('hls: nor for a video converted on the fly', !s.t.notes.length, s.t.notes.join());
+    t.pm.unpause(); s.t.pm.unpause();
+    await wait(5000);
+    check('...but once it is played', t.notes.length === 1 && s.t.notes.length === 1, t.notes.length + ' ' + s.t.notes.length);
+    s.loader.destroy();
+});
 test('server-wait', async check => {
     // With early-pause: the file, loaded again, is refused, which pauses the element. Jellyfin's retry plays on.
     const t = await playing([503, 200], { film: true, fixes: ['server-wait', 'early-pause'] });
@@ -880,9 +931,10 @@ test('server-wait', async check => {
     }
     const theme = await waiting(songs());
     theme.server.status = 200;
-    const played = await Promise.resolve(theme.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY))).then(() => true, () => false);
+    let answered = ''; // jellyfin-web has the page's own once it is played, and hears no refusal (themeMediaPlayer.js 48)
+    Promise.resolve(theme.pm.play(Object.assign({ items: [songItem('theme')] }, THEME_PLAY))).then(() => { answered = 'played'; }, () => { answered = 'refused'; });
     await wait(3000);
-    check('next: a theme song on a page opened as the server is back: not played, and jellyfin-web told so; the queue goes on', !played && theme.starts.join() === 'song1,song2' && !theme.said(), theme.detail());
+    check('next: a theme song on a page opened as the server is back: not played, its play never answered; the queue goes on', !answered && theme.starts.join() === 'song1,song2' && !theme.said(), theme.detail());
 });
 test('server-wait', async check => {
     // A Stop, with and without the player named.

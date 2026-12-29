@@ -3384,6 +3384,10 @@ var spacedCounted = Enumerable.Range(0, FixLog.MaxLogged + 10).Count(i => spaced
 var phoneSoon = spacedLog.RecordSpaced("app-script-cache", "ua-phone", "Pixel 8", "Jellyfin Android", "x", TimeSpan.FromHours(1), now.AddMinutes(5));
 var laterDevice = spacedLog.RecordSpaced("parental-refusal", "dev-later", "Device later", "Jellyfin Web", "x", TimeSpan.FromMinutes(1), now.AddHours(2));
 Check("0.17.2 FixLog: a minute's spacing pruned past MaxLogged keeps an hour's; new devices past MaxLogged not counted until spacings end", spacedCounted == FixLog.MaxLogged && !phoneSoon && laterDevice, $"{spacedCounted} {phoneSoon} {laterDevice}");
+// A browser's device id is its user agent's text with the time at the end (apphost.js 12.4, 125-135).
+var alikeLog = new FixLog(NullLogger<FixLog>.Instance);
+var alike = Enumerable.Range(0, 2).Select(i => alikeLog.RecordSpaced("parental-refusal", new string('a', 160) + i, "Chrome", "Jellyfin Web", "x", TimeSpan.FromMinutes(1), now)).ToList();
+Check("FixLog: two browsers of a kind, whose ids differ only at their end, are both counted", alike is [true, true], string.Join(" ", alike));
 // Of a page's requests, which come at the same moment, one may read the clock before another and be counted after it.
 var atOnceLog = new FixLog(NullLogger<FixLog>.Instance);
 bool AtOnce(double seconds) => atOnceLog.RecordSpaced("parental-refusal", "dev", null, null, "x", TimeSpan.FromMinutes(1), now.AddSeconds(seconds));

@@ -94,6 +94,25 @@ function startedPlayer() {
     return webPlayer(player) && player.streamInfo && player.streamInfo.started && !streamEnded(player) ? player : null;
 }
 
+// fn(), or for what is paused on a hidden page, whose timers do nothing, once it is played or the page shown. Not after an
+// error 4 (onMediaError): there the browser may have paused what the user listens to, and a Play fires no 'play'.
+function onceWanted(el, fn) {
+    var asked = [[el, 'play'], [document, 'visibilitychange']], go = function () {
+        if (!unwanted(el)) {
+            asked.forEach(function (a) { a[0].removeEventListener(a[1], go); });
+            fn();
+        }
+    };
+    if (!unwanted(el)) {
+        return fn();
+    }
+    asked.forEach(function (a) { a[0].addEventListener(a[1], go); });
+}
+
+function unwanted(el) {
+    return document.hidden && !!el && el.paused && !(el.error && el.error.code === 4);
+}
+
 // Playback stands still for the server, said at each try: noted at the first, by jellyfin-web's toast (Dashboard.alert
 // with a text, dashboard.js v12.4 174-179).
 function standsStill() {
@@ -116,7 +135,7 @@ function noteToUser(text) {
 // decides (hls.js 1.6.16, src/utils/xhr-loader.ts). A refusal is asked for once more: a server that stops, its
 // conversions first, answers 500 for the segment being made (seen live on 12.4, ffmpeg stopped with it as systemd does)
 // or 404 (DynamicHlsController.cs v12.4 1980-1994).
-function waitForServer(config) {
+function waitForServer(config, loader) {
     var told = false, refused = 0;
     return {
         maxNumRetry: Infinity, retryDelayMs: ASK_EVERY, maxRetryDelayMs: ASK_EVERY,
@@ -137,9 +156,10 @@ function waitForServer(config) {
             if (!told) {
                 told = true;
                 applied('server-wait', 'waited for the server to answer (' + response.code + ') with more of a video');
-            } else if (runDry(player)) {
+            } else if (runDry(player) && !loadElement(player).paused) {
                 standsStill();
             }
+            loader.__wcfAway = true;
             return true;
         }
     };
@@ -165,12 +185,18 @@ function waitingLoader(Loader) {
         beforeMethod(loader, 'load', function (self, args) {
             if (args[0].type !== 'manifest') {
                 // the segment and playlist loaders' own copy, its retries taken out
-                args[1].loadPolicy.errorRetry = waitForServer(config);
+                args[1].loadPolicy.errorRetry = waitForServer(config, self);
                 if (args[0].frag) { // a playlist, short, has 20 s for all of it
                     timeOutSilence(self, config);
                 }
             }
         }, 'a video\'s segment');
+        chainMethod(loader, 'loadInternal', function (ask) { // each try, once aborted none
+            return function () {
+                var player = loader.__wcfAway && playerOf(config);
+                return player ? onceWanted(loadElement(player), ask.bind(loader)) : ask.call(loader);
+            };
+        });
         return loader;
     };
 }
@@ -182,13 +208,13 @@ function waitingLoader(Loader) {
 function timeOutSilence(loader, config) {
     var had = 0, since = 0;
     var timer = setInterval(function () {
-        var stats = loader.stats;
+        var stats = loader.stats, player = playerOf(config);
         if (!loader.callbacks || !stats || stats.loading.end) { // destroyed, or loaded
             clearInterval(timer);
-        } else if (stats.loaded !== had) {
+        } else if (stats.loaded !== had || (player && unwanted(loadElement(player)))) {
             had = stats.loaded;
             since = Date.now();
-        } else if (had && Date.now() - since >= SILENT_FOR && playerOf(config)) {
+        } else if (had && Date.now() - since >= SILENT_FOR && player) {
             since = Date.now();
             loader.loadtimeout();
         }
@@ -307,6 +333,9 @@ function askForStream(wait) {
     if (waitOver(wait)) {
         return;
     }
+    if (wait.wasAway && unwanted(wait.el)) { // the first time, whether it is away has to be known
+        return onceWanted(wait.el, function () { askForStream(wait); });
+    }
     askServer(wait.el.src, {
         method: 'HEAD',
         credentials: wait.el.crossOrigin === 'use-credentials' ? 'include' : 'same-origin' // as the element's requests
@@ -323,7 +352,7 @@ function streamAnswered(wait, status) {
     // it has four times as long.
     var left = wait.silent && !away ? silenceLeft(wait.silent, wait.placed || wait.wasAway || refused ? 1 : 4) : 0;
     if (away) {
-        if (waited) {
+        if (waited && !wait.el.paused) {
             standsStill();
         }
         wait.wasAway = true;
@@ -885,8 +914,8 @@ var INSTANT_MIX = /\/InstantMix\b/i;
 
 function playPicked(pm, options, play) {
     if (themePlay(options)) {
-        if (heldMove) { // a page opened while the queue waits: answered as played, the page's end would stop the queue
-            return Promise.reject(new Error('the queue waits for the server'));
+        if (heldMove) { // a page opened while the queue waits: answered as played, the page's end would stop the queue; refused, nothing hears it
+            return new Promise(noop);
         }
         var theme = play();
         if (theme && typeof theme.then === 'function') {
