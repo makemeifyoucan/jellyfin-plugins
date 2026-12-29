@@ -39,13 +39,13 @@ async function open(...answers) {
         getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(q) : ''),
         getJSON: url => {
             shown.gets.push(url);
-            const a = answers[Math.min(i++, answers.length - 1)];
+            const a = shown.down ? new Error('down') : answers[Math.min(i++, answers.length - 1)];
             if (shown.hold) { return new Promise(r => { shown.held = () => r(copy(a)); }); }
             return a instanceof Error ? Promise.reject(a) : Promise.resolve(copy(a));
         },
         ajax: o => new Promise((resolve, reject) => {
             shown.posts.push(o);
-            shown.release = () => shown.post === 204 ? resolve({ status: 204 }) : reject(shown.post ? { status: shown.post } : new TypeError('Failed to fetch'));
+            shown.release = () => shown.post === 204 ? resolve({ status: 204 }) : reject(shown.post ? { status: shown.post, json: async () => ({ BootId: 'boot-2' }) } : new TypeError('Failed to fetch'));
         })
     };
     const errors = await start(w, 'SciUpdatesPage');
@@ -270,10 +270,16 @@ run(async () => {
         await wait(20);
         check('a restart whose answer is lost: it may be restarting', /may be restarting/.test(shown.alerts[1]), shown.alerts[1]);
         shown.post = 412;
+        shown.down = true; // nor can the versions be read again
         doc.querySelector('#sciRestart').click();
         shown.release();
         await wait(20);
-        check('Jellyfin restarted since the page was drawn (412): it isn\'t again, said', shown.posts.every(p => JSON.parse(p.data).BootId === 'boot-1') && /already restarted/.test(shown.alerts[2]) && text('sciResult') === '', text('sciResult') + JSON.stringify(shown.posts[0]) + shown.alerts[2]);
+        check('Jellyfin restarted since the page was drawn (412): it isn\'t again, said', shown.posts.every(p => JSON.parse(p.data).BootId === 'boot-1') && /already restarted/.test(shown.alerts[2]) && !/Restarting/.test(text('sciResult')), text('sciResult') + JSON.stringify(shown.posts[0]) + shown.alerts[2]);
+        doc.querySelector('#sciRestart').click();
+        const again = shown.posts[shown.posts.length - 1].data;
+        shown.release();
+        await wait(20);
+        check('...asked again: of the start that refused it, as the page couldn\'t read it', JSON.parse(again).BootId === 'boot-2', again);
         close();
     }
     {

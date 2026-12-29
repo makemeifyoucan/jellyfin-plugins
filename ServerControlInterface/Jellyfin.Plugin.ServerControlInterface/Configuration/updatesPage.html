@@ -153,6 +153,7 @@
         (function () {
             var page = document.querySelector('#SciUpdatesPage');
             var report = null;
+            var boot; // the start this page asks to restart: the one it last read, or that refused
             var checking = 0; // the latest check: an older one still out (the page shown again meanwhile) isn't drawn
             var opened = null; // the plugin whose Update form is open
             var installing = null; // the plugin Jellyfin is installing an update for: one at a time
@@ -346,6 +347,7 @@
             function redraw(r) {
                 var was = opened && plugin(opened), on = document.activeElement && document.activeElement.closest('[data-updateform] button');
                 report = r;
+                if (report) { boot = report.BootId; }
                 var now = was && plugin(was.Id);
                 if (!now || now.Installing || JSON.stringify(now.Update) !== JSON.stringify(was.Update)) { opened = null; }
                 draw();
@@ -437,10 +439,11 @@
                     return;
                 }
                 if (window.confirm('Restart Jellyfin now?')) {
-                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: report ? report.BootId : undefined }), contentType: 'application/json' }).then(function () {
+                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: boot }), contentType: 'application/json' }).then(function () {
                         say('Restarting now.');
                     }, function (r) {
-                        if (r && r.status === 412) { // asked of the start the page showed
+                        if (r && r.status === 412) { // asked of the start the page showed: the one that runs is named
+                            r.json().then(function (b) { boot = b.BootId; }, function () { boot = undefined; });
                             Dashboard.alert('Jellyfin has already restarted since this page was opened, so it wasn\'t restarted again.');
                             if (!installing && !installed) { say(''); }
                             check();

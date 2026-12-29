@@ -251,7 +251,7 @@ function fakeFetch(server) {
                 }
                 if ((body.BootId && body.BootId !== server.boot)
                     || (body.Mode !== 'now' && 'Replaces' in body && server.plan && body.Replaces !== planOf(server).Id)) {
-                    return respond(412, {}); // asked of the start before this one, or of another plan than there is
+                    return respond(412, { BootId: server.boot, Plan: server.plan ? planOf(server).Id : null }); // asked of the start before this one, or of another plan than there is
                 }
                 if (body.Mode === 'now') {
                     server.restartRequests++;
@@ -292,7 +292,7 @@ function fakeFetch(server) {
                 }
                 const boot = new URL(url).searchParams.get('boot');
                 if (boot && boot !== server.boot) {
-                    return respond(412, {});
+                    return respond(412, { BootId: server.boot, Plan: server.plan ? planOf(server).Id : null });
                 }
                 server.shutdownRequests = (server.shutdownRequests || 0) + 1;
                 return respond(204, null);
@@ -3440,7 +3440,7 @@ run(async () => {
         await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent) && !go().disabled, 2000);
         const words = t.dialog() ? t.dialog().textContent : 'no dialog';
         check('dialog: ' + (held ? 'another\'s request held, ' : '') + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
-            twice && (held || mode === 'now' ? /Jellyfin has restarted since this page last looked/ : /Jellyfin has restarted, or a restart was scheduled, since this page last looked/).test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
+            twice && /Jellyfin has restarted since this page last looked/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
         if (go()) { t.click(go()); }
         await until(() => !t.dialog() && (!held || answered), 500);
         check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
@@ -3671,8 +3671,8 @@ run(async () => {
         await shut(t);
     }
     for (const held of [false, true]) {
-        // With the card on, but the look after the refusal failing: asked again it is sent, and followed from a start that isn't
-        // known, not from the old one, which would make the start about to stop look like the one after.
+        // With the card on, but the look after the refusal failing: asked again it is sent, and followed from the start that
+        // refused it, not from the old one, which would make the start about to stop look like the one after.
         const server = makeServer();
         const t = await open({ server });
         if (held) {
@@ -3693,12 +3693,74 @@ run(async () => {
         await wait(200);
         const said = () => (t.card() ? t.card().textContent : 'no card') + (t.navigations.length ? ' (reloaded)' : '');
         const early = said();
+        const asked = held ? 'boot-2' : server.lastBody.BootId;
         server.state = 'down';
         await wait(200);
         server.boot = 'boot-3';
         server.state = 'up';
         await until(() => /is back/.test(said()), 3000);
-        check('dialog: ' + (held ? 'another\'s request held, ' : '') + 'refused, then sent with the server not read meanwhile: not told as back before Jellyfin has stopped', /is restarting/.test(early) && /is back/.test(said()), early + ' | ' + said());
+        check('dialog: ' + (held ? 'another\'s request held, ' : '') + 'refused, then sent with the server not read meanwhile: not told as back before Jellyfin has stopped', asked === 'boot-2' && /is restarting/.test(early) && /is back/.test(said()), asked + ' ' + early + ' | ' + said());
+        await shut(t);
+    }
+    for (const knows of [true, false]) {
+        // Refused for another's plan, the look after it failing: only that is said, and the start, known still or named by the
+        // refusal, is asked.
+        const server = makeServer();
+        server.statusStatus = knows ? 0 : 503;
+        server.state = knows ? 'up' : 'proxy502';
+        const t = await open({ server });
+        await wait(50);
+        server.state = 'up';
+        t.w.ServerControlInterface.openRestartDialog('idle');
+        const act = a => t.click(t.dialog().querySelector(a));
+        await armed(t);
+        server.plan = { Mode: 'at', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
+        server.statusStatus = 503;
+        act('[data-act="go"]');
+        await until(() => /again only if you still want to/.test(t.dialog().textContent), 500);
+        const words = t.dialog().textContent;
+        await armed(t);
+        // Another plan again meanwhile: refused as well, as only the first was told of.
+        server.plan = { Mode: 'countdown', By: 'Alex', AtUtc: new Date(Date.now() + 18e5).toISOString() };
+        act('[data-act="go"]');
+        await wait(20);
+        const kept = server.plan.By === 'Alex';
+        await armed(t);
+        act('[data-act="go"]');
+        await until(() => !t.dialog(), 500);
+        check('dialog: ...asked again, a plan it was told of is replaced, another since is not', kept && server.plan.Mode === 'idle' && !t.dialog(), kept + JSON.stringify(server.plan));
+        t.w.ServerControlInterface.openRestartDialog();
+        await armed(t);
+        act('[data-mode="now"]');
+        act('[data-act="go"]');
+        await until(() => !t.dialog(), 500);
+        check('dialog: refused for another\'s plan' + (knows ? '' : ', the start not known') + ', the server not read after: says only that, and the next press still names the start', /A restart was scheduled since this page last looked/.test(words) && !/Jellyfin has restarted/.test(words) &&
+            server.lastBody.Mode === 'now' && server.lastBody.BootId === 'boot-1', words + JSON.stringify(server.lastBody));
+        await shut(t);
+    }
+    {
+        // The page never knew the start (its looks failed): the one that answers first is the one about to stop, and a look
+        // that fails while it stops doesn't make it the one after.
+        const server = makeServer();
+        server.statusStatus = 503;
+        server.state = 'proxy502';
+        const t = await open({ server, timing: { noRestartAfter: 5000 } });
+        await wait(50);
+        server.state = 'up';
+        t.w.ServerControlInterface.openRestartDialog('now');
+        await armed(t);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog() && t.card(), 500);
+        await wait(100);
+        server.state = 'proxy502';
+        await wait(60);
+        server.state = 'up';
+        await wait(200);
+        const said = () => (t.card() ? t.card().textContent : 'no card');
+        const early = said();
+        server.boot = 'boot-2';
+        await until(() => /is back/.test(said()), 1000);
+        check('restart: of a start the page never knew, a look failing before it stops: not told as back, and the next start is', server.lastBody.BootId === undefined && /is restarting/.test(early) && /is back/.test(said()), [server.lastBody.BootId, early, said()].join(' | '));
         await shut(t);
     }
     {

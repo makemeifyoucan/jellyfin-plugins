@@ -616,13 +616,18 @@ run(async () => {
         await until(() => shown.loading === 0 && !text('sciResult'));
         shown.list = new Error('down');
         shown.refuse = 412;
+        shown.answer = { BootId: 'boot-2' };
         doc.querySelector('#sciRestart').click();
         await until(() => /already restarted.*couldn't be read again/.test(text('sciResult')));
         const first = shown.sent;
-        shown.refuse = null;
-        doc.querySelector('#sciRestart').click();
-        await until(() => text('sciResult') === 'Restarting now.');
-        check('Restart… asked again after a 412, the copies not read since: of no start, so it is done', first === '{"Mode":"now","BootId":"boot-1"}' && shown.sent === '{"Mode":"now"}', first + ' ' + shown.sent);
+        const asked = [];
+        for (const [status, words] of [[502, /may be restarting/], [null, /^Restarting now\.$/]]) {
+            shown.refuse = status;
+            doc.querySelector('#sciRestart').click();
+            await until(() => words.test(text('sciResult')));
+            asked.push(JSON.parse(shown.sent).BootId);
+        }
+        check('Restart… asked again after a 412, the copies not read since: of the start that refused it, also after an answer lost', first === '{"Mode":"now","BootId":"boot-1"}' && asked.join() === 'boot-2,boot-2', first + ' ' + asked);
         shown.list = list;
         check('after a stop: no errors', errors.length === 0, errors.join(' | '));
         close();

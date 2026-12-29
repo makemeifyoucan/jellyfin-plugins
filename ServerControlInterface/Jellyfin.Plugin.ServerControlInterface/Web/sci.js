@@ -246,6 +246,7 @@
         if (!response.ok) {
             var error = new Error('HTTP ' + response.status);
             error.status = response.status;
+            error.response = response;
             throw error;
         }
         return response.status === 204 ? null : response.json();
@@ -843,9 +844,10 @@
     }
 
     function answered(ping) {
-        var known = ping.bootId && mon.oldBoot;
+        var old = mon.oldBoot || mon.firstSeen;
+        var known = ping.bootId && old;
         // The same start; or, for a dropped connection, no start to compare and never seen starting: not a restart.
-        if (known ? ping.bootId === mon.oldBoot : mon.kind === 'lost' && ping.bootId && ping.ready && mon.phase === 'offline') {
+        if (known ? ping.bootId === old : mon.kind === 'lost' && ping.bootId && ping.ready && mon.phase === 'offline') {
             if (mon.kind === 'lost') {
                 // The connection dropped, the server didn't.
                 mon.phase = 'reconnected';
@@ -873,7 +875,8 @@
         if (!known && !mon.wentDown && !(ping.without && mon.oldBoot)) {
             // No ids to compare (its first start unknown) and never seen down: still stopping. Not when the server is up
             // without the plugin: the start followed had it (its id is known), so this is another one, seen down or not (the
-            // computer asleep meanwhile).
+            // computer asleep meanwhile). The one answering is known from here on: a look that fails while it stops is no restart.
+            mon.firstSeen = ping.bootId;
             giveUp();
             return;
         }
@@ -2321,7 +2324,7 @@
                     closeDialog(false);
                 }
                 follow('shutdown');
-            }, sendFailed(d, 'shutdown'));
+            }, sendFailed(d));
             return;
         }
         var body = { Mode: d.mode, BootId: d.asks.BootId, Replaces: d.asks.Replaces };
@@ -2351,7 +2354,7 @@
                 amendStatus('Plan', plan);
                 loadStatus().catch(function () { renderPlan(); });
             }
-        }, sendFailed(d, mode));
+        }, sendFailed(d));
     }
 
     // So its caller sees it succeed.
@@ -2375,16 +2378,16 @@
             if (answer && answer.without) {
                 pluginGone(d);
             } else if (d.asks.BootId && answer && answer.bootId && answer.bootId !== d.asks.BootId) {
-                refusedAsOld(d, RESTARTED);
+                refusedAsOld(d, { BootId: answer.bootId });
             } else {
                 letGo(d);
             }
         });
     }
 
-    // The endpoint's refusal, in the dialog. sent: 'shutdown', or the restart's mode. It never says that nothing was changed:
-    // an answer lost before may have been to a press the server took.
-    function sendFailed(d, sent) {
+    // The endpoint's refusal, in the dialog. It never says that nothing was changed: an answer lost before may have been to a
+    // press the server took.
+    function sendFailed(d) {
         // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
         // the same (a restart scheduled after all, say).
         var noAnswer = function () {
@@ -2404,7 +2407,7 @@
             } else if (!code || code > 500) {
                 noAnswer();
             } else if (code === 412) {
-                refusedAsOld(d, sent === 'shutdown' || sent === 'now' ? RESTARTED : OUT_OF_DATE); // no plan is in a Now's way
+                e.response.json().then(null, function () { return null; }).then(function (told) { refusedAsOld(d, told || {}); });
             } else if (code === 409) { // the one asked for before, perhaps, whose answer was lost
                 dialogFail(d, 'Jellyfin is already restarting or shutting down.');
             } else {
@@ -2418,14 +2421,16 @@
     // that it came after the dialog opened: what that shows can be older, when its own look failed.
     var NOW_SAYS = ' since this page last looked. See above what it says now, and send it again only if you still want to.';
     var RESTARTED = 'Jellyfin has restarted' + NOW_SAYS;
-    var OUT_OF_DATE = 'Jellyfin has restarted, or a restart was scheduled,' + NOW_SAYS;
+    var SCHEDULED = 'A restart was scheduled' + NOW_SAYS;
 
-    // Asked once more it is sent, whether or not the server can be read by then. Nor is the start the page knew the running
-    // one: a restart followed from it (follow) would be over at the first look, before Jellyfin has stopped.
-    function refusedAsOld(d, words) {
-        d.asks = {};
-        bootNow = null;
-        failLooking(d, words);
+    // Asked once more it is sent, whether or not the server can be read by then: of the start that refused this one, and in
+    // place of the plan that was in its way, as it named them (told). A plan not said to be there stays. That start is the one a
+    // restart is followed from too: from the old one (follow), that would be over at the first look, before Jellyfin has stopped.
+    function refusedAsOld(d, told) {
+        var planned = !d.asks.BootId || d.asks.BootId === told.BootId; // of no start: only a plan refuses that
+        d.asks = { BootId: told.BootId, Replaces: planned && told.Plan || '' };
+        bootNow = told.BootId || null;
+        failLooking(d, planned ? SCHEDULED : RESTARTED);
     }
 
     // What the server says now is asked for, and shown above the words. same: said instead once it is known to run the same

@@ -149,6 +149,7 @@
         (function () {
             var page = document.querySelector('#SciBackupsPage');
             var report = null;
+            var boot; // the start this page asks to restart: the one it last read, or that refused
             var chosen = 0; // the latest Put back… pressed: an older one's answer opens no form
             var asked = 0; // the latest request for the copies: an older one still out isn't drawn
             // The form that is open: { id: its copy, parts: what of it can be put back (none for a Delete form), ticked: which of
@@ -349,6 +350,7 @@
                 if (mine !== asked) { return; }
                 var on = document.activeElement && document.activeElement.closest('#sciCopies form button, #sciCopies form input');
                 report = r && typeof r === 'object' ? r : null;
+                if (report) { boot = report.BootId; }
                 if (form && !copy(form.id)) { form = null; }
                 draw();
                 if (on) {
@@ -567,11 +569,11 @@
                     return;
                 }
                 if (window.confirm('Restart Jellyfin now?')) {
-                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: report ? report.BootId : undefined }), contentType: 'application/json' }).then(function () {
+                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: boot }), contentType: 'application/json' }).then(function () {
                         say('Restarting now.');
                     }, function (r) {
-                        if (r && r.status === 412) { // asked of the start the page showed; asked again it goes, the copies read again or not
-                            report.BootId = undefined;
+                        if (r && r.status === 412) { // asked of the start the page showed: the one that runs is named
+                            r.json().then(function (b) { boot = b.BootId; }, function () { boot = undefined; });
                             settle('Jellyfin has already restarted since this page was opened, so it wasn\'t restarted again.', true);
                             return;
                         }

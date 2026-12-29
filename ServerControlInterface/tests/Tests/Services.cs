@@ -913,16 +913,16 @@ static class Services
         check("api: cancelling a plan by its id leaves another that took its place, and cancels that by its own; none to cancel is done already", !string.IsNullOrEmpty(shown) && stale == 204 && stays && own == 204 && left && none == 204,
             $"{shown}: {stale}, stays: {stays}; {other}: {own}, gone: {left}; none: {none}");
         // A page from before Jellyfin restarted asks for a restart: of the start it was shown, not of this one.
-        var refused = new[] { "now", "idle" }.Select(m => (serverApi.Restart(new RestartRequest { Mode = m, BootId = "another start" }) as StatusCodeResult)?.StatusCode).ToList();
-        check("api: a restart asked of another start than this one isn't made or planned (412)", refused.All(c => c == 412) && restart.Plan is null, string.Join(", ", refused));
+        var refused = new[] { "now", "idle" }.Select(m => (serverApi.Restart(new RestartRequest { Mode = m, BootId = "another start" }) as ObjectResult) is { StatusCode: 412, Value: { } named } ? named.ToString() : "no 412").ToList();
+        check("api: a restart asked of another start than this one isn't made or planned (412), and is told which this one is", refused.All(c => c == $"{{ BootId = {restart.BootId}, Plan =  }}") && restart.Plan is null, string.Join(", ", refused));
         check("api: ...and one asked of this start is", serverApi.Restart(new RestartRequest { Mode = "idle", BootId = restart.BootId }) is OkObjectResult && restart.Plan is not null, null);
         serverApi.Restart(new RestartRequest { Mode = "idle" });
         check("api: cancelled without an id, whichever plan there is", api(null) == 204 && restart.Plan is null, restart.Plan?.Id);
         // Another administrator's plan, made since the page was drawn: not replaced before the page has shown it.
         var plan = (string? replaces) => serverApi.Restart(new RestartRequest { Mode = "idle", Replaces = replaces });
         var onlyPlan = ((plan(string.Empty) as OkObjectResult)?.Value as PlanLine)?.Id;
-        var unseen = (plan(string.Empty) as StatusCodeResult)?.StatusCode;
-        var another = (plan("another") as StatusCodeResult)?.StatusCode;
+        var unseen = (plan(string.Empty) as ObjectResult)?.StatusCode;
+        var another = plan("another") is ObjectResult { StatusCode: 412, Value: { } there } && there.ToString() == $"{{ BootId = {restart.BootId}, Plan = {onlyPlan} }}" ? 412 : 0; // names both
         var unchanged = restart.Plan?.Id == onlyPlan;
         var inPlace = ((plan(onlyPlan) as OkObjectResult)?.Value as PlanLine)?.Id;
         restart.Cancel();
@@ -1370,7 +1370,7 @@ static class Services
         var (system, calls) = CountingStops();
         var shut = Restart(TwoCopies.PathsIn(Path.Combine(root, "asked")), NoPlugins, true, null, system);
         var another = Api(shut, "admin").Shutdown("another start");
-        check("shutdown: asked of another start (the form from before a restart): 412, and nothing is done", another is StatusCodeResult { StatusCode: StatusCodes.Status412PreconditionFailed }, another.GetType().Name);
+        check("shutdown: asked of another start (the form from before a restart): 412, and nothing is done", another is ObjectResult { StatusCode: StatusCodes.Status412PreconditionFailed, Value: { } running } && running.ToString() == $"{{ BootId = {shut.BootId}, Plan =  }}", another.GetType().Name);
         var answer = Api(shut, "admin").Shutdown(shut.BootId);
         var unnamed = Api(Restart(TwoCopies.PathsIn(Path.Combine(root, "unnamed")), NoPlugins, true, null, CountingStops().Item1), "admin").Shutdown();
         check("shutdown: asked of no start in particular (a page that knows none, or 0.6.0.0's): taken", unnamed is NoContentResult, unnamed.GetType().Name);
