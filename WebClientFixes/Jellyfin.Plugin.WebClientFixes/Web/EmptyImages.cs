@@ -14,7 +14,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Here, <see cref="WholeImages"/> stands before Jellyfin's encoder and its image processor:
 /// 1. A picture is written beside its file under a name of its own, and takes the file's name once whole. Requests that
 ///    come meanwhile wait for it, and the next one makes it when the first could not.
-/// 2. An empty file where Jellyfin keeps resized pictures is made again when it is asked for.
+/// 2. An empty or cut-off file where Jellyfin keeps resized pictures (a full disk cuts one off, too) is made again when
+///    it is asked for.
 /// The same as Jellyfin's own open fix (jellyfin pull request #17420), from outside. Not checked after an upgrade: a
 /// Jellyfin with that fix can't be told from one where no two requests met.
 /// </summary>

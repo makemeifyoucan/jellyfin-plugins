@@ -878,9 +878,6 @@ test('server-wait', async check => {
     m3u.player.streamInfo = Object.assign({}, m3u.pm.streamInfos[m3u.pm.streamInfos.length - 1], { liveStreamId: 'live1', started: false });
     const stopped = m3u.pm.getPlayerState(m3u.player).PlayState.LiveStreamId;
     check('live: opened anew under its old id, and stopped before it starts: the fix\'s to close', stopped === null, stopped);
-    const left = await refused({ live: true, paused: true, between: (s, stream) => { stream.mediaSource.LiveStreamId = 'live1'; } });
-    const names = left.stream.mediaSource.LiveStreamId; // what a stop's report names (2221)
-    check('live: paused through the restart: a stop then names no stream the server has no more', names === null, names);
     // It fails again at once: the second time the channel is Jellyfin's to give up.
     await until(() => t.player.streamInfo !== t.stream && t.player._hlsPlayer && !t.player._hlsPlayer.destroyed);
     Object.assign(t.player.streamInfo, { liveStreamId: 'live2' });

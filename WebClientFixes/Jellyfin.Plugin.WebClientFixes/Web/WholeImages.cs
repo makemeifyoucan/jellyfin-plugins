@@ -61,19 +61,30 @@ public class WholeImages : DispatchProxy, IDisposable
             : Own(call, args);
     }
 
-    // Whether a picture just written has its end: Skia says nothing of a write that fails (SkiaEncoder.cs 720 and 762). It
+    // Whether a picture is there with its end: Skia says nothing of a write that fails (SkiaEncoder.cs 720 and 762). It
     // writes WebP, JPEG and PNG; of anything else, only that something is there.
     private static bool IsWhole(string file)
     {
-        ReadOnlySpan<byte> picture = File.ReadAllBytes(file); // tens of KB, once for each picture made
-        if (picture.StartsWith("RIFF"u8))
+        try
         {
-            return picture.Length >= 8 && picture.Length >= BinaryPrimitives.ReadUInt32LittleEndian(picture[4..]) + 8L;
-        }
+            using var picture = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0);
+            if (picture.Length < 12) // no picture is as short
+            {
+                return false;
+            }
 
-        return picture.StartsWith<byte>([0xFF, 0xD8]) ? picture.EndsWith<byte>([0xFF, 0xD9])
-            : picture.StartsWith<byte>([0x89, .. "PNG"u8]) ? picture.EndsWith<byte>([.. "IEND"u8, 0xAE, 0x42, 0x60, 0x82])
-            : picture.Length > 0;
+            Span<byte> start = stackalloc byte[8], end = stackalloc byte[8];
+            picture.ReadExactly(start);
+            picture.Seek(-end.Length, SeekOrigin.End);
+            picture.ReadExactly(end);
+            return start.StartsWith("RIFF"u8) ? picture.Length >= BinaryPrimitives.ReadUInt32LittleEndian(start[4..]) + 8L
+                : start.StartsWith<byte>([0xFF, 0xD8]) ? end.EndsWith<byte>([0xFF, 0xD9])
+                : !start.StartsWith<byte>([0x89, .. "PNG"u8]) || end.SequenceEqual<byte>([.. "IEND"u8, 0xAE, 0x42, 0x60, 0x82]);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
     }
 
     private static Lock Making(string file) => _making[(file.GetHashCode(StringComparison.Ordinal) & int.MaxValue) % _making.Length];
@@ -85,7 +96,7 @@ public class WholeImages : DispatchProxy, IDisposable
     {
         lock (Making(file))
         {
-            if (new FileInfo(file) is { Exists: true, Length: > 0 })
+            if (IsWhole(file))
             {
                 Record("kept a picture asked for twice at once from being sent before it was whole"); // made since Jellyfin looked
                 return file;
@@ -105,7 +116,7 @@ public class WholeImages : DispatchProxy, IDisposable
                     throw new IOException("The resized picture came out empty or cut off (is the disk full?)"); // Jellyfin sends the original
                 }
 
-                File.Move(part, file, overwrite: true); // an empty one
+                File.Move(part, file, overwrite: true); // an empty or cut off one
                 return file;
             }
             finally
@@ -118,7 +129,7 @@ public class WholeImages : DispatchProxy, IDisposable
         }
     }
 
-    // The processor's answer; again, once, where it is a file left empty.
+    // The processor's answer; again, once, where it is a file left empty or cut off.
     private async Task<Picture> ProcessAsync(MethodInfo call, object?[]? args)
     {
         Task<Picture> Process() => (Task<Picture>)Own(call, args)!; // a method that returns a task never returns null
@@ -127,23 +138,23 @@ public class WholeImages : DispatchProxy, IDisposable
         return image.Path.StartsWith(resized + Path.DirectorySeparatorChar, StringComparison.Ordinal) && MustBeMadeAgain(image.Path) ? await Process().ConfigureAwait(false) : image;
     }
 
-    // Whether a kept picture's file was empty, and is deleted here, or is gone since Jellyfin found it, as another request
+    // Whether a kept picture's file was empty or cut off, and is deleted here, or is gone since Jellyfin found it, as another request
     // deleted it. One made again since the first look stays.
     private bool MustBeMadeAgain(string file)
     {
         try
         {
-            if (new FileInfo(file) is { Exists: true, Length: > 0 })
+            if (IsWhole(file))
             {
                 return false;
             }
 
             lock (Making(file))
             {
-                if (new FileInfo(file) is { Exists: true, Length: 0 })
+                if (File.Exists(file) && !IsWhole(file))
                 {
                     File.Delete(file);
-                    Record("made a picture again that Jellyfin had left empty");
+                    Record("made a picture again that Jellyfin had left empty or cut off");
                 }
             }
 
@@ -151,7 +162,7 @@ public class WholeImages : DispatchProxy, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Web Client Fixes: could not delete the empty picture {File}", file);
+            _logger.LogWarning(ex, "Web Client Fixes: could not make the picture {File} again", file);
             return false;
         }
     }

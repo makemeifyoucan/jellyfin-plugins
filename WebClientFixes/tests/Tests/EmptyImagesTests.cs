@@ -65,8 +65,8 @@ static class EmptyImagesTests
             // The formats Skia writes, whole and cut off (a disk that fills up as it writes).
             foreach (var (format, whole) in new[]
             {
-                ("webp", (byte[])[.. "RIFF"u8, 12, 0, 0, 0, .. "WEBPVP8 abcd"u8]), ("jpeg", [0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9]),
-                ("png", [0x89, .. "PNG"u8, 1, 2, 3, .. "IEND"u8, 0xAE, 0x42, 0x60, 0x82])
+                ("webp", (byte[])[.. "RIFF"u8, 12, 0, 0, 0, .. "WEBPVP8 abcd"u8]), ("jpeg", [0xFF, 0xD8, .. "a picture"u8, 0xFF, 0xD9]),
+                ("png", [0x89, .. "PNGa picture"u8, .. "IEND"u8, 0xAE, 0x42, 0x60, 0x82])
             })
             {
                 server.Encoder.Writes = whole[..^1];
@@ -74,6 +74,9 @@ static class EmptyImagesTests
                 var none = !server.Files.Contains(format + ".webp", StringComparison.Ordinal);
                 server.Encoder.Writes = whole;
                 await server.Ask(format);
+                server.Leave(format + "-left", whole[..^1]);
+                await server.Ask(format + "-left");
+                check($"empty-images: a {format} a full disk or a crash left cut off is made again as it is asked for", server.Size(format + "-left") == whole.Length, server.Files);
                 check($"empty-images: a {format} cut off as it is written is dropped, the original sent, and a whole one kept", sent == "original" && none && server.Files.Contains(format + ".webp", StringComparison.Ordinal), $"{sent} {server.Files}");
             }
 
@@ -159,6 +162,10 @@ static class EmptyImagesTests
         private string Resized => Directory.CreateDirectory(Path.Combine(Root, "images", "resized-images")).FullName;
 
         public void Leave(string name, string text) => File.WriteAllText(Path.Combine(Resized, name + ".webp"), text);
+
+        public void Leave(string name, byte[] picture) => File.WriteAllBytes(Path.Combine(Resized, name + ".webp"), picture);
+
+        public long Size(string name) => new FileInfo(Path.Combine(Resized, name + ".webp")).Length;
 
         // What a device is sent, read as soon as the processor answers.
         public async Task<string> Ask(string name, string? original = null)
