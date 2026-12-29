@@ -47,8 +47,8 @@ public static partial class TextMatch
 
     // What a tag holds after its name, with its ">": a quoted value can hold either sign. A quote ends one only where the
     // value can end, or the next attribute begins: one whose last quote is missing would take the text up to the next quote
-    // with it. Where that makes no tag, it ends at the first ">".
-    private const string InTag = @"(?>(?>(?>=\s*(?:""[^""]*""|'[^']*')(?=[\s/>]|[\w:-]+\s*=)|[^<>])*)>|[^<>]*>)";
+    // with it, and one right after a "=" opens a value. Where that makes no tag, it ends at the first ">".
+    private const string InTag = @"(?>(?>(?>=\s*(?:""[^""]*""|'[^']*')(?<!=\s*[""'])(?=[\s/>]|[\w:-]+\s*=)|[^<>])*)>|[^<>]*>)";
 
     // The rest of a tag after its name.
     private const string TagEnd = @"(/?>|\s" + InTag + ")";

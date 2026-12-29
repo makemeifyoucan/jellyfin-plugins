@@ -175,7 +175,7 @@ public sealed partial class BookService
     public bool JustFinished(Guid userId, Guid fileId, string? playId = null, string? deviceId = null) => _justFinished.TryGet((userId, fileId), out var mark)
         && DateTime.UtcNow - mark.At < _justFinished.Lifetime // kept from then, also when put back (PutBackCleared)
         && _store.Get(userId, fileId) is { } record
-        && (mark.Play is null ? record.F : mark.Play != Unheard.NameOf(userId, deviceId, fileId, playId));
+        && (mark.Play is null ? record.F : !Unheard.GoesUnder(userId, deviceId, fileId, mark.Play, playId));
 
     /// <summary>Gets a value indicating whether any file was marked finished moments ago: with none, there is nothing to play again.</summary>
     public bool AnyJustFinished => _justFinished.Count > 0;

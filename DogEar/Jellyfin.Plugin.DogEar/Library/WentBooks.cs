@@ -511,14 +511,12 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     // those left over are where they were, when each of them can be. Else, when all the lengths are the same, in the same
     // order, those that are as long where they were are there, and each of the others is the first still open that is as long.
     // But where a name is of a file of another length now, the names were given out anew, as when each part gets the next
-    // one's number, and tell nothing: then they go by a size no other has, and by their order.
+    // one's number, and tell nothing: then they go by their order.
     private static Dictionary<Guid, Guid> FilesNow(Last was, Book to)
     {
-        var lengths = SameLengths(was, to);
-        var anew = lengths && was.Files.Exists(f => to.IndexOf(f.Id) is >= 0 and var at && SameLength(f, to.Files[at]) == false);
-        var same = anew ? [] : was.Files.Where(f => to.IndexOf(f.Id) is >= 0 and var at && f.Key is not null && to.KeyAt(at)?.Size == f.Key.Size).Select(f => f.Id).ToHashSet();
+        var same = was.Files.Where(f => to.IndexOf(f.Id) is >= 0 and var at && f.Key is not null && to.KeyAt(at)?.Size == f.Key.Size).Select(f => f.Id).ToHashSet();
         var now = to.Files.Select((f, i) => (f.Id, Key: to.KeyAt(i))).Where(f => f.Key is not null && !same.Contains(f.Id)).Select(f => (f.Id, f.Key!)).ToList(); // ! : filtered
-        var files = was.Files.Select(f => (Old: f.Id, New: same.Contains(f.Id) ? f.Id : f.Key is { } key ? (anew ? OfSize(key.Size) : RenameTracker.Match(now, key)) : null))
+        var files = was.Files.Select(f => (Old: f.Id, New: same.Contains(f.Id) ? f.Id : f.Key is { } key ? RenameTracker.Match(now, key) : null))
             .Where(f => f.New is not null).GroupBy(f => f.New!.Value).Where(f => f.Count() == 1).ToDictionary(f => f.First().Old, f => f.Key); // ! : filtered
         if (files.Count == was.Files.Count)
         {
@@ -528,8 +526,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         var open = to.Files.Where(f => !files.ContainsValue(f.Id)).ToList();
         var left = was.Files.Where(f => !files.ContainsKey(f.Id)).ToList();
         int WhereItWas(LastFile file) => MayBeIn(to, file) ? open.FindIndex(f => f.Id == file.Id) : -1;
-        var byLength = lengths && left.Exists(f => WhereItWas(f) < 0);
-        if (anew)
+        var byLength = SameLengths(was, to) && left.Exists(f => WhereItWas(f) < 0);
+        if (byLength && was.Files.Exists(f => to.IndexOf(f.Id) is >= 0 and var at && SameLength(f, to.Files[at]) == false))
         {
             foreach (var file in left)
             {
@@ -551,8 +549,6 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         }
 
         return files;
-
-        Guid? OfSize(long size) => now.FindAll(f => f.Item2.Size == size) is [var only] ? only.Id : null;
 
         void TakeOpen(LastFile file, int at)
         {

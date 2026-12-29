@@ -6597,7 +6597,6 @@ void JellyfinReport(int file, double minutes)
         fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
         Later(6);
         Stops(0, 10.1, "dogear-a-2");
-        Stops(0, 5.2, "conv-b-2");
         return Task.CompletedTask;
     });
     await Unheard("... in a play transcoded for a while, and direct again", "0 10.1", () =>
@@ -6645,6 +6644,54 @@ void JellyfinReport(int file, double minutes)
         Stops(0, 5, "conv-old-2");
         Later(4);
         Stops(0, 10.2, "conv-new");
+    });
+    await Unheard("... in tab b's transcoded play, seeked in then, beside tab a's that was transcoded for a while", "0 10.1", () =>
+    {
+        Begins(0, 20, "conv-f-1");
+        Later(60);
+        Tells(0, 21, "conv-f-1");
+        Begins(0, 22, "dogear-a-6");
+        Later(60);
+        Tells(0, 23, "dogear-a-6");
+        Tells(0, 5, "conv-x");
+        Later(10);
+        Tells(0, 6, "dogear-a-6");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "b");
+        Later(1);
+        Tells(0, 10, "conv-f-2");
+        Later(6);
+        Stops(0, 10.1, "conv-f-2");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a direct play, transcoded since, just after a transcoded one that is still to stop", "0 10.2", () =>
+    {
+        Begins(0, 20, "conv-g-1");
+        Later(60);
+        Tells(0, 21, "conv-g-1");
+        Begins(0, 10, "dogear-a-7");
+        Later(10);
+        Tells(0, 10.2, "dogear-a-7");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Tells(0, 10.1, "conv-g-2");
+        Later(3);
+        Stops(0, 10.2, "conv-g-2");
+        return Task.CompletedTask;
+    });
+    await Unheard("... moved in within 5 s and stopped before another report, after a direct play that never stopped", "0 20.1", async () =>
+    {
+        Begins(0, 20, "dogear-a-8");
+        Later(10);
+        Tells(0, 20.2, "dogear-a-8");
+        Marked();
+        await Ask(0, 10);
+        Begins(0, 10, "conv-k-1");
+        Later(3);
+        Tells(0, 20, "conv-k-2");
+        Later(6);
+        Stops(0, 20.1, "conv-k-2");
     });
     await Unheard("... a chapter in it tapped in a transcoded play, moved in within 5 s", "0 20.2", async () =>
     {

@@ -245,10 +245,10 @@ public sealed class RenameTracker : IHostedService
 
             // Where a file of a book is in it now, by a key stored earlier. Null: it isn't in the book (its files may be
             // moving, others left behind), or it can't be said yet: Jellyfin is still reading the book, or the one that was
-            // there before waits (WentBooks.Waiting). First what became of a book whose files have new names: the file at an old
-            // name can be another part now.
+            // there before waits (WentBooks.Waiting). Before a file that had the key until its tags changed, what became of a
+            // book whose files have new names: the file at an old name can be another part now.
             (int Index, FileKey? Key)? Now(Guid bookId, FileKey key) =>
-                !_went.Waiting(bookId) && (_went.InBook(bookId, key) ?? keyed.Find(key, bookId)) is Guid id && files[id] is var (book, index) && !keyed.SeenBeingRead(book)
+                !_went.Waiting(bookId) && (keyed.FindNow(key, bookId) ?? _went.InBook(bookId, key) ?? keyed.Find(key, bookId)) is Guid id && files[id] is var (book, index) && !keyed.SeenBeingRead(book)
                     ? (index, book.KeyAt(index)) : null;
 
             TakeOverJellyfins(books, keyed);
@@ -441,7 +441,7 @@ public sealed class RenameTracker : IHostedService
     {
         var moves = new List<(Guid User, Guid From, Guid To, FileKey Key)>();
         var blankOnly = new HashSet<(Guid User, Guid Item)>();
-        var stored = _store.AllPositions((id, p) => (!files.ContainsKey(id) || (keyed.KeyOf(id) is { } now && (now.Size != p.S || (_went.File(id) ?? id) != id))) && p.Key is not null);
+        var stored = _store.AllPositions((id, p) => (!files.ContainsKey(id) || (keyed.KeyOf(id) is { } now && now.Size != p.S)) && p.Key is not null);
         foreach (var (user, item, pos) in stored)
         {
             var key = pos.Key!; // ! : picked

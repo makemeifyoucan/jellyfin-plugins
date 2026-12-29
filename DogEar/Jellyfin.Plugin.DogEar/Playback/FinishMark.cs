@@ -8,6 +8,6 @@ public sealed class FinishMark
     /// <summary>Gets when it was marked.</summary>
     public DateTime At { get; } = DateTime.UtcNow;
 
-    /// <summary>Gets or sets the play that counts, by its name (UnheardPlays.NameOf); null: none.</summary>
+    /// <summary>Gets or sets the play that counts, by its name (UnheardPlays.PlayingAs); null: none.</summary>
     public string? Play { get; set; }
 }

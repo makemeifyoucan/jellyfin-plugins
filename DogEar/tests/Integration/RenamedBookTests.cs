@@ -92,6 +92,7 @@ static class RenamedBookTests
         await ChainsAsync(check);
         await BetweenAsync(check);
         await AlikeAsync(check);
+        await MarkedMeanwhileAsync(check);
         await BeingReadAsync(check);
         await MatchAsync(check);
         await UnreadAsync(check);
@@ -417,20 +418,30 @@ static class RenamedBookTests
         }
 
         // The same parts, each with the number after its own: most of the names are another part's now. The last one's new
-        // tags can fit where the old ones were, and then it is known by its size. Or all are one size but that one, with
-        // their tags as they were.
-        foreach (var how in new[] { "all with new tags", "all with new tags but the last", "of one size" })
+        // tags can fit where the old ones were, and then it is known by its size.
+        foreach (var how in new[] { "all with new tags", "all with new tags but the last" })
         {
             using var s = new Shelf();
-            var by = how == "of one size" ? 0 : 1;
-            await s.Start([new("01.mp3", 1_000_000 + by, 60), new("02.mp3", 1_000_000 + (2 * by), 60), new("03.mp3", 1_000_000 + (3 * by), 60), new("04.mp3", 700_001, 7)]);
+            await s.Start([new("01.mp3", 1_000_001, 60), new("02.mp3", 1_000_002, 60), new("03.mp3", 1_000_003, 60), new("04.mp3", 700_001, 7)]);
             s.Mark("Book", 0);
             await s.Pass();
-            s.Put("Book", s.Take("Book").Select((f, i) => (how == "all with new tags" || (by == 1 && i < 3) ? f.Tagged(100) : f) with { Name = $"0{i + 2}.mp3" }));
+            s.Put("Book", s.Take("Book").Select((f, i) => (how == "all with new tags" || i < 3 ? f.Tagged(100) : f) with { Name = $"0{i + 2}.mp3" }));
             await s.Pass();
             check($"renamed files: parts of one length, {how}, each numbered one higher: the place and the bookmarks are in the same parts",
                 s.Say("Book").Contains("place 2 at 4", StringComparison.Ordinal) && s.Say("Book").Contains("1 at 3", StringComparison.Ordinal) && s.Say("Book").Contains("2 at 2", StringComparison.Ordinal), s.Say("Book"));
         }
+    }
+
+    // Parts of one size, each numbered one higher, and a bookmark set in one before DogEar has looked: it stays there.
+    private static async Task MarkedMeanwhileAsync(Action<string, bool, string?> check)
+    {
+        using var s = new Shelf();
+        await s.Start([new("01.mp3", 1_000_000, 60), new("02.mp3", 1_000_000, 60), new("03.mp3", 1_000_000, 60), new("04.mp3", 700_001, 7)]);
+        s.Put("Book", s.Take("Book").Select((f, i) => f with { Name = $"0{i + 2}.mp3" }));
+        s.Mark("Book", 0);
+        await s.Pass();
+        check("renamed files: parts of one size, each numbered one higher, and a bookmark set in one before the pass: it stays in it",
+            s.Say("Book").Contains("1 at 3", StringComparison.Ordinal), s.Say("Book"));
     }
 
     // A copy of the book, or the book itself, that Jellyfin is still reading: its files on disk aren't as it has them.
@@ -1049,6 +1060,7 @@ static class RenamedBookTests
 
         public void Mark(string name, int file)
         {
+            Index.Invalidate();
             var book = Of(name)!; // ! : put there
             _store.AddBookmark(_user.Id, book.Id, file, 3 * Minute, "mark", book.KeyAt(file));
         }

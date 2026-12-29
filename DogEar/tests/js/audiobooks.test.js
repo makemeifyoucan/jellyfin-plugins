@@ -13253,7 +13253,8 @@ run(async () => {
         };
         const state = t => ({ file: t.file(), moves: t.moves(), asked: t.asked.length, toasts: t.toasted, paused: t.player.paused(), messages: t.pm.messages, stops: t.pm.stops.length });
         for (const [name, make] of [['Next', next], ['Previous', previous], ['a file picked in the queue', pickOf(2)]]) {
-            for (const [how, answer, failsIn] of [['the connection refused', NONE, 1], ['no answer at all', NONE], ['a proxy\'s 503', () => ({ raw: { status: 503, responseText: '<html>' } })]]) {
+            for (const [how, answer, failsIn] of [['the connection refused', NONE, 1], ['no answer at all', NONE], ['a proxy\'s 503', () => ({ raw: { status: 503, responseText: '<html>' } })],
+                ['Jellyfin\'s own 503, as it starts', () => ({ raw: { status: 503, responseText: '<html>', gives: OWN } })]]) {
                 const t = await playing(answer);
                 t.failsIn = failsIn;
                 await make(t);
