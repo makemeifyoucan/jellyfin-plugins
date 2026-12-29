@@ -229,13 +229,16 @@ async Task<(IHeaderDictionary Headers, byte[] Body)> ScriptSentAsync(string acce
     return (context.Response.Headers, body.ToArray());
 }
 
-var sent = await ScriptSentAsync("gzip, deflate, br", "?v=0.1.0.0");
+var sent = await ScriptSentAsync("gzip, deflate, br", "?v=" + typeof(PageScript).Assembly.GetName().Version);
 Check("endpoint: Brotli, with Vary and a year's cache", sent.Body.AsSpan().SequenceEqual(served.Brotli) && sent.Headers.ContentEncoding == "br" && sent.Headers.ContentLength == sent.Body.Length
     && sent.Headers.Vary == "Accept-Encoding" && sent.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal)
     && sent.Headers.ContentType == "application/javascript; charset=utf-8", $"{sent.Headers.ContentEncoding} {sent.Headers.Vary}");
 sent = await ScriptSentAsync(string.Empty, string.Empty);
 Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent.Body.AsSpan().SequenceEqual(served.Plain) && string.IsNullOrEmpty(sent.Headers.ContentEncoding)
     && sent.Headers.CacheControl == "no-cache");
+sent = await ScriptSentAsync("br", "?v=0.1.0.0");
+Check("endpoint: asked for as another version's (a page from before an update), this one's is sent and not kept", sent.Body.AsSpan().SequenceEqual(served.Brotli)
+    && sent.Headers.CacheControl == "no-cache", sent.Headers.CacheControl);
 
 string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
 var scriptSize = $"sci.js {Kb(served.Brotli.Length)} as devices get it (Brotli; gzip {Kb(served.Gzip.Length)}, plain {Kb(served.Plain.Length)} stripped from {Kb(Encoding.UTF8.GetByteCount(source))}), budget {Kb((int)(ScriptBudgetKb * 1024))}";

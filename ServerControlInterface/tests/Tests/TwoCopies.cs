@@ -522,15 +522,16 @@ static class TwoCopies
         if (ready is not null)
         {
             // Until then Jellyfin sends its web files, and refuses the rest with 503 (12.4's ServerStartupMessageMiddleware.cs:46).
-            services.AddSingleton<IStartupFilter>(new Around((context, rest) =>
+            services.AddSingleton<IStartupFilter>(new Around(async (context, rest) =>
             {
                 if (ready() || context.Request.Path.StartsWithSegments("/web"))
                 {
-                    return rest(context);
+                    await rest(context);
+                    return;
                 }
 
                 context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                return Task.CompletedTask;
+                await context.Response.WriteAsync("starting", context.RequestAborted);
             }));
         }
 

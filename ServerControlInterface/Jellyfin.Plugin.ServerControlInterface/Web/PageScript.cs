@@ -24,8 +24,9 @@ public static class PageScript
     public static Prepared? Get() => Script.Value;
 
     /// <summary>
-    /// Answers a request for the script, in the coding the device takes. Asked for with ?v=&lt;version&gt;, so a copy never
-    /// changes and is kept; without it (a page opened while Jellyfin starts), it isn't.
+    /// Answers a request for the script, in the coding the device takes. Asked for with this version's ?v=, a copy never
+    /// changes and is kept. Without it (a page opened while Jellyfin starts), or with another version's (a page from just
+    /// before an update), it isn't: a device would have this script under that version's address for a year.
     /// </summary>
     public static async Task SendAsync(HttpContext context)
     {
@@ -37,7 +38,7 @@ public static class PageScript
         }
 
         var (body, encoding) = script.For(context.Request.Headers.AcceptEncoding);
-        response.Headers.CacheControl = context.Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
+        response.Headers.CacheControl = context.Request.Query["v"] == ScriptInjectionStartupFilter.Version ? "public, max-age=31536000, immutable" : "no-cache";
         response.Headers.Vary = "Accept-Encoding";
         if (encoding is not null)
         {
