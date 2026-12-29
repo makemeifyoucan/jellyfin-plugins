@@ -67,6 +67,8 @@ function videoPageClosing() {
     callEach(videoClosingFns, [], 'the video page closing');
 }
 
+// ------------------------------------------------------------------ the page: style rules
+
 // Style rules that fixes add, all in one <style> element of this script's, made with the first. A fix scopes its
 // rules under a class of its own on <html>, there while it repairs, so its check can see Jellyfin's own layout by
 // taking that class off for a moment (withoutClass).
@@ -123,6 +125,8 @@ function withoutClass(cls, fn) {
         }
     }
 }
+
+// ------------------------------------------------------------------ the page: stepping into its functions
 
 // wrapper, put in place of original, given original's marks it hasn't itself (its own enumerable properties holding
 // a plain value: a flag, a name): the marks another script left on its wrapper of a shared method (to find it on
@@ -265,6 +269,8 @@ function wrapGetter(proto, name, answer) {
     Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), configurable: true, enumerable: desc.enumerable });
     return true;
 }
+
+// ------------------------------------------------------------------ the page: whose it is, and where it shows
 
 // Ids as jellyfin-web and the server write them (with or without dashes); '' for none.
 function idOf(id) {

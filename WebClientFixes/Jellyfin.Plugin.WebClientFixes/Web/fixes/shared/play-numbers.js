@@ -126,6 +126,8 @@ function withPlayNumber(n, make) {
     }
 }
 
+// ------------------------------------------------------------------ a number for each play: its three steps
+
 // Step 1: the copy of its item, the first handed over, for a play 12.4 may ask the intros of. What else 12.4 goes by
 // (the user's setting, a channel, a recording in progress: 250-264, 266) only leaves a copy nothing needed.
 function ownItem(options) {
@@ -290,6 +292,8 @@ function playNumber(stream) {
     return stream.__wcfPlay;
 }
 
+// ------------------------------------------------------------------ a number for each play: a press's, and Jellyfin's own next item
+
 // Next, Previous and a queue's entry (nextTrack, previousTrack, setCurrentPlaylistItem) are plays too, each with a number:
 // playbackManager hands such a play the options the queue's item has (3099, 3222, 3250), one object for all its plays.
 // While the call runs, the item has a copy of them instead, with the press's number, which that play alone goes on with
@@ -441,6 +445,8 @@ function playOver(n) {
     }
     playSettled(n);
 }
+
+// ------------------------------------------------------------------ a number for each play: the hooks
 
 // Whether a player is one of Jellyfin's that plays songs or videos: the ones a numbered play goes to.
 function songOrVideoPlayer(player) {
