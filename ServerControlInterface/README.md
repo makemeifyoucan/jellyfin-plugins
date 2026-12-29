@@ -55,7 +55,8 @@ image's own supervisor, often starts Jellyfin again at once: Jellyfin's Docker g
 (`docker stop` or `podman stop`). Outside a container, it says Jellyfin stays stopped unless a service manager starts
 it again. The plugin can't see a restart policy or a service manager, so it never says which will happen. Then
 **Cancel**, **Restart instead** (the Restart dialog above), or **Shut down**, which Recent restarts lists with who
-asked.
+asked. As in the Restart dialog, nothing is done when Jellyfin has restarted since it opened, until you have seen that
+and ask again.
 
 The plugin also holds any other restart or shutdown request from the web client for the same dialog (axios and fetch
 both). If Jellyfin's page ever changes so a button isn't recognised, Jellyfin's own restart and shutdown still work,
@@ -194,8 +195,8 @@ worst first, each with what to do about it; then the detail:
   named.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
   asking for.
-- **Scheduled tasks that failed** the last time they ran, with the error. A task whose last result can't be read is
-  named too; the server's log says why.
+- **Scheduled tasks that failed** the last time they ran, with the error. A task whose last result Jellyfin
+  can't open is named too; the server's log says why.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
   of long logs only, and says how much, and when the newest entry it read was written. When that takes over 30

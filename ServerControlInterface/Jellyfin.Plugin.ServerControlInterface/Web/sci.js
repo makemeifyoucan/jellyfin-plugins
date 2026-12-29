@@ -2012,10 +2012,12 @@
     function updateDialog(d) {
         var s = d.status && d.asked > statusTaken ? d.status : status;
         var watching = s && s.Streams ? s.Streams.length : 0;
+        var go = d.part.go;
+        go.disabled = !!(d.busy || d.filling || d.looking);
+        d.part.cancel.disabled = !!d.busy;
         if (d.kind === 'shutdown') {
-            d.part.go.textContent = watching ? 'Shut down, stopping ' + plural(watching, 'stream', 'streams') : 'Shut down';
-            d.part.cancel.disabled = d.part.restart.disabled = !!d.busy;
-            d.part.go.disabled = !!d.busy || !!d.looking || !d.asks;
+            go.textContent = watching ? 'Shut down, stopping ' + plural(watching, 'stream', 'streams') : 'Shut down';
+            d.part.restart.disabled = !!d.busy;
             return;
         }
         d.part['desc-now'].textContent = watching
@@ -2033,9 +2035,6 @@
             o.querySelector('.material-icons').textContent = on ? 'radio_button_checked' : 'radio_button_unchecked';
         });
         d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
-        var go = d.part.go;
-        go.disabled = !d.mode || d.busy || !!d.looking || !d.asks;
-        d.part.cancel.disabled = !!d.busy;
         go.textContent = !d.mode ? 'Pick when'
             : d.mode === 'now' ? (watching ? 'Restart now, interrupting ' + plural(watching, 'stream', 'streams') : 'Restart now')
                 : d.mode === 'idle' ? 'Restart when nobody is watching'
@@ -2044,33 +2043,41 @@
     }
 
     // What is happening on the server, once it answers, and Now chosen if nothing is yet: watched or not, as most streams
-    // go on by themselves after a restart. Nothing can be sent before then (or before it can't be asked), so nobody presses
-    // the button before seeing who is watching.
-    function fillDialog(d) {
+    // go on by themselves after a restart. Nothing can be sent meanwhile (or until it can't be asked), so nobody presses the
+    // button before seeing who is watching. Again (after a refusal, or no answer), nor for a second after that: a double
+    // click would answer what nobody has read yet.
+    function fillDialog(d, again) {
+        d.filling = true;
+        updateDialog(d);
         var look = loadStatus();
-        var mine = d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
-        var stale = function () {
-            return dialog !== d || mine !== d.asked; // closed, or asked again since
-        };
+        d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
         var ready = function () {
-            d.mode = d.mode || 'now';
+            d.filling = false;
             updateDialog(d);
             giveFocus(d.part.go, d.focused);
         };
+        var shown = function () {
+            d.mode = d.mode || 'now';
+            updateDialog(d);
+            if (again) {
+                setTimeout(ready, T.readFirst);
+            } else {
+                ready();
+            }
+        };
         look.then(function (s) {
-            if (stale()) {
+            if (dialog !== d) {
                 return;
             }
             d.status = s; // a later look may have failed, leaving the shared one older
-            if (d.asks && d.asks.BootId && d.asks.BootId !== s.BootId) { // the answer to what was sent was lost: done, it seems
-                holdBack(d);
-                sayFailure(d, 'Jellyfin has started again since you asked, so it was probably done. Send it again only if you want it once more.');
+            if (again && d.asks.BootId && d.asks.BootId !== s.BootId) {
+                sayFailure(d, OUT_OF_DATE);
             }
             d.asks = asksOf(s.BootId, s.Plan);
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
             if (d.kind === 'shutdown') {
                 d.part.next.textContent = nextWords(s);
-                updateDialog(d);
+                shown();
                 return;
             }
             if (!d.typed) {
@@ -2079,14 +2086,13 @@
             if (!d.wrote) {
                 d.part.message.value = s.ViewerMessage || '';
             }
-            ready();
+            shown();
         }, function (e) {
-            if (stale()) {
+            if (dialog !== d) {
                 return;
             }
-            d.asks = d.asks || d.known || {};
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
-            ready();
+            shown();
         });
     }
 
@@ -2119,11 +2125,10 @@
             held: held,
             kind: kind,
             mode: preset || null,
-            // What is sent names (asksOf). Null, and nothing can be sent, until the dialog's own look has answered or failed.
-            // Failed, it is of what the page knows (bootNow: a quick check may have told of a newer start than the status);
-            // after a refusal as old, empty, and nothing is compared.
-            asks: null,
-            known: asksOf(bootNow, status && status.Plan),
+            // At first of what the page knows, should the dialog's own look fail (bootNow: a quick check may have told of a
+            // newer start than the status). Refused as old, it is empty until the server is read again: if that fails,
+            // nothing is compared.
+            asks: asksOf(bootNow, status && status.Plan),
             returnFocus: document.activeElement,
             onKey: function (e) {
                 onDialogKey(d, e);
@@ -2307,12 +2312,12 @@
         keepNotifyChoice(d);
         d.focused = d.part.go === document.activeElement;
         if (d.held && (shutdown || d.mode === 'now')) {
-            return shutdown ? letGo(d) : sendHeld(d);
+            return sendHeld(d);
         }
         d.busy = true;
         updateDialog(d);
         if (shutdown) {
-            api('ServerControlInterface/Shutdown', { method: 'POST' }).then(json).then(function () {
+            api('ServerControlInterface/Shutdown' + (d.asks.BootId ? '?boot=' + d.asks.BootId : ''), { method: 'POST' }).then(json).then(function () {
                 if (dialog === d) {
                     closeDialog(false);
                 }
@@ -2356,13 +2361,12 @@
         d.held.proceed();
     }
 
-    // A restart now of Jellyfin's own: its endpoint takes one of any start, so the server is asked first which it runs. Held
-    // back only when that is known to be another: any other answer says nothing of it (a slow server, a proxy), and a server
-    // still starting refuses the request itself. Nothing is sent meanwhile, so the dialog can still be closed, or another
-    // choice picked.
+    // A restart now, or a shutdown, of Jellyfin's own: its endpoint takes one of any start, so the server is asked first which
+    // it runs. Held back only when that is known to be another: any other answer says nothing of it (a slow server, a proxy),
+    // and a server still starting refuses the request itself. Nothing is sent meanwhile, so the dialog can still be closed, or
+    // another choice picked.
     function sendHeld(d) {
         var mine = d.looking = {};
-        var boot = d.asks.BootId; // as it was pressed: the dialog's own look may bring a newer one meanwhile
         updateDialog(d);
         look().then(function (answer) {
             if (dialog !== d || d.looking !== mine) {
@@ -2370,8 +2374,8 @@
             }
             d.looking = null;
             if (answer && answer.without) {
-                pluginGone(d, 'Restart');
-            } else if (boot && answer && answer.bootId && answer.bootId !== boot) {
+                pluginGone(d, d.kind === 'shutdown' ? 'Shut down' : 'Restart');
+            } else if (d.asks.BootId && answer && answer.bootId && answer.bootId !== d.asks.BootId) {
                 refusedAsOld(d);
             } else {
                 letGo(d);
@@ -2406,31 +2410,21 @@
         };
     }
 
-    // What it shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
-    // another administrator's plan. Asked once more it is sent, whether or not the server can be read by then.
-    function refusedAsOld(d) {
-        d.asks = d.known = null;
-        holdBack(d);
-        failLooking(d, 'Nothing was done: Jellyfin has restarted since this opened, or a restart is scheduled that it hadn\'t shown. See above what it says now, and send it again if you still want to.');
-    }
+    // What the dialog shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
+    // another administrator's plan. It doesn't say whether what was asked was done: an answer lost before may have been.
+    var OUT_OF_DATE = 'What this showed is out of date: Jellyfin has restarted, or a restart was scheduled. See above what it says now, and send it again only if you still want to.';
 
-    // Nothing is sent for a second, however soon the server is read: a double click would answer words not read yet.
-    function holdBack(d) {
-        var mine = d.looking = {};
-        setTimeout(function () {
-            if (d.looking === mine) {
-                d.looking = null;
-                updateDialog(d);
-                giveFocus(d.part.go, d.focused);
-            }
-        }, T.readFirst);
+    // Asked once more it is sent, whether or not the server can be read by then.
+    function refusedAsOld(d) {
+        d.asks = {};
+        failLooking(d, OUT_OF_DATE);
     }
 
     // What the server says now is asked for, and shown above the words.
     function failLooking(d, words) {
         dialogFail(d, words);
         if (dialog === d) {
-            fillDialog(d);
+            fillDialog(d, true);
         }
     }
 

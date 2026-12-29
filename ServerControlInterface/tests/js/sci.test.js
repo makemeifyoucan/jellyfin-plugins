@@ -290,6 +290,10 @@ function fakeFetch(server) {
                 if (server.shutdownStatus) {
                     return respond(server.shutdownStatus, {});
                 }
+                const boot = new URL(url).searchParams.get('boot');
+                if (boot && boot !== server.boot) {
+                    return respond(412, {});
+                }
                 server.shutdownRequests = (server.shutdownRequests || 0) + 1;
                 return respond(204, null);
             };
@@ -486,6 +490,7 @@ run(async () => {
         const heldFirst = t.xhrSent.length === 0 && !!t.dialog() && /Shut down Jellyfin/.test(t.dialog().textContent);
         await armed(t);
         t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog(), 500);
         const sent = t.xhrSent.length === 1 && !t.dialog();
         Object.defineProperty(xhr, 'status', { value: 204 });
         xhr.getResponseHeader = () => null;
@@ -3435,7 +3440,7 @@ run(async () => {
         await until(() => t.dialog() && !/DogEar/.test(t.dialog().textContent) && !go().disabled, 2000);
         const words = t.dialog() ? t.dialog().textContent : 'no dialog';
         check('dialog: ' + (held ? 'another\'s request held, ' : '') + mode + ', Jellyfin restarted since it opened: nothing done, it says so and shows the server as it is now', !server.restartRequests && !server.plan &&
-            twice && /Nothing was done: Jellyfin has restarted since this opened, or a restart is scheduled that it hadn't shown/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
+            twice && /out of date: Jellyfin has restarted, or a restart was scheduled/.test(words) && /Nobody is watching/.test(words) && !/DogEar/.test(words) && !go().disabled && answered === null, words);
         if (go()) { t.click(go()); }
         await until(() => !t.dialog() && (!held || answered), 500);
         check('dialog: ...asked again, it is done', !t.dialog() && (!held || answered === 204) && (mode === 'now' ? server.restartRequests === 1 : !!server.plan), server.restartRequests + ' ' + JSON.stringify(server.plan));
@@ -3516,7 +3521,7 @@ run(async () => {
         t.w.ServerControlInterface.openRestartDialog();
         await until(() => t.dialog() && /Couldn't ask the server/.test(t.dialog().textContent), 500);
         t.click(t.dialog().querySelector('[data-act="go"]'));
-        await until(() => !t.dialog() || /Nothing was done/.test(t.dialog().textContent), 500);
+        await until(() => !t.dialog() || /out of date/.test(t.dialog().textContent), 500);
         check('dialog: a restart the page heard of before it opened isn\'t one since', server.restartRequests === 1 && !t.dialog(), t.dialog() && t.dialog().textContent);
         await shut(t);
     }
@@ -3531,7 +3536,7 @@ run(async () => {
         server.boot = 'boot-2';
         const go = () => t.dialog() && t.dialog().querySelector('[data-act="go"]');
         t.click(go());
-        await until(() => t.dialog() && /Nothing was done/.test(t.dialog().textContent) && !go().disabled, 2000);
+        await until(() => t.dialog() && /out of date/.test(t.dialog().textContent) && !go().disabled, 2000);
         const refused = !server.restartRequests && !!go() && !go().disabled;
         t.click(go());
         await until(() => !t.dialog(), 500);
@@ -3563,23 +3568,67 @@ run(async () => {
         await shut(t);
     }
     for (const kind of ['restart', 'shutdown']) {
-        // Done, but its answer lost, and Jellyfin back before the dialog looks again: it says that Jellyfin has started
-        // again, and a second press right then (a double click) isn't sent to the new start.
+        for (const looks of [true, false]) {
+            // Its answer lost, and Jellyfin started again: done or not (a plan would be gone with the restart), so the dialog
+            // says what it knows. Nothing can be sent while it looks again, nor for a second after, whatever is picked.
+            // Its look failing, the server refuses the next press, as one of another start.
+            const server = makeServer();
+            const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1', timing: { answerIn: 100 } });
+            t.w.ServerControlInterface.openRestartDialog(null, kind);
+            const go = () => t.dialog().querySelector('[data-act="go"]');
+            const words = () => (t.dialog() ? t.dialog().querySelector('[data-part="error"]').textContent : 'closed');
+            await armed(t);
+            server.changeSilent = true;
+            t.click(go());
+            server.boot = 'boot-2';
+            server.statusDelay = 40;
+            server.statusStatus = looks ? 0 : 503;
+            await until(() => /No answer came back/.test(words()), 500);
+            const looking = go().disabled;
+            server.changeSilent = false;
+            if (looks) {
+                await until(() => /out of date/.test(words()), 500);
+            } else {
+                await until(() => /Couldn't ask/.test(t.dialog().textContent), 500);
+            }
+            const told = words();
+            if (kind === 'restart') {
+                t.click(t.dialog().querySelector('[data-mode="idle"]'));
+                t.click(t.dialog().querySelector('[data-mode="now"]'));
+            }
+            const held = looking && go().disabled;
+            await armed(t);
+            if (!looks) {
+                t.click(go());
+                await until(() => /out of date/.test(words()), 500);
+                await armed(t);
+            }
+            const said = /out of date: Jellyfin has restarted, or a restart was scheduled/.test(words()) && !/wasn't|[Nn]othing was|was probably/.test(told + words());
+            const early = server.restartRequests || server.shutdownRequests;
+            t.click(go());
+            await until(() => !t.dialog(), 500);
+            check('dialog: ' + kind + ', its answer lost, and Jellyfin started again since' + (looks ? '' : ', which it couldn\'t see') + ': it says so before it is sent again',
+                said && held && !early && !t.dialog() && (server.restartRequests || server.shutdownRequests) === 1, [said, held, early, told, words()].join(' | '));
+            await shut(t);
+        }
+    }
+    {
+        // A shutdown held for the form, which Jellyfin restarted under: it isn't sent to the new start unseen.
         const server = makeServer();
-        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1', timing: { answerIn: 100 } });
-        t.w.ServerControlInterface.openRestartDialog(null, kind);
-        const go = () => t.dialog().querySelector('[data-act="go"]');
-        await until(() => !go().disabled && !/Checking what is happening/.test(t.dialog().textContent));
-        server.changeSilent = true;
-        t.click(go());
+        const t = await open({ server, query: 'v=1&replace=1&card=0&reload=1&s=srv1' });
+        let settled = null;
+        t.w.fetch('http://srv/System/Shutdown', { method: 'POST' }).then(r => { settled = 'sent ' + r.status; }, e => { settled = e.name; });
+        await armed(t);
         server.boot = 'boot-2';
-        await until(() => /started again since you asked/.test(t.dialog().textContent), 500);
-        const said = /started again since you asked/.test(t.dialog().textContent), held = go().disabled;
-        server.changeSilent = false;
-        await until(() => !go().disabled, 2000);
-        t.click(go());
-        await until(() => !t.dialog(), 500);
-        check('dialog: ' + kind + ', its answer lost, and Jellyfin started again since: it says so before it can be sent again', said && held && !t.dialog(), said + ' ' + held + ' ' + (t.dialog() && t.dialog().textContent));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => settled || /out of date/.test(t.dialog().textContent), 500);
+        const kept = settled === null && !!t.dialog();
+        if (kept) {
+            await armed(t);
+            t.click(t.dialog().querySelector('[data-act="go"]'));
+        }
+        await until(() => settled, 500);
+        check('shutdown: a request held for the form, Jellyfin restarted since: it says so, and lets it go when pressed again', kept && /^sent/.test(settled), kept + ' ' + settled);
         await shut(t);
     }
     for (const first of [null, { Mode: 'idle', By: 'admin' }]) {
@@ -3592,7 +3641,7 @@ run(async () => {
         server.plan = { Mode: 'at', By: 'Sam', AtUtc: new Date(Date.now() + 36e5).toISOString() };
         t.click(t.dialog().querySelector('[data-mode="countdown"]'));
         t.click(t.dialog().querySelector('[data-act="go"]'));
-        await until(() => t.dialog() && /Nothing was done/.test(t.dialog().textContent) && /Already scheduled/.test(t.dialog().textContent) && !t.dialog().querySelector('[data-act="go"]').disabled, 2000);
+        await until(() => t.dialog() && /out of date/.test(t.dialog().textContent) && /Already scheduled/.test(t.dialog().textContent) && !t.dialog().querySelector('[data-act="go"]').disabled, 2000);
         const kept = server.plan.By === 'Sam' && !!t.dialog() && /Already scheduled: .*This replaces it/.test(t.dialog().textContent);
         if (t.dialog()) {
             t.click(t.dialog().querySelector('[data-act="go"]'));
@@ -3760,34 +3809,13 @@ run(async () => {
                 box.value = written;
                 box.dispatchEvent(new t.w.Event('input', { bubbles: true }));
             }
-            await until(() => !t.dialog().querySelector('[data-act="go"]').disabled, 500);
+            await armed(t);
             t.click(t.dialog().querySelector('[data-act="go"]'));
             await until(() => server.lastBody);
             check('dialog: sent without the settings, which never came: ' + (written === null ? 'no message, for the server to put its own' : 'the message as written ("' + written + '")'),
                 written === null ? !('Message' in server.lastBody) : server.lastBody.Message === written, JSON.stringify(server.lastBody));
             await shut(t);
         }
-    }
-    {
-        // The look after one lost answer slow, the one after the next quicker: what the later said stays.
-        const server = makeServer();
-        const t = await open({ server });
-        t.w.ServerControlInterface.openRestartDialog('idle');
-        const go = () => t.dialog().querySelector('[data-act="go"]');
-        await until(() => !go().disabled);
-        server.statusDelay = 150;
-        server.restartStatus = 504; // not taken
-        t.click(go());
-        await until(() => /No answer came back/.test(t.dialog().textContent), 500);
-        server.statusDelay = 0;
-        server.restartStatus = 0;
-        server.restartAnswerLost = true; // taken
-        t.click(go());
-        await until(() => /Already scheduled/.test(t.dialog().textContent), 500);
-        const said = /Already scheduled/.test(t.dialog().textContent);
-        await wait(200);
-        check('dialog: an older look\'s answer doesn\'t replace a later one\'s', said && /Already scheduled/.test(t.dialog().textContent), t.dialog().textContent);
-        await shut(t);
     }
     {
         // A request nothing answers doesn't lock the page behind the dialog: after a while it says so, and can be closed.
@@ -4050,6 +4078,7 @@ run(async () => {
             t.click(go());
             await until(() => !part('error').hidden && /Already scheduled/.test(part('now').textContent), 500);
             lost.push(part('error').textContent + ' ' + part('now').textContent);
+            await armed(t);
             server.plan = null;
         }
         server.restartAnswerLost = false;
@@ -4060,6 +4089,7 @@ run(async () => {
         part('error').hidden = true;
         t.click(go());
         await until(() => !part('error').hidden);
+        await armed(t);
         check('dialog: a proxy\'s 404, the plugin answering all the same: not taken for the plugin gone', /may or may not have taken it/.test(part('error').textContent) && !go().disabled, part('error').textContent);
         check('dialog: the notification choice is kept', JSON.parse(t.w.localStorage.getItem('sci-prefs')).notify === true, t.w.localStorage.getItem('sci-prefs'));
         server.noPlugin = true;
@@ -4173,7 +4203,7 @@ run(async () => {
         const post = server.requests.find(r => r.method === 'POST' && /Shutdown/.test(r.url));
         check('shutdown: while its request is on its way, Cancel, Restart instead and Shut down are disabled', busy);
         check('shutdown: Shut down asks the plugin, signed in, and the card follows a shutdown',
-            server.shutdownRequests === 1 && post && /ServerControlInterface\/Shutdown$/.test(post.url) && post.auth === 'MediaBrowser Token="tok"' &&
+            server.shutdownRequests === 1 && post && /ServerControlInterface\/Shutdown\?boot=boot-1$/.test(post.url) && post.auth === 'MediaBrowser Token="tok"' &&
             /shutting down/.test(t.card().textContent), JSON.stringify(post) + ' ' + (t.card() && t.card().textContent));
         check('no errors', t.errors.length === 0, t.errors.join(' | '));
         await shut(t);
@@ -4234,7 +4264,7 @@ run(async () => {
         check('shutdown: Escape cancels it too', settled === 'AbortError' && !t.dialog(), settled);
         settled = null;
         t.w.fetch('http://srv/System/Shutdown', { method: 'POST' }).then(r => { settled = 'sent ' + r.status; }, e => { settled = e.name; });
-        await wait(10);
+        await armed(t);
         t.click(t.dialog().querySelector('[data-act="go"]'));
         await until(() => settled);
         check('shutdown: Shut down lets Jellyfin\'s own request go, and the plugin\'s isn\'t asked',

@@ -112,11 +112,19 @@ public sealed class ServerControlController : ControllerBase
         _restart.Schedule(plan, request.Replaces) ? Ok(PlanLine.From(plan))
             : _restart.IsRestarting ? Conflict(Refused) : StatusCode(StatusCodes.Status412PreconditionFailed);
 
-    /// <summary>Shuts Jellyfin down now, noting who asked (the Shut down dialog; Jellyfin's own /System/Shutdown notes nobody).</summary>
+    /// <summary>
+    /// Shuts Jellyfin down now, noting who asked (the Shut down dialog; Jellyfin's own /System/Shutdown notes nobody). With
+    /// <paramref name="boot"/>, only the start the asker was shown (<see cref="RestartRequest.BootId"/>), else 412.
+    /// </summary>
     [HttpPost("Shutdown")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult Shutdown()
+    public ActionResult Shutdown([FromQuery] string? boot = null)
     {
+        if (boot is not null && boot != _restart.BootId)
+        {
+            return StatusCode(StatusCodes.Status412PreconditionFailed);
+        }
+
         return _restart.ShutdownSoon(Requester.NameOf(User)) ? NoContent() : Conflict(Refused);
     }
 

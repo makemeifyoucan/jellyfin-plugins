@@ -1369,7 +1369,9 @@ static class Services
 
         var (system, calls) = CountingStops();
         var shut = Restart(TwoCopies.PathsIn(Path.Combine(root, "asked")), NoPlugins, true, null, system);
-        var answer = Api(shut, "admin").Shutdown();
+        var another = Api(shut, "admin").Shutdown("another start");
+        check("shutdown: asked of another start (the form from before a restart): 412, and nothing is done", another is StatusCodeResult { StatusCode: StatusCodes.Status412PreconditionFailed }, another.GetType().Name);
+        var answer = Api(shut, "admin").Shutdown(shut.BootId);
         var restartAfter = shut.RestartSoon("admin", "now");
         var planAfter = shut.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
         await TwoCopies.Until(() => calls().Length > 0);
