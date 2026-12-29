@@ -4961,7 +4961,7 @@ run(async () => {
         }
         for (const [name, answer, away] of [
             ['the book gone from the server (404)', { status: 404, responseText: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"Not Found","status":404,"traceId":"00-1"}' }],
-            ['a refusal of DogEar\'s own (503)', { status: 503, responseText: '{"Message":"DogEar is moving its data."}' }],
+            ['a refusal of DogEar\'s own (503)', { status: 503, responseText: '{"Message":"DogEar is moving its data."}' }, true],
             ['a proxy\'s own 404, in JSON', { status: 404, responseText: '{"error":"not found","status":404}' }, true],
             ['DogEar gone from the server (Jellyfin\'s own 404, empty)', { status: 404, responseText: '', gives: OWN }],
             ['the sign-in over (401)', { status: 401, responseText: '', gives: OWN }],

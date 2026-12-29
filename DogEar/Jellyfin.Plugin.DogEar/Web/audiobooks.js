@@ -3332,7 +3332,7 @@
     // book gone since, the sign-in over). A proxy answers for a server that is away, with 502 to 504 or any other code, in
     // JSON too: a refusal is Jellyfin's when it names the time it took, in a header Jellyfin puts on every answer
     // (ResponseTimeMiddleware.cs 12.4 line 17; not readable from a page of another address), or the request, as ASP.NET's own
-    // do (traceId). A 503 is DogEar's with its Message (reasonOf): the server is there, and can't say.
+    // do (traceId). DogEar's own 503 is no answer: it can't say yet whether the book moved.
     // Elsewhere is another device, or another tab of this one: hub.page names this tab, as its player's plays do.
     // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
     // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
@@ -3348,8 +3348,7 @@
                 body = JSON.parse(xhr.responseText);
             } catch (e) { /* not JSON: a proxy's page, or no body */ }
             var said = s === 200 && !!body && typeof body.Moved === 'boolean';
-            done(said && body.Moved, said || (s === 503 ? !!body && !!body.Message
-                : [401, 403, 404, 500].indexOf(s) >= 0 && !!(body && body.traceId || xhr.getResponseHeader('X-Response-Time-ms'))));
+            done(said && body.Moved, said || ([401, 403, 404, 500].indexOf(s) >= 0 && !!(body && body.traceId || xhr.getResponseHeader('X-Response-Time-ms'))));
         };
         xhr.send();
     }

@@ -412,11 +412,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return true;
         }
 
-        if (NotePlayId((user.Id, session.Id), playId))
-        {
-            _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId, pos);
-        }
-
+        _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId, pos, isNew: NotePlayId((user.Id, session.Id), playId));
         return false;
     }
 

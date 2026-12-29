@@ -205,7 +205,7 @@ public sealed class UnheardPlays
             var neverStarted = play.State == State.Asked;
             if (neverStarted)
             {
-                play.Id = playId ?? string.Empty;
+                (play.Id, play.Now) = (playId ?? string.Empty, playId ?? string.Empty);
                 play.StartDue = true;
             }
 
@@ -223,36 +223,55 @@ public sealed class UnheardPlays
 
     /// <summary>
     /// The play session id of what plays the file on this device, as far as it told, in this <paramref name="page"/> of it,
-    /// when given (<see cref="PlaybackMonitor.PageOf"/>: an id that names none can be of any); null: none known.
+    /// when given: a play DogEar's player started names its page (<see cref="PlaybackMonitor.PageOf"/>), and any other can be
+    /// of any. Null: none known.
     /// </summary>
     public string? PlayingAs(Guid user, string? device, Guid file, string? page = null)
     {
         var key = KeyOf(user, device, file);
-        if (!_ids.TryGet(key, out var id) || page is null || (PlaybackMonitor.PageOf(id) ?? page) == page)
-        {
-            return id;
-        }
-
         lock (_lock)
         {
-            return _plays.TryGet(key, out var plays) ? plays.FindLast(p => PlaybackMonitor.PageOf(p.Id) == page)?.Id : null;
+            var started = _plays.TryGet(key, out var plays) ? plays.FindAll(p => p.State != State.Asked) : [];
+            var its = page is null ? started.LastOrDefault()
+                : started.FindLast(p => p.Page == page && p.Over is null) ?? started.FindLast(p => (p.Page ?? page) == page);
+
+            // None known: its start came before the server did, and only its reports tell its id.
+            return its is not null ? its.Now
+                : _ids.TryGet(key, out var told) && (page is null || (PlaybackMonitor.PageOf(told) ?? page) == page) && !started.Exists(p => p.Now == told) ? told : null;
         }
     }
 
     /// <summary>
-    /// Whether a new play session id, told at this place, can be that of what plays the file on this device: a play heard
-    /// already can move in its file under one, and one not heard yet only once the report can't be the play's before
-    /// (<see cref="MovedIn"/>).
+    /// A report has this play session id: when the device's latest play of the file goes on under it, the id that play had
+    /// until now; null when it has it already, or can't be told to. A play heard already can move in its file under a new one,
+    /// and one not heard yet only once the report can't be the play's before (<see cref="MovedIn"/>): asked again for the next
+    /// reports with it. Asked before <see cref="Reported"/>. <paramref name="isNew"/>: the device hadn't told the id before. An
+    /// id it had is another play's.
     /// </summary>
-    public bool CanPlayOn(Guid user, string? device, Guid file, string playId, long ticks, DateTime now)
+    public string? GoesOnAs(Guid user, string? device, Guid file, string playId, long ticks, bool isNew, DateTime now)
     {
         var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            var elsewhere = _plays.TryGet(key, out var plays)
-                && plays.FindLast(p => p.State != State.Asked) is { State: not State.Heard } play && !Same(play.Ticks, ticks)
-                && MovedIn(plays, playId, now) is null;
-            return !elsewhere;
+            if (!_plays.TryGet(key, out var plays) || plays.FindLast(p => p.State != State.Asked) is not { } play)
+            {
+                return isNew && _ids.TryGet(key, out var told) ? told : null; // its start came before the server did
+            }
+
+            if (OnePlays(playId) || playId == play.Now || !(isNew || playId == play.NotYet))
+            {
+                return null;
+            }
+
+            if (play.State != State.Heard && !Same(play.Ticks, ticks) && MovedIn(plays, playId, now) is null)
+            {
+                play.NotYet = playId;
+                return null;
+            }
+
+            var before = play.Now;
+            (play.Now, play.NotYet) = (playId, null);
+            return before;
         }
     }
 
@@ -385,6 +404,14 @@ public sealed class UnheardPlays
         public State State { get; set; } = state;
 
         public string Id { get; set; } = id;
+
+        // The id it was last told to go on under (GoesOnAs), its start's until then; and one it may be, too soon to tell.
+        public string Now { get; set; } = id;
+
+        public string? NotYet { get; set; }
+
+        // The page that plays it, when its start's id names one: a conversion of it has an id that doesn't.
+        public string? Page => PlaybackMonitor.PageOf(Id);
 
         public long Ticks { get; } = ticks;
 

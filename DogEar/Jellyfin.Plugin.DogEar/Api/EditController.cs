@@ -188,7 +188,7 @@ public sealed class EditController : DogEarControllerBase
     // it was before a rename (BookService.RecordWaits). A search for a match too, before one is picked.
     private bool TryResolveToEdit(Guid id, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool lookup = false) =>
         TryResolveToChange(id, out _, out book, out error, lookup) && (error = Books.RecordWaits(book)
-            ? Unavailable("This may be a renamed book, and its files are still being read. Try again in a few minutes, or its earlier edits would be lost.")
+            ? Unavailable("This may be a renamed book, and Jellyfin is still reading its files. Try again in a few minutes, an hour at most, or its earlier edits would be lost.")
             : null) is null;
 
     // An edit DogEar couldn't write to disk applies until the server restarts, and is then lost: the page says it wasn't

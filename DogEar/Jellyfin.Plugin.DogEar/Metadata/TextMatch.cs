@@ -45,9 +45,9 @@ public static partial class TextMatch
     [GeneratedRegex(@"[\(\[].*?[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketRegex();
 
-    // What a tag holds after its name, up to its ">": a quoted value can hold either sign. First with no value that holds a
-    // tag, as one whose last quote is missing would take the text up to the next quote with it; then with any.
-    private const string InTag = @"(?>(?>=\s*""(?>[^""<]|<(?![a-z/!?]))*""|=\s*'(?>[^'<]|<(?![a-z/!?]))*'|[^<>])*(?=>)|(?>=\s*""[^""]*""|=\s*'[^']*'|[^<>])*)";
+    // What a tag holds after its name, up to its ">": a quoted value can hold either sign. A quote ends one only where the
+    // value can end: one whose last quote is missing would take the text up to the next quote with it.
+    private const string InTag = @"(?>(?>=\s*""[^""]*""(?=[\s/>])|=\s*'[^']*'(?=[\s/>])|[^<>])*)";
 
     // The rest of a tag after its name.
     private const string TagEnd = @"(/?|\s" + InTag + ")>";

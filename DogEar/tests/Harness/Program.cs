@@ -426,6 +426,8 @@ Eq("html: a comment, and a tag with a sign like a tag's in an attribute, go whol
 Eq("html: a sign like a tag's in the value of a tag that ends a line, of a link, with spaces, and one that holds tags", ("Text", "Text", "Read it", "Read it", "One\nTwo"), (
     TextMatch.HtmlToText("<p title=\"a > b\">Text</p>"), TextMatch.PlainText("<p title=\"a > b\">Text"), TextMatch.PlainText("Read <a title = 'a > b'>it</a>"),
     TextMatch.PlainText("Read <a title=\"<b>x</b> > y\">it</a>"), TextMatch.HtmlToText("One<br data-x=\"1 > 0\"/>Two")));
+Eq("html: a value that holds a sign like a tag's and then a tag, and one with quotes in it", ("Read it now", "Read it now"), (
+    TextMatch.PlainText("Read <a title=\"Home > <i>Dune</i>\" href=\"u\">it</a> now"), TextMatch.PlainText("Read <a title='The \"Great\" <b>War</b>' href=\"u\">it</a> now")));
 Eq("html: a value whose last quote is missing takes no text with it", ("Read more about the \"great\" war now", "One and two", "Para"), (
     TextMatch.PlainText("<a href=\"x>Read more</a> about the \"great\" war <b>now</b>"), TextMatch.PlainText("<a href=\"x>One</a> and <a href=\"y\">two</a>"), TextMatch.PlainText("<p class=\"x>Para</p>")));
 var longTag = System.Diagnostics.Stopwatch.StartNew();

@@ -415,6 +415,18 @@ static class RenamedBookTests
             check($"renamed files: parts of one length, all with new tags, the second now {name}: its place is in it, and the first keeps its bookmark",
                 s.Say("Book").Contains($"place {second} at 4", StringComparison.Ordinal) && s.Say("Book").Contains($"{first} at 3", StringComparison.Ordinal) && s.Say("Book").Contains($"{second} at 2", StringComparison.Ordinal), s.Say("Book"));
         }
+
+        // The same parts, each with the number after its own: most of the names are another part's now.
+        using (var s = new Shelf())
+        {
+            await s.Start([new("01.mp3", 1_000_001, 60), new("02.mp3", 1_000_002, 60), new("03.mp3", 1_000_003, 60), new("04.mp3", 700_001, 7)]);
+            s.Mark("Book", 0);
+            await s.Pass();
+            s.Put("Book", s.Take("Book").Select((f, i) => f.Tagged() with { Name = $"0{i + 2}.mp3" }));
+            await s.Pass();
+            check("renamed files: parts of one length, all with new tags, each numbered one higher: the place and the bookmarks are in the same parts",
+                s.Say("Book").Contains("place 2 at 4", StringComparison.Ordinal) && s.Say("Book").Contains("1 at 3", StringComparison.Ordinal) && s.Say("Book").Contains("2 at 2", StringComparison.Ordinal), s.Say("Book"));
+        }
     }
 
     // A copy of the book, or the book itself, that Jellyfin is still reading: its files on disk aren't as it has them.
@@ -546,6 +558,33 @@ static class RenamedBookTests
             await s.Pass();
             check("renamed book: changes to it are refused until it is told, and to no other book",
                 !none && notSeen && waits && there && !s.Refuses("Now") && !s.Refuses("Copy") && s.Say("Now") == had, $"{none} {notSeen} {waits} {there} {s.Refuses("Now")} | {s.Say("Now")}");
+        }
+
+        // The same when a pass came between the scan's adding the new folder and its taking out the old one.
+        using (var s = new Shelf())
+        {
+            var had = await s.Start(Three);
+            s.Put("Now", Three.Select(f => f.Tagged()));
+            await s.Pass();
+            var both = s.Refuses("Now");
+            s.Take("Book");
+            var gone = s.Refuses("Now");
+            await s.Pass();
+            check("renamed book: seen beside its old folder, changes to it are refused once that is gone, until it is told",
+                !both && gone && !s.Refuses("Now") && s.Say("Now") == had, $"{both} {gone} {s.Refuses("Now")} | {s.Say("Now")}, not {had}");
+        }
+
+        // Of two new books Jellyfin has yet to read, only the one that may be the book with a record.
+        using (var s = new Shelf())
+        {
+            s.Put("Plain", Named("plain ", 5000));
+            await s.Start([new("only.mp3", 2_000_001, 50)]);
+            s.Take("Book");
+            s.Take("Plain");
+            s.Put("One", [new("one.mp3", 2_100_001, null)]);
+            s.Put("Some", Named("some ", 6000).Select(f => f with { Minutes = null }));
+            await s.Pass();
+            check("renamed book: changes to a new book that can only be one without a record are not refused", s.Refuses("One") && !s.Refuses("Some"), $"{s.Refuses("One")} {s.Refuses("Some")}");
         }
 
         // One renamed with its tags as they were is told at once, and so is a new one while nothing with a record is gone.

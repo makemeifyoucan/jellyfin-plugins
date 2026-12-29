@@ -3891,6 +3891,10 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
             meanwhile: late ? (b, _) => OfFile(b, "Jellyfin's Own") : null, encoding: late ? null : (b, _) => OfFile(b, "Jellyfin's Own")), " [Jellyfin's Own]");
     }
 
+    VoicedIs("an edit without any, and its first file's item taken out by a scan just before the files move: the ones it had", await Voiced("Voice File Gone",
+        (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
+        meanwhile: (b, _) => { listRows.Drop(b.Files[0].Id); otherRows.RemoveAll(r => r.Id == b.Files[0].Id); peopleOf[b.Files[0].Id] = new(); }), " [Tag Reader]");
+
     // A book of one file, converted: its item has the people itself.
     void PickedNone(Book book, BaseItem row) { Matched(row, "B0SECOND01"); Unnamed(book, "B0SECOND01"); peopleOf[book.Files[0].Id] = new(); }
     VoicedIs("one file, a match picked as it is encoded that names none: none", await Voiced("Voice One Picked", (b, _) => OfFile(b, "Tag Reader"), encoding: PickedNone, files: 1), "B0SECOND01 []");
@@ -6536,6 +6540,44 @@ void JellyfinReport(int file, double minutes)
         });
     }
 
+    foreach (var (tab, how) in new[] { ("a", "direct"), ("a", "transcoded") })
+    {
+        await Unheard($"... tab {tab}'s play {how} at first, and transcoded since", "0 10.1", () =>
+        {
+            Begins(0, 20, how == "direct" ? "dogear-a-1" : "conv-1");
+            Later(60);
+            Tells(0, 21, how == "direct" ? "dogear-a-1" : "conv-1");
+            Tells(0, 5, "conv-2");
+            Later(60);
+            Begins(0, 22, "dogear-b-1");
+            Later(10);
+            Tells(0, 22.1, "dogear-b-1");
+            Marked();
+            fromPixel.Picked(againFiles[0].Id, playing: true, page: tab);
+            Later(6);
+            Stops(0, 10.1, "conv-2");
+            return Task.CompletedTask;
+        });
+    }
+
+    await Unheard("... a chapter in it tapped in a transcoded play, moved in within 5 s", "0 20.2", async () =>
+    {
+        await Ask(0, 10);
+        Begins(0, 10, "conv-1");
+        Later(3);
+        Tells(0, 20, "conv-2");
+        Later(10);
+        Tells(0, 20.2, "conv-2");
+    }, Marked);
+    await Unheard("... and stopped before another report", "0 20.1", async () =>
+    {
+        await Ask(0, 10);
+        Begins(0, 10, "conv-1");
+        Later(3);
+        Tells(0, 20, "conv-2");
+        Later(6);
+        Stops(0, 20.1, "conv-2");
+    }, Marked);
     await Unheard("... the same in a transcoded play, seeked before", "0 10.2", () =>
     {
         Begins(0, 20, "conv-1");
@@ -14869,6 +14911,7 @@ public sealed class ListedRows
     public List<BaseItem> Of(bool folders) => _rows.Values.Where(r => r is Folder == folders).Select(Stored.Read).ToList();
     public BaseItem? At(string path) => _rows.TryGetValue(path, out var row) ? Stored.Read(row) : null;
     public BaseItem? WithId(Guid id) => _rows.Values.FirstOrDefault(r => r.Id == id);
+    public void Drop(Guid id) => _rows.Remove(_rows.First(r => r.Value.Id == id).Key); // as its scan does, with nothing told
 
     // Whether this is a listener of the library's events, coming or going.
     public bool Listens(string method, object?[]? args)

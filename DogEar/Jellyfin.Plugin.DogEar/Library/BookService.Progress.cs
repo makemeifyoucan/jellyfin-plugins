@@ -193,14 +193,15 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// A report has a play session id new to its device: the play the file had there goes on, once a seek or a failed load had
-    /// it converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529), and counts as before (<see cref="PlayedAgain"/>).
-    /// Only a report tells it: a Stop with a new id can be the late one of the play before.
+    /// A report's play session id, or a Stop's: the play the file had on the device can go on under it, once a seek or a failed
+    /// load had it converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529), and counts as before
+    /// (<see cref="PlayedAgain"/>). Only a report tells an id that <paramref name="isNew"/>: a Stop with one can be the late one
+    /// of the play before.
     /// </summary>
-    public void PlaysOnAs(Guid userId, Guid fileId, string? deviceId, string playId, long ticks)
+    public void PlaysOnAs(Guid userId, Guid fileId, string? deviceId, string? playId, long ticks, bool isNew)
     {
-        if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play is { } play && play == Unheard.PlayingAs(userId, deviceId, fileId)
-            && Unheard.CanPlayOn(userId, deviceId, fileId, playId, ticks, PlaybackMonitor.ListeningClock()))
+        if (!string.IsNullOrEmpty(playId) && Unheard.GoesOnAs(userId, deviceId, fileId, playId, ticks, isNew, PlaybackMonitor.ListeningClock()) is { } before
+            && _justFinished.TryGet((userId, fileId), out var mark) && mark.Play == before)
         {
             mark.Play = playId;
         }

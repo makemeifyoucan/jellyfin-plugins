@@ -42,7 +42,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     private readonly Dictionary<Guid, Guid> _files = new();
     private readonly List<(Guid Id, string Path, Book To)> _moves = new();
     private readonly HashSet<Guid> _waiting = new(); // the books that wait to be told
-    private readonly HashSet<Guid> _mayBe = new(); // the new ones they may be, not read yet
+    private readonly Dictionary<Guid, HashSet<string>> _mayBe = new(); // the new ones they may be, not read yet, and where those were
     private readonly HashSet<Guid> _waitingFiles = new(); // the items of those that wait
     private IReadOnlyDictionary<Guid, Book> _books = new Dictionary<Guid, Book>();
     private IReadOnlyDictionary<Guid, (Book Book, int Index)> _index = new Dictionary<Guid, (Book, int)>();
@@ -167,14 +167,24 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         }
 
         _waiting.Add(was.Id);
-        _mayBe.Add(mayBe.Id);
+        NoteMayBe(was, mayBe);
         return true;
+    }
+
+    private void NoteMayBe(Last was, Book mayBe)
+    {
+        if (!_mayBe.TryGetValue(mayBe.Id, out var paths))
+        {
+            _mayBe[mayBe.Id] = paths = new(StringComparer.Ordinal);
+        }
+
+        paths.Add(was.Path);
     }
 
     // Takes each book that is gone for the one that fits, when only one does and it fits no other as well.
     private void TellBy(Func<Last, IEnumerable<Book>> fits, List<Last> left, Func<Book, bool> beingRead, Func<Book, bool> converted)
     {
-        bool IsOpen(Book book) => !_from.ContainsKey(book.Id) && !_mayBe.Contains(book.Id);
+        bool IsOpen(Book book) => !_from.ContainsKey(book.Id) && !_mayBe.ContainsKey(book.Id);
         var open = left.Where(w => !IsTold(w) && !_waiting.Contains(w.Id))
             .ToDictionary(w => w, w => Likely(w, fits(w).Where(IsOpen)));
         var wantedBy = open.SelectMany(w => w.Value.Select(b => (Was: w.Key, b.Id))).ToLookup(w => w.Id, w => w.Was);
@@ -235,7 +245,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
                 if (next.Count > 0)
                 {
                     _waiting.Add(id);
-                    _mayBe.Add(to.Id);
+                    NoteMayBe(was, to);
                 }
             }
         }
@@ -265,7 +275,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     public bool WasThere(Book book) => _from.TryGetValue(book.Id, out var was) && was.Path == book.Key;
 
     /// <summary>Whether a new book may be one there was before, which isn't told yet as Jellyfin has yet to read its files.</summary>
-    public bool MayBe(Guid id) => _mayBe.Contains(id);
+    public bool MayBe(Guid id) => _mayBe.ContainsKey(id);
 
     /// <summary>
     /// Whether that is so of a book that is gone: what is stored for it stays where it is until then, or a part of it would
@@ -287,7 +297,7 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         _last.ToDictionary(b => b.Key, b => b.Value.Since),
         _last.Values.Select(b => b.Path).ToHashSet(StringComparer.Ordinal),
         WaitingPaths.ToHashSet(StringComparer.Ordinal),
-        _mayBe.ToHashSet());
+        _mayBe.ToDictionary(b => b.Key, b => (IReadOnlySet<string>)b.Value.ToHashSet(StringComparer.Ordinal)));
 
     /// <summary>The chapters set on the book this one was, on its files as they are now; null when they weren't its files.</summary>
     public ChapterEdit? Chapters(Book book, ChapterEdit edit)
@@ -498,8 +508,10 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     }
 
     // One that is where it was with the size it had is itself, and the others go by their keys. New tags change a file's size:
-    // those left over are where they were, when each of them can be. Else, when all the lengths are the same, those that are
-    // as long where they were are there, and each of the others is the first still open that is as long.
+    // those left over are where they were, when each of them can be. Else, when all the lengths are the same, in the same
+    // order, those that are as long where they were are there, and each of the others is the first still open that is as long.
+    // But where a name is of a file of another length now, the names were given out anew, as when each part gets the next
+    // one's number, and tell nothing: then they go by their order.
     private static Dictionary<Guid, Guid> FilesNow(Last was, Book to)
     {
         var same = was.Files.Where(f => to.IndexOf(f.Id) is >= 0 and var at && f.Key is not null && to.KeyAt(at)?.Size == f.Key.Size).Select(f => f.Id).ToHashSet();
@@ -515,7 +527,15 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         var left = was.Files.Where(f => !files.ContainsKey(f.Id)).ToList();
         int WhereItWas(LastFile file) => MayBeIn(to, file) ? open.FindIndex(f => f.Id == file.Id) : -1;
         var byLength = SameLengths(was, to) && left.Exists(f => WhereItWas(f) < 0);
-        foreach (var file in left)
+        if (byLength && left.Exists(f => to.IndexOf(f.Id) is >= 0 and var at && SameLength(f, to.Files[at]) == false))
+        {
+            foreach (var file in left)
+            {
+                TakeOpen(file, open.IndexOf(to.Files[was.Files.IndexOf(file)]));
+            }
+        }
+
+        foreach (var file in left.Where(f => !files.ContainsKey(f.Id)))
         {
             TakeOpen(file, WhereItWas(file) is >= 0 and var at && (!byLength || SameLength(file, open[at]) == true) ? at : -1);
         }

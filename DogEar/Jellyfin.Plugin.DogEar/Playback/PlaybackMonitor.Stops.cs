@@ -119,6 +119,7 @@ public sealed partial class PlaybackMonitor
                 return; // Jellyfin's idle Stop after a late report (_plays)
             }
 
+            _books.PlaysOnAs(user.Id, e.Item.Id, e.Session?.DeviceId, playId, stoppedAt, isNew: false);
             CountListening(e, playId, user, ref book, stoppedAt, paused: true, stopped: true);
         }
         else if (IdleStopOfNoPlace(e))

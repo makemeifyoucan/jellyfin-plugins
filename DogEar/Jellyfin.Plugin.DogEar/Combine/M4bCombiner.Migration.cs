@@ -151,8 +151,11 @@ public sealed partial class M4bCombiner
 
         try
         {
-            m.FileNarrators = _books.FirstFileNarrators(book).Narrators;
-            m.FileMatch = (item.SupportsPeople ? item : _books.SavedItem(book.Files[0].Id) ?? book.Files[0]).GetProviderId(ProviderKeys.Match);
+            var narrators = _books.FirstFileNarrators(book).Narrators;
+            if ((item.SupportsPeople ? item : _books.SavedItem(book.Files[0].Id)) is { } first) // null: taken out by a scan, its people too
+            {
+                (m.FileNarrators, m.FileMatch) = (narrators, first.GetProviderId(ProviderKeys.Match));
+            }
         }
         catch (Exception ex)
         {
