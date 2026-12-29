@@ -428,20 +428,8 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     // A run as it begins, the result of the one before it still there (12.4's ScheduledTaskWorker.cs:302-318): a task's
-    // first look of this start, should it run before the first check. With no result there (one that can't be read), no
-    // later look has it either, and the run that begins is followed.
-    private void OnTaskExecuting(object? sender, GenericEventArgs<IScheduledTaskWorker> e)
-    {
-        var last = LastRun(e.Argument);
-        Follow(e.Argument, last, ended: false);
-        if (last is null)
-        {
-            lock (_failingSince)
-            {
-                _unchecked.Remove(e.Argument.Id);
-            }
-        }
-    }
+    // first look of this start, should it run before the first check.
+    private void OnTaskExecuting(object? sender, GenericEventArgs<IScheduledTaskWorker> e) => Follow(e.Argument, LastRun(e.Argument), ended: false);
 
     // Every run as it ends: a success between two checks, or while the alerts are off, ends a run of failures too.
     private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e) => Follow(e.Task, e.Result, ended: true);

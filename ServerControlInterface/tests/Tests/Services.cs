@@ -698,8 +698,8 @@ static class Services
         following.Dispose();
         denied = false;
         check("alerts: a failing task whose last result can't be read after a restart keeps its alert", readable is not null && notReadable == readable, $"{readable} {notReadable}");
-        // ...nor can it later (Jellyfin takes a history file cut short for no last run), and it fails again: followed from
-        // before that run began, it is the same one too.
+        // ...nor can it later (Jellyfin takes a history file cut short for no last run), and it fails again: whether it
+        // succeeded meanwhile, with the plugin off, isn't known, so it is told once more.
         following = Follow();
         await following.StartAsync(CancellationToken.None);
         lastRun = null;
@@ -708,7 +708,7 @@ static class Services
         var again = await TaskAlertAsync();
         await following.StopAsync(CancellationToken.None);
         following.Dispose();
-        check("alerts: ...also once it fails again, with the plugin on", again == readable, $"{readable} {again}");
+        check("alerts: ...and is told once more when it fails again", again is not null && again != readable, $"{readable} {again}");
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
         File.Delete(failingFile);

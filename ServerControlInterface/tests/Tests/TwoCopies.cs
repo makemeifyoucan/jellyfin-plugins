@@ -214,7 +214,7 @@ static class TwoCopies
         (aside, asideBase) = await Host(Web(), PathsIn(asideDir), manager, [copyB], ready: () => false);
         using (var atOnce = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
         {
-            var held = Task.WhenAll(new[] { "/Videos/90e99a49212fb89643d3911610cce4a1/stream.mp4", "/ServerControlInterface/sci.js" }.Select(path => http.GetAsync(asideBase + path, atOnce.Token)));
+            var held = Task.WhenAll(new[] { $"/Videos/{Playback.Item}/stream.mp4", "/" + ScriptInjectionStartupFilter.ScriptPath }.Select(path => http.GetAsync(asideBase + path, atOnce.Token)));
             var passed = await held.ContinueWith(t => t.IsCompletedSuccessfully && t.Result.All(r => r.StatusCode == HttpStatusCode.ServiceUnavailable), TaskScheduler.Default);
             check("copies: standing aside, it holds no request while Jellyfin starts", passed, null);
         }
