@@ -3328,11 +3328,11 @@
     }
 
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included
-    // (waitMs, or a second and a half); its second argument tells whether the server answered at all, a refusal included (the
-    // book gone since, the sign-in over). A proxy answers for a server that is away, with 502 to 504 or any other code, in
+    // (waitMs, or a second and a half); its second argument tells whether the server is there, a refusal included (the book
+    // gone since, the sign-in over), and DogEar's own 503: that can't say yet whether the book moved, done(null). A proxy answers for a server that is away, with 502 to 504 or any other code, in
     // JSON too: a refusal is Jellyfin's when it names the time it took, in a header Jellyfin puts on every answer
     // (ResponseTimeMiddleware.cs 12.4 line 17; not readable from a page of another address), or the request, as ASP.NET's own
-    // do (traceId). DogEar's own 503 is no answer: it can't say yet whether the book moved.
+    // do (traceId).
     // Elsewhere is another device, or another tab of this one: hub.page names this tab, as its player's plays do.
     // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
     // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
@@ -3348,7 +3348,8 @@
                 body = JSON.parse(xhr.responseText);
             } catch (e) { /* not JSON: a proxy's page, or no body */ }
             var said = s === 200 && !!body && typeof body.Moved === 'boolean';
-            done(said && body.Moved, said || ([401, 403, 404, 500].indexOf(s) >= 0 && !!(body && body.traceId || xhr.getResponseHeader('X-Response-Time-ms'))));
+            done(said ? body.Moved : s === 503 ? null : false,
+                said || ([401, 403, 404, 500, 503].indexOf(s) >= 0 && !!(body && body.traceId || xhr.getResponseHeader('X-Response-Time-ms'))));
         };
         xhr.send();
     }
@@ -3524,12 +3525,12 @@
             return;
         }
         r.asking = true;
-        askElsewhere(r.book, hub.clock() - r.left, function (moved, answered) {
+        askElsewhere(r.book, hub.clock() - r.left, function (moved, there) {
             r.asking = false;
             if (reconnecting() !== r || !hub.brokeOff() || startToCome(r)) {
                 return;
             }
-            if (!answered) {
+            if (!there || moved === null) {
                 r.tries = 0;
             } else if (moved) {
                 diag('went on elsewhere meanwhile');
@@ -4254,11 +4255,11 @@
         }
         h.clicked = h.clicked || click > 0;
         if (first) {
-            askElsewhere(state.detail.Book.Id, 0, function (moved, answered) {
+            askElsewhere(state.detail.Book.Id, 0, function (moved, there) {
                 if (holding(pm) !== h) {
                     return;
                 }
-                if (answered) {
+                if (there) {
                     makeHeld(pm);
                 } else {
                     held = null;

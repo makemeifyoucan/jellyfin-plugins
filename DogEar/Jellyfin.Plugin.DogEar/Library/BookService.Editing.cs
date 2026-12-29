@@ -139,9 +139,9 @@ public sealed partial class BookService
             return seen.Waiting.Contains(book.Key);
         }
 
-        if (seen.MayBe.TryGetValue(book.Id, out var was))
+        if (seen.MayBe.TryGetValue(book.Id, out var was) && was.Any(HasRecord))
         {
-            return was.Any(HasRecord);
+            return true;
         }
 
         if (!seen.CanHaveMoved(book.Id))

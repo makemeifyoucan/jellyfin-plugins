@@ -3860,6 +3860,21 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     void Matched(BaseItem row, string id, string? narrator = null) =>
         row.ProviderIds = narrator is null ? new() { [ProviderKeys.Match] = "Audible:" + id } : new() { [ProviderKeys.Match] = "Audible:" + id, [ProviderKeys.Narrators] = narrator };
     void OfFile(Book book, string name) => peopleOf[book.Files[0].Id] = new() { new PersonInfo { Name = name, Type = PersonKind.Narrator } };
+    void EditedTagged(Book book, BaseItem row)
+    {
+        overrides.Set(book.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." });
+        OfFile(book, "Tag Reader");
+    }
+
+    // The first file's item, as a scan takes it out.
+    void TakenOut(Book book, BaseItem row)
+    {
+        var id = book.Files[0].Id;
+        listRows.Drop(id);
+        otherRows.RemoveAll(r => r.Id == id);
+        peopleOf[id] = new();
+    }
+
     void Unnamed(Book book, string id, bool owed = false, string? overview = null, string[]? genres = null) =>
         overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = id, Title = "Voiced", Description = overview, Genres = (genres ?? []).ToList() }, coverSaved: false), owed); return o; });
     bool Finished(string status) => status.StartsWith("done ", StringComparison.Ordinal) && status.EndsWith(" left ", StringComparison.Ordinal);
@@ -3882,18 +3897,23 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     VoicedIs("a picked match that names none, still owed to its item: its files'",
         await Voiced("Voice Owed", (b, _) => { Unnamed(b, "B0FIRST001", owed: true); OfFile(b, "Tag Reader"); }), "B0FIRST001 [Tag Reader]");
     VoicedIs("an edit without any, and Jellyfin's database busy once it is encoded: its files'",
-        await Voiced("Voice Busy", (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
+        await Voiced("Voice Busy", EditedTagged,
             encoding: (b, _) => { b.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); ((BaseItem)listRows.WithId(b.Files[0].Id)!).DateLastSaved = b.Files[0].DateLastSaved; failPeopleOf = b.Files[0].Id; }), " [Tag Reader]"); // ! : not moved yet
     foreach (var late in new[] { false, true })
     {
         VoicedIs("an edit without any, and its first file's changed in Jellyfin's own editor " + (late ? "just before the files move" : "as it is encoded") + ": that one", await Voiced("Voice File Named " + late,
-            (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
+            EditedTagged,
             meanwhile: late ? (b, _) => OfFile(b, "Jellyfin's Own") : null, encoding: late ? null : (b, _) => OfFile(b, "Jellyfin's Own")), " [Jellyfin's Own]");
     }
 
     VoicedIs("an edit without any, and its first file's item taken out by a scan just before the files move: the ones it had", await Voiced("Voice File Gone",
-        (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
-        meanwhile: (b, _) => { listRows.Drop(b.Files[0].Id); otherRows.RemoveAll(r => r.Id == b.Files[0].Id); peopleOf[b.Files[0].Id] = new(); }), " [Tag Reader]");
+        EditedTagged, meanwhile: TakenOut), " [Tag Reader]");
+
+    foreach (var late in new[] { false, true })
+    {
+        VoicedIs("one file, an edit without any, and its item taken out by a scan " + (late ? "just before the files move" : "as it is encoded") + ": the ones it had", await Voiced("Voice One Gone " + late,
+            EditedTagged, meanwhile: late ? TakenOut : null, encoding: late ? null : TakenOut, files: 1), " [Tag Reader]");
+    }
 
     // A book of one file, converted: its item has the people itself.
     void PickedNone(Book book, BaseItem row) { Matched(row, "B0SECOND01"); Unnamed(book, "B0SECOND01"); peopleOf[book.Files[0].Id] = new(); }
@@ -6560,26 +6580,6 @@ void JellyfinReport(int file, double minutes)
         });
     }
 
-    await Unheard("... a chapter in it tapped in a transcoded play, moved in within 5 s", "0 20.2", async () =>
-    {
-        await Ask(0, 10);
-        Begins(0, 10, "conv-1");
-        Later(3);
-        Tells(0, 20, "conv-2");
-        Later(10);
-        Tells(0, 20.2, "conv-2");
-    }, Marked);
-    await Unheard("... and stopped before another report", "0 20.1", async () =>
-    {
-        await Ask(0, 10);
-        Begins(0, 10, "conv-1");
-        Later(3);
-        Tells(0, 20, "conv-2");
-        Later(6);
-        Stops(0, 20.1, "conv-2");
-    }, Marked);
-    await Unheard("... the same in a transcoded play, seeked before", "0 10.2", () =>
-    {
     await Unheard("... in tab a, after a seek in tab b's transcoded play", "0 10.1", () =>
     {
         Begins(0, 20, "conv-b-1");
@@ -6646,6 +6646,27 @@ void JellyfinReport(int file, double minutes)
         Later(4);
         Stops(0, 10.2, "conv-new");
     });
+    await Unheard("... a chapter in it tapped in a transcoded play, moved in within 5 s", "0 20.2", async () =>
+    {
+        await Ask(0, 10);
+        Begins(0, 10, "conv-1");
+        Later(3);
+        Tells(0, 20, "conv-2");
+        Later(10);
+        Tells(0, 20.2, "conv-2");
+        Stops(0, 20.2, "conv-2");
+    }, Marked);
+    await Unheard("... and stopped before another report", "0 20.1", async () =>
+    {
+        await Ask(0, 10);
+        Begins(0, 10, "conv-1");
+        Later(3);
+        Tells(0, 20, "conv-2");
+        Later(6);
+        Stops(0, 20.1, "conv-2");
+    }, Marked);
+    await Unheard("... the same in a transcoded play, seeked before", "0 10.2", () =>
+    {
         Begins(0, 20, "conv-1");
         Later(60);
         Tells(0, 21, "conv-1");
@@ -6654,7 +6675,6 @@ void JellyfinReport(int file, double minutes)
         fromPixel.Picked(againFiles[0].Id, playing: true);
         Later(6);
         Tells(0, 10.1, "conv-3");
-        Stops(0, 20.2, "conv-2");
         Later(6);
         Stops(0, 10.2, "conv-3");
         return Task.CompletedTask;

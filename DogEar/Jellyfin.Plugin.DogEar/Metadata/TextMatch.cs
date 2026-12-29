@@ -45,12 +45,13 @@ public static partial class TextMatch
     [GeneratedRegex(@"[\(\[].*?[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketRegex();
 
-    // What a tag holds after its name, up to its ">": a quoted value can hold either sign. A quote ends one only where the
-    // value can end: one whose last quote is missing would take the text up to the next quote with it.
-    private const string InTag = @"(?>(?>=\s*""[^""]*""(?=[\s/>])|=\s*'[^']*'(?=[\s/>])|[^<>])*)";
+    // What a tag holds after its name, with its ">": a quoted value can hold either sign. A quote ends one only where the
+    // value can end, or the next attribute begins: one whose last quote is missing would take the text up to the next quote
+    // with it. Where that makes no tag, it ends at the first ">".
+    private const string InTag = @"(?>(?>(?>=\s*(?:""[^""]*""|'[^']*')(?=[\s/>]|[\w:-]+\s*=)|[^<>])*)>|[^<>]*>)";
 
     // The rest of a tag after its name.
-    private const string TagEnd = @"(/?|\s" + InTag + ")>";
+    private const string TagEnd = @"(/?>|\s" + InTag + ")";
 
     // The tags a description is written with, so that "<3" or "<untitled>" in a plain one isn't taken for HTML.
     [GeneratedRegex(@"</?(p|br|hr|b|i|u|em|strong|small|sup|sub|font|center|span|div|ul|ol|li|a|h[1-6]|blockquote)" + TagEnd, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
@@ -64,7 +65,7 @@ public static partial class TextMatch
     private static partial Regex LineStartRegex();
 
     // Any tag, declaration or whole comment, but not a "<" that starts none ("ages <3 and up").
-    [GeneratedRegex(@"<!--.*?-->|</?[a-z!?]" + InTag + ">", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    [GeneratedRegex(@"<!--.*?-->|</?[a-z!?]" + InTag, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex TagRegex();
 
     [GeneratedRegex(@"\s{2,}", RegexOptions.CultureInvariant)]

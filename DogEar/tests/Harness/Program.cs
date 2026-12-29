@@ -430,6 +430,8 @@ Eq("html: a value that holds a sign like a tag's and then a tag, and one with qu
     TextMatch.PlainText("Read <a title=\"Home > <i>Dune</i>\" href=\"u\">it</a> now"), TextMatch.PlainText("Read <a title='The \"Great\" <b>War</b>' href=\"u\">it</a> now")));
 Eq("html: a value whose last quote is missing takes no text with it", ("Read more about the \"great\" war now", "One and two", "Para"), (
     TextMatch.PlainText("<a href=\"x>Read more</a> about the \"great\" war <b>now</b>"), TextMatch.PlainText("<a href=\"x>One</a> and <a href=\"y\">two</a>"), TextMatch.PlainText("<p class=\"x>Para</p>")));
+Eq("html: a value with a sign like a tag's and no space after it, one that holds a tag so too, and a missing quote before a later one that could end a value", ("Read it now", "Read it now", "Vinyl the 12\" single is out"), (
+    TextMatch.PlainText("Read <a title=\"a > b\"href=\"u\">it</a> now"), TextMatch.PlainText("Read <a title=\"a <b>x</b>\"href=\"u\">it</a> now"), TextMatch.PlainText("<a href=\"x>Vinyl</a> the 12\" single is <b>out</b>")));
 var longTag = System.Diagnostics.Stopwatch.StartNew();
 TextMatch.PlainText("<p>" + string.Concat(Enumerable.Repeat("<a =\"", 20_000)) + "<p " + string.Concat(Enumerable.Repeat("= ' x=\" ", 20_000)));
 Check("html: one full of quotes that are never closed takes no time", longTag.ElapsedMilliseconds < 5000, longTag.ElapsedMilliseconds + " ms");

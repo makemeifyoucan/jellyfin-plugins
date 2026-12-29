@@ -4961,7 +4961,7 @@ run(async () => {
         }
         for (const [name, answer, away] of [
             ['the book gone from the server (404)', { status: 404, responseText: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"Not Found","status":404,"traceId":"00-1"}' }],
-            ['a refusal of DogEar\'s own (503)', { status: 503, responseText: '{"Message":"DogEar is moving its data."}' }, true],
+            ['a refusal of DogEar\'s own (503)', { status: 503, responseText: '{"Message":"DogEar is moving its data."}', gives: OWN }, true],
             ['a proxy\'s own 404, in JSON', { status: 404, responseText: '{"error":"not found","status":404}' }, true],
             ['DogEar gone from the server (Jellyfin\'s own 404, empty)', { status: 404, responseText: '', gives: OWN }],
             ['the sign-in over (401)', { status: 401, responseText: '', gives: OWN }],
@@ -13268,6 +13268,15 @@ run(async () => {
                 check(`...: not made by itself once the server is back; pressed again (${name}), it goes at once`, stayed && t.file() === (name === 'Previous' ? 0 : 2) && !t.player.paused(), state(t));
                 t.w.close();
             }
+        }
+        for (const [name, make, to] of [['Next', next, 2], ['a file picked in the queue', pickOf(0), 0]]) {
+            const t = await playing(NO);
+            t.up();
+            t.answer = () => ({ raw: { status: 503, responseText: '{"Message":"DogEar couldn\'t read Jellyfin\'s libraries just now."}', gives: OWN } });
+            await make(t);
+            await wait(3000);
+            check(`${name}, and DogEar can't say just now where the book is (its own 503): the server is there, so it is made`, t.file() === to && !t.player.paused() && !t.toasted.includes(NOBODY), state(t));
+            t.w.close();
         }
         // The server answers 1.5 s after the press: what is pressed meanwhile counts, in its order.
         const slow = (t, ...presses) => presses.reduce((p, make) => p.then(() => make(t)).then(() => wait(200)), Promise.resolve());

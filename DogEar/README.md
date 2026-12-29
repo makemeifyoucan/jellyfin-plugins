@@ -213,9 +213,9 @@ two after the scan as a rule. Until then an edit, a cover or a match for it is r
 would be lost.
 
 It also works inside a book. Put an intro first and renumber the files, and each place, finished mark and bookmark stays
-with its own file. Files of the same size can't be told apart: their places stay with the file name. Move some of a book's
-files to a folder of their own, and the bookmarks in them go along; the book's speed, history and edits stay where they
-were.
+with its own file. Files of the same size can't be told apart: their places stay with the file name, or go by the files'
+order when a name is on a file of another length now. Move some of a book's files to a folder of their own, and the
+bookmarks in them go along; the book's speed, history and edits stay where they were.
 
 Covers set from a URL are downloaded again. Uploaded covers are restored from a copy kept in DogEar's data folder.
 
