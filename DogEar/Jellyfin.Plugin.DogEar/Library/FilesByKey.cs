@@ -68,9 +68,10 @@ internal sealed class FilesByKey(
     // (01.mp3 is now the intro, 02.mp3 what 01.mp3 was) each have another file's item. But not one of the same size only,
     // which had that key at the last pass too, before a file whose tags changed since: parts of equal size are common.
     public Guid? Find(FileKey wanted, Guid? inBook = null) =>
-        FindIn(_now, wanted, inBook) is not { } now ? Before(wanted, inBook)
-            : Itself(now, wanted) && Before(wanted, inBook) is { } before ? before
-            : now;
+        FindNow(wanted, inBook) ?? Before(wanted, inBook) ?? FindIn(_now, wanted, inBook);
+
+    // The same, but only a file that has the key now.
+    public Guid? FindNow(FileKey wanted, Guid? inBook = null) => FindIn(_now, wanted, inBook) is { } now && !Itself(now, wanted) ? now : null;
 
     private bool Itself(Guid id, FileKey wanted) => KeyOf(id) is { } key && key != wanted && Last(id)?.Key == key;
 

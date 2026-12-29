@@ -423,7 +423,8 @@ Check("file chapters: a file with no name has its place as its title", namelessT
 // A start's or a stop's event stands for its request too, which reached Jellyfin just before (Arrivals): `arrived`
 // false where a test makes the request arrive apart from its event (out of order), or where there was none (Jellyfin's
 // idle Stop).
-void Raise(string evt, object e, bool arrived = true, bool? sessionPaused = null)
+// sent: the place in minutes a report's app sent, when its event holds another (Arrivals.Report).
+void Raise(string evt, object e, bool arrived = true, bool? sessionPaused = null, double? sent = null)
 {
     if (arrived && e is PlaybackProgressEventArgs { Session: { } from, Users: [var by, ..] } request)
     {
@@ -462,10 +463,16 @@ void Raise(string evt, object e, bool arrived = true, bool? sessionPaused = null
         CheckedIn(start.Session, start.PlaybackPositionTicks);
     }
 
-    events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+    void Handled() => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
     if (evt == "PlaybackProgress" && e is PlaybackProgressEventArgs { IsAutomated: false } report)
     {
-        CheckedIn(report.Session, report.PlaybackPositionTicks);
+        var place = sent is { } minutes ? TimeSpan.FromMinutes(minutes).Ticks : report.PlaybackPositionTicks;
+        Arrivals.Report(report, place, Handled);
+        CheckedIn(report.Session, place);
+    }
+    else
+    {
+        Handled();
     }
 }
 void CheckedIn(SessionInfo? on, long? ticks)
@@ -1638,6 +1645,21 @@ Raise("PlaybackProgress", Prog(ch[2], 0.05));
 rp = svc.GetResume(mist, user);
 Check("Next to a file of unknown length: neither its place nor played, though Jellyfin just marked it",
     rp.FileIndex == 1 && !userData[(user.Id, ch[2].Id)].Played, $"{rp.FileIndex} {rp.PositionTicks} {userData[(user.Id, ch[2].Id)].Played}");
+Raise("PlaybackStopped", StopOf(ch[2], 3, ""));
+// The same file resumed, its first report and its Stop before the seek landed: Jellyfin shows it at its place, not played.
+store.Set(user.Id, ch[2].Id, TimeSpan.FromMinutes(20).Ticks, false);
+Raise("PlaybackStart", StartOf(ch[2]));
+bool AtItsPlace() => userData[(user.Id, ch[2].Id)] is { Played: false } copy && copy.PlaybackPositionTicks == TimeSpan.FromMinutes(20).Ticks;
+UserItemData MarkedAnew() => new() { Key = "file3", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow };
+InJellyfin(ch[2], MarkedAnew());
+Raise("PlaybackProgress", Prog(ch[2], 0.05));
+var unknownReported = AtItsPlace();
+InJellyfin(ch[2], MarkedAnew());
+var unknownStop = StopOf(ch[2], 8, "");
+unknownStop.PlayedToCompletion = true; // as Jellyfin says of every Stop of such a file
+Raise("PlaybackStopped", unknownStop);
+var unknownStopped = AtItsPlace();
+Check("a file of unknown length resumed and stopped at 0:08: not shown as played in Jellyfin, at the report nor the Stop", unknownReported && unknownStopped, $"{unknownReported} {unknownStopped}");
 ch[2].RunTimeTicks = file3Length;
 
 // Next to the book's last file, which Jellyfin alone has as played from an earlier listen: older than the place.
@@ -3860,6 +3882,21 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     void Matched(BaseItem row, string id, string? narrator = null) =>
         row.ProviderIds = narrator is null ? new() { [ProviderKeys.Match] = "Audible:" + id } : new() { [ProviderKeys.Match] = "Audible:" + id, [ProviderKeys.Narrators] = narrator };
     void OfFile(Book book, string name) => peopleOf[book.Files[0].Id] = new() { new PersonInfo { Name = name, Type = PersonKind.Narrator } };
+    void EditedTagged(Book book, BaseItem row)
+    {
+        overrides.Set(book.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." });
+        OfFile(book, "Tag Reader");
+    }
+
+    // The first file's item, as a scan takes it out.
+    void TakenOut(Book book, BaseItem row)
+    {
+        var id = book.Files[0].Id;
+        listRows.Drop(id);
+        otherRows.RemoveAll(r => r.Id == id);
+        peopleOf[id] = new();
+    }
+
     void Unnamed(Book book, string id, bool owed = false, string? overview = null, string[]? genres = null) =>
         overrides.Update(book.Key, o => { o ??= new(); o.Pick(PickedMatch.Of(new BookCandidate { Source = "Audible", Id = id, Title = "Voiced", Description = overview, Genres = (genres ?? []).ToList() }, coverSaved: false), owed); return o; });
     bool Finished(string status) => status.StartsWith("done ", StringComparison.Ordinal) && status.EndsWith(" left ", StringComparison.Ordinal);
@@ -3882,8 +3919,24 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     VoicedIs("a picked match that names none, still owed to its item: its files'",
         await Voiced("Voice Owed", (b, _) => { Unnamed(b, "B0FIRST001", owed: true); OfFile(b, "Tag Reader"); }), "B0FIRST001 [Tag Reader]");
     VoicedIs("an edit without any, and Jellyfin's database busy once it is encoded: its files'",
-        await Voiced("Voice Busy", (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
+        await Voiced("Voice Busy", EditedTagged,
             encoding: (b, _) => { b.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); ((BaseItem)listRows.WithId(b.Files[0].Id)!).DateLastSaved = b.Files[0].DateLastSaved; failPeopleOf = b.Files[0].Id; }), " [Tag Reader]"); // ! : not moved yet
+    foreach (var late in new[] { false, true })
+    {
+        VoicedIs("an edit without any, and its first file's changed in Jellyfin's own editor " + (late ? "just before the files move" : "as it is encoded") + ": that one", await Voiced("Voice File Named " + late,
+            EditedTagged,
+            meanwhile: late ? (b, _) => OfFile(b, "Jellyfin's Own") : null, encoding: late ? null : (b, _) => OfFile(b, "Jellyfin's Own")), " [Jellyfin's Own]");
+    }
+
+    VoicedIs("an edit without any, and its first file's item taken out by a scan just before the files move: the ones it had", await Voiced("Voice File Gone",
+        EditedTagged, meanwhile: TakenOut), " [Tag Reader]");
+
+    foreach (var late in new[] { false, true })
+    {
+        VoicedIs("one file, an edit without any, and its item taken out by a scan " + (late ? "just before the files move" : "as it is encoded") + ": the ones it had", await Voiced("Voice One Gone " + late,
+            EditedTagged, meanwhile: late ? TakenOut : null, encoding: late ? null : TakenOut, files: 1), " [Tag Reader]");
+    }
+
     // A book of one file, converted: its item has the people itself.
     void PickedNone(Book book, BaseItem row) { Matched(row, "B0SECOND01"); Unnamed(book, "B0SECOND01"); peopleOf[book.Files[0].Id] = new(); }
     VoicedIs("one file, a match picked as it is encoded that names none: none", await Voiced("Voice One Picked", (b, _) => OfFile(b, "Tag Reader"), encoding: PickedNone, files: 1), "B0SECOND01 []");
@@ -5284,8 +5337,7 @@ async Task PausedBesidePlaying(int file, double from, double minutes)
 void PausedReportCountedOn(double otherAt, int seconds)
 {
     JellyfinSaves(againFiles[1], 6);
-    Raise("PlaybackProgress", CountedOn(otherAt, seconds), sessionPaused: false);
-    CheckedIn(session, TimeSpan.FromMinutes(6).Ticks); // where the tab said it was (StartAutomaticProgress, line 961)
+    Raise("PlaybackProgress", CountedOn(otherAt, seconds), sessionPaused: false, sent: 6);
 }
 
 await PausedBesidePlaying(1, 6, 9);
@@ -5305,7 +5357,7 @@ PausedReportCountedOn(9, 45);
 Check("two tabs: the same however far Jellyfin counted on (the tab that plays reported nothing for 45 s)", PlaceNow() == "1 9", PlaceNow());
 await PausedBesidePlaying(1, 6, 9);
 Raise("PlaybackProgress", CountedOn(9, 3));
-Check("two tabs: a place picked in the paused tab, whole seconds past the other's last report, is the place: the session still says paused", PlaceNow() == "1 9.05", PlaceNow());
+Check("two tabs: a place picked in the paused tab, whole seconds past the other's last report, is the place", PlaceNow() == "1 9.05", PlaceNow());
 await PausedInTab(1, 6);
 InOtherTab(1, 6, 9, stops: false);
 Raise("PlaybackProgress", CountedOn(9, 30));
@@ -5315,8 +5367,8 @@ Raise("PlaybackProgress", CountedOn(6, 10, playId: "tab"));
 Check("one tab: a place picked while paused, whole seconds past its own last report, is the place", PlaceNow() == $"1 {TimeSpan.FromSeconds(370).TotalMinutes}", PlaceNow());
 Started(againFiles[1], playId: "tab", minutes: 6);
 Raise("PlaybackProgress", Prog(againFiles[1], 7, playSessionId: "tab"));
-Raise("PlaybackProgress", CountedOn(7, 3, playId: "tab"), sessionPaused: false);
-Check("one tab: its own play's count-on at its Pause is its place, a second off at most", PlaceNow() == "1 7.05", PlaceNow());
+Raise("PlaybackProgress", CountedOn(7, 3, playId: "tab"), sessionPaused: false, sent: 7.07);
+Check("one tab: its own play's count-on at its Pause isn't its place: where it was paused is", PlaceNow() == "1 7.07", PlaceNow());
 await PausedBesidePlaying(1, 6, 9);
 Raise("PlaybackProgress", CountedOn(9, 3, paused: false), sessionPaused: false);
 Check("two tabs: a report that plays, whole seconds past the other tab's, is its tab's place (played again there)", PlaceNow() == "1 9.05", PlaceNow());
@@ -5467,6 +5519,33 @@ OnPhone(1, 6, 9);
 BackAt(1, 6.1, paused: false);
 BackAt(1, 6.1, paused: false);
 Check("back from no network: the same for a player that still says it plays (it asks for its stream again)", PlaceNow() == "1 9", PlaceNow());
+
+// Jellyfin counts such a player on, though it stands still: its next report's event holds a place it never reached (seen
+// live 29 Dec, in 0.12.0.0 too).
+void ReportCountedOn(double from, double at, bool paused)
+{
+    JellyfinSaves(againFiles[1], at);
+    stoppedNow += TimeSpan.FromSeconds(10);
+    Raise("PlaybackProgress", CountedOn(from, 10, paused, "tab"), sessionPaused: false, sent: at);
+}
+
+foreach (var paused in new[] { false, true })
+{
+    await HeardPlaying(1, 6);
+    OnPhone(1, 6, 9);
+    BackAt(1, 6.1, paused: false);
+    ReportCountedOn(6.1, 6.1, paused);
+    Check($"back from no network: ...nor is a place Jellyfin counted for one that stands still (its report says {(paused ? "paused" : "it plays")})", PlaceNow() == "1 9", PlaceNow());
+    BackAt(1, 6.1, paused);
+    Check($"back from no network: ...nor where it stands after that ({(paused ? "paused" : "playing")})", PlaceNow() == "1 9", PlaceNow());
+}
+
+ReportCountedOn(6.1, 6.2, paused: false);
+Check("back from no network: ...and played on there after all, where its app says it is is the place, whatever Jellyfin counted", PlaceNow() == "1 6.2", PlaceNow());
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], minutes: 0, playId: "tab");
+ReportCountedOn(0, 0, paused: false);
+Check("a file that waits at its start is at its start, whatever Jellyfin counted", PlaceNow() is "none" or "1 0", PlaceNow());
 await HeardPlaying(1, 6);
 OnPhone(2, 0, 9);
 BackAt(1, 6.1);
@@ -5539,6 +5618,8 @@ Check("cut off twice: nothing changed elsewhere the second time, so where it sta
 // a Stop isn't the place when the other device's play changed the book
 // - since this play's last recorded place, where it only repeats its place;
 // - since this play was last heard, where it is at another place and said it plays then, over 35 s ago.
+// The events of some reports after one that said it plays hold the place Jellyfin counted since then: the rule goes by
+// what the app sent.
 // Returns what went wrong first, or null.
 async Task<string?> RandomPlays(int seed)
 {
@@ -5568,6 +5649,7 @@ async Task<string?> RandomPlays(int seed)
         var repeats = place[d] is not null && random.Next(3) == 0;
         var at = repeats ? place[d]!.Value : next += 0.1;
         var paused = random.Next(3) == 0;
+        var counted = n < Events && playing[d] && place[d] is not null && random.Next(3) == 0;
         stoppedNow += TimeSpan.FromSeconds(gap);
         var unheard = playing[d] && stoppedNow - heardAt[d] > TimeSpan.FromSeconds(35);
         if (!((repeats || unheard) && changed[1 - d] > (repeats ? recorded[d] : heard[d])))
@@ -5580,18 +5662,24 @@ async Task<string?> RandomPlays(int seed)
             (book, recorded[d]) = (at, n);
         }
 
+        var countedTo = Prog(againFiles[1], place[d] ?? 0, paused, devices[d].PlayId, devices[d].On);
+        countedTo.PlaybackPositionTicks += gap * TimeSpan.TicksPerSecond;
         (heard[d], heardAt[d], playing[d], place[d]) = (n, stoppedNow, !paused, at);
         JellyfinSaves(againFiles[1], at);
         if (n == Events)
         {
             Raise("PlaybackStopped", Stop(againFiles[1], at, on: devices[d].On, playSessionId: devices[d].PlayId));
         }
+        else if (counted)
+        {
+            Raise("PlaybackProgress", countedTo, sessionPaused: false, sent: at);
+        }
         else
         {
             Raise("PlaybackProgress", Prog(againFiles[1], at, paused, devices[d].PlayId, devices[d].On));
         }
 
-        trace.Add($"{devices[d].PlayId} +{gap}s {(n == Events ? "stops" : paused ? "paused" : "plays")} at {at:0.0}");
+        trace.Add($"{devices[d].PlayId} +{gap}s {(n == Events ? "stops" : paused ? "paused" : "plays")} at {at:0.0}{(counted ? ", counted on" : "")}");
         if (svc.GetResume(relisten, user) is not { IsStarted: true, IsFinished: false, FileIndex: 1, PositionTicks: var ticks } || ticks != TimeSpan.FromMinutes(book).Ticks)
         {
             return $"run {seed}: {string.Join("; ", trace)}: the place is {PlaceNow()}, not {book:0.0}";
@@ -6376,6 +6464,78 @@ void JellyfinReport(int file, double minutes)
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); svc.MarkFinished(relisten, user); Stops(0, 0, "9631e5ac"); });
     await Unheard("... or unplayed", "none",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); await Task.Delay(20); svc.MarkUnplayed(relisten, user); Stops(0, 0, "9631e5ac"); });
+    await Unheard("Play from beginning in a converted play, moved in at once and heard, then pressed again and not loading", "0 3", async () =>
+    {
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "conv-1");
+        Later(4);
+        Tells(0, 1, "conv-2"); // the seek's stream has an id of its own
+        Later(10);
+        Tells(0, 1.2, "conv-2");
+        Later(110);
+        Stops(0, 3, "conv-2");
+        await Task.Delay(20);
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "conv-3");
+        Stops(0, 0, "conv-3");
+    });
+    Check("unheard: ... what the first one cleared stays so", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+    await Unheard("a chapter tapped over a converted play of its file that was moved in, whose last report comes late, and it fails after 70 s", "0 12", async () =>
+    {
+        Begins(0, 10, "conv-1");
+        Later(60);
+        Tells(0, 12, "conv-2");
+        await Ask(0, 25);
+        Begins(0, 25, "dogear-u-1");
+        Later(6);
+        Tells(0, 12, "conv-2");
+        Later(64);
+        Stops(0, null, "dogear-u-1");
+    });
+    await Unheard("Play from beginning started and left, and pressed again 3 s later, by an app with one id", "0 0.1", async () =>
+    {
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "one-id");
+        Stops(0, 0, "one-id");
+        Later(3);
+        await Task.Delay(20);
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "one-id");
+        Later(6);
+        Tells(0, 0.1, "one-id");
+    });
+    Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+
+    // What a play that can't be sent leaves waiting there: the one before it, for as long as that had left.
+    foreach (var (what, target) in new[] { ("to a device that is gone", (string?)"gone"), ("as its connection is closed", null) })
+    {
+        async Task CantBeSent(bool fromStart = false, int? chapter = null)
+        {
+            connected = false;
+            var plan = PlanOf(await fromPixel.PlayAsync(relisten.Id, chapter, null, fromStart, sessionId: target));
+            connected = true;
+            Check($"unheard: a play that can't be sent, {what}: it says so", plan is { Sent: false, Error: not null }, plan.Error);
+        }
+
+        await Unheard($"Play from beginning loading, then pressed again, which can't be sent, {what}", "0 0.1",
+            async () => { await Ask(0, null, fromStart: true); await CantBeSent(fromStart: true); Begins(0, 0, "dogear-u-1"); Later(6); Tells(0, 0.1, "dogear-u-1"); });
+        Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+        await Unheard($"a chapter tapped, then the book resumed, which can't be sent, {what}: the chapter plays", "2 0.05",
+            async () => { await Ask(2, 0); await CantBeSent(); Begins(2, 0, "dogear-u-1"); Later(3); Stops(2, 0.05, "dogear-u-1"); });
+        svc.StartOverLifetime = TimeSpan.FromMilliseconds(600);
+        await Unheard($"Play from beginning that never starts, a chapter that can't be sent, {what}, then the first file played once the time is up", "0 0.2", async () =>
+        {
+            await Ask(0, null, fromStart: true);
+            await Task.Delay(400);
+            await CantBeSent(chapter: 1);
+            await Task.Delay(400);
+            Begins(0, 0, "app");
+            Later(12);
+            Tells(0, 0.2, "app");
+        });
+        svc.StartOverLifetime = TimeSpan.FromMinutes(2);
+        Check("unheard: ... it clears nothing", RecordOf(1)?.P == Min(5), RecordOf(1)?.P.ToString());
+    }
 
     sentPlay.Clear();
     await Unheard("a chapter tapped and left, then the book's folder played in Jellyfin", "1 5", async () =>
@@ -6439,6 +6599,176 @@ void JellyfinReport(int file, double minutes)
         Stops(0, 10.1, "dogear-u-1");
         return Task.CompletedTask;
     });
+    foreach (var (tab, place) in new[] { ("a", "0 10.1"), ("b", "1 0") })
+    {
+        await Unheard($"... the same with the file open in two tabs, tab {tab} the one it was tapped in", place, () =>
+        {
+            Begins(0, 20, "dogear-a-1");
+            Later(60);
+            Tells(0, 21, "dogear-a-1");
+            Begins(0, 22, "dogear-b-1");
+            Later(10);
+            Tells(0, 22.1, "dogear-b-1");
+            Marked();
+            fromPixel.Picked(againFiles[0].Id, playing: true, page: tab);
+            Later(6);
+            Stops(0, 10.1, "dogear-a-1");
+            return Task.CompletedTask;
+        });
+    }
+
+    foreach (var (tab, how) in new[] { ("a", "direct"), ("a", "transcoded") })
+    {
+        await Unheard($"... tab {tab}'s play {how} at first, and transcoded since", "0 10.1", () =>
+        {
+            Begins(0, 20, how == "direct" ? "dogear-a-1" : "conv-1");
+            Later(60);
+            Tells(0, 21, how == "direct" ? "dogear-a-1" : "conv-1");
+            Tells(0, 5, "conv-since-" + how); // an id of its own, as every play's
+            Later(60);
+            Begins(0, 22, "dogear-b-1");
+            Later(10);
+            Tells(0, 22.1, "dogear-b-1");
+            Marked();
+            fromPixel.Picked(againFiles[0].Id, playing: true, page: tab);
+            Later(6);
+            Stops(0, 10.1, "conv-since-" + how);
+            return Task.CompletedTask;
+        });
+    }
+
+    await Unheard("... in tab a, after a seek in tab b's transcoded play", "0 10.1", () =>
+    {
+        Begins(0, 20, "conv-b-1");
+        Later(60);
+        Tells(0, 21, "conv-b-1");
+        Begins(0, 22, "dogear-a-2");
+        Later(60);
+        Tells(0, 23, "dogear-a-2");
+        Tells(0, 22, "conv-b-1");
+        Later(5);
+        Tells(0, 5, "conv-b-2");
+        Later(10);
+        Tells(0, 23.2, "dogear-a-2");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Stops(0, 10.1, "dogear-a-2");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a play transcoded for a while, and direct again", "0 10.1", () =>
+    {
+        Begins(0, 20, "dogear-a-3");
+        Later(60);
+        Tells(0, 21, "dogear-a-3");
+        Tells(0, 5, "conv-while");
+        Later(60);
+        Tells(0, 6, "dogear-a-3");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Stops(0, 10.1, "dogear-a-3");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a transcoded play, after one of the same tab that ended as transcoded", "0 10.1", () =>
+    {
+        Begins(0, 20, "dogear-a-4");
+        Later(60);
+        Tells(0, 21, "dogear-a-4");
+        Tells(0, 5, "conv-ended");
+        Later(60);
+        Stops(0, 6, "conv-ended");
+        Begins(0, 6, "conv-after");
+        Later(20);
+        Tells(0, 6.3, "conv-after");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Stops(0, 10.1, "conv-after");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a transcoded play, over one that is seeked in, whose last report and Stop come late", "0 10.2", async () =>
+    {
+        Begins(0, 20, "conv-old-1");
+        Later(60);
+        Tells(0, 21, "conv-old-1");
+        Marked();
+        await Ask(0, 10);
+        Begins(0, 10, "conv-new");
+        Later(1);
+        Tells(0, 5, "conv-old-2");
+        Later(5);
+        Stops(0, 5, "conv-old-2");
+        Later(4);
+        Stops(0, 10.2, "conv-new");
+    });
+    await Unheard("... in tab b's transcoded play, seeked in then, beside tab a's that was transcoded for a while", "0 10.1", () =>
+    {
+        Begins(0, 20, "conv-f-1");
+        Later(60);
+        Tells(0, 21, "conv-f-1");
+        Begins(0, 22, "dogear-a-6");
+        Later(60);
+        Tells(0, 23, "dogear-a-6");
+        Tells(0, 5, "conv-x");
+        Later(10);
+        Tells(0, 6, "dogear-a-6");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "b");
+        Later(1);
+        Tells(0, 10, "conv-f-2");
+        Later(6);
+        Stops(0, 10.1, "conv-f-2");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a direct play, transcoded since, just after a transcoded one that is still to stop", "0 10.2", () =>
+    {
+        Begins(0, 20, "conv-g-1");
+        Later(60);
+        Tells(0, 21, "conv-g-1");
+        Begins(0, 10, "dogear-a-7");
+        Later(10);
+        Tells(0, 10.2, "dogear-a-7");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Tells(0, 10.1, "conv-g-2");
+        Later(3);
+        Stops(0, 10.2, "conv-g-2");
+        return Task.CompletedTask;
+    });
+    await Unheard("... moved in within 5 s and stopped before another report, after a direct play that never stopped", "0 20.1", async () =>
+    {
+        Begins(0, 20, "dogear-a-8");
+        Later(10);
+        Tells(0, 20.2, "dogear-a-8");
+        Marked();
+        await Ask(0, 10);
+        Begins(0, 10, "conv-k-1");
+        Later(3);
+        Tells(0, 20, "conv-k-2");
+        Later(6);
+        Stops(0, 20.1, "conv-k-2");
+    });
+    await Unheard("... a chapter in it tapped in a transcoded play, moved in within 5 s", "0 20.2", async () =>
+    {
+        await Ask(0, 10);
+        Begins(0, 10, "conv-1");
+        Later(3);
+        Tells(0, 20, "conv-2");
+        Later(10);
+        Tells(0, 20.2, "conv-2");
+        Stops(0, 20.2, "conv-2");
+    }, Marked);
+    await Unheard("... and stopped before another report", "0 20.1", async () =>
+    {
+        await Ask(0, 10);
+        Begins(0, 10, "conv-1");
+        Later(3);
+        Tells(0, 20, "conv-2");
+        Later(6);
+        Stops(0, 20.1, "conv-2");
+    }, Marked);
     await Unheard("... the same in a transcoded play, seeked before", "0 10.2", () =>
     {
         Begins(0, 20, "conv-1");
@@ -10396,6 +10726,7 @@ var failUserUpdates = false;
 var integUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { user },
+    "GetUserById" => user,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = userConfig.LatestItemsExcludes } },
     "UpdateConfigurationAsync" when ++userUpdates > 0 && failUserUpdates => throw new InvalidOperationException("database is locked"),
     "UpdateConfigurationAsync" => Record(() => userConfig = (UserConfiguration)a![1]!),
@@ -10434,6 +10765,7 @@ userConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
 await Integrate(uninstall: false);
 await Integrate(uninstall: true);
 Check("their own exclusion, not on record: kept by a pass and by an uninstall", userConfig.LatestItemsExcludes.SequenceEqual(new[] { libId }));
+await integ.StopAsync(default); // the failed pass would run again
 
 // ---------- speed and voice boost: kept per user and book, the default from the last speed picked
 var setBook = index.FindByAnyId(hp[2].Id)!;
@@ -10519,6 +10851,7 @@ TaskCompletionSource? midHold = null; // Jellyfin's save of the user's settings 
 var midUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { midUser },
+    "GetUserById" => midUser,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = midConfig.LatestItemsExcludes } },
     "UpdateConfigurationAsync" when ++midUpdates > 0 => (midHold?.Task ?? Task.CompletedTask).ContinueWith(_ => { midConfig = (UserConfiguration)a![1]!; }, TaskScheduler.Default),
     _ => Common(m, a)
@@ -10551,6 +10884,7 @@ Check("recently added: settings from a page read before the pass ended don't bri
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
 await LibraryRenameTests.Run(Check, dogEarPlugin, overrides);
 LatestRowsTests.Run(Check, dogEarPlugin, overrides);
+await SentPlaceTests.Run(Check);
 LibraryFollowTests.Run(Check, dogEarPlugin);
 
 // ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)
@@ -10610,6 +10944,7 @@ var leaverConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId }
 var leaverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { leaver },
+    "GetUserById" => leaver,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = leaverConfig },
     "UpdateConfigurationAsync" => Record(() => leaverConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -10699,16 +11034,16 @@ Check("log: a finish undone soon after: gone, and what was heard before it count
     && !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)));
 log.Finish(user.Id, bookU, nowUtc.AddMinutes(-11), undoable: true);
 Check("log: ...not one marked longer ago", !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)) && log.TimesFinished(user.Id, bookU) == 2);
-// Marked by hand in the book's second file, at its minute 100, and reopened by a play
+// Marked by hand, that listen going on from minute 98 of the book's second file, and reopened by a play
 bool GoneWhenReopened(int file, double minutes, int markedMinutesAgo = 1)
 {
     var bookM = Guid.NewGuid();
-    log.Finish(user.Id, bookM, DateTime.UtcNow.AddMinutes(-markedMinutesAgo), undoable: true, from: (1, TimeSpan.FromMinutes(100).Ticks));
+    log.Finish(user.Id, bookM, DateTime.UtcNow.AddMinutes(-markedMinutesAgo), undoable: true, from: (1, TimeSpan.FromMinutes(98).Ticks));
     var gone = log.Reopened(user.Id, bookM, (file, TimeSpan.FromMinutes(minutes).Ticks), TimeSpan.FromMinutes(10));
     return gone == (log.TimesFinished(user.Id, bookM) == 0) ? gone : throw new InvalidOperationException("one answer");
 }
 
-Check("log: a finish marked by hand goes when a play puts the place back where it was, a rewind before, or further on", GoneWhenReopened(1, 100) && GoneWhenReopened(1, 98) && GoneWhenReopened(1, 101) && GoneWhenReopened(2, 1));
+Check("log: a finish marked by hand goes when a play puts the place back where that listen goes on, or further on", GoneWhenReopened(1, 100) && GoneWhenReopened(1, 98) && GoneWhenReopened(1, 101) && GoneWhenReopened(2, 1));
 Check("log: ...and stays when one starts again short of there, or much later", !GoneWhenReopened(1, 97) && !GoneWhenReopened(0, 200) && !GoneWhenReopened(1, 101, markedMinutesAgo: 11));
 Check("log: reports a fraction of a second apart add up", log.Snapshot(user.Id).Hours[HourOf(0)][bookB] == 2, log.Snapshot(user.Id).Hours[HourOf(0)][bookB].ToString());
 log.Finish(user.Id, bookA, nowUtc.AddDays(-30));
@@ -10877,6 +11212,46 @@ listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-151), DateTime.UtcNo
 svc.MarkFinished(slip, user, byHand: false); // the player reached the skipped end credits
 svc.MarkUnplayed(slip, user);
 Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
+// Marked just after its opening credits, which a new listen skips: where that begins is no rewind of the same listen.
+var pastCredits = Ab($"{Root}/Martha Wells/Exit Strategy/Exit Strategy.m4b", 300, mixed: false, name: "Exit Strategy");
+pastCredits.Size = 99_000_004;
+chapters[pastCredits.Id] = new[] { (0, "Opening Credits"), (45, "Chapter 1"), (3000, "Chapter 2") }
+    .Select(c => new ChapterInfo { StartPositionTicks = TimeSpan.FromSeconds(c.Item1).Ticks, Name = c.Item2 }).ToList();
+allItems.Add(pastCredits);
+index.Invalidate();
+var creditsBook = index.FindByAnyId(pastCredits.Id)!;
+foreach (var (what, at, timesLeft) in new[] { ("begun anew after them: the finish stays", 0.8, 1), ("gone back in a little: the finish goes with the slip", 1.2, 0) })
+{
+    svc.ResetProgress(creditsBook, user);
+    Started(pastCredits, slipPhone, "credits1");
+    Raise("PlaybackProgress", Prog(pastCredits, 80 / 60d, playSessionId: "credits1", on: slipPhone));
+    svc.MarkFinished(creditsBook, user);
+    await Task.Delay(20);
+    Started(pastCredits, playId: "credits2");
+    await Task.Delay(20);
+    Raise("PlaybackProgress", Prog(pastCredits, at, playSessionId: "credits2"));
+    Check($"finishes: marked just after the opening credits, {what}", listening.TimesFinished(user.Id, creditsBook.Id) == timesLeft && ResumeOf(creditsBook).IsInProgress, $"{listening.TimesFinished(user.Id, creditsBook.Id)} {ResumeOf(creditsBook).PositionTicks}");
+}
+
+// Marked at the first minute of a file: a rewind from there goes back into the file before.
+foreach (var (what, at, timesLeft) in new[] { ("a rewind back into the file before: the finish goes with the slip", 29.5, 0), ("further back in it: the finish stays", 20, 1) })
+{
+    var history = Guid.NewGuid();
+    listening.MoveBook(relisten.Id, history); // finished before, it would count no finish so soon
+    svc.ResetProgress(relisten, user);
+    Started(againFiles[1], slipPhone, "border1");
+    Raise("PlaybackProgress", Prog(againFiles[1], 1, playSessionId: "border1", on: slipPhone));
+    svc.MarkFinished(relisten, user);
+    await Task.Delay(20);
+    Started(againFiles[0], playId: "border2");
+    await Task.Delay(20);
+    Raise("PlaybackProgress", Prog(againFiles[0], at, playSessionId: "border2"));
+    Check($"finishes: marked in a file's first minute, {what}", listening.TimesFinished(user.Id, relisten.Id) == timesLeft && ResumeOf(relisten).IsInProgress, $"{listening.TimesFinished(user.Id, relisten.Id)} {ResumeOf(relisten).PositionTicks}");
+    svc.ResetProgress(relisten, user);
+    listening.MoveBook(relisten.Id, Guid.NewGuid());
+    listening.MoveBook(history, relisten.Id);
+}
+
 // Marked played, each in a book of its own; at 296 of its 300 minutes unless said.
 var markedBooks = 0;
 (AudioBook File, Book Book) MarkedAt(double? minutes, string playId)
@@ -12601,6 +12976,7 @@ var unsavedExcludes = new UserConfiguration { LatestItemsExcludes = new[] { libI
 var unsavedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { user },
+    "GetUserById" => user,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = unsavedExcludes },
     "UpdateConfigurationAsync" => Record(() => unsavedExcludes = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -13142,6 +13518,7 @@ dogEarPlugin.SaveExcludedForUsers(Excluded(endLeft));
 var endUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { endLeft },
+    "GetUserById" => endLeft,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = endLeftConfig },
     "UpdateConfigurationAsync" => Record(() => endLeftConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -13989,6 +14366,7 @@ using var goneInside = new ManualResetEventSlim(false);
 var goneUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => GonePass(),
+    "GetUserById" => a is [Guid id] && id == goneNew.Id ? goneNew : goneHome,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = goneConfigs[((User)a![0]!).Id] },
     "UpdateConfigurationAsync" => Task.Run(() =>
     {
@@ -14035,6 +14413,7 @@ foreach (var stillHeld in new[] { false, true })
     var recordedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
     {
         "GetUsers" => new[] { recorded },
+        "GetUserById" => recorded,
         "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = recordedConfig },
         "UpdateConfigurationAsync" => Record(() => recordedConfig = (UserConfiguration)a![1]!),
         _ => Common(m, a)
@@ -14096,6 +14475,7 @@ var listUserConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId
 var listUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { listUser },
+    "GetUserById" => listUser,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = listUserConfig },
     "UpdateConfigurationAsync" => Record(() => listUserConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -14219,6 +14599,7 @@ dogEarPlugin.SaveExcludedForUsers(Excluded(neverUser));
 var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { neverUser },
+    "GetUserById" => neverUser,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = neverUserConfig },
     "UpdateConfigurationAsync" => Record(() => neverUserConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -14234,13 +14615,100 @@ var neverList = neverBooks.GetBooks(null, null, null, null, null);
 await neverIntegration.ApplyAsync();
 var neverWhileFailing = neverUserConfig.LatestItemsExcludes.Length;
 failVirtualFolders = false;
-var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Length == 0);
+var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Length == 0 && !OnRecord(neverUser)); // the pass saves the record last
 await neverIntegration.StopAsync(default);
 neverIndex.Dispose();
-SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
 Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
     !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 1 && neverRetried,
     $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
+
+// Jellyfin's database busy as a user's list is saved, then as the users are read: that pass is tried again too.
+var busyUser = new User("busy-user", "Default", "Default");
+var busyUserConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+var busySaves = 0;
+var busyReads = 0;
+dogEarPlugin.SaveExcludedForUsers(Excluded(busyUser));
+var busyUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" when ++busyReads == 2 => throw new InvalidOperationException("database is locked"),
+    "GetUsers" => new[] { busyUser },
+    "GetUserById" => busyUser,
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = busyUserConfig.LatestItemsExcludes } },
+    "UpdateConfigurationAsync" when ++busySaves == 1 => throw new InvalidOperationException("database is locked"),
+    "UpdateConfigurationAsync" => Record(() => busyUserConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var busyIntegration = new LibraryIntegration(busyUsers, index, NullLogger<LibraryIntegration>.Instance);
+await busyIntegration.ApplyAsync();
+var busyAtFirst = busyUserConfig.LatestItemsExcludes.Length;
+var busyRetried = Soon(() => busyUserConfig.LatestItemsExcludes.Length == 0 && !OnRecord(busyUser));
+await busyIntegration.StopAsync(default);
+SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
+Check("recently added: a user's list that couldn't be saved is taken care of a little later", busyAtFirst == 1 && busyRetried, $"{busyAtFirst} {busyRetried} {busySaves} {busyReads}");
+
+// Two users on record, and the second changes a setting of theirs while the first's are saved: it stays.
+var (slowUser, ownUser, ownUserThen) = (new User("slow-user", "Default", "Default"), new User("own-user", "Default", "Default"), new User("own-user", "Default", "Default"));
+ownUserThen.Id = ownUser.Id;
+var ownSaved = new Dictionary<Guid, UserConfiguration>();
+var ownUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { slowUser, ownUserThen }, // as they were when the pass began
+    "GetUserById" => a is [Guid id] && id == ownUser.Id ? ownUser : slowUser,
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = new[] { libId }, HidePlayedInLatest = !ReferenceEquals(a![0], ownUser) } },
+    "UpdateConfigurationAsync" => Record(() => ownSaved[(Guid)a![0]!] = (UserConfiguration)a[1]!),
+    _ => Common(m, a)
+});
+dogEarPlugin.SaveExcludedForUsers(Excluded(slowUser, ownUser));
+var ownIntegration = new LibraryIntegration(ownUsers, index, NullLogger<LibraryIntegration>.Instance);
+await ownIntegration.ApplyAsync();
+await ownIntegration.StopAsync(default);
+Check("recently added: a setting a user changed while the pass saved another's stays as they set it",
+    ownSaved.Count == 2 && ownSaved[ownUser.Id] is { HidePlayedInLatest: false, LatestItemsExcludes.Length: 0 }, $"{ownSaved.Count} {ownSaved.GetValueOrDefault(ownUser.Id)?.HidePlayedInLatest}");
+
+// The database busy during an uninstall: tried again. One user's list that can't be saved at all: said, not reported as
+// removed. And while the plugin runs, such a user's passes come ever further apart.
+foreach (var failures in new[] { 1, int.MaxValue })
+{
+    var lostUser = new User("lost-user", "Default", "Default");
+    var lostConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+    var lostSaves = 0;
+    var lostUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+    {
+        "GetUsers" => new[] { lostUser },
+        "GetUserById" => lostUser,
+        "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = lostConfig.LatestItemsExcludes } },
+        "UpdateConfigurationAsync" when Interlocked.Increment(ref lostSaves) <= failures => throw new InvalidOperationException("database is locked"),
+        "UpdateConfigurationAsync" => Record(() => lostConfig = (UserConfiguration)a![1]!),
+        _ => Common(m, a)
+    });
+    var lostLines = new List<string>();
+    var lostIntegration = new LibraryIntegration(lostUsers, index, new Lines<LibraryIntegration>(lostLines));
+    dogEarPlugin.SaveExcludedForUsers(Excluded(lostUser));
+    if (failures > 1)
+    {
+        SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(50));
+        await lostIntegration.ApplyAsync();
+        await Task.Delay(1500);
+        var lostTries = Volatile.Read(ref lostSaves);
+        failVirtualFolders = true;
+        SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(200));
+        await lostIntegration.ApplyAsync(); // the library list unreadable for a moment: that waits no longer than ever
+        failVirtualFolders = false;
+        var lostSoon = Soon(() => Volatile.Read(ref lostSaves) > lostTries, 1200);
+        await lostIntegration.StopAsync(default);
+        SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
+        Check("recently added: a user's list that can never be saved is tried less and less often", lostTries is >= 2 and <= 7, lostTries.ToString());
+        Check("library list: unreadable for a moment while a user's list can't be saved: read again after the usual wait", lostSoon, null);
+    }
+
+    Uninstall(lostIntegration);
+    var lostSaid = lostLines.Any(l => l.Contains("removed its Recently Added exclusions", StringComparison.Ordinal));
+    var lostError = lostLines.Any(l => l.StartsWith("Error: DogEar couldn't finish taking its Recently Added exclusions out", StringComparison.Ordinal));
+    Check(failures == 1 ? "uninstall: a user's list that couldn't be saved at first is taken care of all the same" : "uninstall: a user's list that can't be saved is logged as such, not as removed",
+        failures == 1 ? lostConfig.LatestItemsExcludes.Length == 0 && lostSaid && !lostError : lostError && !lostSaid, $"{lostConfig.LatestItemsExcludes.Length} {lostSaid} {lostError} {lostSaves}");
+}
+
+dogEarPlugin.SaveExcludedForUsers(Array.Empty<Jellyfin.Plugin.DogEar.Configuration.UserExclusions>());
 
 // The list reads again within MinRebuildInterval of a first build that failed: until a build works a book and a list
 // answer 503, not "not a book" or empty from the empty index; once the interval has passed, the next read builds it
@@ -14732,6 +15200,7 @@ public sealed class ListedRows
     public List<BaseItem> Of(bool folders) => _rows.Values.Where(r => r is Folder == folders).Select(Stored.Read).ToList();
     public BaseItem? At(string path) => _rows.TryGetValue(path, out var row) ? Stored.Read(row) : null;
     public BaseItem? WithId(Guid id) => _rows.Values.FirstOrDefault(r => r.Id == id);
+    public void Drop(Guid id) => _rows.Remove(_rows.First(r => r.Value.Id == id).Key); // as its scan does, with nothing told
 
     // Whether this is a listener of the library's events, coming or going.
     public bool Listens(string method, object?[]? args)

@@ -53,6 +53,9 @@ public sealed class UnheardPlays
     // How many plays of a file are kept for a device: its tabs' and those asked for one after another.
     private const int Kept = 8;
 
+    // How many ids of a play are kept: each seek in a converted file gives it one.
+    private const int KeptIds = 16;
+
     // Places closer than this are one: a player starts a few thousandths off the place it was given.
     private static readonly long SamePlaceTicks = TimeSpan.TicksPerSecond / 10;
 
@@ -60,8 +63,9 @@ public sealed class UnheardPlays
     // for a Stop or a report at that very place.
     private readonly ExpiringCache<(Guid User, string Device, Guid File), List<Play>> _plays = new(TimeSpan.FromHours(12), 1000);
 
-    // The play session id a device last told of a file it plays: a seek in a converted file gives its play a new one.
-    private readonly ExpiringCache<(Guid User, string Device, Guid File), string> _ids = new(TimeSpan.FromHours(12), 1000);
+    // The play session id a device last told of a file it plays, and the first one of that play, which a seek in a converted
+    // file gives a new one. For a play whose start came before the server did.
+    private readonly ExpiringCache<(Guid User, string Device, Guid File), (string First, string Last)> _ids = new(TimeSpan.FromHours(12), 1000);
 
     private readonly object _lock = new();
 
@@ -118,12 +122,15 @@ public sealed class UnheardPlays
         var key = KeyOf(user, device, file);
         lock (_lock)
         {
+            _ids.TryGet(key, out var earlier);
             NoteId(key, playId);
             var plays = PlaysOf(key);
-            // Left already. Not once it was asked for again since, in an app that can give that play the same id (LateHandled).
-            if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.State == State.Left && p.Id == playId && Same(p.Ticks, ticks) && now - p.At < LateStart) is { } left
+            // Left already, its start still to come. Not once it was asked for again since, in an app that can give that play
+            // the same id (LateHandled).
+            if (!string.IsNullOrEmpty(playId) && plays.FindLast(p => p.StartDue && p.Id == playId && Same(p.Ticks, ticks) && now - p.At < LateStart) is { } left
                 && (OnePlays(playId) || now - left.At < LateHandled || !plays.Exists(p => p.State == State.Asked && Same(p.Ticks, ticks) && p.At > left.Over)))
             {
+                left.StartDue = false;
                 return new Start { Left = true, Before = left.Before };
             }
 
@@ -143,7 +150,7 @@ public sealed class UnheardPlays
 
             // A "Play from beginning" there can be a later one, the first one's answer dropped by the page.
             var fromStart = asks.Exists(p => p.FromStart);
-            Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, its?.Before));
+            Add(plays, new Play(State.Started, playId ?? string.Empty, ticks, now, its?.Before) { Earlier = earlier.Last });
             return new Start { AskedAt = asks.LastOrDefault()?.At, FromStart = fromStart };
         }
     }
@@ -158,22 +165,8 @@ public sealed class UnheardPlays
         lock (_lock)
         {
             NoteId(key, playId);
-            if (!_plays.TryGet(key, out var plays))
-            {
-                return default;
-            }
-
-            if (Find(plays, playId, ticks, now) is { } play)
-            {
-                return Tell(play, playId, ticks, now, plays: !paused, ends: false);
-            }
-
-            if (plays.FindLast(p => p.State != State.Asked) is { } latest && latest.Converts(playId))
-            {
-                latest.Moved = true;
-            }
-
-            return default;
+            return _plays.TryGet(key, out var plays) && Find(plays, playId, ticks, now) is { } play
+                ? Tell(play, playId, ticks, now, plays: !paused, ends: false) : default;
         }
     }
 
@@ -202,6 +195,8 @@ public sealed class UnheardPlays
             if (neverStarted)
             {
                 play.Id = playId ?? string.Empty;
+                play.Add(playId);
+                play.StartDue = true;
             }
 
             play.State = State.Left;
@@ -216,23 +211,115 @@ public sealed class UnheardPlays
         }
     }
 
-    /// <summary>The play session id of what plays the file on this device, as far as it told; null: none known.</summary>
-    public string? PlayingAs(Guid user, string? device, Guid file) => _ids.TryGet(KeyOf(user, device, file), out var id) ? id : null;
-
     /// <summary>
-    /// Whether a new play session id, told at this place, can be that of what plays the file on this device: a play heard
-    /// already can move in its file under one, and one not heard yet can't: a report elsewhere is the play's before.
+    /// The name of what plays the file on this device, as far as it told, in this <paramref name="page"/> of it, when given: a
+    /// play DogEar's player started names its page (<see cref="PlaybackMonitor.PageOf"/>), and any other can be of any. A
+    /// play's name is the first play session id it had: see <see cref="GoesUnder"/>. Null: none known.
     /// </summary>
-    public bool CanPlayOn(Guid user, string? device, Guid file, long ticks)
+    public string? PlayingAs(Guid user, string? device, Guid file, string? page = null)
     {
         var key = KeyOf(user, device, file);
         lock (_lock)
         {
-            var elsewhere = _plays.TryGet(key, out var plays)
-                && plays.FindLast(p => p.State != State.Asked) is { State: not State.Heard } play && !Same(play.Ticks, ticks);
-            return !elsewhere;
+            var started = _plays.TryGet(key, out var plays) ? plays.FindAll(p => p.State != State.Asked) : [];
+            var its = page is null ? started.LastOrDefault()
+                : started.FindLast(p => p.Page == page && p.Over is null) ?? started.FindLast(p => (p.Page ?? page) == page);
+
+            // None known: its start came before the server did, and only its reports tell its id.
+            return its is not null ? its.Name
+                : _ids.TryGet(key, out var told) && (page is null || (PlaybackMonitor.PageOf(told.First) ?? page) == page) && PlayOf(started, told.Last) is null ? told.First : null;
         }
     }
+
+    /// <summary>
+    /// Whether what has this play session id can be the play of this name (<see cref="PlayingAs"/>): it is an id of that play,
+    /// or one told first since it started that no play started with. With the file open in two tabs, nothing tells which of
+    /// them a new one is of, and <see cref="GoesOnAs"/> takes the play started last: what a tab tells since is heard as ever.
+    /// </summary>
+    public bool GoesUnder(Guid user, string? device, Guid file, string name, string? playId)
+    {
+        if (playId == name)
+        {
+            return true;
+        }
+
+        var key = KeyOf(user, device, file);
+        lock (_lock)
+        {
+            if (_plays.TryGet(key, out var plays) && plays.FindLastIndex(p => p.Name == name) is >= 0 and var its)
+            {
+                var at = PlayOf(plays, playId) is { } play ? plays.IndexOf(play) : -1;
+                return at == its || (at > its && plays[at].Id != playId);
+            }
+
+            return _ids.TryGet(key, out var told) && told.Last == playId && told.First == name;
+        }
+    }
+
+    /// <summary>
+    /// A report has this play session id, or a Stop: the device's latest play of the file can go on under it, once a seek or a
+    /// failed load had it converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529), and it is that play's from then on.
+    /// A play heard already can move in its file under a new one, and one not heard yet only once the report can't be the
+    /// play's before (<see cref="MovedIn"/>): asked again for the next with it. Asked before <see cref="Reported"/> and
+    /// <see cref="Stopped"/>. <paramref name="isNew"/>: the device hadn't told the id before, and a report does now. An id it
+    /// had is another play's. So can be one only a Stop (<paramref name="stops"/>) tells again: the play's before, while
+    /// that is still to stop, as a converted one told of lately is.
+    /// </summary>
+    public void GoesOnAs(Guid user, string? device, Guid file, string playId, long ticks, bool isNew, bool stops, DateTime now)
+    {
+        var key = KeyOf(user, device, file);
+        lock (_lock)
+        {
+            if (!_plays.TryGet(key, out var plays) || plays.FindLast(p => p.State != State.Asked) is not { } play)
+            {
+                if (isNew && !OnePlays(playId) && _ids.TryGet(key, out var told))
+                {
+                    _ids.Set(key, (told.First, playId));
+                }
+
+                return;
+            }
+
+            if (PlayOf(plays, playId) is { } known)
+            {
+                known.LastTold = now;
+                return;
+            }
+
+            if (OnePlays(playId) || !(isNew || playId == play.NotYet))
+            {
+                return;
+            }
+
+            // A converted file's Stop comes late, once its conversion has ended: it can be the play's before.
+            var late = stops && plays.FindLast(p => p != play && p.State != State.Asked) is { Over: null, Ids: [.., var last] } before
+                && !OnePlays(last) && now - before.LastTold < PlaybackMonitor.UnheardAfter;
+            if (late || (play.State != State.Heard && !Same(play.Ticks, ticks) && MovedIn(plays, playId, now) is null))
+            {
+                play.NotYet = playId;
+                return;
+            }
+
+            play.Add(playId);
+            play.NotYet = null;
+        }
+    }
+
+    /// <summary>Whether a play of the file started on this device, by its id as kept (<see cref="KeptId"/>), since then, by the server's own clock.</summary>
+    public bool StartedSince(Guid user, string keptDevice, Guid file, DateTime at)
+    {
+        lock (_lock)
+        {
+            return _plays.TryGet((user, keptDevice, file), out var plays) && plays.Exists(p => p.State != State.Asked && p.Made >= at);
+        }
+    }
+
+    // The device's latest play of the file, for a report at another place under an id that can be a seek's in it: it was heard.
+    // Not under the id the device told before that play, nor moments after its start: a report of the play before can come
+    // late, under an id only a seek gave that. The next one tells, 10 s on.
+    private static Play? MovedIn(List<Play> plays, string? playId, DateTime now) =>
+        plays.FindLast(p => p.State != State.Asked) is { State: State.Started or State.Heard } latest
+        && latest.Converts(playId) && playId != latest.Earlier && now - latest.At >= LateHandled ? latest : null;
 
     // What a report or a Stop at this place tells of the play. Started, and still there, it can be one that didn't load.
     // Moved from there it is heard for good, and so it is when a report says it plays or a Stop ends it, and it isn't
@@ -254,16 +341,19 @@ public sealed class UnheardPlays
         return new Told { PlayId = play.Id };
     }
 
+    // The play that has, or had, this id (GoesOnAs).
+    private static Play? PlayOf(List<Play> plays, string? playId) => string.IsNullOrEmpty(playId) ? null : plays.FindLast(p => p.Ids.Contains(playId));
+
     // An id DogEar's player makes is one play's for good: no other play's, nor a conversion's.
     private static bool OnePlays(string? playId) => PlaybackMonitor.PageOf(playId) is not null;
 
-    // The play a report or a Stop is of: by its id, or for a failure with neither an id nor a place, the one going on; else
+    // The play a report or a Stop is of: by an id of its, or for a failure with neither an id nor a place, the one going on; else
     // one started at that place, with an id of its own, whose file can be being converted; else one asked for there, not
     // started yet; else the file's latest here, as some apps send no id. Not when both have one and it is told at another
     // place: it can be the late Stop of the play before, with the id a seek in a conversion gave that (playbackmanager.js
     // v12.4 line 1672).
     private static Play? Find(List<Play> plays, string? playId, long? ticks, DateTime now) =>
-        (!string.IsNullOrEmpty(playId) ? plays.FindLast(p => p.Id == playId)
+        (!string.IsNullOrEmpty(playId) ? PlayOf(plays, playId)
             : ticks is null ? plays.FindLast(p => p.State is State.Started or State.Heard && p.Over is null)
             : null)
         ?? plays.FindLast(p => p.State == State.Started && p.Converts(playId) && Same(p.Ticks, ticks) && p.CanConvert(now))
@@ -288,9 +378,9 @@ public sealed class UnheardPlays
 
     private void NoteId((Guid User, string Device, Guid File) key, string? playId)
     {
-        if (!string.IsNullOrEmpty(playId) && !(_ids.TryGet(key, out var known) && known == playId))
+        if (!string.IsNullOrEmpty(playId) && !(_ids.TryGet(key, out var known) && known.Last == playId))
         {
-            _ids.Set(key, playId);
+            _ids.Set(key, (playId, playId));
         }
     }
 
@@ -348,11 +438,39 @@ public sealed class UnheardPlays
 
         public string Id { get; set; } = id;
 
+        // Every id it was told to go on under (GoesOnAs), its start's first; and one that may be its, too soon to tell.
+        public List<string> Ids { get; } = id.Length > 0 ? [id] : [];
+
+        public string? NotYet { get; set; }
+
+        public string? Name => Ids.FirstOrDefault();
+
+        // The page that plays it, when its start's id names one: a conversion of it has an id that doesn't.
+        public string? Page => PlaybackMonitor.PageOf(Id);
+
         public long Ticks { get; } = ticks;
 
         public DateTime At { get; set; } = at;
 
+        // When a report last had an id known to be its, or it started.
+        public DateTime LastTold { get; set; } = at;
+
         public WatchState.Entry? Before { get; } = before;
+
+        public void Add(string? playId)
+        {
+            if (string.IsNullOrEmpty(playId))
+            {
+                return;
+            }
+
+            if (Ids.Count == KeptIds)
+            {
+                Ids.RemoveAt(1); // not its name
+            }
+
+            Ids.Add(playId);
+        }
 
         // By the server's own clock, as the store dates places: when it was asked for or started, and stopped.
         public DateTime Made { get; } = DateTime.UtcNow;
@@ -365,10 +483,14 @@ public sealed class UnheardPlays
         // Whether an id can be of a conversion of it: not its start's, both known, nor DogEar's own.
         public bool Converts(string? playId) => Id.Length > 0 && !string.IsNullOrEmpty(playId) && playId != Id && !OnePlays(playId);
 
-        // Whether a report under an id that can be its conversion's told another place: it can have been heard.
-        public bool Moved { get; set; }
+        // The play session id the device told of the file before this play started: a late report of that play has it.
+        public string? Earlier { get; init; }
+
+        // Whether it was left before its start was told, which is still to come. One start: a second under its id, from an app
+        // that gives all its plays one, is a new play's.
+        public bool StartDue { get; set; }
 
         // Whether a conversion of it can still be about to begin (ConversionTime).
-        public bool CanConvert(DateTime now) => now - At < ConversionTime || (OnePlays(Id) && !Moved);
+        public bool CanConvert(DateTime now) => now - At < ConversionTime || OnePlays(Id);
     }
 }

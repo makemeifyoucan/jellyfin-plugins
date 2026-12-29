@@ -224,19 +224,7 @@ public sealed class RenameTracker : IHostedService
             _waits = false;
             var readAt = DateTime.UtcNow; // before the books are read: what is heard as the pass runs is of the files there by then
             var books = _index.GetBooks();
-            var files = new Dictionary<Guid, (Book Book, int Index)>();
-            var byId = new Dictionary<Guid, Book>();
-            var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
-            foreach (var b in books)
-            {
-                byId.TryAdd(b.Id, b);
-                byPath.TryAdd(b.Key, b);
-                for (var i = 0; i < b.Files.Count; i++)
-                {
-                    files[b.Files[i].Id] = (b, i);
-                }
-            }
-
+            var (files, byId, byPath) = LookUps(books);
             var keyed = new FilesByKey(files, _lastKeys, readAt, _reading);
             foreach (var b in books)
             {
@@ -257,9 +245,10 @@ public sealed class RenameTracker : IHostedService
 
             // Where a file of a book is in it now, by a key stored earlier. Null: it isn't in the book (its files may be
             // moving, others left behind), or it can't be said yet: Jellyfin is still reading the book, or the one that was
-            // there before waits (WentBooks.Waiting).
+            // there before waits (WentBooks.Waiting). Before a file that had the key until its tags changed, what became of a
+            // book whose files have new names: the file at an old name can be another part now.
             (int Index, FileKey? Key)? Now(Guid bookId, FileKey key) =>
-                !_went.Waiting(bookId) && (keyed.Find(key, bookId) ?? _went.InBook(bookId, key)) is Guid id && files[id] is var (book, index) && !keyed.SeenBeingRead(book)
+                !_went.Waiting(bookId) && (keyed.FindNow(key, bookId) ?? _went.InBook(bookId, key) ?? keyed.Find(key, bookId)) is Guid id && files[id] is var (book, index) && !keyed.SeenBeingRead(book)
                     ? (index, book.KeyAt(index)) : null;
 
             TakeOverJellyfins(books, keyed);
@@ -286,6 +275,7 @@ public sealed class RenameTracker : IHostedService
             }
 
             _went.Remember(keyed.SeenBeingRead, again: _unread);
+            _books.Seen = _went.Seen();
 
             if (moved > 0)
             {
@@ -301,6 +291,25 @@ public sealed class RenameTracker : IHostedService
         {
             _gate.Release();
         }
+    }
+
+    // The index's files by id, each with its book and its number in it, and the books by id and by path.
+    private static (Dictionary<Guid, (Book Book, int Index)> Files, Dictionary<Guid, Book> ById, Dictionary<string, Book> ByPath) LookUps(IReadOnlyList<Book> books)
+    {
+        var files = new Dictionary<Guid, (Book Book, int Index)>();
+        var byId = new Dictionary<Guid, Book>();
+        var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
+        foreach (var b in books)
+        {
+            byId.TryAdd(b.Id, b);
+            byPath.TryAdd(b.Key, b);
+            for (var i = 0; i < b.Files.Count; i++)
+            {
+                files[b.Files[i].Id] = (b, i);
+            }
+        }
+
+        return (files, byId, byPath);
     }
 
     // What is stored for a file or book of the index gets its file's key as it is now. Kept as it was when stored, it no
@@ -649,7 +658,7 @@ public sealed class RenameTracker : IHostedService
             {
                 if (!books.TryGetValue(to, out var book))
                 {
-                    continue; // renamed again: the next pass tells
+                    continue; // renamed again: the next pass tells. Or gone, and it can come back, its drive away
                 }
 
                 var left = false;

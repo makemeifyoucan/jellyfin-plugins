@@ -8,6 +8,7 @@ using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.DogEar;
@@ -44,6 +45,10 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<DeviceTurns>();
         serviceCollection.AddTransient<IStartupFilter, DeviceTurnsFilter>();
         serviceCollection.AddScoped<IEventConsumer<PlaybackStartEventArgs>, StartTurnConsumer>();
+        var sentPlace = new SentPlace();
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.Add(sentPlace));
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStartEventArgs>>(sentPlace);
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackProgressEventArgs>>(sentPlace);
         serviceCollection.AddSingleton<LateStopRepair>();
         serviceCollection.AddSingleton<IEventConsumer<PlaybackStartEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());
         serviceCollection.AddSingleton<IEventConsumer<PlaybackProgressEventArgs>>(sp => sp.GetRequiredService<LateStopRepair>());

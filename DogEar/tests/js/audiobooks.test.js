@@ -4960,7 +4960,9 @@ run(async () => {
             t.w.close();
         }
         for (const [name, answer, away] of [
-            ['the book gone from the server (404)', { status: 404, responseText: '{"title":"Not Found","status":404}' }],
+            ['the book gone from the server (404)', { status: 404, responseText: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"Not Found","status":404,"traceId":"00-1"}' }],
+            ['a refusal of DogEar\'s own (503)', { status: 503, responseText: '{"Message":"DogEar is moving its data."}', gives: OWN }, true],
+            ['a proxy\'s own 404, in JSON', { status: 404, responseText: '{"error":"not found","status":404}' }, true],
             ['DogEar gone from the server (Jellyfin\'s own 404, empty)', { status: 404, responseText: '', gives: OWN }],
             ['the sign-in over (401)', { status: 401, responseText: '', gives: OWN }],
             ['an error of the server\'s (500)', { status: 500, responseText: 'Error processing request.', gives: OWN }],
@@ -13251,7 +13253,8 @@ run(async () => {
         };
         const state = t => ({ file: t.file(), moves: t.moves(), asked: t.asked.length, toasts: t.toasted, paused: t.player.paused(), messages: t.pm.messages, stops: t.pm.stops.length });
         for (const [name, make] of [['Next', next], ['Previous', previous], ['a file picked in the queue', pickOf(2)]]) {
-            for (const [how, answer, failsIn] of [['the connection refused', NONE, 1], ['no answer at all', NONE], ['a proxy\'s 503', () => ({ raw: { status: 503, responseText: '<html>' } })]]) {
+            for (const [how, answer, failsIn] of [['the connection refused', NONE, 1], ['no answer at all', NONE], ['a proxy\'s 503', () => ({ raw: { status: 503, responseText: '<html>' } })],
+                ['Jellyfin\'s own 503, as it starts', () => ({ raw: { status: 503, responseText: '<html>', gives: OWN } })]]) {
                 const t = await playing(answer);
                 t.failsIn = failsIn;
                 await make(t);
@@ -13266,6 +13269,15 @@ run(async () => {
                 check(`...: not made by itself once the server is back; pressed again (${name}), it goes at once`, stayed && t.file() === (name === 'Previous' ? 0 : 2) && !t.player.paused(), state(t));
                 t.w.close();
             }
+        }
+        for (const [name, make, to] of [['Next', next, 2], ['a file picked in the queue', pickOf(0), 0]]) {
+            const t = await playing(NO);
+            t.up();
+            t.answer = () => ({ raw: { status: 503, responseText: '{"Message":"DogEar couldn\'t read Jellyfin\'s libraries just now."}', gives: OWN } });
+            await make(t);
+            await wait(3000);
+            check(`${name}, and DogEar can't say just now where the book is (its own 503): the server is there, so it is made`, t.file() === to && !t.player.paused() && !t.toasted.includes(NOBODY), state(t));
+            t.w.close();
         }
         // The server answers 1.5 s after the press: what is pressed meanwhile counts, in its order.
         const slow = (t, ...presses) => presses.reduce((p, make) => p.then(() => make(t)).then(() => wait(200)), Promise.resolve());
@@ -16165,6 +16177,10 @@ run(async () => {
         held[3].reject({ status: 500 });
         await wait(50);
         check('identify: the newest search failing says so', /Search failed/.test(shown()), shown());
+        await typed('Dune');
+        held[4].reject({ status: 503, text: () => Promise.resolve('{"Message":"This may be a renamed book."}') });
+        await wait(50);
+        check('identify: a search the server refuses says why', shown() === 'This may be a renamed book.', shown());
         w.close();
     }
 
@@ -17127,8 +17143,8 @@ run(async () => {
         // Jellyfin's own ways to its seek: a media key's rewind and forward, a command from another device.
         await toldBy('Jellyfin\'s seek', () => t.pm.seek(200 * 1e7));
         await toldBy('Plasma\'s slider, which moves the element alone', () => { a.currentTime = 30; });
-        check('a place picked in the file playing: the server is told', Object.values(moved).every(m => m)
-            && Object.values(told).every(q => q === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true"}'), { told, moved });
+        check('a place picked in the file playing: the server is told, with the tab it plays in', Object.values(moved).every(m => m) && !!t.hub.page
+            && Object.values(told).every(q => q === `aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true","page":"${t.hub.page}"}`), { told, moved });
         t.w.close();
     }
     // A file picked in Jellyfin's own lists, or played by itself, is told too; no other play is, nor any in a SyncPlay

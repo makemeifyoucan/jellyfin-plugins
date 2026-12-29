@@ -22,6 +22,37 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class SharedFolderTests
 {
+    // One library's folder is inside another's, an author's folder: Jellyfin lists the files in one of the two (BookIndex.Build).
+    private static void NestedFolders(Action<string, bool, string?> check)
+    {
+        AudioBook Part(int n) => new() { Id = Guid.NewGuid(), Path = $"/media/An Author/A Title/0{n}.mp3", Name = $"0{n}", Size = 1_000 + n, RunTimeTicks = Minute, DateLastRefreshed = DateTime.UtcNow };
+        var files = new List<BaseItem> { Part(1), Part(2) };
+        var (outer, inner) = (Guid.NewGuid(), Guid.NewGuid());
+        var data = Directory.CreateTempSubdirectory().FullName;
+        var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? data : Fakes.Nothing(m, a));
+        foreach (var innerFirst in new[] { false, true })
+        {
+            VirtualFolderInfo[] libraries =
+            [
+                new() { Name = "outer", ItemId = outer.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = ["/media"] },
+                new() { Name = "inner", ItemId = inner.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = ["/media/An Author"] }
+            ];
+            var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
+            {
+                "GetVirtualFolders" => (innerFirst ? Enumerable.Reverse(libraries) : libraries).ToList(),
+                "GetItemList" when a is [InternalItemsQuery q] => q.IncludeItemTypes.Contains(BaseItemKind.AudioBook) && q.ParentId == outer ? files : new List<BaseItem>(),
+                _ => Fakes.Nothing(m, a)
+            });
+            using var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
+            using var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+            var said = string.Join(" | ", index.GetBooks().Select(b => $"{b.Title} by {b.Author ?? "nobody"}, {b.Files.Count} files, {b.LibraryIds.Count}"));
+            check($"nested folders: a book Jellyfin lists in the outer library is read from that one's folder, the inner one an author's folder {(innerFirst ? "and first" : "and last")}",
+                said == "A Title by An Author, 2 files, 1", said);
+        }
+
+        Directory.Delete(data, true);
+    }
+
     private static readonly long Minute = TimeSpan.FromMinutes(1).Ticks;
 
     // What the user may open, as Jellyfin's root folder lists it for them.
@@ -40,6 +71,7 @@ static class SharedFolderTests
 
     public static async Task Run(Action<string, bool, string?> check)
     {
+        NestedFolders(check);
         // "All" and "Kids" share /shared; "Own" has a folder to itself.
         var (shared, own) = (new Folder { Id = Guid.NewGuid(), Path = "/shared" }, new Folder { Id = Guid.NewGuid(), Path = "/own" });
         CollectionFolder Library(string name, Folder folder) => new() { Id = Guid.NewGuid(), Name = name, Path = "/config/root/default/" + name, PhysicalFolderIds = new[] { folder.Id } };

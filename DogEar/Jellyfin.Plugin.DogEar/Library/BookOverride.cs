@@ -362,9 +362,6 @@ public sealed record PickedMatch
         Asin);
 }
 
-/// <summary>The details owed to a book's item (<see cref="BookOverride.OwedDetails"/>). Authors null: those the item has.</summary>
-public sealed record ItemDetails(string? Overview, string[] Genres, string? Publisher, string[]? Authors, string[] Narrators, string? Asin);
-
 /// <summary>An admin's chapters for a book, by file index.</summary>
 public sealed class ChapterEdit
 {

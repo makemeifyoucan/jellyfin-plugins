@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Plugins;
@@ -31,14 +30,17 @@ public sealed class LibraryIntegration : IHostedService
     // plugin at its next start.
     private volatile bool _uninstalled;
 
+    private const int UninstallTries = 3;
+    private static readonly TimeSpan UninstallTime = TimeSpan.FromSeconds(10); // no try begins after it
+
     // Whether the last save of the record failed. The plugin holds the record all the same, so it looks saved: the next pass
     // saves it again.
     private bool _recordUnsaved;
 
-    // A pass that found the library list unreadable, or couldn't save its record or the settings, runs again after RetryAfter; StopAsync
-    // stops it (a Restart).
+    // A pass that failed, or left something undone, runs again later; StopAsync stops it (a Restart).
     private readonly object _retryLock = new();
     private Timer? _retry;
+    private int _unsavedPasses; // how many passes on end left a user's list unsaved; under _gate
     private volatile bool _stopped;
 
     // 1 while a pass a library's change asked for hasn't begun: the changes that come until then (a rename raises
@@ -58,8 +60,11 @@ public sealed class LibraryIntegration : IHostedService
     /// <summary>Gets or sets how long after a start its pass runs: libraries may not be loaded the instant the server starts (tests shorten it).</summary>
     public static TimeSpan StartDelay { get; set; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>Gets or sets how long after a pass that couldn't read the library list, or save its record, it runs again (tests shorten it).</summary>
+    /// <summary>Gets or sets how long after a pass that failed, or couldn't save one user's list, it runs again (tests shorten it).</summary>
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(60);
+
+    // For a user's list, longer each time, up to ten times: one that can never be saved doesn't fill the log.
+    private TimeSpan UnsavedRetryAfter => RetryAfter * Math.Min(1 << Math.Min(_unsavedPasses, 4), 10);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -127,7 +132,6 @@ public sealed class LibraryIntegration : IHostedService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
-            RetryLater();
             return null;
         }
 
@@ -138,11 +142,6 @@ public sealed class LibraryIntegration : IHostedService
             {
                 _logger.LogInformation("DogEar: its settings follow Jellyfin's libraries, which changed ({Libraries})", string.Join(", ", now.Select(n => n.Name)));
             }
-        }
-        catch (Exception)
-        {
-            RetryLater(); // followed, not saved: the next pass saves
-            throw;
         }
         finally
         {
@@ -179,7 +178,7 @@ public sealed class LibraryIntegration : IHostedService
     /// (Plugin.SettingsOnRecord). When it still can't be read the exclusions stay, which is logged, and the uninstall goes
     /// on: refusing it would leave an admin no way to remove a DogEar whose settings can't be read.
     /// </summary>
-    /// <returns>Whether the removal ran.</returns>
+    /// <returns>Whether all of them are out.</returns>
     public async Task<bool> RemoveAllAsync()
     {
         if (Plugin.Instance is not { } plugin)
@@ -189,17 +188,44 @@ public sealed class LibraryIntegration : IHostedService
 
         if (!plugin.SettingsUnread)
         {
-            await ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, uninstall: true).ConfigureAwait(false);
-            return true;
+            return await RemoveAllAsync(plugin, () => plugin.Configuration).ConfigureAwait(false);
         }
 
         if (plugin.SettingsOnRecord() is { } onRecord)
         {
-            await ApplyAsync(() => onRecord, plugin.SaveExcludedForUsers, uninstall: true).ConfigureAwait(false); // unread settings save nothing
-            return true;
+            return await RemoveAllAsync(plugin, () => onRecord).ConfigureAwait(false); // unread settings save nothing
         }
 
         _logger.LogError("DogEar can't read its settings, which record the Recently Added exclusions it added to users' home settings: they stay in users' lists after the uninstall");
+        return false;
+    }
+
+    // Tried again a moment later when something couldn't be saved (Jellyfin's database busy): no pass comes after it. Not for
+    // long: the dashboard waits for the uninstall.
+    private async Task<bool> RemoveAllAsync(Plugin plugin, Func<PluginConfiguration> settings)
+    {
+        var began = Environment.TickCount64;
+        for (var tries = 1; tries <= UninstallTries && Environment.TickCount64 - began < UninstallTime.TotalMilliseconds; tries++)
+        {
+            if (tries > 1)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
+
+            try
+            {
+                if (await ApplyAsync(settings, plugin.SaveExcludedForUsers, uninstall: true).ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "DogEar: could not remove its Recently Added exclusions while being uninstalled");
+            }
+        }
+
+        _logger.LogError("DogEar couldn't finish taking its Recently Added exclusions out of users' home settings: for each user a warning above names, an audiobook library stays out of Recently Added until it is ticked again in that user's Settings, Home");
         return false;
     }
 
@@ -208,19 +234,22 @@ public sealed class LibraryIntegration : IHostedService
     /// changed meanwhile); <paramref name="save"/> puts the new record on the settings as they are when it ends, which
     /// may have been changed while it ran (tests pass their own).
     /// </summary>
-    public async Task ApplyAsync(Func<PluginConfiguration?> settings, Action<UserExclusions[]> save, bool uninstall)
+    /// <returns>Whether the pass did all of its work. If not, it runs again later, but for an uninstall's.</returns>
+    public async Task<bool> ApplyAsync(Func<PluginConfiguration?> settings, Action<UserExclusions[]> save, bool uninstall)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
+        var done = false;
+        var again = RetryAfter;
         try
         {
             if (!uninstall && _uninstalled)
             {
-                return; // a pass that waited on the gate during the uninstall, or came after it
+                return done = true; // a pass that waited on the gate during the uninstall, or came after it
             }
 
             if (settings() is not { } config)
             {
-                return; // no settings to go by for now (Followed)
+                return false; // no settings to go by for now (Followed)
             }
 
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
@@ -238,15 +267,24 @@ public sealed class LibraryIntegration : IHostedService
 
                 try
                 {
-                    await TakeOutAsync(user, added).ConfigureAwait(false);
+                    await TakeOutAsync(user.Id, added).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "DogEar: could not update home settings for {User}", user.Username);
+                    if (uninstall)
+                    {
+                        _logger.LogWarning(ex, "DogEar: could not update home settings for {User}", user.Username);
+                    }
+                    else
+                    {
+                        _logger.LogWarning(ex, "DogEar: could not update home settings for {User}: it tries again in {Seconds} seconds", user.Username, UnsavedRetryAfter.TotalSeconds);
+                    }
+
                     next[user.Id] = added;
                 }
             }
 
+            (again, _unsavedPasses) = next.Count > 0 ? (UnsavedRetryAfter, _unsavedPasses + 1) : (RetryAfter, 0);
             if (_recordUnsaved || next.Count != record.Count)
             {
                 _recordUnsaved = true;
@@ -255,21 +293,30 @@ public sealed class LibraryIntegration : IHostedService
                     .ToArray());
                 _recordUnsaved = false;
             }
-        }
-        catch (Exception) when (!uninstall && _recordUnsaved)
-        {
-            RetryLater();
-            throw;
+
+            return done = next.Count == 0;
         }
         finally
         {
+            if (!done && !uninstall)
+            {
+                RetryLater(again); // nothing else runs a pass until a setting or a library changes
+            }
+
             _gate.Release();
         }
     }
 
     // Takes what the plugin added out of one user's list.
-    private async Task TakeOutAsync(User user, HashSet<Guid> added)
+    private async Task TakeOutAsync(Guid userId, HashSet<Guid> added)
     {
+        // As they are now: the save writes all of the user's settings, and those of the users before may have taken a while.
+        // Known limit: a change the user makes in the moment between this and the save is lost. Jellyfin's lock is its own.
+        if (_users.GetUserById(userId) is not { } user)
+        {
+            return;
+        }
+
         var userConfig = _users.GetUserDto(user).Configuration;
         var before = userConfig.LatestItemsExcludes ?? Array.Empty<Guid>();
         var after = before.Where(id => !added.Contains(id)).ToArray();
@@ -325,7 +372,7 @@ public sealed class LibraryIntegration : IHostedService
         }
     }
 
-    private void RetryLater()
+    private void RetryLater(TimeSpan after)
     {
         lock (_retryLock)
         {
@@ -335,7 +382,7 @@ public sealed class LibraryIntegration : IHostedService
             }
 
             _retry ??= new Timer(_ => _ = ApplyLoggedAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _retry.Change(RetryAfter, Timeout.InfiniteTimeSpan);
+            _retry.Change(after, Timeout.InfiniteTimeSpan);
         }
     }
 

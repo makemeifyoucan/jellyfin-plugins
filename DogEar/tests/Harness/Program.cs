@@ -423,6 +423,20 @@ Eq("a description in HTML put in the dialog, over a plain one, one in HTML and n
     TextMatch.FromPlainText("<p>One</p><p>Two &amp; three</p>", "Q&amp;A <3"), TextMatch.FromPlainText("<p>One</p>", "<p>Other &amp; more</p>"), TextMatch.FromPlainText("<p>One</p>", null)));
 Eq("html: a comment, and a tag with a sign like a tag's in an attribute, go whole", ("Hi", "Cute story"), (
     TextMatch.HtmlToText("<p>Hi</p><!-- <b>x</b>\n<p>y -->"), TextMatch.HtmlToText("<p>Cute <img src='a>b' alt=\"<3\">story</p>")));
+Eq("html: a sign like a tag's in the value of a tag that ends a line, of a link, with spaces, and one that holds tags", ("Text", "Text", "Read it", "Read it", "One\nTwo"), (
+    TextMatch.HtmlToText("<p title=\"a > b\">Text</p>"), TextMatch.PlainText("<p title=\"a > b\">Text"), TextMatch.PlainText("Read <a title = 'a > b'>it</a>"),
+    TextMatch.PlainText("Read <a title=\"<b>x</b> > y\">it</a>"), TextMatch.HtmlToText("One<br data-x=\"1 > 0\"/>Two")));
+Eq("html: a value that holds a sign like a tag's and then a tag, and one with quotes in it", ("Read it now", "Read it now"), (
+    TextMatch.PlainText("Read <a title=\"Home > <i>Dune</i>\" href=\"u\">it</a> now"), TextMatch.PlainText("Read <a title='The \"Great\" <b>War</b>' href=\"u\">it</a> now")));
+Eq("html: a value whose last quote is missing takes no text with it", ("Read more about the \"great\" war now", "One and two", "Para"), (
+    TextMatch.PlainText("<a href=\"x>Read more</a> about the \"great\" war <b>now</b>"), TextMatch.PlainText("<a href=\"x>One</a> and <a href=\"y\">two</a>"), TextMatch.PlainText("<p class=\"x>Para</p>")));
+Eq("html: a value with a sign like a tag's and no space after it, one that holds a tag so too, and a missing quote before a later one that could end a value", ("Read it now", "Read it now", "Vinyl the 12\" single is out"), (
+    TextMatch.PlainText("Read <a title=\"a > b\"href=\"u\">it</a> now"), TextMatch.PlainText("Read <a title=\"a <b>x</b>\"href=\"u\">it</a> now"), TextMatch.PlainText("<a href=\"x>Vinyl</a> the 12\" single is <b>out</b>")));
+Eq("html: a missing quote before a later value that starts as an attribute does takes no text with it", ("Read more about it now", "Read more it now"), (
+    TextMatch.PlainText("<a href=\"x>Read more</a> about <a href=\"page=2\">it</a> now"), TextMatch.PlainText("<p class=\"x>Read</p> more <a title=\"E=mc2\" href=\"u\">it</a> now").Replace("\n", " ", StringComparison.Ordinal).Replace("  ", " ", StringComparison.Ordinal)));
+var longTag = System.Diagnostics.Stopwatch.StartNew();
+TextMatch.PlainText("<p>" + string.Concat(Enumerable.Repeat("<a =\"", 20_000)) + "<p " + string.Concat(Enumerable.Repeat("= ' x=\" ", 20_000)));
+Check("html: one full of quotes that are never closed takes no time", longTag.ElapsedMilliseconds < 5000, longTag.ElapsedMilliseconds + " ms");
 Eq("a description typed: a plain one kept plain, one left as shown as it was, an empty one none", ("A < b & c", "<p>One\r\ntwo</p>", null, null), (
     TextMatch.FromPlainText("A < b & c", null), TextMatch.FromPlainText("One\ntwo", "<p>One\r\ntwo</p>"), TextMatch.FromPlainText(" ", ""), TextMatch.FromPlainText(null, "<p></p>")));
 Eq("a description with a sign like a tag's before its HTML: all its words", "For ages <3 and up, a < b. Great fun", TextMatch.PlainText("For ages <3 and up, a < b. <b>Great</b> fun"));

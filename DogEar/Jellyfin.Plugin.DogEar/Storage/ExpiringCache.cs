@@ -67,6 +67,23 @@ public sealed class ExpiringCache<TKey, TValue>
         _entries.TryGetValue(key, out var e) && DateTime.UtcNow - e.At < Lifetime && match(e.Value)
         && _entries.TryRemove(new KeyValuePair<TKey, (DateTime, TValue)>(key, e)); // not a newer entry set meanwhile
 
+    /// <summary>
+    /// Removes an entry, and gives its value and what puts it back, for the time it had left and only while no other was set: null when
+    /// there was none in time.
+    /// </summary>
+    public (TValue Value, Action PutBack)? SetAside(TKey key)
+    {
+        return _entries.TryRemove(key, out var e) && DateTime.UtcNow - e.At < Lifetime ? (e.Value, PutBack) : null;
+
+        void PutBack()
+        {
+            if (_entries.TryAdd(key, e))
+            {
+                Arm();
+            }
+        }
+    }
+
     public void Set(TKey key, TValue value)
     {
         if (_entries.Count >= _maxEntries)

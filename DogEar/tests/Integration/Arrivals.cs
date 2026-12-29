@@ -10,6 +10,11 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Session;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
 
 static class Arrivals
@@ -40,6 +45,24 @@ static class Arrivals
 
     /// <summary>A stop request of that item reaching Jellyfin (null: one whose item can't be read).</summary>
     public static void ArriveStop(SessionInfo session, User user, Guid? itemId) => Begin(session, user).End(itemId);
+
+    /// <summary>A report's request, whose event is raised within it (SentPlace): with the place its app sent (null: none), whatever the event holds.</summary>
+    public static void Report(PlaybackProgressEventArgs report, long? sentTicks, Action raise)
+    {
+        var info = new PlaybackProgressInfo { ItemId = report.Item?.Id ?? Guid.Empty, PlaySessionId = report.PlaySessionId, PositionTicks = sentTicks };
+        var request = new ActionExecutingContext(
+            new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor()),
+            [],
+            new Dictionary<string, object?> { ["playbackProgressInfo"] = info },
+            new object());
+        var place = new SentPlace();
+        place.OnActionExecutionAsync(request, async () =>
+        {
+            await place.OnEvent(report);
+            raise();
+            return new ActionExecutedContext(request, [], request.Controller);
+        }).GetAwaiter().GetResult();
+    }
 
     /// <summary>The app opened on that device: its page loaded.</summary>
     public static void Open(SessionInfo session, User user)

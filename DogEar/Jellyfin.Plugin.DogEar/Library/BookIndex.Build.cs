@@ -109,7 +109,7 @@ public sealed partial class BookIndex
         }
 
         // A list that can't be read fails the build, which is tried again: an empty one would list no books.
-        if (!TryGetLibraries(out var libraries))
+        if (TryCurrentLibraries() is not { } libraries)
         {
             throw new LibrariesUnreadableException();
         }
@@ -118,7 +118,10 @@ public sealed partial class BookIndex
         // them. As a book each, no file's key told which one it is, so a rename lost its place (FilesByKey).
         var books = new List<Book>();
         var librariesOf = new Dictionary<string, List<Guid>>(StringComparer.Ordinal); // by the book's key
-        foreach (var (libId, _, locations) in libraries)
+        // One library's folder can be inside another's. Jellyfin lists each file in one of the two (its TopParentId's), and its
+        // folders are read from that one's: from the deeper one's, a library on an author's folder would turn each file of a
+        // book in the other into a book of its own, without the book's place (tried in 0.13.0.0's review, seen live).
+        foreach (var (libId, _, locations) in libraries.List)
         {
             var items = _libraryManager.GetItemList(InLibrary(libId, locations, BaseItemKind.AudioBook));
 

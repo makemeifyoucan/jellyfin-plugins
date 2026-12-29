@@ -19,8 +19,11 @@ public sealed partial class BookService
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 
-    // Files marked finished moments ago, for a moment (see JustFinished): when, and the play that counts since (PlayedAgain,
-    // PlaysOnAs). Room for the longest books, of over 1,000 files.
+    // The furthest a listen steps back by itself, after a pause.
+    private static readonly long LongestRewindTicks = TimeSpan.FromSeconds(SmartRewind.MaxFixedSeconds).Ticks;
+
+    // Files marked finished moments ago, for a moment (see JustFinished): when, and the play that counts since
+    // (PlayedAgain). Room for the longest books, of over 1,000 files.
     private readonly Storage.ExpiringCache<(Guid User, Guid File), FinishMark> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
 
     /// <summary>
@@ -117,7 +120,17 @@ public sealed partial class BookService
             return;
         }
 
-        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: before.IsInProgress ? (before.FileIndex, before.PositionTicks) : null);
+        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: byHand && before.IsInProgress ? SameListenFrom(book, before) : null);
+    }
+
+    // The earliest place where the listen that is here goes on: a rewind back, into the file before too, but nearer to here
+    // than to where a new listen begins (after the opening credits, when those are skipped).
+    private (int File, long Ticks) SameListenFrom(Book book, ResumePoint here)
+    {
+        var begins = StartOfStory(book, NewPlan(book));
+        var heard = here.BookPositionTicks - book.StartOf(begins.StartIndex) - begins.StartPositionTicks;
+        var back = Math.Min(LongestRewindTicks, Math.Max(0, heard) / 2);
+        return back <= here.PositionTicks ? (here.FileIndex, here.PositionTicks - back) : book.Locate(here.BookPositionTicks - back);
     }
 
     /// <summary>Marks every file of the book played. <paramref name="byHand"/>: Mark played, which an early Mark unplayed takes back; false when the player played the book to its end.</summary>
@@ -151,45 +164,31 @@ public sealed partial class BookService
     /// the player ending the book (at its skipped end credits, or Start now in Up next) and then stopping it or starting
     /// the next book. Jellyfin's reports for the file that follow (its stop, a last progress report) carry the position
     /// from before the finish, short of the end, and are not a new listen: they mustn't reopen the book. The file started
-    /// again meanwhile counts at once by its play session id, <paramref name="playId"/>, when the listener went to it since
-    /// (<see cref="PlayedAgain"/>, <see cref="PlaysOnAs"/>), else once the time is up: a start alone doesn't tell the
+    /// again meanwhile counts at once by its play session id, <paramref name="playId"/>, or any other it had on the device,
+    /// when the listener went to it since (<see cref="PlayedAgain"/>), else once the time is up: a start alone doesn't tell the
     /// listener's own from the queue of a device that was playing the book, nor its reports from the late Stop of the play
     /// before it. Jellyfin saves them on the session's own copy of the file, read before the finish, so its played mark is
     /// lost (UserDataManager.cs v12.4 lines 369-377, SessionManager.cs lines 973, 998, 1184, 1201) and is put back
     /// (<see cref="PutBackJellyfinCopy"/>). Not once the finish was taken back: Jellyfin's own Mark unplayed removes the
     /// finished record (WatchState).
     /// </summary>
-    public bool JustFinished(Guid userId, Guid fileId, string? playId = null) => _justFinished.TryGet((userId, fileId), out var mark)
+    public bool JustFinished(Guid userId, Guid fileId, string? playId = null, string? deviceId = null) => _justFinished.TryGet((userId, fileId), out var mark)
         && DateTime.UtcNow - mark.At < _justFinished.Lifetime // kept from then, also when put back (PutBackCleared)
         && _store.Get(userId, fileId) is { } record
-        && (mark.Play is null ? record.F : mark.Play != playId);
+        && (mark.Play is null ? record.F : !Unheard.GoesUnder(userId, deviceId, fileId, mark.Play, playId));
 
     /// <summary>Gets a value indicating whether any file was marked finished moments ago: with none, there is nothing to play again.</summary>
     public bool AnyJustFinished => _justFinished.Count > 0;
 
     /// <summary>
     /// The listener went to the file, <paramref name="at"/> that time, in this play of it. Marked finished moments ago, and
-    /// before that, they went back to it: this play counts, and still no other.
+    /// before that, they went back to it: this play counts, and still no other. <paramref name="play"/>: its name (<see cref="UnheardPlays.PlayingAs"/>).
     /// </summary>
-    public void PlayedAgain(Guid userId, Guid fileId, string? playId, DateTime at)
+    public void PlayedAgain(Guid userId, Guid fileId, string? play, DateTime at)
     {
-        if (!string.IsNullOrEmpty(playId) && _justFinished.TryGet((userId, fileId), out var mark) && at > mark.At)
+        if (!string.IsNullOrEmpty(play) && _justFinished.TryGet((userId, fileId), out var mark) && at > mark.At)
         {
-            mark.Play = playId;
-        }
-    }
-
-    /// <summary>
-    /// A report has a play session id new to its device: the play the file had there goes on, once a seek or a failed load had
-    /// it converted anew (playbackmanager.js v12.4 lines 1672, 3512-3529), and counts as before (<see cref="PlayedAgain"/>).
-    /// Only a report tells it: a Stop with a new id can be the late one of the play before.
-    /// </summary>
-    public void PlaysOnAs(Guid userId, Guid fileId, string? deviceId, string playId, long ticks)
-    {
-        if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play is { } play && play == Unheard.PlayingAs(userId, deviceId, fileId)
-            && Unheard.CanPlayOn(userId, deviceId, fileId, ticks))
-        {
-            mark.Play = playId;
+            mark.Play = play;
         }
     }
 

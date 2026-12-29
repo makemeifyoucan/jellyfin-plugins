@@ -45,20 +45,27 @@ public static partial class TextMatch
     [GeneratedRegex(@"[\(\[].*?[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketRegex();
 
+    // What a tag holds after its name, with its ">": a quoted value can hold either sign. A quote ends one only where the
+    // value can end, or the next attribute begins: one whose last quote is missing would take the text up to the next quote
+    // with it, and one right after a "=" opens a value. Where that makes no tag, it ends at the first ">".
+    private const string InTag = @"(?>(?>(?>=\s*(?:""[^""]*""|'[^']*')(?<!=\s*[""'])(?=[\s/>]|[\w:-]+\s*=)|[^<>])*)>|[^<>]*>)";
+
+    // The rest of a tag after its name.
+    private const string TagEnd = @"(/?>|\s" + InTag + ")";
+
     // The tags a description is written with, so that "<3" or "<untitled>" in a plain one isn't taken for HTML.
-    [GeneratedRegex(@"</?(p|br|hr|b|i|u|em|strong|small|sup|sub|font|center|span|div|ul|ol|li|a|h[1-6]|blockquote)(\s[^<>]*)?/?>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"</?(p|br|hr|b|i|u|em|strong|small|sup|sub|font|center|span|div|ul|ol|li|a|h[1-6]|blockquote)" + TagEnd, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex HtmlRegex();
 
     // Where HTML starts a line: line breaks, rules and blocks opening and closing, one after the other, are one start (a
     // closing tag can be left out), with the source's own white space around them (the lookbehind: a long run of it is
     // looked at once). Group blank: with a blank line, for a paragraph or a line break that ends no text.
-    private const string LineTag = @"</?((?<blank>p|br)|hr|div|ul|ol|li|h[1-6]|blockquote)(\s[^<>]*)?/?>\s*";
-    [GeneratedRegex(@"(?<!\s)\s*(<br(\s[^<>]*)?/?>\s*(" + LineTag + ")*|(" + LineTag + ")+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    private const string LineTag = @"</?((?<blank>p|br)|hr|div|ul|ol|li|h[1-6]|blockquote)" + TagEnd + @"\s*";
+    [GeneratedRegex(@"(?<!\s)\s*(<br" + TagEnd + @"\s*(" + LineTag + ")*|(" + LineTag + ")+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
     private static partial Regex LineStartRegex();
 
-    // Any tag, declaration or whole comment, but not a "<" that starts none ("ages <3 and up"). A quoted attribute can hold
-    // either sign.
-    [GeneratedRegex(@"<!--.*?-->|</?[a-z!?](?>=""[^""]*""|='[^']*'|[^<>])*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    // Any tag, declaration or whole comment, but not a "<" that starts none ("ages <3 and up").
+    [GeneratedRegex(@"<!--.*?-->|</?[a-z!?]" + InTag, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex TagRegex();
 
     [GeneratedRegex(@"\s{2,}", RegexOptions.CultureInvariant)]

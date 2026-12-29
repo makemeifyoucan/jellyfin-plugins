@@ -79,6 +79,7 @@ static class LibraryRenameTests
         var users = Fake<IUserManager>.Create((m, a) => m.Name switch
         {
             "GetUsers" => new[] { user },
+            "GetUserById" => user,
             "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = home },
             "UpdateConfigurationAsync" => Set(() => home = (UserConfiguration)a![1]!),
             _ => Fakes.Nothing(m, a)

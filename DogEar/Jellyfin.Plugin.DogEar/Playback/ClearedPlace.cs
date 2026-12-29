@@ -10,6 +10,3 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// unplayed would have taken back.
 /// </summary>
 public sealed record ClearedPlace(Guid File, string PlayId, DateTime At, IReadOnlyList<KeptPlace> Places, Dictionary<Guid, FinishMark> Marks, ListeningLog.HandMark? Slip);
-
-/// <summary>A place in a file as it was, or, with none, what had cleared it, if anything had (<see cref="ProgressStore.Keep"/>), and Jellyfin's copy.</summary>
-public sealed record KeptPlace(Guid Item, TrackedPosition? Place, PlaceChange? Cleared, WatchState.Entry? Copy = null);

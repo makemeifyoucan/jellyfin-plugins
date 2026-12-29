@@ -53,10 +53,11 @@ public sealed class PlaybackController : DogEarControllerBase
     /// file. The book's own folder is a plain Play, and so is one disc that holds all of it. Nothing for an item of no book,
     /// or a player that is no session: a page can't always tell. <paramref name="from"/>: where in the file it is to start.
     /// <paramref name="playing"/>: a place in the file was picked that plays there already: its player only moves, and nothing
-    /// starts.
+    /// starts. <paramref name="page"/>: the page whose player that is, as for <see cref="Elsewhere"/>: another tab of the device can
+    /// play the file too.
     /// </summary>
     [HttpPost("Picked/{itemId}")]
-    public ActionResult Picked([FromRoute] Guid itemId, [FromQuery] string? sessionId = null, [FromQuery] long? from = null, [FromQuery] bool playing = false)
+    public ActionResult Picked([FromRoute] Guid itemId, [FromQuery] string? sessionId = null, [FromQuery] long? from = null, [FromQuery] bool playing = false, [FromQuery] string? page = null)
     {
         if (playing && !Books.AnyJustFinished)
         {
@@ -89,7 +90,7 @@ public sealed class PlaybackController : DogEarControllerBase
             }
             else if (playing)
             {
-                Books.PickedAsItPlays(listener, book.Files[file], device);
+                Books.PickedAsItPlays(listener, book.Files[file], device, page);
             }
             else
             {
@@ -142,49 +143,18 @@ public sealed class PlaybackController : DogEarControllerBase
             return Ok(plan); // nothing to start: the page says why
         }
 
-        var first = plan.ItemIds.Length > 0 ? book.Files[plan.StartIndex] : null;
-        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null) && first is not null;
-        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
-        // Any other play of the book drops one still waiting, unless it can't be sent.
-        var waitsOn = fromStart ? null : Books.CancelStartOver(book, user);
-        // What the book's start on that device finds waiting. Before a send: the start can come back first.
-        void AwaitStart(SessionInfo? on, string? device)
-        {
-            // The "Play from beginning" is the asker's alone.
-            if (fromStart)
-            {
-                Books.AwaitStartOver(book, user, device, first?.Id, plan.StartPositionTicks);
-            }
-
-            foreach (var listener in Listeners(user, on))
-            {
-                if (first is not null)
-                {
-                    Books.NoteAsked(listener, first, plan.StartPositionTicks, device, fromStart && listener == user);
-                }
-
-                if (picked)
-                {
-                    Books.NotePick(listener.Id, book, plan.StartIndex, plan.StartPositionTicks, device);
-                }
-                else
-                {
-                    Books.DropPick(listener.Id, book, device);
-                }
-            }
-        }
-
+        var picked = !pressed && !fromStart && (chapterIndex is not null || bookPositionTicks is not null || fileId is not null);
         if (!deliver)
         {
             // The page starts playback itself, in DogEar's player: only the plan is needed.
-            AwaitStart(Books.FindSession(user.Id, DeviceId), DeviceId);
+            AwaitStart(book, user, plan, fromStart, picked, Books.FindSession(user.Id, DeviceId), DeviceId);
             Books.RecordIntent(user.Id, plan);
             return Ok(plan);
         }
 
         // Default: the device that made this request. Optionally another of the user's sessions ("play on").
         var session = SessionAsked(user, sessionId);
-
+        Action? takeBack = null;
         try
         {
             if (session is null)
@@ -193,7 +163,7 @@ public sealed class PlaybackController : DogEarControllerBase
                 return Ok(plan);
             }
 
-            AwaitStart(session, session.DeviceId);
+            takeBack = AwaitStart(book, user, plan, fromStart, picked, session, session.DeviceId); // before the send: the start can come back first
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -204,23 +174,57 @@ public sealed class PlaybackController : DogEarControllerBase
         finally
         {
             // Not delivered: a "Play from beginning" lapses now, so a later start of the book some other way (Jellyfin's
-            // own Resume, another device) doesn't clear the listener's place; nor is a pick one any more.
+            // own Resume, another device) doesn't clear the listener's place; nor is a pick one any more. What waited before
+            // it waits on.
             if (!plan.Sent)
             {
-                Books.CancelStartOver(book, user);
-                waitsOn?.Invoke();
-                foreach (var listener in Listeners(user, session))
-                {
-                    Books.DropPick(listener.Id, book, session?.DeviceId);
-                    if (first is not null)
-                    {
-                        Books.Unheard.NotSent(listener.Id, session?.DeviceId, first.Id, plan.StartPositionTicks);
-                    }
-                }
+                takeBack?.Invoke();
             }
         }
 
         return Ok(plan);
+    }
+
+    // What the book's start on that device finds waiting, instead of what waited there before. From the beginning: the
+    // listener's place is cleared once the book really starts there, not now, and the "Play from beginning" is the asker's
+    // alone. Returns what takes it back, for a play that can't be sent.
+    private Action AwaitStart(Book book, User user, PlayPlanDto plan, bool fromStart, bool picked, SessionInfo? on, string? device)
+    {
+        var first = book.Files[plan.StartIndex]; // a book has one file or more
+        var listeners = Listeners(user, on);
+        var putBackWaiting = Books.SetWaitingAside(book, user, listeners, device);
+        if (fromStart)
+        {
+            Books.AwaitStartOver(book, user, device, first.Id, plan.StartPositionTicks);
+        }
+
+        foreach (var listener in listeners)
+        {
+            Books.NoteAsked(listener, first, plan.StartPositionTicks, device, fromStart && listener == user);
+            if (picked)
+            {
+                Books.NotePick(listener.Id, book, plan.StartIndex, plan.StartPositionTicks, device);
+            }
+        }
+
+        return () =>
+        {
+            if (fromStart)
+            {
+                Books.CancelStartOver(book, user);
+            }
+
+            foreach (var listener in listeners)
+            {
+                Books.Unheard.NotSent(listener.Id, device, first.Id, plan.StartPositionTicks);
+                if (picked)
+                {
+                    Books.DropPick(listener.Id, book, device);
+                }
+            }
+
+            putBackWaiting();
+        };
     }
 
     // The session asked for, or the calling device's.
