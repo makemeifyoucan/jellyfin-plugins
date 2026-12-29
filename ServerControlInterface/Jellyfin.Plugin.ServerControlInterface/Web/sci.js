@@ -2013,7 +2013,7 @@
         var s = d.status && d.asked > statusTaken ? d.status : status;
         var watching = s && s.Streams ? s.Streams.length : 0;
         var go = d.part.go;
-        go.disabled = !!(d.busy || d.filling || d.looking);
+        go.disabled = !!(d.busy || d.filling || d.looking || d.gone);
         d.part.cancel.disabled = !!d.busy;
         if (d.kind === 'shutdown') {
             go.textContent = watching ? 'Shut down, stopping ' + plural(watching, 'stream', 'streams') : 'Shut down';
@@ -2050,7 +2050,7 @@
         d.filling = true;
         updateDialog(d);
         var answer = loadStatus();
-        d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
+        var mine = statusAsked;
         var ready = function () {
             d.filling = false;
             updateDialog(d);
@@ -2069,9 +2069,10 @@
             if (dialog !== d) {
                 return;
             }
-            d.status = s; // a later look may have failed, leaving the shared one older
+            d.status = s; // kept until a later look's answer is: that look may have failed, leaving the shared one older
+            d.asked = mine;
             if (again && d.asks.BootId && d.asks.BootId !== s.BootId) {
-                sayFailure(d, OUT_OF_DATE);
+                sayFailure(d, RESTARTED);
             }
             d.asks = asksOf(s.BootId, s.Plan);
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
@@ -2374,7 +2375,7 @@
             if (answer && answer.without) {
                 pluginGone(d);
             } else if (d.asks.BootId && answer && answer.bootId && answer.bootId !== d.asks.BootId) {
-                refusedAsOld(d);
+                refusedAsOld(d, RESTARTED);
             } else {
                 letGo(d);
             }
@@ -2386,7 +2387,7 @@
         // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
         // the same (a restart scheduled after all, say).
         var noAnswer = function () {
-            failLooking(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
+            failLooking(d, 'No answer came back: the server may or may not have taken it, and may have restarted since. See above what it says now.');
         };
         return function (e) {
             var code = e && e.status;
@@ -2401,7 +2402,9 @@
             } else if (!code || code > 500) {
                 noAnswer();
             } else if (code === 412) {
-                refusedAsOld(d);
+                refusedAsOld(d, d.kind === 'shutdown' ? RESTARTED : OUT_OF_DATE);
+            } else if (code === 409) { // the one asked for before, perhaps, whose answer was lost
+                dialogFail(d, 'Jellyfin is already restarting or shutting down.');
             } else {
                 dialogFail(d, 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
             }
@@ -2410,12 +2413,14 @@
 
     // What the dialog shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
     // another administrator's plan. It doesn't say whether what was asked was done: an answer lost before may have been.
-    var OUT_OF_DATE = 'What this showed is out of date: Jellyfin has restarted, or a restart was scheduled. See above what it says now, and send it again only if you still want to.';
+    var NOW_SAYS = ' since this opened. See above what it says now, and send it again only if you still want to.';
+    var RESTARTED = 'Jellyfin has restarted' + NOW_SAYS;
+    var OUT_OF_DATE = 'Jellyfin has restarted, or a restart was scheduled,' + NOW_SAYS;
 
     // Asked once more it is sent, whether or not the server can be read by then.
-    function refusedAsOld(d) {
+    function refusedAsOld(d, words) {
         d.asks = {};
-        failLooking(d, OUT_OF_DATE);
+        failLooking(d, words);
     }
 
     // What the server says now is asked for, and shown above the words.
@@ -2428,7 +2433,8 @@
     }
 
     function pluginGone(d) {
-        OPT.replace = false; // Jellyfin's own button and requests are its own again
+        OPT.replace = false; // Jellyfin's own button and requests are its own again, once this is closed
+        d.gone = true;
         dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + (d.kind === 'shutdown' ? 'Shut down' : 'Restart') + ' from Jellyfin\'s own button instead.');
     }
 

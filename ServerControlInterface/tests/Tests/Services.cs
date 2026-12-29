@@ -1372,6 +1372,8 @@ static class Services
         var another = Api(shut, "admin").Shutdown("another start");
         check("shutdown: asked of another start (the form from before a restart): 412, and nothing is done", another is StatusCodeResult { StatusCode: StatusCodes.Status412PreconditionFailed }, another.GetType().Name);
         var answer = Api(shut, "admin").Shutdown(shut.BootId);
+        var unnamed = Api(Restart(TwoCopies.PathsIn(Path.Combine(root, "unnamed")), NoPlugins, true, null, CountingStops().Item1), "admin").Shutdown();
+        check("shutdown: asked of no start in particular (a page that knows none, or 0.6.0.0's): taken", unnamed is NoContentResult, unnamed.GetType().Name);
         var restartAfter = shut.RestartSoon("admin", "now");
         var planAfter = shut.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
         await TwoCopies.Until(() => calls().Length > 0);

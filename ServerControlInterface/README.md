@@ -214,7 +214,8 @@ problem*, the first three findings, **Dismiss** (those shown; the rest come up) 
 finding stays quiet on that device until it changes (a disk from low to full, a task that fails again after it
 succeeded, another unclean start), or until that device hasn't had it from the server for a day: gone for a day and
 back, or a day without a look at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet, and so
-does a task that goes on failing, through a restart of Jellyfin too. While a drive or share doesn't answer, the card
+does a task that goes on failing, through a restart of Jellyfin too (unless Jellyfin can't read its last result by then:
+whether it succeeded meanwhile isn't known, so its next failure is told). While a drive or share doesn't answer, the card
 keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin waiting for a
 restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own, but a change to it
 that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the settings: no check
