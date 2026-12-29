@@ -570,7 +570,8 @@
                     ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now', BootId: report ? report.BootId : undefined }), contentType: 'application/json' }).then(function () {
                         say('Restarting now.');
                     }, function (r) {
-                        if (r && r.status === 412) { // asked of the start the page showed
+                        if (r && r.status === 412) { // asked of the start the page showed; asked again it goes, the copies read again or not
+                            report.BootId = undefined;
                             settle('Jellyfin has already restarted since this page was opened, so it wasn\'t restarted again.', true);
                             return;
                         }

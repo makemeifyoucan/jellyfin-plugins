@@ -609,6 +609,21 @@ run(async () => {
             await until(() => words.test(text('sciResult')));
             check('Restart… refused (' + status + '): said', doc.querySelector('#sciResult').className === 'sciError');
         }
+        // Jellyfin restarted since, and the copies can't be read again: refused once, not every time.
+        const list = shown.list;
+        shown.list = Object.assign({}, list, { BootId: 'boot-1' });
+        doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow'));
+        await until(() => shown.loading === 0 && !text('sciResult'));
+        shown.list = new Error('down');
+        shown.refuse = 412;
+        doc.querySelector('#sciRestart').click();
+        await until(() => /already restarted.*couldn't be read again/.test(text('sciResult')));
+        const first = shown.sent;
+        shown.refuse = null;
+        doc.querySelector('#sciRestart').click();
+        await until(() => text('sciResult') === 'Restarting now.');
+        check('Restart… asked again after a 412, the copies not read since: of no start, so it is done', first === '{"Mode":"now","BootId":"boot-1"}' && shown.sent === '{"Mode":"now"}', first + ' ' + shown.sent);
+        shown.list = list;
         check('after a stop: no errors', errors.length === 0, errors.join(' | '));
         close();
     }

@@ -2420,9 +2420,11 @@
     var RESTARTED = 'Jellyfin has restarted' + NOW_SAYS;
     var OUT_OF_DATE = 'Jellyfin has restarted, or a restart was scheduled,' + NOW_SAYS;
 
-    // Asked once more it is sent, whether or not the server can be read by then.
+    // Asked once more it is sent, whether or not the server can be read by then. Nor is the start the page knew the running
+    // one: a restart followed from it (follow) would be over at the first look, before Jellyfin has stopped.
     function refusedAsOld(d, words) {
         d.asks = {};
+        bootNow = null;
         failLooking(d, words);
     }
 

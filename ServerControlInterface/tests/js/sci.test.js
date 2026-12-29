@@ -3670,6 +3670,37 @@ run(async () => {
             kept + ' ' + JSON.stringify(server.plan));
         await shut(t);
     }
+    for (const held of [false, true]) {
+        // With the card on, but the look after the refusal failing: asked again it is sent, and followed from a start that isn't
+        // known, not from the old one, which would make the start about to stop look like the one after.
+        const server = makeServer();
+        const t = await open({ server });
+        if (held) {
+            t.w.fetch('http://srv/System/Restart', { method: 'POST' }).catch(() => { /* cancelled as the page goes */ });
+            await until(() => t.dialog(), 500);
+        } else {
+            t.w.ServerControlInterface.openRestartDialog('now');
+        }
+        const go = () => t.dialog().querySelector('[data-act="go"]');
+        await armed(t);
+        server.boot = 'boot-2';
+        server.statusStatus = 503;
+        t.click(go());
+        await until(() => /again only if you still want to/.test(t.dialog().textContent), 500);
+        await armed(t);
+        t.click(go());
+        await until(() => !t.dialog() && t.card(), 500);
+        await wait(200);
+        const said = () => (t.card() ? t.card().textContent : 'no card') + (t.navigations.length ? ' (reloaded)' : '');
+        const early = said();
+        server.state = 'down';
+        await wait(200);
+        server.boot = 'boot-3';
+        server.state = 'up';
+        await until(() => /is back/.test(said()), 3000);
+        check('dialog: ' + (held ? 'another\'s request held, ' : '') + 'refused, then sent with the server not read meanwhile: not told as back before Jellyfin has stopped', /is restarting/.test(early) && /is back/.test(said()), early + ' | ' + said());
+        await shut(t);
+    }
     {
         // With the card on, the refusal is how the page hears of that restart: the card tells of it, and the dialog goes.
         const server = makeServer();
