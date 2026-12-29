@@ -47,7 +47,13 @@ static class EmptyImagesTests
             check("empty-images: ...and by the one of two that finds the other has deleted it and is still making it", sent == Whole, sent);
             server.Leave("fine", "another picture");
             var made = server.Made;
-            check("empty-images: a file with anything in it is sent as it is", await server.Ask("fine") == "another picture" && server.Made == made, null);
+            check("empty-images: a file of another format is sent as it is", await server.Ask("fine") == "another picture" && server.Made == made, null);
+
+            foreach (var (name, left) in new[] { ("short", "RIF"u8.ToArray()), ("zeros", new byte[500]) })
+            {
+                server.Leave(name, left);
+                check($"empty-images: ...but not one of a few bytes, or of nothing but zeros (a power cut): {name}", await server.Ask(name) == Whole, null);
+            }
 
             // What the encoder can answer besides a picture made.
             server.Encoder.Original = true;
@@ -62,6 +68,25 @@ static class EmptyImagesTests
                 check($"empty-images: where the encoder {what}, the original is sent, and no file is left", sent == "original" && !server.Files.Contains("bad", StringComparison.Ordinal), $"{sent} {server.Files}");
             }
 
+            // The formats Skia writes, whole and cut off (a disk that fills up as it writes).
+            foreach (var (format, whole) in new[]
+            {
+                ("webp", (byte[])[.. "RIFF"u8, 12, 0, 0, 0, .. "WEBPVP8 abcd"u8]), ("jpeg", [0xFF, 0xD8, .. "a picture"u8, 0xFF, 0xD9]),
+                ("png", [0x89, .. "PNGa picture"u8, .. "IEND"u8, 0xAE, 0x42, 0x60, 0x82])
+            })
+            {
+                server.Encoder.Writes = whole[..^1];
+                sent = await server.Ask(format);
+                var none = !server.Files.Contains(format + ".webp", StringComparison.Ordinal);
+                server.Encoder.Writes = whole;
+                await server.Ask(format);
+                server.Leave(format + "-left", whole[..^1]);
+                await server.Ask(format + "-left");
+                check($"empty-images: a {format} a full disk or a crash left cut off is made again as it is asked for", server.Size(format + "-left") == whole.Length, server.Files);
+                check($"empty-images: a {format} cut off as it is written is dropped, the original sent, and a whole one kept", sent == "original" && none && server.Files.Contains(format + ".webp", StringComparison.Ordinal), $"{sent} {server.Files}");
+            }
+
+            server.Encoder.Writes = null;
             server.Encoder.Failure = Failure.ThrowsOnce;
             sent = await server.TwoAtOnce("once");
             check("empty-images: where the first of two fails, it gets the original and the second makes the picture", sent == $"original, {Whole}", sent);
@@ -144,6 +169,10 @@ static class EmptyImagesTests
 
         public void Leave(string name, string text) => File.WriteAllText(Path.Combine(Resized, name + ".webp"), text);
 
+        public void Leave(string name, byte[] picture) => File.WriteAllBytes(Path.Combine(Resized, name + ".webp"), picture);
+
+        public long Size(string name) => new FileInfo(Path.Combine(Resized, name + ".webp")).Length;
+
         // What a device is sent, read as soon as the processor answers.
         public async Task<string> Ask(string name, string? original = null)
         {
@@ -222,6 +251,9 @@ static class EmptyImagesTests
 
         public bool Original { get; set; }
 
+        // What it writes, instead of Whole.
+        public byte[]? Writes { get; set; }
+
         public Failure Failure { get; set; }
 
         // Held, the encoder stops with its file open until the gate opens.
@@ -271,7 +303,7 @@ static class EmptyImagesTests
 
             if (failure != Failure.Empty)
             {
-                file.Write(System.Text.Encoding.UTF8.GetBytes(Whole));
+                file.Write(Writes ?? System.Text.Encoding.UTF8.GetBytes(Whole));
             }
 
             return output;
