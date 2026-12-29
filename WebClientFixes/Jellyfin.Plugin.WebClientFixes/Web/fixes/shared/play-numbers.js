@@ -301,7 +301,8 @@ function playNumber(stream) {
 // is such a press, but no pick of the user's (own).
 var presses = []; // their numbers
 var PRESSES_AT_MOST = 20;
-// Jellyfin's own last one: { n, newest: the newest play at the item's end, done: come, refused or failed }.
+// Jellyfin's own last one: { n, newest: the newest play at the item's end, done: come, refused or failed,
+// asked: Jellyfin's question for the user }.
 var ownPress = {};
 var PRESS_CHANGES = ['fullscreen', 'isFirstItem', 'mediaSourceId', 'startPositionTicks'];
 var endNow = null; // in the turn of an item's end with a next one: the ownPress to come
@@ -318,11 +319,16 @@ function ownNextComes() {
     Promise.resolve().then(function () { endNow = null; });
 }
 
-// At each getCurrentUser of an API client's, user its answer.
+// At each getCurrentUser of an API client's, user its answer. Others may ask at an item's end too, as they hear of it
+// (still-watching): Jellyfin's question is that turn's last (3578-3597).
 function userAsked(self, args, user) {
     var end = endNow;
     if (end) {
+        end.asked = user;
         user.then(function () {
+            if (end.asked !== user) {
+                return;
+            }
             ownNext = end;
             setTimeout(function () {
                 if (ownNext === end) {

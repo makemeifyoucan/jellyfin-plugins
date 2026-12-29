@@ -40,6 +40,8 @@
 //    (onErrorInternal, htmlMediaHelper.js 112-119), and the stream's address asked for (HEAD) until the server answers.
 //    Then the element loads it again from its place, playing unless paused, at its speed. A Stop, or another stream, ends
 //    the wait.
+//    For rules 1 and 2, what is paused on a hidden page is asked for no more after a minute, until it is played or the
+//    page shown: a tab left so would ask all night.
 // 3. What the server refuses once it is there, playbackManager is told of (reportRefusal), so that its own retry plays on
 //    from that place. A channel whose stream the server no longer has is opened anew by that retry.
 // 4. The next item's requests are held back from jellyfin-web until the server answers them, for five minutes at most
@@ -47,7 +49,7 @@
 // 5. A stream that stands still with nothing more coming for 15 s is asked for again as one with an error is, and hls.js
 //    is told that such a segment has timed out ("a stream gone silent", below).
 // 6. What a Play asks for first is held in the same way ("Play pressed", below).
-// A note says so (jellyfin-web's toast) once playback stands still for it.
+// A note says so (jellyfin-web's toast) once playback stands still for it, unless it is paused.
 // Every failure but the server's being away (serverIsAway) is Jellyfin's to handle, and so is an element's once the
 // server is back where the stream can't be taken up at a place: a file converted as it is sent, or HLS played by the
 // browser itself.
@@ -57,6 +59,7 @@
 var ASK_EVERY = 2000;
 var SILENT_FOR = 15000, LOOK_EVERY = 5000; // a stream with nothing coming
 var NO_ANSWER_AFTER = 10000; // a request on a connection that died can hang for minutes; hls.js's own limit, too
+var REST_AFTER = 60000; // what is paused on a hidden page (rests)
 var ANSWERS_SOON = 1000;
 var passingOn = false; // an element's error handed on to jellyfin-web
 var stoodStillAt = 0; // when playback last stood still for the server
@@ -94,21 +97,34 @@ function startedPlayer() {
     return webPlayer(player) && player.streamInfo && player.streamInfo.started && !streamEnded(player) ? player : null;
 }
 
-// Whether el is paused on a hidden page: nothing is asked for it there. Not with an error 4 (onMediaError): the browser
-// may have paused what the user listens to, and a Play fires no 'play'.
+// Whether el is paused on a hidden page.
 function unwanted(el) {
-    return document.hidden && !!el && el.paused && !(el.error && el.error.code === 4);
+    return document.hidden && !!el && el.paused;
 }
 
-// fn(), once what is unwanted is played or the page shown.
+// A failed try for el's stream. Whether it rests now, asked for again onceWanted: unwanted, the server away for REST_AFTER.
+// wait: what the time is kept on, 0 once the server has answered: a wait, or an hls.js's config.
+function rests(wait, el) {
+    var now = Date.now();
+    wait.__wcfAwaySince = wait.__wcfAwaySince || now;
+    return unwanted(el) && now - wait.__wcfAwaySince >= REST_AFTER;
+}
+
+// fn(), once what is unwanted is played or the page shown. With an error 4 (onMediaError) a Play fires no 'play', and does
+// nothing until the stream has loaded again: then in a minute, too.
 function onceWanted(el, fn) {
-    var go = function () {
-        if (!unwanted(el)) {
+    var timer = null;
+    var go = function (e) {
+        if (!e || !unwanted(el)) {
+            clearTimeout(timer);
             el.removeEventListener('play', go);
             document.removeEventListener('visibilitychange', go);
             fn();
         }
     };
+    if (el.error && el.error.code === 4) {
+        timer = setTimeout(go, REST_AFTER);
+    }
     el.addEventListener('play', go);
     document.addEventListener('visibilitychange', go);
 }
@@ -176,12 +192,12 @@ function playerOf(config) {
     return hls && hls.config === config ? player : null;
 }
 
-// Whether a player's hls.js loads nothing more until the player is wanted again: unwanted, a try has failed or timed out.
+// At a try of a player's hls.js that failed or timed out: whether it loads nothing more until the player is wanted again.
 // Its stopLoad ends all its loaders, and startLoad goes on from the place, as jellyfin-web has it do after an error
 // (htmlMediaHelper.js v12.4 314).
 function restsUnwanted(player) {
     var hls = player._hlsPlayer, el = loadElement(player);
-    if (!unwanted(el)) {
+    if (!rests(hls.config, el)) {
         return false;
     }
     onceWanted(el, function () {
@@ -211,11 +227,14 @@ function waitingLoader(Loader) {
                 if (args[0].frag) { // a playlist, short, has 20 s for all of it
                     timeOutSilence(self, config);
                 }
+                beforeMethod(args[2], 'onSuccess', function () { // the callbacks of this load alone
+                    config.__wcfAwaySince = 0;
+                }, 'a video\'s segment');
             }
         }, 'a video\'s segment');
-        beforeMethod(loader, 'loadtimeout', function () { // a try that a dead connection swallowed: its loader hears no more
+        beforeMethod(loader, 'loadtimeout', function (self) { // a try that a dead connection swallowed: its loader hears no more
             var player = playerOf(config);
-            if (player) {
+            if (player && serverPath(self.context.url)) {
                 restsUnwanted(player);
             }
         }, 'a video\'s segment');
@@ -355,9 +374,6 @@ function askForStream(wait) {
     if (waitOver(wait)) {
         return;
     }
-    if (wait.wasAway && unwanted(wait.el)) { // the first time, whether it is away has to be known
-        return onceWanted(wait.el, function () { askForStream(wait); });
-    }
     askServer(wait.el.src, {
         method: 'HEAD',
         credentials: wait.el.crossOrigin === 'use-credentials' ? 'include' : 'same-origin' // as the element's requests
@@ -373,12 +389,19 @@ function streamAnswered(wait, status) {
     // One that can't be taken up at its place is Jellyfin's to start again, as another: only slow, for all that is known,
     // it has four times as long.
     var left = wait.silent && !away ? silenceLeft(wait.silent, wait.placed || wait.wasAway || refused ? 1 : 4) : 0;
+    if (!away) {
+        wait.__wcfAwaySince = 0;
+    }
     if (away) {
         if (waited) {
             standsStill(wait.el);
         }
         wait.wasAway = true;
-        setTimeout(askForStream, ASK_EVERY, wait);
+        if (rests(wait, wait.el)) {
+            onceWanted(wait.el, function () { askForStream(wait); });
+        } else {
+            setTimeout(askForStream, ASK_EVERY, wait);
+        }
     } else if (refused && wait.silent && !wait.refused) { // asked for once more, as a segment is (waitForServer)
         wait.refused = true;
         setTimeout(askForStream, ASK_EVERY, wait);

@@ -31,8 +31,8 @@ async function jellyfinPlayback(fixes, opts = {}) {
     let media = null, pm = null, jellyfinAsks = false;
     // apiClient.getCurrentUser: the promises that wait for the user with playbackManager, at its gate, are answered first.
     // The fake's own question at an item's end goes to that gate alone, so it is asked for it below, in the same turn.
-    // opts.userAsked: the API client has no user of its own, so each question goes to the server: any other than
-    // Jellyfin's is answered at once.
+    // opts.userAsked(answer): the API client has no user of its own, so each question goes to the server, and another than
+    // playbackManager asks too as an item ends, before it (still-watching does): answer() is that one's.
     const users = [];
     const s = await setup(fixes, { audio: false, hash: opts.hash, ua: opts.ua, before: win => {
         media = installFakeMedia(win);
@@ -42,7 +42,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         if (win.ApiClient) {
             delete win.ApiClient.getCurrentUser; // its class's
             Object.setPrototypeOf(win.ApiClient, { getCurrentUser: () => new win.Promise(resolve => {
-                if (opts.userAsked && !jellyfinAsks) { resolve(); } else if (pm.userHeld) { users.push(resolve); } else { win.setTimeout(resolve, 0); }
+                if (opts.userAsked && !jellyfinAsks) { opts.userAsked(resolve); } else if (pm.userHeld) { users.push(resolve); } else { win.setTimeout(resolve, 0); }
             }) });
         }
         if (opts.before) { opts.before(win); }
@@ -79,6 +79,7 @@ async function jellyfinPlayback(fixes, opts = {}) {
         w.Events.on(pm, 'playerchange', () => {});
         w.Events.on(pm, 'playbackstop', (e, info) => { // after the fixes
             if (!w.ApiClient || !w.ApiClient.getCurrentUser) { return; }
+            if (opts.userAsked && info.state.NextItem) { w.ApiClient.getCurrentUser(); }
             jellyfinAsks = true;
             try {
                 if (info.state.NextItem) { w.ApiClient.getCurrentUser(); }

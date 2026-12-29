@@ -1331,7 +1331,7 @@ test('skipped-load', async check => {
 test('skipped-load', async check => {
     // The API client asks the server for the user anew after a change of their settings: Jellyfin's own Next comes a while
     // after the song's end, and after whatever a fix asks for. A song picked meanwhile plays.
-    const t = await skips('f=skipped-load', { userAsked: true }), { pm } = t;
+    const t = await skips('f=skipped-load', { userAsked: resolve => resolve() }), { pm } = t;
     await playQueue(t, [song1, song2]);
     pm.hold('user'); t.media.finish(t.audio._mediaElement); await until(() => pm.held('user'), 9000); await followed();
     pm.hold('playbackInfo'); pm.play({ items: [song3] }); await until(() => pm.held('playbackInfo'), 9000); await followed();
@@ -1339,6 +1339,21 @@ test('skipped-load', async check => {
     while (pm.held('playbackInfo')) { pm.release('playbackInfo'); await followed(); }
     await wait(3000);
     check('skipped-load: a song picked before the queue\'s own next one, the user asked for late: the song picked plays', t.sounding() === 'song3' && t.now() === 'song3' && !t.failed(), t.detail());
+});
+test('skipped-load', async check => {
+    // Another asks for the user as the song ends (still-watching does), and has its answer after Jellyfin's Next has come. A
+    // Next on a keyboard (it names no player) in the turn of that answer is the user's, and plays.
+    let answer = null;
+    const t = await skips('f=skipped-load', { userAsked: resolve => { answer = answer || resolve; } }), { pm } = t;
+    await playQueue(t, [song1, song2, song3]);
+    t.media.finish(t.audio._mediaElement);
+    await until(() => t.sounding() === 'song2', 9000);
+    await wait(1000);
+    answer();
+    await turns();
+    pm.nextTrack();
+    await wait(3000);
+    check('skipped-load: Next pressed as another\'s question for the user is answered, after Jellyfin\'s own next song: the one after it plays', t.sounding() === 'song3' && t.now() === 'song3' && !t.failed(), t.detail());
 });
 test('skipped-load', async check => {
     // Round 4: Jellyfin's own Next is told in the turn it comes in. An end it makes none after that counts (a page's second
