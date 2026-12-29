@@ -2049,7 +2049,7 @@
     function fillDialog(d, again) {
         d.filling = true;
         updateDialog(d);
-        var look = loadStatus();
+        var answer = loadStatus();
         d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
         var ready = function () {
             d.filling = false;
@@ -2058,14 +2058,14 @@
         };
         var shown = function () {
             d.mode = d.mode || 'now';
-            updateDialog(d);
             if (again) {
+                updateDialog(d);
                 setTimeout(ready, T.readFirst);
             } else {
                 ready();
             }
         };
-        look.then(function (s) {
+        answer.then(function (s) {
             if (dialog !== d) {
                 return;
             }
@@ -2077,14 +2077,13 @@
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
             if (d.kind === 'shutdown') {
                 d.part.next.textContent = nextWords(s);
-                shown();
-                return;
-            }
-            if (!d.typed) {
-                d.part.minutes.value = s.CountdownMinutes || 5;
-            }
-            if (!d.wrote) {
-                d.part.message.value = s.ViewerMessage || '';
+            } else {
+                if (!d.typed) {
+                    d.part.minutes.value = s.CountdownMinutes || 5;
+                }
+                if (!d.wrote) {
+                    d.part.message.value = s.ViewerMessage || '';
+                }
             }
             shown();
         }, function (e) {
@@ -2151,10 +2150,9 @@
                 onDialogInput(d, e);
             });
 
-            updateDialog(d);
+            fillDialog(d);
             // The Restart dialog's choice; the shut-down form has none: Cancel, the safe one.
             (root.querySelector('.sciOption[tabindex="0"]') || d.part.cancel).focus();
-            fillDialog(d);
         } catch (e) {
             // Half open, it would turn away every later request: closed (focus back where it was), and the caller lets
             // the request go.
@@ -2322,7 +2320,7 @@
                     closeDialog(false);
                 }
                 follow('shutdown');
-            }, sendFailed(d, 'Shut down'));
+            }, sendFailed(d));
             return;
         }
         var body = { Mode: d.mode, BootId: d.asks.BootId, Replaces: d.asks.Replaces };
@@ -2352,7 +2350,7 @@
                 amendStatus('Plan', plan);
                 loadStatus().catch(function () { renderPlan(); });
             }
-        }, sendFailed(d, 'Restart'));
+        }, sendFailed(d));
     }
 
     // So its caller sees it succeed.
@@ -2374,7 +2372,7 @@
             }
             d.looking = null;
             if (answer && answer.without) {
-                pluginGone(d, d.kind === 'shutdown' ? 'Shut down' : 'Restart');
+                pluginGone(d);
             } else if (d.asks.BootId && answer && answer.bootId && answer.bootId !== d.asks.BootId) {
                 refusedAsOld(d);
             } else {
@@ -2383,8 +2381,8 @@
         });
     }
 
-    // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
-    function sendFailed(d, verb) {
+    // The endpoint's refusal, in the dialog.
+    function sendFailed(d) {
         // No answer, or a proxy's that had none (a 404, 502, 504, Cloudflare's 520 and on): the server may have taken it all
         // the same (a restart scheduled after all, say).
         var noAnswer = function () {
@@ -2398,7 +2396,7 @@
                         noAnswer();
                         return;
                     }
-                    pluginGone(d, verb);
+                    pluginGone(d);
                 });
             } else if (!code || code > 500) {
                 noAnswer();
@@ -2422,15 +2420,16 @@
 
     // What the server says now is asked for, and shown above the words.
     function failLooking(d, words) {
-        dialogFail(d, words);
+        d.busy = false;
+        sayFailure(d, words);
         if (dialog === d) {
             fillDialog(d, true);
         }
     }
 
-    function pluginGone(d, verb) {
+    function pluginGone(d) {
         OPT.replace = false; // Jellyfin's own button and requests are its own again
-        dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
+        dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + (d.kind === 'shutdown' ? 'Shut down' : 'Restart') + ' from Jellyfin\'s own button instead.');
     }
 
     function keepNotifyChoice(d) {

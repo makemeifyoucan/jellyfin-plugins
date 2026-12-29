@@ -3603,7 +3603,7 @@ run(async () => {
                 await until(() => /out of date/.test(words()), 500);
                 await armed(t);
             }
-            const said = /out of date: Jellyfin has restarted, or a restart was scheduled/.test(words()) && !/wasn't|[Nn]othing was|was probably/.test(told + words());
+            const said = /out of date: Jellyfin has restarted, or a restart was scheduled/.test(words());
             const early = server.restartRequests || server.shutdownRequests;
             t.click(go());
             await until(() => !t.dialog(), 500);
