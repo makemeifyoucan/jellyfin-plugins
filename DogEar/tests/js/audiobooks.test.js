@@ -4960,7 +4960,9 @@ run(async () => {
             t.w.close();
         }
         for (const [name, answer, away] of [
-            ['the book gone from the server (404)', { status: 404, responseText: '{"title":"Not Found","status":404}' }],
+            ['the book gone from the server (404)', { status: 404, responseText: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"Not Found","status":404,"traceId":"00-1"}' }],
+            ['a refusal of DogEar\'s own (503)', { status: 503, responseText: '{"Message":"DogEar is moving its data."}' }],
+            ['a proxy\'s own 404, in JSON', { status: 404, responseText: '{"error":"not found","status":404}' }, true],
             ['DogEar gone from the server (Jellyfin\'s own 404, empty)', { status: 404, responseText: '', gives: OWN }],
             ['the sign-in over (401)', { status: 401, responseText: '', gives: OWN }],
             ['an error of the server\'s (500)', { status: 500, responseText: 'Error processing request.', gives: OWN }],
@@ -16165,6 +16167,10 @@ run(async () => {
         held[3].reject({ status: 500 });
         await wait(50);
         check('identify: the newest search failing says so', /Search failed/.test(shown()), shown());
+        await typed('Dune');
+        held[4].reject({ status: 503, text: () => Promise.resolve('{"Message":"This may be a renamed book."}') });
+        await wait(50);
+        check('identify: a search the server refuses says why', shown() === 'This may be a renamed book.', shown());
         w.close();
     }
 
@@ -17127,8 +17133,8 @@ run(async () => {
         // Jellyfin's own ways to its seek: a media key's rewind and forward, a command from another device.
         await toldBy('Jellyfin\'s seek', () => t.pm.seek(200 * 1e7));
         await toldBy('Plasma\'s slider, which moves the element alone', () => { a.currentTime = 30; });
-        check('a place picked in the file playing: the server is told', Object.values(moved).every(m => m)
-            && Object.values(told).every(q => q === 'aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true"}'), { told, moved });
+        check('a place picked in the file playing: the server is told, with the tab it plays in', Object.values(moved).every(m => m) && !!t.hub.page
+            && Object.values(told).every(q => q === `aaaa1111aaaa1111aaaa1111aaaa1111 {"playing":"true","page":"${t.hub.page}"}`), { told, moved });
         t.w.close();
     }
     // A file picked in Jellyfin's own lists, or played by itself, is told too; no other play is, nor any in a SyncPlay

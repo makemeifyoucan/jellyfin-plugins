@@ -3066,7 +3066,7 @@
     function tellMoved(id, ticks) {
         var file = fileIndexOf(id), credits = file >= 0 ? skippedCreditsStart(state.detail) : -1;
         if (id && !(credits >= 0 && fileStart(file) + ticks >= credits - TICKS)) {
-            postPicked(id, { playing: true });
+            postPicked(id, { playing: true, page: hub.page }); // of its tabs, the one that plays it (askElsewhere)
         }
     }
 
@@ -3329,9 +3329,10 @@
 
     // Whether the book went on elsewhere in the last awayMs: done(true) or done(false), once, no answer in time included
     // (waitMs, or a second and a half); its second argument tells whether the server answered at all, a refusal included (the
-    // book gone since, the sign-in over). A proxy answers for a server that is away, with 502 to 504 or any other code: a
-    // refusal is Jellyfin's when it is JSON or names the time it took, in a header Jellyfin puts on every answer
-    // (ResponseTimeMiddleware.cs 12.4 line 17; not readable from a page of another address).
+    // book gone since, the sign-in over). A proxy answers for a server that is away, with 502 to 504 or any other code, in
+    // JSON too: a refusal is Jellyfin's when it names the time it took, in a header Jellyfin puts on every answer
+    // (ResponseTimeMiddleware.cs 12.4 line 17; not readable from a page of another address), or the request, as ASP.NET's own
+    // do (traceId). A 503 is DogEar's with its Message (reasonOf): the server is there, and can't say.
     // Elsewhere is another device, or another tab of this one: hub.page names this tab, as its player's plays do.
     // With the request's own timeout, not a timer of the page's, which a browser runs late on a locked phone. Signed as
     // ApiClient's own requests are, device id included: the token alone can name another (the Android app's sign-in).
@@ -3347,7 +3348,8 @@
                 body = JSON.parse(xhr.responseText);
             } catch (e) { /* not JSON: a proxy's page, or no body */ }
             var said = s === 200 && !!body && typeof body.Moved === 'boolean';
-            done(said && body.Moved, said || ([401, 403, 404, 500].indexOf(s) >= 0 && !!(body || xhr.getResponseHeader('X-Response-Time-ms'))));
+            done(said && body.Moved, said || (s === 503 ? !!body && !!body.Message
+                : [401, 403, 404, 500].indexOf(s) >= 0 && !!(body && body.traceId || xhr.getResponseHeader('X-Response-Time-ms'))));
         };
         xhr.send();
     }
@@ -9574,10 +9576,12 @@
                                 (r.DurationMinutes ? ' · ' + human(r.DurationMinutes * 60 * TICKS) : '') + ' · match ' + Math.round(r.Score * 100) + '%</div>' +
                         '</div></button>';
                 }).join('') + '</div>';
-            }, function () {
-                if (mine === searches) {
-                    results.innerHTML = '<div class="fieldDescription">Search failed.</div>';
-                }
+            }, function (err) {
+                reasonOf(err).then(function (why) {
+                    if (mine === searches) {
+                        results.innerHTML = '<div class="fieldDescription">' + esc(why || 'Search failed.') + '</div>';
+                    }
+                });
             });
         };
         d.el.querySelector('form').addEventListener('submit', function (e) {

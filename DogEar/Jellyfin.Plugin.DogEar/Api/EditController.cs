@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
 using MediaBrowser.Common.Api;
@@ -38,7 +40,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> SaveEditAsync([FromRoute] Guid id, [FromBody] EditRequest request, CancellationToken ct)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error))
+        if (!TryResolveToEdit(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -52,7 +54,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult SaveChapters([FromRoute] Guid id, [FromBody] ChaptersEditRequest request)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error))
+        if (!TryResolveToEdit(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -66,7 +68,7 @@ public sealed class EditController : DogEarControllerBase
     [RequestSizeLimit(25_000_000)]
     public async Task<ActionResult> UploadImageAsync([FromRoute] Guid id, CancellationToken ct)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error))
+        if (!TryResolveToEdit(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -89,7 +91,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> ImageFromUrlAsync([FromRoute] Guid id, [FromBody] ImageUrlRequest request, CancellationToken ct)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error))
+        if (!TryResolveToEdit(id, out _, out var book, out var error))
         {
             return error;
         }
@@ -120,7 +122,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<IEnumerable<SearchResultDto>>> SearchMetadataAsync([FromRoute] Guid id, [FromQuery] string? title, [FromQuery] string? author, CancellationToken ct)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error, lookup: true))
+        if (!TryResolveToEdit(id, out _, out var book, out var error, lookup: true))
         {
             return error;
         }
@@ -153,7 +155,7 @@ public sealed class EditController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult> ApplyMetadataAsync([FromRoute] Guid id, [FromBody] MatchRequest request, CancellationToken ct)
     {
-        if (!TryResolveToChange(id, out _, out var book, out var error, lookup: true))
+        if (!TryResolveToEdit(id, out _, out var book, out var error, lookup: true))
         {
             return error;
         }
@@ -182,6 +184,13 @@ public sealed class EditController : DogEarControllerBase
         await Books.SavePickAsync(book, c, _metadata, ct).ConfigureAwait(false);
         return Books.FilesChanging(book) ? Unavailable(NotKept) : Saved();
     }
+
+    // As TryResolveToChange, for a change to what DogEar keeps for the book: refused too while that may still be with the book
+    // it was before a rename (BookService.RecordWaits). A search for a match too, before one is picked.
+    private bool TryResolveToEdit(Guid id, [NotNullWhen(true)] out User? user, [NotNullWhen(true)] out Book? book, [NotNullWhen(false)] out ActionResult? error, bool lookup = false) =>
+        TryResolveToChange(id, out user, out book, out error, lookup) && (error = Books.RecordWaits(book)
+            ? Unavailable("This may be a renamed book, and its files are still being read. Try again in a few minutes, or its earlier edits would be lost.")
+            : null) is null;
 
     // An edit DogEar couldn't write to disk applies until the server restarts, and is then lost: the page says it wasn't
     // saved rather than Saved (dogear-bug-edit-save-ignored). The store tries the write again meanwhile.

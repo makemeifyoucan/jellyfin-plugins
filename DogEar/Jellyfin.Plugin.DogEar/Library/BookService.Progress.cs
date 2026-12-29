@@ -19,6 +19,9 @@ public sealed partial class BookService
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 
+    // The furthest a listen steps back by itself, after a pause.
+    private static readonly long LongestRewindTicks = TimeSpan.FromSeconds(SmartRewind.MaxFixedSeconds).Ticks;
+
     // Files marked finished moments ago, for a moment (see JustFinished): when, and the play that counts since (PlayedAgain,
     // PlaysOnAs). Room for the longest books, of over 1,000 files.
     private readonly Storage.ExpiringCache<(Guid User, Guid File), FinishMark> _justFinished = new(TimeSpan.FromSeconds(30), 20_000);
@@ -117,7 +120,17 @@ public sealed partial class BookService
             return;
         }
 
-        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: before.IsInProgress ? (before.FileIndex, before.PositionTicks) : null);
+        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand, from: byHand && before.IsInProgress ? SameListenFrom(book, before) : null);
+    }
+
+    // The earliest place where the listen that is here goes on: a rewind back, into the file before too, but nearer to here
+    // than to where a new listen begins (after the opening credits, when those are skipped).
+    private (int File, long Ticks) SameListenFrom(Book book, ResumePoint here)
+    {
+        var begins = StartOfStory(book, NewPlan(book));
+        var heard = book.StartOf(here.FileIndex) + here.PositionTicks - book.StartOf(begins.StartIndex) - begins.StartPositionTicks;
+        var place = here.PositionTicks - Math.Min(LongestRewindTicks, Math.Max(0, heard) / 2);
+        return place >= 0 ? (here.FileIndex, place) : book.Locate(book.StartOf(here.FileIndex) + place);
     }
 
     /// <summary>Marks every file of the book played. <paramref name="byHand"/>: Mark played, which an early Mark unplayed takes back; false when the player played the book to its end.</summary>
@@ -187,7 +200,7 @@ public sealed partial class BookService
     public void PlaysOnAs(Guid userId, Guid fileId, string? deviceId, string playId, long ticks)
     {
         if (_justFinished.TryGet((userId, fileId), out var mark) && mark.Play is { } play && play == Unheard.PlayingAs(userId, deviceId, fileId)
-            && Unheard.CanPlayOn(userId, deviceId, fileId, ticks))
+            && Unheard.CanPlayOn(userId, deviceId, fileId, playId, ticks, PlaybackMonitor.ListeningClock()))
         {
             mark.Play = playId;
         }

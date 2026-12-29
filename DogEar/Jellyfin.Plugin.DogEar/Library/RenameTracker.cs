@@ -286,6 +286,7 @@ public sealed class RenameTracker : IHostedService
             }
 
             _went.Remember(keyed.SeenBeingRead, again: _unread);
+            _books.Seen = _went.Seen();
 
             if (moved > 0)
             {

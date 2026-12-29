@@ -19,10 +19,6 @@ public sealed class ListeningLog : IDisposable
 
     private const string HourFormat = "yyyyMMddHH";
 
-    // The furthest a listen steps back by itself, after a pause. Never more than half of the way back to its file's start
-    // (Reopened): a new listen begins there.
-    private static readonly long Rewind = TimeSpan.FromSeconds(SmartRewind.MaxFixedSeconds).Ticks;
-
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
     private ListeningData _data;
@@ -110,8 +106,8 @@ public sealed class ListeningLog : IDisposable
 
     /// <summary>
     /// Records that the book turned finished. <paramref name="undoable"/>: marked by hand (Mark played), so Mark unplayed
-    /// soon after takes it back (<see cref="UndoFinish"/>). <paramref name="from"/>: where the user was then, when the
-    /// book was in progress: its file and the place in it (<see cref="Reopened"/>).
+    /// soon after takes it back (<see cref="UndoFinish"/>). <paramref name="from"/>: for a book that was in progress, the
+    /// earliest place where the same listen goes on, its file and the place in it (<see cref="Reopened"/>).
     /// </summary>
     public void Finish(Guid userId, Guid bookId, DateTime atUtc, Library.FileKey? firstFile = null, bool undoable = false, (int File, long Ticks)? from = null)
     {
@@ -172,10 +168,10 @@ public sealed class ListeningLog : IDisposable
     }
 
     /// <summary>
-    /// A play's place makes the finished book one in progress again. Past where it was marked played by hand within
-    /// <paramref name="within"/>, or a rewind short of there, that is the listen it was marked in: the mark was a slip, and
-    /// its finish is taken back. Further back it is a new listen, as a finished book starts at its beginning: the finish
-    /// stays. Whether it was taken back.
+    /// A play's place makes the finished book one in progress again. Marked played by hand within <paramref name="within"/>,
+    /// and past the place given then (<see cref="Finish"/>), that is the listen it was marked in: the mark was a slip, and its
+    /// finish is taken back. Further back it is a new listen, as a finished book starts at its beginning: the finish stays.
+    /// Whether it was taken back.
     /// </summary>
     public bool Reopened(Guid userId, Guid bookId, (int File, long Ticks) place, TimeSpan within)
     {
@@ -186,7 +182,7 @@ public sealed class ListeningLog : IDisposable
                 return false;
             }
 
-            if (mark.From is { } from && place.CompareTo((from.File, from.Ticks - Math.Min(Rewind, from.Ticks / 2))) >= 0)
+            if (mark.From is { } from && place.CompareTo(from) >= 0)
             {
                 return UndoFinish(userId, bookId, within);
             }
@@ -223,8 +219,8 @@ public sealed class ListeningLog : IDisposable
     }
 
     /// <summary>
-    /// A finish marked by hand (<see cref="Finish"/>): when, how much of the book was heard before it, where the listener was
-    /// then, and whether a new listen has reopened the book since.
+    /// A finish marked by hand (<see cref="Finish"/>): when, how much of the book was heard before it, from where on
+    /// the same listen goes on, and whether a new listen has reopened the book since.
     /// </summary>
     public sealed record HandMark(DateTime At, double HeardBefore, (int File, long Ticks)? From, bool Anew);
 

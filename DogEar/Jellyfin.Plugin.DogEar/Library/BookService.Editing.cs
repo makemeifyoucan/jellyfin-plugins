@@ -112,31 +112,73 @@ public sealed partial class BookService
         return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req, overview, shown))!; // never null: Edited returns it
     }
 
+    /// <summary>Gets or sets the books as the last pass over renamed ones left them (<see cref="RenameTracker"/>); null before the first.</summary>
+    internal SeenBooks? Seen
+    {
+        get => _seen;
+        set => _seen = value;
+    }
+
+    private volatile SeenBooks? _seen;
+
+    /// <summary>
+    /// Whether an admin's change to the book has to wait: it may be a renamed one whose record is still at its old path, and
+    /// nothing tells yet, its files' tags changed too (<see cref="BringRecord"/> can't). A record the change started here would
+    /// keep that one from following. So may a change to one that is where such a book was, whose record that is. Jellyfin has
+    /// to read its files first, or DogEar's pass, which follows a change in the library at once, to look at them.
+    /// </summary>
+    public bool RecordWaits(Book book)
+    {
+        if (Seen is not { } seen)
+        {
+            return false;
+        }
+
+        if (_overrides.Get(book.Key) is not null)
+        {
+            return seen.Waiting.Contains(book.Key);
+        }
+
+        return seen.MayBe.Contains(book.Id) ? seen.Waiting.Any(HasRecord)
+            : !seen.Since.ContainsKey(book.Id) && _index.GetBooks().Select(b => b.Key).ToHashSet(StringComparer.Ordinal) is var listed
+                && seen.Paths.Any(path => !listed.Contains(path) && HasRecord(path)) && LeftRecord(book) is null;
+
+        bool HasRecord(string path) => _overrides.Get(path) is not null;
+    }
+
     // Brings the record of a renamed or moved book here from its old path, before an admin's change to the book: a record
     // the change starts here would keep that one from following (RenameTracker.MoveOverrides), its title, chapters, cover
-    // and match with it. As that pass does, by the files' keys as they are now: of a book that isn't listed any more and is
-    // gone from there, whose file can only be this book's. And one record: of two, it can't be told which is.
+    // and match with it.
     // Limit: while Jellyfin still lists the renamed book where it was, its record stays there (dogear-limit-edits-put-back).
     private void BringRecord(Book book)
     {
-        if (_overrides.Get(book.Key) is not null)
-        {
-            return;
-        }
-
-        var books = _index.GetBooks();
-        var listed = books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
-        var files = books.SelectMany(b => b.Files.Zip(b.Keys)).Where(f => f.Second is not null).Select(f => (f.First.Id, Key: f.Second!)).ToLookup(f => f.Key.Size); // ! : filtered
-        var left = _overrides.All(path => !listed.Contains(path))
-            .Where(kv => kv.Value.FirstFile is { } first && RenameTracker.Match(files[first.Size].ToList(), first) is { } id && book.IndexOf(id) >= 0
-                && RenameTracker.HasLeft(kv.Key, first, book))
-            .ToList();
-        if (left is [var (path, _)])
+        if (_overrides.Get(book.Key) is null && LeftRecord(book) is { } path)
         {
             _overrides.Rekey(path, book.Key);
             ChaptersChanged(); // its title and chapters are the record's from now on, whatever becomes of the change
             _index.Invalidate();
         }
+    }
+
+    // The old path of a book's record. As that pass does, by the files' keys as they are now: of a book that isn't listed any
+    // more and is gone from there, whose file can only be this book's. And one record: of two, it can't be told which is. Not
+    // for one that was there all along, a copy of the book that went, nor the record of one that waits.
+    private string? LeftRecord(Book book)
+    {
+        var seen = Seen;
+        if (seen?.CanHaveMoved(book.Id) == false)
+        {
+            return null;
+        }
+
+        var books = _index.GetBooks();
+        var listed = books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        var files = books.SelectMany(b => b.Files.Zip(b.Keys)).Where(f => f.Second is not null).Select(f => (f.First.Id, Key: f.Second!)).ToLookup(f => f.Key.Size); // ! : filtered
+        var left = _overrides.All(path => !listed.Contains(path) && seen?.Waiting.Contains(path) != true)
+            .Where(kv => kv.Value.FirstFile is { } first && RenameTracker.Match(files[first.Size].ToList(), first) is { } id && book.IndexOf(id) >= 0
+                && RenameTracker.HasLeft(kv.Key, first, book))
+            .ToList();
+        return left is [var (path, _)] ? path : null;
     }
 
     private static BookOverride Edited(BookOverride o, Book book, EditRequest req, string? overview, (bool Overview, bool Genres, bool Narrators) shown)

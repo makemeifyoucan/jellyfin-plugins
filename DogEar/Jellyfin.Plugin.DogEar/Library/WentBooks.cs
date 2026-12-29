@@ -282,6 +282,13 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     /// <summary>The same by the item of a file it had.</summary>
     public bool WaitingFile(Guid file) => _waitingFiles.Contains(file);
 
+    /// <summary>What this pass knows, for what is asked until the next one. Once it is done (<see cref="Remember"/>).</summary>
+    public SeenBooks Seen() => new(
+        _last.ToDictionary(b => b.Key, b => b.Value.Since),
+        _last.Values.Select(b => b.Path).ToHashSet(StringComparer.Ordinal),
+        WaitingPaths.ToHashSet(StringComparer.Ordinal),
+        _mayBe.ToHashSet());
+
     /// <summary>The chapters set on the book this one was, on its files as they are now; null when they weren't its files.</summary>
     public ChapterEdit? Chapters(Book book, ChapterEdit edit)
     {
@@ -491,8 +498,8 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
     }
 
     // One that is where it was with the size it had is itself, and the others go by their keys. New tags change a file's size:
-    // those left over are where they were, when each of them can be. Else, when all the lengths are the same, each is the
-    // first still open that is as long.
+    // those left over are where they were, when each of them can be. Else, when all the lengths are the same, those that are
+    // as long where they were are there, and each of the others is the first still open that is as long.
     private static Dictionary<Guid, Guid> FilesNow(Last was, Book to)
     {
         var same = was.Files.Where(f => to.IndexOf(f.Id) is >= 0 and var at && f.Key is not null && to.KeyAt(at)?.Size == f.Key.Size).Select(f => f.Id).ToHashSet();
@@ -510,15 +517,24 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
         var byLength = SameLengths(was, to) && left.Exists(f => WhereItWas(f) < 0);
         foreach (var file in left)
         {
-            var at = byLength ? open.FindIndex(f => SameLength(file, f) == true) : WhereItWas(file);
+            TakeOpen(file, WhereItWas(file) is >= 0 and var at && (!byLength || SameLength(file, open[at]) == true) ? at : -1);
+        }
+
+        foreach (var file in byLength ? left.Where(f => !files.ContainsKey(f.Id)).ToList() : [])
+        {
+            TakeOpen(file, open.FindIndex(f => SameLength(file, f) == true));
+        }
+
+        return files;
+
+        void TakeOpen(LastFile file, int at)
+        {
             if (at >= 0)
             {
                 files[file.Id] = open[at].Id;
                 open.RemoveAt(at);
             }
         }
-
-        return files;
     }
 
     // None for the key of two files, of the same size and name in two disc folders.

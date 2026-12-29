@@ -118,16 +118,19 @@ public sealed partial class BookIndex
         // them. As a book each, no file's key told which one it is, so a rename lost its place (FilesByKey).
         var books = new List<Book>();
         var librariesOf = new Dictionary<string, List<Guid>>(StringComparer.Ordinal); // by the book's key
+        // One library's folder can be inside another's: a book's folders are read from the deepest of all, as RootOf does, not
+        // from that of whichever library comes first.
+        var roots = libraries.SelectMany(l => l.Locations).ToList();
         foreach (var (libId, _, locations) in libraries)
         {
             var items = _libraryManager.GetItemList(InLibrary(libId, locations, BaseItemKind.AudioBook));
 
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
             var kept = _kept;
-            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations).Where(g => g.Key != kept?.Key);
+            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, roots).Where(g => g.Key != kept?.Key);
             if (kept?.LibraryIds.Contains(libId) == true)
             {
-                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, locations));
+                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, roots));
             }
 
             foreach (var group in groups)

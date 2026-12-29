@@ -271,10 +271,11 @@ public sealed partial class BookService
 
     /// <summary>
     /// The listener picked a place in the file that plays on this device: its player only moves there. Marked finished
-    /// moments ago, the file is listened to all the same.
+    /// moments ago, the file is listened to all the same. <paramref name="page"/>: the device's page its player is in, when
+    /// it says.
     /// </summary>
-    public void PickedAsItPlays(User user, BaseItem file, string? deviceId) =>
-        PlayedAgain(user.Id, file.Id, Unheard.PlayingAs(user.Id, deviceId, file.Id), DateTime.UtcNow);
+    public void PickedAsItPlays(User user, BaseItem file, string? deviceId, string? page) =>
+        PlayedAgain(user.Id, file.Id, Unheard.PlayingAs(user.Id, deviceId, file.Id, page), DateTime.UtcNow);
 
     /// <summary>
     /// A play of a file asked for on this device ended with nothing heard. When it never started, what waited for it goes:
@@ -354,15 +355,41 @@ public sealed partial class BookService
     private Dictionary<Guid, KeptPlace>? StillKept(User user, ClearedPlace? cleared) =>
         cleared?.Places.Where(p => _store.StillCleared(user.Id, p.Item, cleared.At)).ToDictionary(p => p.Item);
 
+    /// <summary>Drops a "Play from beginning" still waiting: it couldn't be sent.</summary>
+    public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
+
     /// <summary>
-    /// Drops a "Play from beginning" still waiting: another play of the book is asked for (Resume, a chapter), or it couldn't
-    /// be sent.
+    /// Another play of the book is asked for on this device (Resume, a chapter, "Play from beginning" again): drops what
+    /// waited for the one before it, the user's "Play from beginning" on any device and their and the others' picks there.
     /// </summary>
-    /// <returns>Puts it back, for a play that couldn't be sent.</returns>
-    public Action CancelStartOver(Book book, User user)
+    /// <returns>
+    /// Puts it back, for the time it had left, when that play couldn't be sent: the one before it can still be loading. Not
+    /// what that one's start, come meanwhile, found gone: it would wait for a later play instead.
+    /// </returns>
+    public Action SetWaitingAside(Book book, User user, IEnumerable<User> listeners, string? deviceId)
     {
-        var key = (user.Id, book.Id);
-        return _startOvers.TryTake(key, out var waiting) ? () => _startOvers.Set(key, waiting) : () => { };
+        var (at, device) = (DateTime.UtcNow, KeptDevice(deviceId));
+        var aside = new List<(Guid User, string Device, Action PutBack)>();
+        if (_startOvers.SetAside((user.Id, book.Id)) is { } startOver)
+        {
+            aside.Add((user.Id, startOver.Value.Device, startOver.PutBack));
+        }
+
+        foreach (var listener in listeners)
+        {
+            if (_picks.SetAside((listener.Id, book.Id, device)) is { } pick)
+            {
+                aside.Add((listener.Id, device, pick.PutBack));
+            }
+        }
+
+        return () =>
+        {
+            foreach (var waited in aside.Where(a => !book.Files.Any(f => Unheard.StartedSince(a.User, a.Device, f.Id, at))))
+            {
+                waited.PutBack();
+            }
+        };
     }
 
     /// <summary>

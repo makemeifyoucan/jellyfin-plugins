@@ -3884,6 +3884,13 @@ foreach (var (grownId, grownFiles) in new[] { (grownNow.Id, new BaseItem[] { Fil
     VoicedIs("an edit without any, and Jellyfin's database busy once it is encoded: its files'",
         await Voiced("Voice Busy", (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
             encoding: (b, _) => { b.Files[0].DateLastSaved = DateTime.UtcNow.AddMinutes(1); ((BaseItem)listRows.WithId(b.Files[0].Id)!).DateLastSaved = b.Files[0].DateLastSaved; failPeopleOf = b.Files[0].Id; }), " [Tag Reader]"); // ! : not moved yet
+    foreach (var late in new[] { false, true })
+    {
+        VoicedIs("an edit without any, and its first file's changed in Jellyfin's own editor " + (late ? "just before the files move" : "as it is encoded") + ": that one", await Voiced("Voice File Named " + late,
+            (b, _) => { overrides.Set(b.Key, new BookOverride { HasItemEdits = true, Overview = "Edited." }); OfFile(b, "Tag Reader"); },
+            meanwhile: late ? (b, _) => OfFile(b, "Jellyfin's Own") : null, encoding: late ? null : (b, _) => OfFile(b, "Jellyfin's Own")), " [Jellyfin's Own]");
+    }
+
     // A book of one file, converted: its item has the people itself.
     void PickedNone(Book book, BaseItem row) { Matched(row, "B0SECOND01"); Unnamed(book, "B0SECOND01"); peopleOf[book.Files[0].Id] = new(); }
     VoicedIs("one file, a match picked as it is encoded that names none: none", await Voiced("Voice One Picked", (b, _) => OfFile(b, "Tag Reader"), encoding: PickedNone, files: 1), "B0SECOND01 []");
@@ -6376,6 +6383,78 @@ void JellyfinReport(int file, double minutes)
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); svc.MarkFinished(relisten, user); Stops(0, 0, "9631e5ac"); });
     await Unheard("... or unplayed", "none",
         async () => { await Ask(0, null, fromStart: true); Begins(0, 0, "dogear-u-1"); await Task.Delay(20); svc.MarkUnplayed(relisten, user); Stops(0, 0, "9631e5ac"); });
+    await Unheard("Play from beginning in a converted play, moved in at once and heard, then pressed again and not loading", "0 3", async () =>
+    {
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "conv-1");
+        Later(4);
+        Tells(0, 1, "conv-2"); // the seek's stream has an id of its own
+        Later(10);
+        Tells(0, 1.2, "conv-2");
+        Later(110);
+        Stops(0, 3, "conv-2");
+        await Task.Delay(20);
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "conv-3");
+        Stops(0, 0, "conv-3");
+    });
+    Check("unheard: ... what the first one cleared stays so", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+    await Unheard("a chapter tapped over a converted play of its file that was moved in, whose last report comes late, and it fails after 70 s", "0 12", async () =>
+    {
+        Begins(0, 10, "conv-1");
+        Later(60);
+        Tells(0, 12, "conv-2");
+        await Ask(0, 25);
+        Begins(0, 25, "dogear-u-1");
+        Later(6);
+        Tells(0, 12, "conv-2");
+        Later(64);
+        Stops(0, null, "dogear-u-1");
+    });
+    await Unheard("Play from beginning started and left, and pressed again 3 s later, by an app with one id", "0 0.1", async () =>
+    {
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "one-id");
+        Stops(0, 0, "one-id");
+        Later(3);
+        await Task.Delay(20);
+        await Ask(0, null, fromStart: true);
+        Begins(0, 0, "one-id");
+        Later(6);
+        Tells(0, 0.1, "one-id");
+    });
+    Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+
+    // What a play that can't be sent leaves waiting there: the one before it, for as long as that had left.
+    foreach (var (what, target) in new[] { ("to a device that is gone", (string?)"gone"), ("as its connection is closed", null) })
+    {
+        async Task CantBeSent(bool fromStart = false, int? chapter = null)
+        {
+            connected = false;
+            var plan = PlanOf(await fromPixel.PlayAsync(relisten.Id, chapter, null, fromStart, sessionId: target));
+            connected = true;
+            Check($"unheard: a play that can't be sent, {what}: it says so", plan is { Sent: false, Error: not null }, plan.Error);
+        }
+
+        await Unheard($"Play from beginning loading, then pressed again, which can't be sent, {what}", "0 0.1",
+            async () => { await Ask(0, null, fromStart: true); await CantBeSent(fromStart: true); Begins(0, 0, "dogear-u-1"); Later(6); Tells(0, 0.1, "dogear-u-1"); });
+        Check("unheard: ... it is carried out", RecordOf(1) is null, RecordOf(1)?.P.ToString());
+        await Unheard($"a chapter tapped, then the book resumed, which can't be sent, {what}: the chapter plays", "2 0.05",
+            async () => { await Ask(2, 0); await CantBeSent(); Begins(2, 0, "dogear-u-1"); Later(3); Stops(2, 0.05, "dogear-u-1"); });
+        svc.StartOverLifetime = TimeSpan.FromMilliseconds(600);
+        await Unheard($"Play from beginning that never starts, a chapter that can't be sent, {what}, then the first file played once the time is up", "0 0.2", async () =>
+        {
+            await Ask(0, null, fromStart: true);
+            await Task.Delay(400);
+            await CantBeSent(chapter: 1);
+            await Task.Delay(400);
+            Begins(0, 0, "app");
+            Later(12);
+            Tells(0, 0.2, "app");
+        });
+        svc.StartOverLifetime = TimeSpan.FromMinutes(2);
+        Check("unheard: ... it clears nothing", RecordOf(1)?.P == Min(5), RecordOf(1)?.P.ToString());
+    }
 
     sentPlay.Clear();
     await Unheard("a chapter tapped and left, then the book's folder played in Jellyfin", "1 5", async () =>
@@ -6439,6 +6518,24 @@ void JellyfinReport(int file, double minutes)
         Stops(0, 10.1, "dogear-u-1");
         return Task.CompletedTask;
     });
+    foreach (var (tab, place) in new[] { ("a", "0 10.1"), ("b", "1 0") })
+    {
+        await Unheard($"... the same with the file open in two tabs, tab {tab} the one it was tapped in", place, () =>
+        {
+            Begins(0, 20, "dogear-a-1");
+            Later(60);
+            Tells(0, 21, "dogear-a-1");
+            Begins(0, 22, "dogear-b-1");
+            Later(10);
+            Tells(0, 22.1, "dogear-b-1");
+            Marked();
+            fromPixel.Picked(againFiles[0].Id, playing: true, page: tab);
+            Later(6);
+            Stops(0, 10.1, "dogear-a-1");
+            return Task.CompletedTask;
+        });
+    }
+
     await Unheard("... the same in a transcoded play, seeked before", "0 10.2", () =>
     {
         Begins(0, 20, "conv-1");
@@ -10699,16 +10796,16 @@ Check("log: a finish undone soon after: gone, and what was heard before it count
     && !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)));
 log.Finish(user.Id, bookU, nowUtc.AddMinutes(-11), undoable: true);
 Check("log: ...not one marked longer ago", !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)) && log.TimesFinished(user.Id, bookU) == 2);
-// Marked by hand in the book's second file, at its minute 100, and reopened by a play
+// Marked by hand, that listen going on from minute 98 of the book's second file, and reopened by a play
 bool GoneWhenReopened(int file, double minutes, int markedMinutesAgo = 1)
 {
     var bookM = Guid.NewGuid();
-    log.Finish(user.Id, bookM, DateTime.UtcNow.AddMinutes(-markedMinutesAgo), undoable: true, from: (1, TimeSpan.FromMinutes(100).Ticks));
+    log.Finish(user.Id, bookM, DateTime.UtcNow.AddMinutes(-markedMinutesAgo), undoable: true, from: (1, TimeSpan.FromMinutes(98).Ticks));
     var gone = log.Reopened(user.Id, bookM, (file, TimeSpan.FromMinutes(minutes).Ticks), TimeSpan.FromMinutes(10));
     return gone == (log.TimesFinished(user.Id, bookM) == 0) ? gone : throw new InvalidOperationException("one answer");
 }
 
-Check("log: a finish marked by hand goes when a play puts the place back where it was, a rewind before, or further on", GoneWhenReopened(1, 100) && GoneWhenReopened(1, 98) && GoneWhenReopened(1, 101) && GoneWhenReopened(2, 1));
+Check("log: a finish marked by hand goes when a play puts the place back where that listen goes on, or further on", GoneWhenReopened(1, 100) && GoneWhenReopened(1, 98) && GoneWhenReopened(1, 101) && GoneWhenReopened(2, 1));
 Check("log: ...and stays when one starts again short of there, or much later", !GoneWhenReopened(1, 97) && !GoneWhenReopened(0, 200) && !GoneWhenReopened(1, 101, markedMinutesAgo: 11));
 Check("log: reports a fraction of a second apart add up", log.Snapshot(user.Id).Hours[HourOf(0)][bookB] == 2, log.Snapshot(user.Id).Hours[HourOf(0)][bookB].ToString());
 log.Finish(user.Id, bookA, nowUtc.AddDays(-30));
@@ -10877,6 +10974,46 @@ listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-151), DateTime.UtcNo
 svc.MarkFinished(slip, user, byHand: false); // the player reached the skipped end credits
 svc.MarkUnplayed(slip, user);
 Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
+// Marked just after its opening credits, which a new listen skips: where that begins is no rewind of the same listen.
+var pastCredits = Ab($"{Root}/Martha Wells/Exit Strategy/Exit Strategy.m4b", 300, mixed: false, name: "Exit Strategy");
+pastCredits.Size = 99_000_004;
+chapters[pastCredits.Id] = new[] { (0, "Opening Credits"), (45, "Chapter 1"), (3000, "Chapter 2") }
+    .Select(c => new ChapterInfo { StartPositionTicks = TimeSpan.FromSeconds(c.Item1).Ticks, Name = c.Item2 }).ToList();
+allItems.Add(pastCredits);
+index.Invalidate();
+var creditsBook = index.FindByAnyId(pastCredits.Id)!;
+foreach (var (what, at, timesLeft) in new[] { ("begun anew after them: the finish stays", 0.8, 1), ("gone back in a little: the finish goes with the slip", 1.2, 0) })
+{
+    svc.ResetProgress(creditsBook, user);
+    Started(pastCredits, slipPhone, "credits1");
+    Raise("PlaybackProgress", Prog(pastCredits, 80 / 60d, playSessionId: "credits1", on: slipPhone));
+    svc.MarkFinished(creditsBook, user);
+    await Task.Delay(20);
+    Started(pastCredits, playId: "credits2");
+    await Task.Delay(20);
+    Raise("PlaybackProgress", Prog(pastCredits, at, playSessionId: "credits2"));
+    Check($"finishes: marked just after the opening credits, {what}", listening.TimesFinished(user.Id, creditsBook.Id) == timesLeft && ResumeOf(creditsBook).IsInProgress, $"{listening.TimesFinished(user.Id, creditsBook.Id)} {ResumeOf(creditsBook).PositionTicks}");
+}
+
+// Marked at the first minute of a file: a rewind from there goes back into the file before.
+foreach (var (what, at, timesLeft) in new[] { ("a rewind back into the file before: the finish goes with the slip", 29.5, 0), ("further back in it: the finish stays", 20, 1) })
+{
+    var history = Guid.NewGuid();
+    listening.MoveBook(relisten.Id, history); // finished before, it would count no finish so soon
+    svc.ResetProgress(relisten, user);
+    Started(againFiles[1], slipPhone, "border1");
+    Raise("PlaybackProgress", Prog(againFiles[1], 1, playSessionId: "border1", on: slipPhone));
+    svc.MarkFinished(relisten, user);
+    await Task.Delay(20);
+    Started(againFiles[0], playId: "border2");
+    await Task.Delay(20);
+    Raise("PlaybackProgress", Prog(againFiles[0], at, playSessionId: "border2"));
+    Check($"finishes: marked in a file's first minute, {what}", listening.TimesFinished(user.Id, relisten.Id) == timesLeft && ResumeOf(relisten).IsInProgress, $"{listening.TimesFinished(user.Id, relisten.Id)} {ResumeOf(relisten).PositionTicks}");
+    svc.ResetProgress(relisten, user);
+    listening.MoveBook(relisten.Id, Guid.NewGuid());
+    listening.MoveBook(history, relisten.Id);
+}
+
 // Marked played, each in a book of its own; at 296 of its 300 minutes unless said.
 var markedBooks = 0;
 (AudioBook File, Book Book) MarkedAt(double? minutes, string playId)

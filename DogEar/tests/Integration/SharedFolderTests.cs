@@ -22,6 +22,31 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class SharedFolderTests
 {
+    // One library's folder is inside another's: its author's folder is one level up in the other.
+    private static void NestedFolders(Action<string, bool, string?> check)
+    {
+        var file = new AudioBook { Id = Guid.NewGuid(), Path = "/media/Audiobooks/An Author/A Title/01.mp3", Name = "01", Size = 1_000, RunTimeTicks = Minute, DateLastRefreshed = DateTime.UtcNow };
+        var loose = new AudioBook { Id = Guid.NewGuid(), Path = "/media/Audiobooks/Loose One.m4b", Name = "Loose One", Size = 1_001, RunTimeTicks = Minute, DateLastRefreshed = DateTime.UtcNow };
+        var data = Directory.CreateTempSubdirectory().FullName;
+        var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? data : Fakes.Nothing(m, a));
+        foreach (var roots in new[] { new[] { "/media", "/media/Audiobooks" }, new[] { "/media/Audiobooks", "/media" } })
+        {
+            var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
+            {
+                "GetVirtualFolders" => roots.Select(r => new VirtualFolderInfo { Name = r, ItemId = Guid.NewGuid().ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { r } }).ToList(),
+                "GetItemList" when a is [InternalItemsQuery q] => q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? new List<BaseItem>() : new List<BaseItem> { file, loose },
+                _ => Fakes.Nothing(m, a)
+            });
+            using var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
+            using var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+            var said = string.Join(" | ", index.GetBooks().OrderBy(b => b.Title).Select(b => $"{b.Title} by {b.Author ?? "nobody"}, series {b.Series ?? "none"}, {b.LibraryIds.Count}"));
+            check($"nested folders: a book in both libraries, \"{roots[0]}\" the first one, has the author and title its own library gives",
+                said == "A Title by An Author, series none, 2 | Loose One by nobody, series none, 2", said);
+        }
+
+        Directory.Delete(data, true);
+    }
+
     private static readonly long Minute = TimeSpan.FromMinutes(1).Ticks;
 
     // What the user may open, as Jellyfin's root folder lists it for them.
@@ -40,6 +65,7 @@ static class SharedFolderTests
 
     public static async Task Run(Action<string, bool, string?> check)
     {
+        NestedFolders(check);
         // "All" and "Kids" share /shared; "Own" has a folder to itself.
         var (shared, own) = (new Folder { Id = Guid.NewGuid(), Path = "/shared" }, new Folder { Id = Guid.NewGuid(), Path = "/own" });
         CollectionFolder Library(string name, Folder folder) => new() { Id = Guid.NewGuid(), Name = name, Path = "/config/root/default/" + name, PhysicalFolderIds = new[] { folder.Id } };

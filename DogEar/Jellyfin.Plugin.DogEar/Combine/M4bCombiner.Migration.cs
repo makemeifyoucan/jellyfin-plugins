@@ -131,9 +131,9 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // What the book's item says of its match, description, genres and narrators now, and what its files give besides. A book of
-    // one file has its people there, which a match picked or an edit in Jellyfin changes; those read as the job started stay
-    // when Jellyfin can't be asked.
+    // What the book's item says of its match, description, genres and narrators now, and what its files give besides. Their
+    // people too, of the first file: a match picked or an edit in Jellyfin changes a one-file book's, and Jellyfin's own editor
+    // or a refresh any file's. Those read as the job started stay when Jellyfin can't be asked.
     private void NoteMatch(PendingMigration m, Book book, BaseItem item)
     {
         m.Match = BookMetadataService.IdsOf(item);
@@ -144,7 +144,7 @@ public sealed partial class M4bCombiner
             m.MatchNarrators = BookMetadataService.NarratorsOn(item);
         }
 
-        if (!item.SupportsPeople)
+        if (m.Paths.Count > 1 && !item.SupportsPeople)
         {
             return;
         }
@@ -152,7 +152,7 @@ public sealed partial class M4bCombiner
         try
         {
             m.FileNarrators = _books.FirstFileNarrators(book).Narrators;
-            m.FileMatch = item.GetProviderId(ProviderKeys.Match);
+            m.FileMatch = (item.SupportsPeople ? item : _books.SavedItem(book.Files[0].Id) ?? book.Files[0]).GetProviderId(ProviderKeys.Match);
         }
         catch (Exception ex)
         {

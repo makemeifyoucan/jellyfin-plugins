@@ -401,6 +401,20 @@ static class RenamedBookTests
             check("renamed book: two of its files, as long as each other, change places, and the third has new tags: its place is in the same one",
                 s.Say("Now").Contains("place 1 at 4, bookmark 1 at 2", StringComparison.Ordinal), s.Say("Now"));
         }
+
+        // Parts cut to one length, all with new tags, the second also renamed, to come before the first or not.
+        foreach (var name in new[] { "02 new.mp3", "00 new.mp3" })
+        {
+            using var s = new Shelf();
+            await s.Start([new("01.mp3", 1_000_001, 60), new("02.mp3", 1_000_002, 60), new("03.mp3", 700_001, 7)]);
+            s.Mark("Book", 0);
+            await s.Pass();
+            s.Put("Book", s.Take("Book").Select((f, i) => i == 1 ? f.Tagged() with { Name = name } : f.Tagged()));
+            await s.Pass();
+            var (first, second) = name[1] == '0' ? (2, 1) : (1, 2);
+            check($"renamed files: parts of one length, all with new tags, the second now {name}: its place is in it, and the first keeps its bookmark",
+                s.Say("Book").Contains($"place {second} at 4", StringComparison.Ordinal) && s.Say("Book").Contains($"{first} at 3", StringComparison.Ordinal) && s.Say("Book").Contains($"{second} at 2", StringComparison.Ordinal), s.Say("Book"));
+        }
     }
 
     // A copy of the book, or the book itself, that Jellyfin is still reading: its files on disk aren't as it has them.
@@ -491,6 +505,60 @@ static class RenamedBookTests
             await s.Pass();
             check("renamed book: not read by Jellyfin yet, a copy of it there: its place waits too, and doesn't go to the copy",
                 waits == copy && s.Say("Copy") == copy && s.Say("Now") == had, $"{waits} | {s.Say("Copy")} | {s.Say("Now")}");
+        }
+
+        // The same, and the copy is edited meanwhile, or before a pass has seen the other go: it isn't the one renamed.
+        foreach (var seen in new[] { true, false })
+        {
+            using var s = new Shelf();
+            s.Put("Copy", Three);
+            var had = await s.Start(Three);
+            var now = s.Take("Book").Select(f => f.Tagged()).ToArray();
+            s.Put("Now", now.Select(f => f with { Minutes = null }));
+            if (seen)
+            {
+                await s.Pass();
+            }
+
+            await s.Edit("Copy", "The copy");
+            s.Read("Now", now);
+            await s.Pass();
+            check($"renamed book: a copy of it edited {(seen ? "while it waits for Jellyfin to read it" : "before DogEar has looked")}: the record isn't the copy's, and follows it",
+                s.Say("Now") == had && s.Say("Copy").StartsWith("The copy,", StringComparison.Ordinal) && s.Say("Copy").EndsWith("chapters 01,02,03", StringComparison.Ordinal), $"{s.Say("Now")}, not {had} | {s.Say("Copy")}");
+        }
+
+        // An edit that would start a record of its own there, before Jellyfin has read it, is refused, and no other book's is.
+        using (var s = new Shelf())
+        {
+            s.Put("Copy", Three);
+            var had = await s.Start(Three);
+            var none = s.Refuses("Book") || s.Refuses("Copy");
+            var now = s.Take("Book").Select(f => f.Tagged()).ToArray();
+            s.Put("Now", now.Select(f => f with { Minutes = null }));
+            var notSeen = s.Refuses("Now") && !s.Refuses("Copy");
+            await s.Pass();
+            var waits = s.Refuses("Now") && !s.Refuses("Copy");
+            s.Put("Book", Named("", 9000).Select(f => f with { Minutes = null }));
+            await s.Pass();
+            var there = s.Refuses("Book"); // the record at its path is the other's
+            s.Take("Book");
+            s.Read("Now", now);
+            await s.Pass();
+            check("renamed book: changes to it are refused until it is told, and to no other book",
+                !none && notSeen && waits && there && !s.Refuses("Now") && !s.Refuses("Copy") && s.Say("Now") == had, $"{none} {notSeen} {waits} {there} {s.Refuses("Now")} | {s.Say("Now")}");
+        }
+
+        // One renamed with its tags as they were is told at once, and so is a new one while nothing with a record is gone.
+        using (var s = new Shelf())
+        {
+            await s.Start(Three);
+            s.Put("Now", s.Take("Book"));
+            var renamed = s.Refuses("Now");
+            s.Put("Other", Named("other ", 9000));
+            await s.Edit("Now", "Edited anew");
+            await s.Pass();
+            s.Put("Third", Named("third ", 7000));
+            check("renamed book: with its tags as they were, changes to it are not refused, nor to a new one", !renamed && !s.Refuses("Now") && !s.Refuses("Third") && s.Say("Now").StartsWith("Edited anew, favourite", StringComparison.Ordinal), $"{renamed} | {s.Say("Now")}");
         }
 
         // Another with files of the same names is put in its folder, and isn't read yet either. It is read after the first, or before.
@@ -975,6 +1043,18 @@ static class RenamedBookTests
 
             Index.Invalidate();
             return Say(name);
+        }
+
+        public bool Refuses(string name)
+        {
+            Index.Invalidate();
+            return Books.RecordWaits(Of(name)!); // ! : put there
+        }
+
+        public Task Edit(string name, string title)
+        {
+            Index.Invalidate();
+            return Books.EditAsync(Of(name)!, new EditRequest { Title = title, Author = "An Author" }, default); // ! : put there
         }
 
         public void SetFavorite(string name, bool on, bool second = false)
