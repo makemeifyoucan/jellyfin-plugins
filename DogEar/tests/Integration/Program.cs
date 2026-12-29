@@ -6547,7 +6547,7 @@ void JellyfinReport(int file, double minutes)
             Begins(0, 20, how == "direct" ? "dogear-a-1" : "conv-1");
             Later(60);
             Tells(0, 21, how == "direct" ? "dogear-a-1" : "conv-1");
-            Tells(0, 5, "conv-2");
+            Tells(0, 5, "conv-since-" + how); // an id of its own, as every play's
             Later(60);
             Begins(0, 22, "dogear-b-1");
             Later(10);
@@ -6555,7 +6555,7 @@ void JellyfinReport(int file, double minutes)
             Marked();
             fromPixel.Picked(againFiles[0].Id, playing: true, page: tab);
             Later(6);
-            Stops(0, 10.1, "conv-2");
+            Stops(0, 10.1, "conv-since-" + how);
             return Task.CompletedTask;
         });
     }
@@ -6580,6 +6580,72 @@ void JellyfinReport(int file, double minutes)
     }, Marked);
     await Unheard("... the same in a transcoded play, seeked before", "0 10.2", () =>
     {
+    await Unheard("... in tab a, after a seek in tab b's transcoded play", "0 10.1", () =>
+    {
+        Begins(0, 20, "conv-b-1");
+        Later(60);
+        Tells(0, 21, "conv-b-1");
+        Begins(0, 22, "dogear-a-2");
+        Later(60);
+        Tells(0, 23, "dogear-a-2");
+        Tells(0, 22, "conv-b-1");
+        Later(5);
+        Tells(0, 5, "conv-b-2");
+        Later(10);
+        Tells(0, 23.2, "dogear-a-2");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Stops(0, 10.1, "dogear-a-2");
+        Stops(0, 5.2, "conv-b-2");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a play transcoded for a while, and direct again", "0 10.1", () =>
+    {
+        Begins(0, 20, "dogear-a-3");
+        Later(60);
+        Tells(0, 21, "dogear-a-3");
+        Tells(0, 5, "conv-while");
+        Later(60);
+        Tells(0, 6, "dogear-a-3");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Stops(0, 10.1, "dogear-a-3");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a transcoded play, after one of the same tab that ended as transcoded", "0 10.1", () =>
+    {
+        Begins(0, 20, "dogear-a-4");
+        Later(60);
+        Tells(0, 21, "dogear-a-4");
+        Tells(0, 5, "conv-ended");
+        Later(60);
+        Stops(0, 6, "conv-ended");
+        Begins(0, 6, "conv-after");
+        Later(20);
+        Tells(0, 6.3, "conv-after");
+        Marked();
+        fromPixel.Picked(againFiles[0].Id, playing: true, page: "a");
+        Later(6);
+        Stops(0, 10.1, "conv-after");
+        return Task.CompletedTask;
+    });
+    await Unheard("... in a transcoded play, over one that is seeked in, whose last report and Stop come late", "0 10.2", async () =>
+    {
+        Begins(0, 20, "conv-old-1");
+        Later(60);
+        Tells(0, 21, "conv-old-1");
+        Marked();
+        await Ask(0, 10);
+        Begins(0, 10, "conv-new");
+        Later(1);
+        Tells(0, 5, "conv-old-2");
+        Later(5);
+        Stops(0, 5, "conv-old-2");
+        Later(4);
+        Stops(0, 10.2, "conv-new");
+    });
         Begins(0, 20, "conv-1");
         Later(60);
         Tells(0, 21, "conv-1");
@@ -6588,6 +6654,7 @@ void JellyfinReport(int file, double minutes)
         fromPixel.Picked(againFiles[0].Id, playing: true);
         Later(6);
         Tells(0, 10.1, "conv-3");
+        Stops(0, 20.2, "conv-2");
         Later(6);
         Stops(0, 10.2, "conv-3");
         return Task.CompletedTask;

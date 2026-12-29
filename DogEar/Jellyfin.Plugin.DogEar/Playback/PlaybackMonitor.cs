@@ -46,7 +46,7 @@ public sealed partial class PlaybackMonitor : IHostedService
     // those jellyfin-web and Jellyfin's Android app send every 10 s (playbackmanager.js v12.4 lines 3343-3351, 3400;
     // jellyfin-android v2.7.3 Constants.kt line 109, PlayerViewModel.kt lines 327-334). The third, when it does come,
     // is handled just over 30 s after the last one heard, so the line is drawn halfway to the fourth.
-    private static readonly TimeSpan UnheardAfter = TimeSpan.FromSeconds(35);
+    internal static readonly TimeSpan UnheardAfter = TimeSpan.FromSeconds(35);
 
     // How many pages' last places are kept for a file played on a device (_lastPlaces): each load of a page is a new one.
     private const int PagesKept = 8;
@@ -71,7 +71,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
     // The play session ids each device's book plays carried last (PlayIdsKept of them, the latest first), by user and session
     // (whatever book it was), from starts and reports that have one: the plays before a "Play from beginning" (StartOver)
-    // and those that go on under a new id (BookService.PlaysOnAs), so kept whether or not one is under way. More than one:
+    // and those that go on under a new id (UnheardPlays.GoesOnAs), so kept whether or not one is under way. More than one:
     // tabs of one browser are one session, and a book open in another one goes on reporting; and the new play's first report
     // can come before its start's event (a start is raised on the thread pool, a report at once: SessionManager.cs v12.4
     // lines 826-834, 961). Written only when one is new; older than 12 h counts as not known.
@@ -388,7 +388,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         var finished = ResumeCalculator.AtEnd(pos, runtime);
-        if (!finished && _books.JustFinished(user.Id, itemId, playId))
+        if (!finished && _books.JustFinished(user.Id, itemId, playId, session?.DeviceId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report from before the book was marked finished
@@ -412,7 +412,7 @@ public sealed partial class PlaybackMonitor : IHostedService
             return true;
         }
 
-        _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId, pos, isNew: NotePlayId((user.Id, session.Id), playId));
+        _books.Unheard.GoesOnAs(user.Id, session.DeviceId, itemId, playId, pos, isNew: NotePlayId((user.Id, session.Id), playId), stops: false, ListeningClock());
         return false;
     }
 

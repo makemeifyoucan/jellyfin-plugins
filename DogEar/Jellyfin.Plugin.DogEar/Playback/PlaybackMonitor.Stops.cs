@@ -119,7 +119,11 @@ public sealed partial class PlaybackMonitor
                 return; // Jellyfin's idle Stop after a late report (_plays)
             }
 
-            _books.PlaysOnAs(user.Id, e.Item.Id, e.Session?.DeviceId, playId, stoppedAt, isNew: false);
+            if (!string.IsNullOrEmpty(playId))
+            {
+                _books.Unheard.GoesOnAs(user.Id, e.Session?.DeviceId, e.Item.Id, playId, stoppedAt, isNew: false, stops: true, ListeningClock());
+            }
+
             CountListening(e, playId, user, ref book, stoppedAt, paused: true, stopped: true);
         }
         else if (IdleStopOfNoPlace(e))
@@ -141,7 +145,7 @@ public sealed partial class PlaybackMonitor
         }
 
         var finished = StoppedAtEnd(e, ref book);
-        if (!finished && _books.JustFinished(user.Id, e.Item.Id, playId))
+        if (!finished && _books.JustFinished(user.Id, e.Item.Id, playId, e.Session?.DeviceId))
         {
             _books.PutBackJellyfinCopy(user, e.Item);
             return; // the stop that follows Mark played or the player's finish (skipped end credits, Start now in Up next)
