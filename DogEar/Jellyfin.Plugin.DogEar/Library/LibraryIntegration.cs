@@ -35,8 +35,7 @@ public sealed class LibraryIntegration : IHostedService
     // saves it again.
     private bool _recordUnsaved;
 
-    // A pass that found the library list unreadable, or couldn't save its record or the settings, runs again after RetryAfter; StopAsync
-    // stops it (a Restart).
+    // A pass that failed, or left something undone, runs again after RetryAfter; StopAsync stops it (a Restart).
     private readonly object _retryLock = new();
     private Timer? _retry;
     private volatile bool _stopped;
@@ -58,7 +57,7 @@ public sealed class LibraryIntegration : IHostedService
     /// <summary>Gets or sets how long after a start its pass runs: libraries may not be loaded the instant the server starts (tests shorten it).</summary>
     public static TimeSpan StartDelay { get; set; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>Gets or sets how long after a pass that couldn't read the library list, or save its record, it runs again (tests shorten it).</summary>
+    /// <summary>Gets or sets how long after a pass that failed, or couldn't save one user's list, it runs again (tests shorten it).</summary>
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(60);
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -127,7 +126,6 @@ public sealed class LibraryIntegration : IHostedService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
-            RetryLater();
             return null;
         }
 
@@ -138,11 +136,6 @@ public sealed class LibraryIntegration : IHostedService
             {
                 _logger.LogInformation("DogEar: its settings follow Jellyfin's libraries, which changed ({Libraries})", string.Join(", ", now.Select(n => n.Name)));
             }
-        }
-        catch (Exception)
-        {
-            RetryLater(); // followed, not saved: the next pass saves
-            throw;
         }
         finally
         {
@@ -211,10 +204,12 @@ public sealed class LibraryIntegration : IHostedService
     public async Task ApplyAsync(Func<PluginConfiguration?> settings, Action<UserExclusions[]> save, bool uninstall)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
+        var again = !uninstall; // until the pass has done all of its work: nothing else runs one before a setting or a library changes
         try
         {
             if (!uninstall && _uninstalled)
             {
+                again = false;
                 return; // a pass that waited on the gate during the uninstall, or came after it
             }
 
@@ -255,14 +250,16 @@ public sealed class LibraryIntegration : IHostedService
                     .ToArray());
                 _recordUnsaved = false;
             }
-        }
-        catch (Exception) when (!uninstall && _recordUnsaved)
-        {
-            RetryLater();
-            throw;
+
+            again &= next.Count > 0;
         }
         finally
         {
+            if (again)
+            {
+                RetryLater();
+            }
+
             _gate.Release();
         }
     }

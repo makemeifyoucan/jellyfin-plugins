@@ -99,7 +99,7 @@ public sealed class ClientFilesAtStart : IStartupFilter
     {
         while (!host.CoreStartupHasCompleted && !enough.IsCancellationRequested)
         {
-            await Task.Delay(Look, CancellationToken.None).ConfigureAwait(false);
+            await Task.Delay(Look, enough).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 }

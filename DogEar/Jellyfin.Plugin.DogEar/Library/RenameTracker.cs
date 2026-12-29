@@ -658,7 +658,7 @@ public sealed class RenameTracker : IHostedService
             {
                 if (!books.TryGetValue(to, out var book))
                 {
-                    continue; // renamed again: the next pass tells
+                    continue; // renamed again: the next pass tells. Or gone, and it can come back, its drive away
                 }
 
                 var left = false;

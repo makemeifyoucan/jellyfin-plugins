@@ -10707,6 +10707,7 @@ userConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
 await Integrate(uninstall: false);
 await Integrate(uninstall: true);
 Check("their own exclusion, not on record: kept by a pass and by an uninstall", userConfig.LatestItemsExcludes.SequenceEqual(new[] { libId }));
+await integ.StopAsync(default); // the failed pass would run again
 
 // ---------- speed and voice boost: kept per user and book, the default from the last speed picked
 var setBook = index.FindByAnyId(hp[2].Id)!;
@@ -14550,10 +14551,32 @@ failVirtualFolders = false;
 var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Length == 0);
 await neverIntegration.StopAsync(default);
 neverIndex.Dispose();
-SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
 Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
     !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 1 && neverRetried,
     $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
+
+// Jellyfin's database busy as a user's list is saved, then as the users are read: that pass is tried again too.
+var busyUser = new User("busy-user", "Default", "Default");
+var busyUserConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+var busySaves = 0;
+var busyReads = 0;
+dogEarPlugin.SaveExcludedForUsers(Excluded(busyUser));
+var busyUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" when ++busyReads == 2 => throw new InvalidOperationException("database is locked"),
+    "GetUsers" => new[] { busyUser },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = busyUserConfig.LatestItemsExcludes } },
+    "UpdateConfigurationAsync" when ++busySaves == 1 => throw new InvalidOperationException("database is locked"),
+    "UpdateConfigurationAsync" => Record(() => busyUserConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var busyIntegration = new LibraryIntegration(busyUsers, index, NullLogger<LibraryIntegration>.Instance);
+await busyIntegration.ApplyAsync();
+var busyAtFirst = busyUserConfig.LatestItemsExcludes.Length;
+var busyRetried = Soon(() => busyUserConfig.LatestItemsExcludes.Length == 0 && !OnRecord(busyUser));
+await busyIntegration.StopAsync(default);
+SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
+Check("recently added: a user's list that couldn't be saved is taken care of a little later", busyAtFirst == 1 && busyRetried, $"{busyAtFirst} {busyRetried} {busySaves} {busyReads}");
 
 // The list reads again within MinRebuildInterval of a first build that failed: until a build works a book and a list
 // answer 503, not "not a book" or empty from the empty index; once the interval has passed, the next read builds it

@@ -168,19 +168,8 @@ public sealed partial class PlaybackMonitor
             return;
         }
 
-        if (!finished && ticks < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > ticks)
+        if (!finished && ticks < StartedAtBeginningTicks && StoppedAtBeginning(user, e.Item, ticks, prior, unmoved, marked))
         {
-            // Stopped almost immediately after a resume: keep the earlier position, in Jellyfin's copy too.
-            _books.PutBackJellyfinCopy(user, e.Item);
-            return;
-        }
-
-        // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
-        // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
-        // yet gets none: the book stays where it was.
-        if (!finished && ticks < StartedAtBeginningTicks && prior is null && unmoved)
-        {
-            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
             return;
         }
 
@@ -189,6 +178,28 @@ public sealed partial class PlaybackMonitor
         {
             _store.DateBack(user.Id, e.Item.Id, e.Session?.DeviceId, prior?.T, heard); // only now, so that a finish counted
         }
+    }
+
+    // Whether a Stop in a file's first seconds isn't its place, with Jellyfin's copy put back.
+    private bool StoppedAtBeginning(User user, BaseItem file, long ticks, TrackedPosition? prior, bool unmoved, bool marked)
+    {
+        if (prior is { P: > 0 } && prior.P > ticks)
+        {
+            // Stopped almost immediately after a resume: keep the earlier position, in Jellyfin's copy too.
+            _books.PutBackJellyfinCopy(user, file);
+            return true;
+        }
+
+        // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
+        // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
+        // yet gets none: the book stays where it was.
+        if (prior is null && unmoved)
+        {
+            _books.PutBackJellyfinCopy(user, file, dropMark: marked);
+            return true;
+        }
+
+        return false;
     }
 
     // Whether a Stop short of the file's end that says the file was completed finishes it: the book's next file has started.
