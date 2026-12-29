@@ -423,7 +423,8 @@ Check("file chapters: a file with no name has its place as its title", namelessT
 // A start's or a stop's event stands for its request too, which reached Jellyfin just before (Arrivals): `arrived`
 // false where a test makes the request arrive apart from its event (out of order), or where there was none (Jellyfin's
 // idle Stop).
-void Raise(string evt, object e, bool arrived = true, bool? sessionPaused = null)
+// sent: the place in minutes a report's app sent, when its event holds another (Arrivals.Report).
+void Raise(string evt, object e, bool arrived = true, bool? sessionPaused = null, double? sent = null)
 {
     if (arrived && e is PlaybackProgressEventArgs { Session: { } from, Users: [var by, ..] } request)
     {
@@ -462,10 +463,16 @@ void Raise(string evt, object e, bool arrived = true, bool? sessionPaused = null
         CheckedIn(start.Session, start.PlaybackPositionTicks);
     }
 
-    events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+    void Handled() => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
     if (evt == "PlaybackProgress" && e is PlaybackProgressEventArgs { IsAutomated: false } report)
     {
-        CheckedIn(report.Session, report.PlaybackPositionTicks);
+        var place = sent is { } minutes ? TimeSpan.FromMinutes(minutes).Ticks : report.PlaybackPositionTicks;
+        Arrivals.Report(report, place, Handled);
+        CheckedIn(report.Session, place);
+    }
+    else
+    {
+        Handled();
     }
 }
 void CheckedIn(SessionInfo? on, long? ticks)
@@ -5330,8 +5337,7 @@ async Task PausedBesidePlaying(int file, double from, double minutes)
 void PausedReportCountedOn(double otherAt, int seconds)
 {
     JellyfinSaves(againFiles[1], 6);
-    Raise("PlaybackProgress", CountedOn(otherAt, seconds), sessionPaused: false);
-    CheckedIn(session, TimeSpan.FromMinutes(6).Ticks); // where the tab said it was (StartAutomaticProgress, line 961)
+    Raise("PlaybackProgress", CountedOn(otherAt, seconds), sessionPaused: false, sent: 6);
 }
 
 await PausedBesidePlaying(1, 6, 9);
@@ -5351,7 +5357,7 @@ PausedReportCountedOn(9, 45);
 Check("two tabs: the same however far Jellyfin counted on (the tab that plays reported nothing for 45 s)", PlaceNow() == "1 9", PlaceNow());
 await PausedBesidePlaying(1, 6, 9);
 Raise("PlaybackProgress", CountedOn(9, 3));
-Check("two tabs: a place picked in the paused tab, whole seconds past the other's last report, is the place: the session still says paused", PlaceNow() == "1 9.05", PlaceNow());
+Check("two tabs: a place picked in the paused tab, whole seconds past the other's last report, is the place", PlaceNow() == "1 9.05", PlaceNow());
 await PausedInTab(1, 6);
 InOtherTab(1, 6, 9, stops: false);
 Raise("PlaybackProgress", CountedOn(9, 30));
@@ -5361,8 +5367,8 @@ Raise("PlaybackProgress", CountedOn(6, 10, playId: "tab"));
 Check("one tab: a place picked while paused, whole seconds past its own last report, is the place", PlaceNow() == $"1 {TimeSpan.FromSeconds(370).TotalMinutes}", PlaceNow());
 Started(againFiles[1], playId: "tab", minutes: 6);
 Raise("PlaybackProgress", Prog(againFiles[1], 7, playSessionId: "tab"));
-Raise("PlaybackProgress", CountedOn(7, 3, playId: "tab"), sessionPaused: false);
-Check("one tab: its own play's count-on at its Pause is its place, a second off at most", PlaceNow() == "1 7.05", PlaceNow());
+Raise("PlaybackProgress", CountedOn(7, 3, playId: "tab"), sessionPaused: false, sent: 7.07);
+Check("one tab: its own play's count-on at its Pause isn't its place: where it was paused is", PlaceNow() == "1 7.07", PlaceNow());
 await PausedBesidePlaying(1, 6, 9);
 Raise("PlaybackProgress", CountedOn(9, 3, paused: false), sessionPaused: false);
 Check("two tabs: a report that plays, whole seconds past the other tab's, is its tab's place (played again there)", PlaceNow() == "1 9.05", PlaceNow());
@@ -5513,6 +5519,33 @@ OnPhone(1, 6, 9);
 BackAt(1, 6.1, paused: false);
 BackAt(1, 6.1, paused: false);
 Check("back from no network: the same for a player that still says it plays (it asks for its stream again)", PlaceNow() == "1 9", PlaceNow());
+
+// Jellyfin counts such a player on, though it stands still: its next report's event holds a place it never reached (seen
+// live 29 Dec, in 0.12.0.0 too).
+void ReportCountedOn(double from, double at, bool paused)
+{
+    JellyfinSaves(againFiles[1], at);
+    stoppedNow += TimeSpan.FromSeconds(10);
+    Raise("PlaybackProgress", CountedOn(from, 10, paused, "tab"), sessionPaused: false, sent: at);
+}
+
+foreach (var paused in new[] { false, true })
+{
+    await HeardPlaying(1, 6);
+    OnPhone(1, 6, 9);
+    BackAt(1, 6.1, paused: false);
+    ReportCountedOn(6.1, 6.1, paused);
+    Check($"back from no network: ...nor is a place Jellyfin counted for one that stands still (its report says {(paused ? "paused" : "it plays")})", PlaceNow() == "1 9", PlaceNow());
+    BackAt(1, 6.1, paused);
+    Check($"back from no network: ...nor where it stands after that ({(paused ? "paused" : "playing")})", PlaceNow() == "1 9", PlaceNow());
+}
+
+ReportCountedOn(6.1, 6.2, paused: false);
+Check("back from no network: ...and played on there after all, where its app says it is is the place, whatever Jellyfin counted", PlaceNow() == "1 6.2", PlaceNow());
+svc.ResetProgress(relisten, user);
+Started(againFiles[1], minutes: 0, playId: "tab");
+ReportCountedOn(0, 0, paused: false);
+Check("a file that waits at its start is at its start, whatever Jellyfin counted", PlaceNow() is "none" or "1 0", PlaceNow());
 await HeardPlaying(1, 6);
 OnPhone(2, 0, 9);
 BackAt(1, 6.1);
@@ -5585,6 +5618,8 @@ Check("cut off twice: nothing changed elsewhere the second time, so where it sta
 // a Stop isn't the place when the other device's play changed the book
 // - since this play's last recorded place, where it only repeats its place;
 // - since this play was last heard, where it is at another place and said it plays then, over 35 s ago.
+// The events of some reports after one that said it plays hold the place Jellyfin counted since then: the rule goes by
+// what the app sent.
 // Returns what went wrong first, or null.
 async Task<string?> RandomPlays(int seed)
 {
@@ -5614,6 +5649,7 @@ async Task<string?> RandomPlays(int seed)
         var repeats = place[d] is not null && random.Next(3) == 0;
         var at = repeats ? place[d]!.Value : next += 0.1;
         var paused = random.Next(3) == 0;
+        var counted = n < Events && playing[d] && place[d] is not null && random.Next(3) == 0;
         stoppedNow += TimeSpan.FromSeconds(gap);
         var unheard = playing[d] && stoppedNow - heardAt[d] > TimeSpan.FromSeconds(35);
         if (!((repeats || unheard) && changed[1 - d] > (repeats ? recorded[d] : heard[d])))
@@ -5626,18 +5662,24 @@ async Task<string?> RandomPlays(int seed)
             (book, recorded[d]) = (at, n);
         }
 
+        var countedTo = Prog(againFiles[1], place[d] ?? 0, paused, devices[d].PlayId, devices[d].On);
+        countedTo.PlaybackPositionTicks += gap * TimeSpan.TicksPerSecond;
         (heard[d], heardAt[d], playing[d], place[d]) = (n, stoppedNow, !paused, at);
         JellyfinSaves(againFiles[1], at);
         if (n == Events)
         {
             Raise("PlaybackStopped", Stop(againFiles[1], at, on: devices[d].On, playSessionId: devices[d].PlayId));
         }
+        else if (counted)
+        {
+            Raise("PlaybackProgress", countedTo, sessionPaused: false, sent: at);
+        }
         else
         {
             Raise("PlaybackProgress", Prog(againFiles[1], at, paused, devices[d].PlayId, devices[d].On));
         }
 
-        trace.Add($"{devices[d].PlayId} +{gap}s {(n == Events ? "stops" : paused ? "paused" : "plays")} at {at:0.0}");
+        trace.Add($"{devices[d].PlayId} +{gap}s {(n == Events ? "stops" : paused ? "paused" : "plays")} at {at:0.0}{(counted ? ", counted on" : "")}");
         if (svc.GetResume(relisten, user) is not { IsStarted: true, IsFinished: false, FileIndex: 1, PositionTicks: var ticks } || ticks != TimeSpan.FromMinutes(book).Ticks)
         {
             return $"run {seed}: {string.Join("; ", trace)}: the place is {PlaceNow()}, not {book:0.0}";
@@ -10842,6 +10884,7 @@ Check("recently added: settings from a page read before the pass ended don't bri
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
 await LibraryRenameTests.Run(Check, dogEarPlugin, overrides);
 LatestRowsTests.Run(Check, dogEarPlugin, overrides);
+await SentPlaceTests.Run(Check);
 LibraryFollowTests.Run(Check, dogEarPlugin);
 
 // ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)
