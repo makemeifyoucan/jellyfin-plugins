@@ -31,15 +31,16 @@ public sealed class LibraryIntegration : IHostedService
     private volatile bool _uninstalled;
 
     private const int UninstallTries = 3;
+    private static readonly TimeSpan UninstallTime = TimeSpan.FromSeconds(10); // no try begins after it
 
     // Whether the last save of the record failed. The plugin holds the record all the same, so it looks saved: the next pass
     // saves it again.
     private bool _recordUnsaved;
 
-    // A pass that failed, or left something undone, runs again after RetryIn; StopAsync stops it (a Restart).
+    // A pass that failed, or left something undone, runs again later; StopAsync stops it (a Restart).
     private readonly object _retryLock = new();
     private Timer? _retry;
-    private int _failed; // the passes since the last that did all of its work; under _gate
+    private int _unsavedPasses; // how many passes on end left a user's list unsaved; under _gate
     private volatile bool _stopped;
 
     // 1 while a pass a library's change asked for hasn't begun: the changes that come until then (a rename raises
@@ -59,11 +60,11 @@ public sealed class LibraryIntegration : IHostedService
     /// <summary>Gets or sets how long after a start its pass runs: libraries may not be loaded the instant the server starts (tests shorten it).</summary>
     public static TimeSpan StartDelay { get; set; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>Gets or sets how long after a pass that failed, or couldn't save one user's list, it runs again: longer when it goes on failing (tests shorten it).</summary>
+    /// <summary>Gets or sets how long after a pass that failed, or couldn't save one user's list, it runs again (tests shorten it).</summary>
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(60);
 
-    // Longer each time, up to ten times: one that can never be saved doesn't fill the log.
-    private TimeSpan RetryIn => RetryAfter * Math.Min(1 << Math.Min(_failed, 4), 10);
+    // For a user's list, longer each time, up to ten times: one that can never be saved doesn't fill the log.
+    private TimeSpan UnsavedRetryAfter => RetryAfter * Math.Min(1 << Math.Min(_unsavedPasses, 4), 10);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -130,7 +131,7 @@ public sealed class LibraryIntegration : IHostedService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings stay as they are, and are checked again in {Seconds} seconds", RetryIn.TotalSeconds);
+            _logger.LogWarning(ex, "DogEar couldn't read Jellyfin's library list: its settings stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
             return null;
         }
 
@@ -199,10 +200,12 @@ public sealed class LibraryIntegration : IHostedService
         return false;
     }
 
-    // Tried again a moment later when something couldn't be saved (Jellyfin's database busy): no pass comes after it.
+    // Tried again a moment later when something couldn't be saved (Jellyfin's database busy): no pass comes after it. Not for
+    // long: the dashboard waits for the uninstall.
     private async Task<bool> RemoveAllAsync(Plugin plugin, Func<PluginConfiguration> settings)
     {
-        for (var tries = 1; tries <= UninstallTries; tries++)
+        var began = Environment.TickCount64;
+        for (var tries = 1; tries <= UninstallTries && Environment.TickCount64 - began < UninstallTime.TotalMilliseconds; tries++)
         {
             if (tries > 1)
             {
@@ -222,7 +225,7 @@ public sealed class LibraryIntegration : IHostedService
             }
         }
 
-        _logger.LogError("DogEar couldn't take all of its Recently Added exclusions out of users' home settings (the warnings above say why): an audiobook library can stay out of a user's Recently Added until it is ticked again in that user's Settings, Home");
+        _logger.LogError("DogEar couldn't finish taking its Recently Added exclusions out of users' home settings: for each user a warning above names, an audiobook library stays out of Recently Added until it is ticked again in that user's Settings, Home");
         return false;
     }
 
@@ -236,6 +239,7 @@ public sealed class LibraryIntegration : IHostedService
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         var done = false;
+        var again = RetryAfter;
         try
         {
             if (!uninstall && _uninstalled)
@@ -267,11 +271,20 @@ public sealed class LibraryIntegration : IHostedService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "DogEar: could not update home settings for {User}; {Next}", user.Username, uninstall ? $"the uninstall tries {UninstallTries} times" : $"it tries again in {RetryIn.TotalSeconds} seconds");
+                    if (uninstall)
+                    {
+                        _logger.LogWarning(ex, "DogEar: could not update home settings for {User}", user.Username);
+                    }
+                    else
+                    {
+                        _logger.LogWarning(ex, "DogEar: could not update home settings for {User}: it tries again in {Seconds} seconds", user.Username, UnsavedRetryAfter.TotalSeconds);
+                    }
+
                     next[user.Id] = added;
                 }
             }
 
+            (again, _unsavedPasses) = next.Count > 0 ? (UnsavedRetryAfter, _unsavedPasses + 1) : (RetryAfter, 0);
             if (_recordUnsaved || next.Count != record.Count)
             {
                 _recordUnsaved = true;
@@ -285,13 +298,9 @@ public sealed class LibraryIntegration : IHostedService
         }
         finally
         {
-            if (done)
+            if (!done && !uninstall)
             {
-                _failed = 0;
-            }
-            else if (!uninstall)
-            {
-                RetryLater(); // nothing else runs a pass until a setting or a library changes
+                RetryLater(again); // nothing else runs a pass until a setting or a library changes
             }
 
             _gate.Release();
@@ -302,6 +311,7 @@ public sealed class LibraryIntegration : IHostedService
     private async Task TakeOutAsync(Guid userId, HashSet<Guid> added)
     {
         // As they are now: the save writes all of the user's settings, and those of the users before may have taken a while.
+        // Known limit: a change the user makes in the moment between this and the save is lost. Jellyfin's lock is its own.
         if (_users.GetUserById(userId) is not { } user)
         {
             return;
@@ -362,7 +372,7 @@ public sealed class LibraryIntegration : IHostedService
         }
     }
 
-    private void RetryLater()
+    private void RetryLater(TimeSpan after)
     {
         lock (_retryLock)
         {
@@ -372,8 +382,7 @@ public sealed class LibraryIntegration : IHostedService
             }
 
             _retry ??= new Timer(_ => _ = ApplyLoggedAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _retry.Change(RetryIn, Timeout.InfiniteTimeSpan);
-            _failed++;
+            _retry.Change(after, Timeout.InfiniteTimeSpan);
         }
     }
 

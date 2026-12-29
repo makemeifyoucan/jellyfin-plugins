@@ -14646,14 +14646,21 @@ foreach (var failures in new[] { 1, int.MaxValue })
         SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(50));
         await lostIntegration.ApplyAsync();
         await Task.Delay(1500);
+        var lostTries = Volatile.Read(ref lostSaves);
+        failVirtualFolders = true;
+        SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(200));
+        await lostIntegration.ApplyAsync(); // the library list unreadable for a moment: that waits no longer than ever
+        failVirtualFolders = false;
+        var lostSoon = Soon(() => Volatile.Read(ref lostSaves) > lostTries, 1200);
         await lostIntegration.StopAsync(default);
         SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
-        Check("recently added: a user's list that can never be saved is tried less and less often", lostSaves is >= 2 and <= 7, lostSaves.ToString());
+        Check("recently added: a user's list that can never be saved is tried less and less often", lostTries is >= 2 and <= 7, lostTries.ToString());
+        Check("library list: unreadable for a moment while a user's list can't be saved: read again after the usual wait", lostSoon, null);
     }
 
     Uninstall(lostIntegration);
     var lostSaid = lostLines.Any(l => l.Contains("removed its Recently Added exclusions", StringComparison.Ordinal));
-    var lostError = lostLines.Any(l => l.StartsWith("Error: DogEar couldn't take all of its Recently Added exclusions out", StringComparison.Ordinal));
+    var lostError = lostLines.Any(l => l.StartsWith("Error: DogEar couldn't finish taking its Recently Added exclusions out", StringComparison.Ordinal));
     Check(failures == 1 ? "uninstall: a user's list that couldn't be saved at first is taken care of all the same" : "uninstall: a user's list that can't be saved is logged as such, not as removed",
         failures == 1 ? lostConfig.LatestItemsExcludes.Length == 0 && lostSaid && !lostError : lostError && !lostSaid, $"{lostConfig.LatestItemsExcludes.Length} {lostSaid} {lostError} {lostSaves}");
 }
