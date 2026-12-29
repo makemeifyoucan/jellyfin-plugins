@@ -224,19 +224,7 @@ public sealed class RenameTracker : IHostedService
             _waits = false;
             var readAt = DateTime.UtcNow; // before the books are read: what is heard as the pass runs is of the files there by then
             var books = _index.GetBooks();
-            var files = new Dictionary<Guid, (Book Book, int Index)>();
-            var byId = new Dictionary<Guid, Book>();
-            var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
-            foreach (var b in books)
-            {
-                byId.TryAdd(b.Id, b);
-                byPath.TryAdd(b.Key, b);
-                for (var i = 0; i < b.Files.Count; i++)
-                {
-                    files[b.Files[i].Id] = (b, i);
-                }
-            }
-
+            var (files, byId, byPath) = LookUps(books);
             var keyed = new FilesByKey(files, _lastKeys, readAt, _reading);
             foreach (var b in books)
             {
@@ -302,6 +290,25 @@ public sealed class RenameTracker : IHostedService
         {
             _gate.Release();
         }
+    }
+
+    // The index's files by id, each with its book and its number in it, and the books by id and by path.
+    private static (Dictionary<Guid, (Book Book, int Index)> Files, Dictionary<Guid, Book> ById, Dictionary<string, Book> ByPath) LookUps(IReadOnlyList<Book> books)
+    {
+        var files = new Dictionary<Guid, (Book Book, int Index)>();
+        var byId = new Dictionary<Guid, Book>();
+        var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
+        foreach (var b in books)
+        {
+            byId.TryAdd(b.Id, b);
+            byPath.TryAdd(b.Key, b);
+            for (var i = 0; i < b.Files.Count; i++)
+            {
+                files[b.Files[i].Id] = (b, i);
+            }
+        }
+
+        return (files, byId, byPath);
     }
 
     // What is stored for a file or book of the index gets its file's key as it is now. Kept as it was when stored, it no

@@ -147,10 +147,18 @@ public sealed class BookProcessor
             return false; // looked up again once unlocked
         }
 
-        if (answered || complete)
+        NoteSearch(book, attempt, settings, matched: c is not null, done: answered || complete, complete);
+
+        return c is not null;
+    }
+
+    // What is kept of a book's search, for the next pass: whether it is asked again, and when. done: nothing is left to ask.
+    private void NoteSearch(Book book, string attempt, string settings, bool matched, bool done, bool complete)
+    {
+        if (done)
         {
             _state.MarkTried(attempt, complete);
-            if (c is null && item is not Folder)
+            if (!matched && book.Representative is not Folder)
             {
                 _state.MarkUnmatched(book.Key, settings);
             }
@@ -162,13 +170,11 @@ public sealed class BookProcessor
         else
         {
             _unasked.Set(attempt, true);
-            if (c is not null && item is not Folder)
+            if (matched && book.Representative is not Folder)
             {
                 _state.MarkSearchFailed(book.Key); // matched now, but not wholly: to be asked for whatever the settings
             }
         }
-
-        return c is not null;
     }
 
     private bool AskedLately(string attempt) => _state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _);

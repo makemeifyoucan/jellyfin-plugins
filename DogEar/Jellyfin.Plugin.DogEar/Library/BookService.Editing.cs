@@ -134,14 +134,23 @@ public sealed partial class BookService
             return false;
         }
 
-        if (_overrides.Get(book.Key) is not null)
+        if (HasRecord(book.Key))
         {
             return seen.Waiting.Contains(book.Key);
         }
 
-        return seen.MayBe.Contains(book.Id) ? seen.Waiting.Any(HasRecord)
-            : !seen.Since.ContainsKey(book.Id) && _index.GetBooks().Select(b => b.Key).ToHashSet(StringComparer.Ordinal) is var listed
-                && seen.Paths.Any(path => !listed.Contains(path) && HasRecord(path)) && LeftRecord(book) is null;
+        if (seen.MayBe.Contains(book.Id))
+        {
+            return seen.Waiting.Any(HasRecord);
+        }
+
+        if (seen.Since.ContainsKey(book.Id))
+        {
+            return false;
+        }
+
+        var listed = _index.GetBooks().Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        return seen.Paths.Any(path => !listed.Contains(path) && HasRecord(path)) && LeftRecord(book) is null;
 
         bool HasRecord(string path) => _overrides.Get(path) is not null;
     }

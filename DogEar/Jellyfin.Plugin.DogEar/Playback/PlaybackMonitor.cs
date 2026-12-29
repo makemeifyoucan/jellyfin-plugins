@@ -180,17 +180,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var turn = _turns.Of(e); // null while auto-resume is off
         if (e.Session is { } playing)
         {
-            lock (_lateStop)
-            {
-                // File 1 started again: its Stop is a place again, not the late one of a jump that landed. A start that
-                // reached Jellyfin before the jump's own, raised late, leaves both jumps alone.
-                _landed.TryTake(playing.Id, j => j.ItemId == e.Item?.Id && !Older(turn, j));
-                if (_jumps.TryGet(playing.Id, out var taken) && !Older(turn, taken) && _jumps.TryTake(playing.Id, j => ReferenceEquals(j, taken))
-                    && e.Item?.Id != taken.ItemId)
-                {
-                    _landed.Set(playing.Id, taken);
-                }
-            }
+            NoteJumpAtStart(playing.Id, e.Item?.Id, turn);
         }
 
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
@@ -215,43 +205,13 @@ public sealed partial class PlaybackMonitor : IHostedService
         {
             lock (_lateStop)
             {
-                var start = _books.Unheard.Started(u.Id, e.Session.DeviceId, item.Id, playId, startedAt, ListeningClock());
-                if (start.Left)
+                var started = StartedFor(e, book, u, playId, startedAt, page);
+                pick ??= started.Pick;
+                left |= started.Left && u == e.Users[0];
+                if (started.Left)
                 {
-                    // Told after its Stop: nothing plays. Its Stop put back what Jellyfin has dated again now (SessionManager.cs
-                    // v12.4 lines 852-855).
-                    _books.PutBackUnheard(u, item, start.Before, dropMark: false);
-                    left |= u == e.Users[0];
                     continue;
                 }
-
-                _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
-                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
-                if (start.AskedAt is { } askedAt)
-                {
-                    _books.PlayedAgain(u.Id, item.Id, playId, askedAt);
-                }
-
-                // Not at the start of another play asked for before it: that one's own is to come.
-                if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, u, e.Session.DeviceId, item.Id, playId, startedAt))
-                {
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(_playIds.TryGet((u.Id, e.Session.Id), out var ids) ? ids : [], playId));
-                }
-
-                NotePlayId((u.Id, e.Session.Id), playId);
-
-                FinishPrevious(book, u, e.Session, item.Id, page, start.AskedAt);
-                var played = _books.PlayedInJellyfin(u, item);
-                bool? elsewhere = _store.Get(u.Id, item.Id) is null ? PlaceElsewhere(book, u, item, startedAt, played) : null;
-                if (elsewhere == true && startedAt < StartedAtBeginningTicks && !played)
-                {
-                    // Jellyfin has dated it now (SessionManager.cs v12.4 lines 852-855), which would make it the place.
-                    _books.PutBackJellyfinCopy(u, item);
-                }
-
-                var picked = _books.TakePick(u.Id, book, item.Id, e.Session.DeviceId);
-                pick ??= picked;
-                NotePlace((u.Id, e.Session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()) { Start = startedAt });
             }
 
             _reports.Set((u.Id, SessionOf(e, playId), item.Id), new Report(ListeningClock(), startedAt, false));
@@ -275,6 +235,65 @@ public sealed partial class PlaybackMonitor : IHostedService
         }
 
         Resume(e.Session, book, user, item, turn, false, startedAt, pick is not null);
+    }
+
+    // The jumps of a session whose book file, or anything else, starts.
+    private void NoteJumpAtStart(string sessionId, Guid? itemId, Turn? turn)
+    {
+        lock (_lateStop)
+        {
+            // File 1 started again: its Stop is a place again, not the late one of a jump that landed. A start that
+            // reached Jellyfin before the jump's own, raised late, leaves both jumps alone.
+            _landed.TryTake(sessionId, j => j.ItemId == itemId && !Older(turn, j));
+            if (_jumps.TryGet(sessionId, out var taken) && !Older(turn, taken) && _jumps.TryTake(sessionId, j => ReferenceEquals(j, taken))
+                && itemId != taken.ItemId)
+            {
+                _landed.Set(sessionId, taken);
+            }
+        }
+    }
+
+    // One user's share of a book file's start: the file they picked it at, if they did, and whether they had left it already.
+    // Under _lateStop.
+    private (BookService.Pick? Pick, bool Left) StartedFor(PlaybackProgressEventArgs e, Book book, User user, string? playId, long startedAt, string? page)
+    {
+        var (item, session) = (e.Item, e.Session);
+        var start = _books.Unheard.Started(user.Id, session.DeviceId, item.Id, playId, startedAt, ListeningClock());
+        if (start.Left)
+        {
+            // Told after its Stop: nothing plays. Its Stop put back what Jellyfin has dated again now (SessionManager.cs
+            // v12.4 lines 852-855).
+            _books.PutBackUnheard(user, item, start.Before, dropMark: false);
+            return (null, true);
+        }
+
+        _startedOver.TryTake((user.Id, session.Id, book.Id));
+        _plays.Set((user.Id, session.Id, item.Id), new Play(ListeningClock(), DateTime.UtcNow, !string.IsNullOrEmpty(playId), null));
+        if (start.AskedAt is { } askedAt)
+        {
+            _books.PlayedAgain(user.Id, item.Id, playId, askedAt);
+        }
+
+        // Not at the start of another play asked for before it: that one's own is to come.
+        if ((start.AskedAt is null || start.FromStart) && _books.StartedPlaying(book, user, session.DeviceId, item.Id, playId, startedAt))
+        {
+            _startedOver.Set((user.Id, session.Id, book.Id), new StartOver(_playIds.TryGet((user.Id, session.Id), out var ids) ? ids : [], playId));
+        }
+
+        NotePlayId((user.Id, session.Id), playId);
+
+        FinishPrevious(book, user, session, item.Id, page, start.AskedAt);
+        var played = _books.PlayedInJellyfin(user, item);
+        bool? elsewhere = _store.Get(user.Id, item.Id) is null ? PlaceElsewhere(book, user, item, startedAt, played) : null;
+        if (elsewhere == true && startedAt < StartedAtBeginningTicks && !played)
+        {
+            // Jellyfin has dated it now (SessionManager.cs v12.4 lines 852-855), which would make it the place.
+            _books.PutBackJellyfinCopy(user, item);
+        }
+
+        var picked = _books.TakePick(user.Id, book, item.Id, session.DeviceId);
+        NotePlace((user.Id, session.Id, item.Id), new LastPlace(e.PlaybackPositionTicks, DateTime.UtcNow, played ? DateTime.UtcNow : null, elsewhere, picked is { } p ? p.Ticks ?? startedAt : null, page, ListeningClock()) { Start = startedAt });
+        return (picked, false);
     }
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
@@ -309,22 +328,10 @@ public sealed partial class PlaybackMonitor : IHostedService
     {
         var itemId = e.Item.Id;
         var session = e.Session;
-        if (!string.IsNullOrEmpty(playId) && session is not null)
+        if (session is not null && !string.IsNullOrEmpty(playId) && OfPlayBeforeStartOver(user, session, ref book, itemId, playId, pos))
         {
-            if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook
-                && _startedOver.TryGet((user.Id, session.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(playId))
-            {
-                // The play before a "Play from beginning" here, reported before its Stop and handled after the start
-                // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
-                // 830, 961): its place was cleared (dogear-bug-start-over-late-report-of-play-before).
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: true);
-                return;
-            }
-
-            if (NotePlayId((user.Id, session.Id), playId))
-            {
-                _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId, pos);
-            }
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: true);
+            return; // its place was cleared
         }
 
         var last = LastPlaceOrStanding(e, user, ref book);
@@ -347,11 +354,9 @@ public sealed partial class PlaybackMonitor : IHostedService
                 NotePlace((user.Id, session.Id, itemId), known with { Ticks = pos, Heard = DateTime.UtcNow, Page = page, Playing = playing });
             }
 
-            var told = _books.Unheard.Reported(user.Id, session.DeviceId, itemId, playId, pos, e.IsPaused, ListeningClock());
-            _books.NoteHeard(user, itemId, told);
-            if (told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked))
+            if (NothingHeardYet(e, session, user, playId, pos, marked))
             {
-                return; // nothing of this play was heard yet
+                return;
             }
         }
 
@@ -394,6 +399,33 @@ public sealed partial class PlaybackMonitor : IHostedService
         {
             NotePlace((user.Id, session.Id, itemId), new LastPlace(pos, DateTime.UtcNow, last?.MarkedAtStart, null, Page: page, Playing: playing) { Start = last?.Start });
         }
+    }
+
+    // Whether a report is of the play before a "Play from beginning" here, sent before its Stop and handled after the start
+    // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines 830, 961;
+    // dogear-bug-start-over-late-report-of-play-before). Any other's id is noted, a play going on under a new one too.
+    private bool OfPlayBeforeStartOver(User user, SessionInfo session, ref Book? book, Guid itemId, string playId, long pos)
+    {
+        if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(itemId)) is { } playing
+            && _startedOver.TryGet((user.Id, session.Id, playing.Id), out var startOver) && startOver.ReportOfPlayBefore(playId))
+        {
+            return true;
+        }
+
+        if (NotePlayId((user.Id, session.Id), playId))
+        {
+            _books.PlaysOnAs(user.Id, itemId, session.DeviceId, playId, pos);
+        }
+
+        return false;
+    }
+
+    // Whether nothing of a report's play was heard yet, with what Jellyfin had put back.
+    private bool NothingHeardYet(PlaybackProgressEventArgs e, SessionInfo session, User user, string? playId, long pos, bool marked)
+    {
+        var told = _books.Unheard.Reported(user.Id, session.DeviceId, e.Item.Id, playId, pos, e.IsPaused, ListeningClock());
+        _books.NoteHeard(user, e.Item.Id, told);
+        return told.Unheard && _books.PutBackUnheard(user, e.Item, told.Before, dropMark: marked);
     }
 
     // Whether a file in its first seconds, with the book's place in another, takes the place now, as the listener picked it:

@@ -71,9 +71,7 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 var rest = buffer.AsSpan(at, count - at);
                 var frame = Frame(rest);
 
-                // The first of a run; or, right after a frame, the last before a run of another kind, where files were joined.
-                if (inTag > 0 ? Runs(rest, RunInTag)
-                    : Runs(rest, 1) || (gap == 0 && !beside && frame.Length > 0 && frame.Length < rest.Length && Runs(rest[frame.Length..], 1)))
+                if (inTag > 0 ? Runs(rest, RunInTag) : Starts(rest, frame, afterFrame: gap == 0 && !beside))
                 {
                     EndGap(false);
                     inTag = 0;
@@ -88,28 +86,14 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
                 }
                 else if (inTag > 0)
                 {
-                    // On to where a frame's header can start.
-                    var skip = rest[1..].IndexOf((byte)0xFF) is >= 0 and var ahead ? ahead + 1 : rest.Length;
-                    skip = (int)Math.Min(inTag, skip);
+                    var skip = (int)Math.Min(inTag, ToNextHeader(rest));
                     inTag -= skip;
                     at += skip;
                 }
                 else if (Tag(rest) is > 0 and var tag)
                 {
                     EndGap(true);
-                    var end = file.Position - (count - at) + tag;
-                    if (!await EndsAtAsync(file, end - tag, end, ct).ConfigureAwait(false))
-                    {
-                        inTag = tag;
-                    }
-                    else if (tag <= count - at)
-                    {
-                        at += (int)tag;
-                    }
-                    else
-                    {
-                        (file.Position, at) = (end, count);
-                    }
+                    (at, inTag) = await PastTagAsync(file, tag, at, count, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -140,6 +124,33 @@ public sealed record SoundFrames(long Bytes, double Seconds, long LostBytes)
             lost += harmless ? 0 : gap;
             (gap, beside) = (0, atTag);
         }
+    }
+
+    // Whether a frame here is one of the sound: the first of a run; or, right after a frame, the last before a run of another
+    // kind, where files were joined.
+    private static bool Starts(ReadOnlySpan<byte> rest, (int Length, double Seconds) frame, bool afterFrame) =>
+        Runs(rest, 1) || (afterFrame && frame.Length > 0 && frame.Length < rest.Length && Runs(rest[frame.Length..], 1));
+
+    // The bytes to where a frame's header can start next.
+    private static int ToNextHeader(ReadOnlySpan<byte> rest) => rest[1..].IndexOf((byte)0xFF) is >= 0 and var ahead ? ahead + 1 : rest.Length;
+
+    // Where in the buffer to go on after a tag at this place in it: past the tag, or past the buffer when the tag ends later,
+    // with the file there; or right here, with the bytes the tag says it has, when it doesn't end where it says.
+    private static async Task<(int At, long InTag)> PastTagAsync(FileStream file, long tag, int at, int count, CancellationToken ct)
+    {
+        var end = file.Position - (count - at) + tag;
+        if (!await EndsAtAsync(file, end - tag, end, ct).ConfigureAwait(false))
+        {
+            return (at, tag);
+        }
+
+        if (tag <= count - at)
+        {
+            return (at + (int)tag, 0);
+        }
+
+        file.Position = end;
+        return (count, 0);
     }
 
     // Whether a tag ends where it says: sound or a tag starts there, or the file ends. Not when sound runs up to there from

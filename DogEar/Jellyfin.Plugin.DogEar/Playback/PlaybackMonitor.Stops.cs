@@ -100,93 +100,104 @@ public sealed partial class PlaybackMonitor
             || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
-            var last = LastPlaceOf(e, user);
-            var marked = MarkedNow(e, user, last);
-            if (e.PlaybackPositionTicks is long stoppedAt)
-            {
-                if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, playId))
-                {
-                    _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
-                    continue; // Jellyfin's idle Stop after a late report (_plays)
-                }
-
-                CountListening(e, playId, user, ref book, stoppedAt, paused: true, stopped: true);
-            }
-            else if (IdleStopOfNoPlace(e))
-            {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
-                continue;
-            }
-
-            if (NeverHeard(e, playId, user, ref book, marked))
-            {
-                continue;
-            }
-
-            if (StopOfPlayBefore(e, playId, user, ref book))
-            {
-                continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
-            }
-
-            if (MovedOnSince(e, user, ref book, last))
-            {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
-                continue;
-            }
-
-            var finished = StoppedAtEnd(e, ref book);
-            if (!finished && _books.JustFinished(user.Id, e.Item.Id, playId))
-            {
-                _books.PutBackJellyfinCopy(user, e.Item);
-                continue; // the stop that follows Mark played or the player's finish (skipped end credits, Start now in Up next)
-            }
-
-            if (!finished && e.PlayedToCompletion)
-            {
-                book ??= _books.Index.FindByAnyId(e.Item.Id);
-                finished = book is not null && NextStarted(book, user, e.Session?.Id, e.Item.Id);
-                if (!finished && e.Session is { } completed)
-                {
-                    _completeStops.Set((user.Id, completed.Id, e.Item.Id), true);
-                }
-            }
-
-            var unmoved = last?.Ticks == ticks; // stopped where it started: jellyfin-web reports a file it couldn't load so (below)
-            var prior = _store.Get(user.Id, e.Item.Id);
-            var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last)
-                && (unmoved || !TakesPlace(e, user, ref book, ref prior, last));
-            if (elsewhere || (!finished && jumpPending))
-            {
-                // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
-                // (Jellyfin's idle Stop), or a file stopped in its first seconds with the place in another.
-                PutBackAwayFromPlace(user, e.Item, prior is not null, elsewhere, marked);
-                continue;
-            }
-
-            if (!finished && ticks < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > ticks)
-            {
-                // Stopped almost immediately after a resume: keep the earlier position, in Jellyfin's copy too.
-                _books.PutBackJellyfinCopy(user, e.Item);
-                continue;
-            }
-
-            // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
-            // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
-            // yet gets none: the book stays where it was.
-            if (!finished && ticks < StartedAtBeginningTicks && prior is null && unmoved)
-            {
-                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
-                continue;
-            }
-
-            SetProgress(user, e, ref book, finished ? runtime : ticks, finished);
-            if (HeardBefore(e, user, ref book, last) is { } heard)
-            {
-                _store.DateBack(user.Id, e.Item.Id, e.Session?.DeviceId, prior?.T, heard); // only now, so that a finish counted
-            }
+            StoppedFor(e, playId, user, ref book, ticks, runtime, jumpPending);
         }
 
         return true;
+    }
+
+    // One user's share of a Stop of a book file (Stopped). jumpPending: it was file 1's, of a jump. Under _lateStop.
+    private void StoppedFor(PlaybackStopEventArgs e, string? playId, User user, ref Book? book, long ticks, long runtime, bool jumpPending)
+    {
+        var last = LastPlaceOf(e, user);
+        var marked = MarkedNow(e, user, last);
+        if (e.PlaybackPositionTicks is long stoppedAt)
+        {
+            if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, playId))
+            {
+                _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
+                return; // Jellyfin's idle Stop after a late report (_plays)
+            }
+
+            CountListening(e, playId, user, ref book, stoppedAt, paused: true, stopped: true);
+        }
+        else if (IdleStopOfNoPlace(e))
+        {
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
+            return;
+        }
+
+        // Or of the play before a "Play from beginning" here, stopped late: its place was cleared.
+        if (NeverHeard(e, playId, user, ref book, marked) || StopOfPlayBefore(e, playId, user, ref book))
+        {
+            return;
+        }
+
+        if (MovedOnSince(e, user, ref book, last))
+        {
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
+            return;
+        }
+
+        var finished = StoppedAtEnd(e, ref book);
+        if (!finished && _books.JustFinished(user.Id, e.Item.Id, playId))
+        {
+            _books.PutBackJellyfinCopy(user, e.Item);
+            return; // the stop that follows Mark played or the player's finish (skipped end credits, Start now in Up next)
+        }
+
+        if (!finished && e.PlayedToCompletion)
+        {
+            finished = CompletedIntoNext(e, user, ref book);
+        }
+
+        var unmoved = last?.Ticks == ticks; // stopped where it started: jellyfin-web reports a file it couldn't load so (below)
+        var prior = _store.Get(user.Id, e.Item.Id);
+        var elsewhere = !finished && StillElsewhere(book, user, e.Item, ticks, prior is not null, last)
+            && (unmoved || !TakesPlace(e, user, ref book, ref prior, last));
+        if (elsewhere || (!finished && jumpPending))
+        {
+            // As at such a report (Reported): file 1 stopped at its start while its jump is on its way or held
+            // (Jellyfin's idle Stop), or a file stopped in its first seconds with the place in another.
+            PutBackAwayFromPlace(user, e.Item, prior is not null, elsewhere, marked);
+            return;
+        }
+
+        if (!finished && ticks < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > ticks)
+        {
+            // Stopped almost immediately after a resume: keep the earlier position, in Jellyfin's copy too.
+            _books.PutBackJellyfinCopy(user, e.Item);
+            return;
+        }
+
+        // Stopped at a file's beginning, where it started: nothing of it was heard. jellyfin-web reports a file it couldn't
+        // load as started and, a moment on, stopped there (playbackmanager.js v12.4 lines 2768-2779). One without a place
+        // yet gets none: the book stays where it was.
+        if (!finished && ticks < StartedAtBeginningTicks && prior is null && unmoved)
+        {
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
+            return;
+        }
+
+        SetProgress(user, e, ref book, finished ? runtime : ticks, finished);
+        if (HeardBefore(e, user, ref book, last) is { } heard)
+        {
+            _store.DateBack(user.Id, e.Item.Id, e.Session?.DeviceId, prior?.T, heard); // only now, so that a finish counted
+        }
+    }
+
+    // Whether a Stop short of the file's end that says the file was completed finishes it: the book's next file has started.
+    // When it hasn't, that is noted for a start still to come (FinishPrevious).
+    private bool CompletedIntoNext(PlaybackStopEventArgs e, User user, ref Book? book)
+    {
+        book ??= _books.Index.FindByAnyId(e.Item.Id);
+        var finished = book is not null && NextStarted(book, user, e.Session?.Id, e.Item.Id);
+        if (!finished && e.Session is { } completed)
+        {
+            _completeStops.Set((user.Id, completed.Id, e.Item.Id), true);
+        }
+
+        return finished;
     }
 
     // Whether a Stop ends a play nobody heard anything of (UnheardPlays), with what Jellyfin had put back, and the place a

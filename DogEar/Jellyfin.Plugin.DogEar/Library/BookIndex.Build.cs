@@ -109,7 +109,7 @@ public sealed partial class BookIndex
         }
 
         // A list that can't be read fails the build, which is tried again: an empty one would list no books.
-        if (!TryGetLibraries(out var libraries))
+        if (TryCurrentLibraries() is not { } libraries)
         {
             throw new LibrariesUnreadableException();
         }
@@ -120,17 +120,16 @@ public sealed partial class BookIndex
         var librariesOf = new Dictionary<string, List<Guid>>(StringComparer.Ordinal); // by the book's key
         // One library's folder can be inside another's: a book's folders are read from the deepest of all, as RootOf does, not
         // from that of whichever library comes first.
-        var roots = libraries.SelectMany(l => l.Locations).ToList();
-        foreach (var (libId, _, locations) in libraries)
+        foreach (var (libId, _, locations) in libraries.List)
         {
             var items = _libraryManager.GetItemList(InLibrary(libId, locations, BaseItemKind.AudioBook));
 
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
             var kept = _kept;
-            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, roots).Where(g => g.Key != kept?.Key);
+            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, libraries.Roots).Where(g => g.Key != kept?.Key);
             if (kept?.LibraryIds.Contains(libId) == true)
             {
-                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, roots));
+                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, libraries.Roots));
             }
 
             foreach (var group in groups)

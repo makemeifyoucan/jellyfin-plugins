@@ -128,9 +128,9 @@ public sealed partial class BookService
     private (int File, long Ticks) SameListenFrom(Book book, ResumePoint here)
     {
         var begins = StartOfStory(book, NewPlan(book));
-        var heard = book.StartOf(here.FileIndex) + here.PositionTicks - book.StartOf(begins.StartIndex) - begins.StartPositionTicks;
-        var place = here.PositionTicks - Math.Min(LongestRewindTicks, Math.Max(0, heard) / 2);
-        return place >= 0 ? (here.FileIndex, place) : book.Locate(book.StartOf(here.FileIndex) + place);
+        var heard = here.BookPositionTicks - book.StartOf(begins.StartIndex) - begins.StartPositionTicks;
+        var back = Math.Min(LongestRewindTicks, Math.Max(0, heard) / 2);
+        return back <= here.PositionTicks ? (here.FileIndex, here.PositionTicks - back) : book.Locate(here.BookPositionTicks - back);
     }
 
     /// <summary>Marks every file of the book played. <paramref name="byHand"/>: Mark played, which an early Mark unplayed takes back; false when the player played the book to its end.</summary>

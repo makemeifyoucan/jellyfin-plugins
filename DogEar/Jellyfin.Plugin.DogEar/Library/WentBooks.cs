@@ -520,9 +520,12 @@ internal sealed class WentBooks(Func<Guid, bool?> gone)
             TakeOpen(file, WhereItWas(file) is >= 0 and var at && (!byLength || SameLength(file, open[at]) == true) ? at : -1);
         }
 
-        foreach (var file in byLength ? left.Where(f => !files.ContainsKey(f.Id)).ToList() : [])
+        if (byLength)
         {
-            TakeOpen(file, open.FindIndex(f => SameLength(file, f) == true));
+            foreach (var file in left.Where(f => !files.ContainsKey(f.Id)))
+            {
+                TakeOpen(file, open.FindIndex(f => SameLength(file, f) == true));
+            }
         }
 
         return files;
