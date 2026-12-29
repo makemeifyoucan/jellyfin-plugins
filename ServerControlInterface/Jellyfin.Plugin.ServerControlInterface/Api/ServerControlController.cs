@@ -70,7 +70,7 @@ public sealed class ServerControlController : ControllerBase
     {
         if (request.BootId is not null && request.BootId != _restart.BootId)
         {
-            return StatusCode(StatusCodes.Status412PreconditionFailed); // Jellyfin has restarted since: once more may not be wanted
+            return NotAsShown(); // Jellyfin has restarted since: once more may not be wanted
         }
 
         var by = Requester.NameOf(User);
@@ -110,13 +110,24 @@ public sealed class ServerControlController : ControllerBase
     // asker wasn't shown, unless it was missed: 412.
     private ActionResult Scheduled(RestartPlan plan, RestartRequest request) =>
         _restart.Schedule(plan, request.Replaces) ? Ok(PlanLine.From(plan))
-            : _restart.IsRestarting ? Conflict(Refused) : StatusCode(StatusCodes.Status412PreconditionFailed);
+            : _restart.IsRestarting ? Conflict(Refused) : NotAsShown();
 
-    /// <summary>Shuts Jellyfin down now, noting who asked (the Shut down dialog; Jellyfin's own /System/Shutdown notes nobody).</summary>
+    // 412, naming the start that runs and the plan there is: the page then knows which it asks next, and which was the reason.
+    private ObjectResult NotAsShown() => StatusCode(StatusCodes.Status412PreconditionFailed, new { _restart.BootId, Plan = _restart.Plan?.Id });
+
+    /// <summary>
+    /// Shuts Jellyfin down now, noting who asked (the Shut down dialog; Jellyfin's own /System/Shutdown notes nobody). With
+    /// <paramref name="boot"/>, only the start the asker was shown (<see cref="RestartRequest.BootId"/>), else 412.
+    /// </summary>
     [HttpPost("Shutdown")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult Shutdown()
+    public ActionResult Shutdown([FromQuery] string? boot = null)
     {
+        if (boot is not null && boot != _restart.BootId)
+        {
+            return NotAsShown();
+        }
+
         return _restart.ShutdownSoon(Requester.NameOf(User)) ? NoContent() : Conflict(Refused);
     }
 

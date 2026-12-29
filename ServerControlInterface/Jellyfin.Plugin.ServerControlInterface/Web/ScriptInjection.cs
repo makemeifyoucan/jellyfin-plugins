@@ -29,8 +29,8 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
 {
     public const string ScriptPath = "ServerControlInterface/sci.js";
 
-    // The script URL's ?v=: the plugin version, which only an update changes.
-    private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+    /// <summary>The script URL's ?v=: the plugin version, which only an update changes.</summary>
+    internal static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
 
     // The plain, full body is needed to edit it. What the device asked for is answered on the edited page: its
     // If-None-Match (SendEditedAsync), its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this

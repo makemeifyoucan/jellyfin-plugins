@@ -211,6 +211,16 @@ static class TwoCopies
         check("copies: standing aside, its maintenance gate lets requests by", asideGate.StatusCode == HttpStatusCode.NotFound && !asideGate.Headers.Contains("X-Sci-Maintenance"), asideGate.StatusCode.ToString());
         await aside.StopAsync(); // a copy standing aside starts no timer: nothing to wait for
         await aside.DisposeAsync();
+        (aside, asideBase) = await Host(Web(), PathsIn(asideDir), manager, [copyB], ready: () => false);
+        using (var atOnce = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            var held = Task.WhenAll(new[] { $"/Videos/{Playback.Item}/stream.mp4", "/" + ScriptInjectionStartupFilter.ScriptPath }.Select(path => http.GetAsync(asideBase + path, atOnce.Token)));
+            var passed = await held.ContinueWith(t => t.IsCompletedSuccessfully && t.Result.All(r => r.StatusCode == HttpStatusCode.ServiceUnavailable), TaskScheduler.Default);
+            check("copies: standing aside, it holds no request while Jellyfin starts", passed, null);
+        }
+
+        await aside.StopAsync();
+        await aside.DisposeAsync();
         check("copies: standing aside, its services write nothing (no history, no stop noted, no settings copied, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
 
         // A copy that couldn't tell at start (Jellyfin hadn't given the running copy its instance yet) starts its timers, and
@@ -522,15 +532,16 @@ static class TwoCopies
         if (ready is not null)
         {
             // Until then Jellyfin sends its web files, and refuses the rest with 503 (12.4's ServerStartupMessageMiddleware.cs:46).
-            services.AddSingleton<IStartupFilter>(new Around((context, rest) =>
+            services.AddSingleton<IStartupFilter>(new Around(async (context, rest) =>
             {
                 if (ready() || context.Request.Path.StartsWithSegments("/web"))
                 {
-                    return rest(context);
+                    await rest(context);
+                    return;
                 }
 
                 context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                return Task.CompletedTask;
+                await context.Response.WriteAsync("starting", context.RequestAborted);
             }));
         }
 
