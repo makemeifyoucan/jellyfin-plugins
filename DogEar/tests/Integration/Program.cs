@@ -1638,6 +1638,21 @@ Raise("PlaybackProgress", Prog(ch[2], 0.05));
 rp = svc.GetResume(mist, user);
 Check("Next to a file of unknown length: neither its place nor played, though Jellyfin just marked it",
     rp.FileIndex == 1 && !userData[(user.Id, ch[2].Id)].Played, $"{rp.FileIndex} {rp.PositionTicks} {userData[(user.Id, ch[2].Id)].Played}");
+Raise("PlaybackStopped", StopOf(ch[2], 3, ""));
+// The same file resumed, its first report and its Stop before the seek landed: Jellyfin shows it at its place, not played.
+store.Set(user.Id, ch[2].Id, TimeSpan.FromMinutes(20).Ticks, false);
+Raise("PlaybackStart", StartOf(ch[2]));
+bool AtItsPlace() => userData[(user.Id, ch[2].Id)] is { Played: false } copy && copy.PlaybackPositionTicks == TimeSpan.FromMinutes(20).Ticks;
+UserItemData MarkedAnew() => new() { Key = "file3", PlayCount = 1, Played = true, LastPlayedDate = DateTime.UtcNow };
+InJellyfin(ch[2], MarkedAnew());
+Raise("PlaybackProgress", Prog(ch[2], 0.05));
+var unknownReported = AtItsPlace();
+InJellyfin(ch[2], MarkedAnew());
+var unknownStop = StopOf(ch[2], 8, "");
+unknownStop.PlayedToCompletion = true; // as Jellyfin says of every Stop of such a file
+Raise("PlaybackStopped", unknownStop);
+var unknownStopped = AtItsPlace();
+Check("a file of unknown length resumed and stopped at 0:08: not shown as played in Jellyfin, at the report nor the Stop", unknownReported && unknownStopped, $"{unknownReported} {unknownStopped}");
 ch[2].RunTimeTicks = file3Length;
 
 // Next to the book's last file, which Jellyfin alone has as played from an earlier listen: older than the place.
@@ -10669,6 +10684,7 @@ var failUserUpdates = false;
 var integUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { user },
+    "GetUserById" => user,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = userConfig.LatestItemsExcludes } },
     "UpdateConfigurationAsync" when ++userUpdates > 0 && failUserUpdates => throw new InvalidOperationException("database is locked"),
     "UpdateConfigurationAsync" => Record(() => userConfig = (UserConfiguration)a![1]!),
@@ -10793,6 +10809,7 @@ TaskCompletionSource? midHold = null; // Jellyfin's save of the user's settings 
 var midUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { midUser },
+    "GetUserById" => midUser,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = midConfig.LatestItemsExcludes } },
     "UpdateConfigurationAsync" when ++midUpdates > 0 => (midHold?.Task ?? Task.CompletedTask).ContinueWith(_ => { midConfig = (UserConfiguration)a![1]!; }, TaskScheduler.Default),
     _ => Common(m, a)
@@ -10884,6 +10901,7 @@ var leaverConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId }
 var leaverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { leaver },
+    "GetUserById" => leaver,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = leaverConfig },
     "UpdateConfigurationAsync" => Record(() => leaverConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -12915,6 +12933,7 @@ var unsavedExcludes = new UserConfiguration { LatestItemsExcludes = new[] { libI
 var unsavedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { user },
+    "GetUserById" => user,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = unsavedExcludes },
     "UpdateConfigurationAsync" => Record(() => unsavedExcludes = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -13456,6 +13475,7 @@ dogEarPlugin.SaveExcludedForUsers(Excluded(endLeft));
 var endUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { endLeft },
+    "GetUserById" => endLeft,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = endLeftConfig },
     "UpdateConfigurationAsync" => Record(() => endLeftConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -14303,6 +14323,7 @@ using var goneInside = new ManualResetEventSlim(false);
 var goneUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => GonePass(),
+    "GetUserById" => a is [Guid id] && id == goneNew.Id ? goneNew : goneHome,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = goneConfigs[((User)a![0]!).Id] },
     "UpdateConfigurationAsync" => Task.Run(() =>
     {
@@ -14349,6 +14370,7 @@ foreach (var stillHeld in new[] { false, true })
     var recordedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
     {
         "GetUsers" => new[] { recorded },
+        "GetUserById" => recorded,
         "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = recordedConfig },
         "UpdateConfigurationAsync" => Record(() => recordedConfig = (UserConfiguration)a![1]!),
         _ => Common(m, a)
@@ -14410,6 +14432,7 @@ var listUserConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId
 var listUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { listUser },
+    "GetUserById" => listUser,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = listUserConfig },
     "UpdateConfigurationAsync" => Record(() => listUserConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -14533,6 +14556,7 @@ dogEarPlugin.SaveExcludedForUsers(Excluded(neverUser));
 var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" => new[] { neverUser },
+    "GetUserById" => neverUser,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = neverUserConfig },
     "UpdateConfigurationAsync" => Record(() => neverUserConfig = (UserConfiguration)a![1]!),
     _ => Common(m, a)
@@ -14548,7 +14572,7 @@ var neverList = neverBooks.GetBooks(null, null, null, null, null);
 await neverIntegration.ApplyAsync();
 var neverWhileFailing = neverUserConfig.LatestItemsExcludes.Length;
 failVirtualFolders = false;
-var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Length == 0);
+var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Length == 0 && !OnRecord(neverUser)); // the pass saves the record last
 await neverIntegration.StopAsync(default);
 neverIndex.Dispose();
 Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
@@ -14565,6 +14589,7 @@ var busyUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
     "GetUsers" when ++busyReads == 2 => throw new InvalidOperationException("database is locked"),
     "GetUsers" => new[] { busyUser },
+    "GetUserById" => busyUser,
     "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = busyUserConfig.LatestItemsExcludes } },
     "UpdateConfigurationAsync" when ++busySaves == 1 => throw new InvalidOperationException("database is locked"),
     "UpdateConfigurationAsync" => Record(() => busyUserConfig = (UserConfiguration)a![1]!),
@@ -14577,6 +14602,63 @@ var busyRetried = Soon(() => busyUserConfig.LatestItemsExcludes.Length == 0 && !
 await busyIntegration.StopAsync(default);
 SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
 Check("recently added: a user's list that couldn't be saved is taken care of a little later", busyAtFirst == 1 && busyRetried, $"{busyAtFirst} {busyRetried} {busySaves} {busyReads}");
+
+// Two users on record, and the second changes a setting of theirs while the first's are saved: it stays.
+var (slowUser, ownUser, ownUserThen) = (new User("slow-user", "Default", "Default"), new User("own-user", "Default", "Default"), new User("own-user", "Default", "Default"));
+ownUserThen.Id = ownUser.Id;
+var ownSaved = new Dictionary<Guid, UserConfiguration>();
+var ownUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { slowUser, ownUserThen }, // as they were when the pass began
+    "GetUserById" => a is [Guid id] && id == ownUser.Id ? ownUser : slowUser,
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = new[] { libId }, HidePlayedInLatest = !ReferenceEquals(a![0], ownUser) } },
+    "UpdateConfigurationAsync" => Record(() => ownSaved[(Guid)a![0]!] = (UserConfiguration)a[1]!),
+    _ => Common(m, a)
+});
+dogEarPlugin.SaveExcludedForUsers(Excluded(slowUser, ownUser));
+var ownIntegration = new LibraryIntegration(ownUsers, index, NullLogger<LibraryIntegration>.Instance);
+await ownIntegration.ApplyAsync();
+await ownIntegration.StopAsync(default);
+Check("recently added: a setting a user changed while the pass saved another's stays as they set it",
+    ownSaved.Count == 2 && ownSaved[ownUser.Id] is { HidePlayedInLatest: false, LatestItemsExcludes.Length: 0 }, $"{ownSaved.Count} {ownSaved.GetValueOrDefault(ownUser.Id)?.HidePlayedInLatest}");
+
+// The database busy during an uninstall: tried again. One user's list that can't be saved at all: said, not reported as
+// removed. And while the plugin runs, such a user's passes come ever further apart.
+foreach (var failures in new[] { 1, int.MaxValue })
+{
+    var lostUser = new User("lost-user", "Default", "Default");
+    var lostConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+    var lostSaves = 0;
+    var lostUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+    {
+        "GetUsers" => new[] { lostUser },
+        "GetUserById" => lostUser,
+        "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = lostConfig.LatestItemsExcludes } },
+        "UpdateConfigurationAsync" when Interlocked.Increment(ref lostSaves) <= failures => throw new InvalidOperationException("database is locked"),
+        "UpdateConfigurationAsync" => Record(() => lostConfig = (UserConfiguration)a![1]!),
+        _ => Common(m, a)
+    });
+    var lostLines = new List<string>();
+    var lostIntegration = new LibraryIntegration(lostUsers, index, new Lines<LibraryIntegration>(lostLines));
+    dogEarPlugin.SaveExcludedForUsers(Excluded(lostUser));
+    if (failures > 1)
+    {
+        SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(50));
+        await lostIntegration.ApplyAsync();
+        await Task.Delay(1500);
+        await lostIntegration.StopAsync(default);
+        SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
+        Check("recently added: a user's list that can never be saved is tried less and less often", lostSaves is >= 2 and <= 7, lostSaves.ToString());
+    }
+
+    Uninstall(lostIntegration);
+    var lostSaid = lostLines.Any(l => l.Contains("removed its Recently Added exclusions", StringComparison.Ordinal));
+    var lostError = lostLines.Any(l => l.StartsWith("Error: DogEar couldn't take all of its Recently Added exclusions out", StringComparison.Ordinal));
+    Check(failures == 1 ? "uninstall: a user's list that couldn't be saved at first is taken care of all the same" : "uninstall: a user's list that can't be saved is logged as such, not as removed",
+        failures == 1 ? lostConfig.LatestItemsExcludes.Length == 0 && lostSaid && !lostError : lostError && !lostSaid, $"{lostConfig.LatestItemsExcludes.Length} {lostSaid} {lostError} {lostSaves}");
+}
+
+dogEarPlugin.SaveExcludedForUsers(Array.Empty<Jellyfin.Plugin.DogEar.Configuration.UserExclusions>());
 
 // The list reads again within MinRebuildInterval of a first build that failed: until a build works a book and a list
 // answer 503, not "not a book" or empty from the empty index; once the interval has passed, the next read builds it

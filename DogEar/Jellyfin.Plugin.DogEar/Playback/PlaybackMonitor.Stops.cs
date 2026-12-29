@@ -186,7 +186,7 @@ public sealed partial class PlaybackMonitor
         if (prior is { P: > 0 } && prior.P > ticks)
         {
             // Stopped almost immediately after a resume: keep the earlier position, in Jellyfin's copy too.
-            _books.PutBackJellyfinCopy(user, file);
+            _books.PutBackJellyfinCopy(user, file, dropMark: marked);
             return true;
         }
 

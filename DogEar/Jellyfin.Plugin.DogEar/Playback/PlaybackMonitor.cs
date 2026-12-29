@@ -377,7 +377,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         // Jellyfin has no such rule: its copy is at 0 by now (UserDataManager.cs v12.4 lines 496-500).
         if (pos < StartedAtBeginningTicks && existing is not null && (existing.F || existing.P > MinimumWorthResumingTicks))
         {
-            _books.PutBackJellyfinCopy(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, dropMark: marked);
             return;
         }
 
