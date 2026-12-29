@@ -22,26 +22,32 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class SharedFolderTests
 {
-    // One library's folder is inside another's: its author's folder is one level up in the other.
+    // One library's folder is inside another's, an author's folder: Jellyfin lists the files in one of the two (BookIndex.Build).
     private static void NestedFolders(Action<string, bool, string?> check)
     {
-        var file = new AudioBook { Id = Guid.NewGuid(), Path = "/media/Audiobooks/An Author/A Title/01.mp3", Name = "01", Size = 1_000, RunTimeTicks = Minute, DateLastRefreshed = DateTime.UtcNow };
-        var loose = new AudioBook { Id = Guid.NewGuid(), Path = "/media/Audiobooks/Loose One.m4b", Name = "Loose One", Size = 1_001, RunTimeTicks = Minute, DateLastRefreshed = DateTime.UtcNow };
+        AudioBook Part(int n) => new() { Id = Guid.NewGuid(), Path = $"/media/An Author/A Title/0{n}.mp3", Name = $"0{n}", Size = 1_000 + n, RunTimeTicks = Minute, DateLastRefreshed = DateTime.UtcNow };
+        var files = new List<BaseItem> { Part(1), Part(2) };
+        var (outer, inner) = (Guid.NewGuid(), Guid.NewGuid());
         var data = Directory.CreateTempSubdirectory().FullName;
         var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? data : Fakes.Nothing(m, a));
-        foreach (var roots in new[] { new[] { "/media", "/media/Audiobooks" }, new[] { "/media/Audiobooks", "/media" } })
+        foreach (var innerFirst in new[] { false, true })
         {
+            VirtualFolderInfo[] libraries =
+            [
+                new() { Name = "outer", ItemId = outer.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = ["/media"] },
+                new() { Name = "inner", ItemId = inner.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = ["/media/An Author"] }
+            ];
             var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
             {
-                "GetVirtualFolders" => roots.Select(r => new VirtualFolderInfo { Name = r, ItemId = Guid.NewGuid().ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { r } }).ToList(),
-                "GetItemList" when a is [InternalItemsQuery q] => q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? new List<BaseItem>() : new List<BaseItem> { file, loose },
+                "GetVirtualFolders" => (innerFirst ? Enumerable.Reverse(libraries) : libraries).ToList(),
+                "GetItemList" when a is [InternalItemsQuery q] => q.IncludeItemTypes.Contains(BaseItemKind.AudioBook) && q.ParentId == outer ? files : new List<BaseItem>(),
                 _ => Fakes.Nothing(m, a)
             });
             using var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
             using var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
-            var said = string.Join(" | ", index.GetBooks().OrderBy(b => b.Title).Select(b => $"{b.Title} by {b.Author ?? "nobody"}, series {b.Series ?? "none"}, {b.LibraryIds.Count}"));
-            check($"nested folders: a book in both libraries, \"{roots[0]}\" the first one, has the author and title its own library gives",
-                said == "A Title by An Author, series none, 2 | Loose One by nobody, series none, 2", said);
+            var said = string.Join(" | ", index.GetBooks().Select(b => $"{b.Title} by {b.Author ?? "nobody"}, {b.Files.Count} files, {b.LibraryIds.Count}"));
+            check($"nested folders: a book Jellyfin lists in the outer library is read from that one's folder, the inner one an author's folder {(innerFirst ? "and first" : "and last")}",
+                said == "A Title by An Author, 2 files, 1", said);
         }
 
         Directory.Delete(data, true);

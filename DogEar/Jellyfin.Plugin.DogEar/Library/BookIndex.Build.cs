@@ -118,18 +118,19 @@ public sealed partial class BookIndex
         // them. As a book each, no file's key told which one it is, so a rename lost its place (FilesByKey).
         var books = new List<Book>();
         var librariesOf = new Dictionary<string, List<Guid>>(StringComparer.Ordinal); // by the book's key
-        // One library's folder can be inside another's: a book's folders are read from the deepest of all, as RootOf does, not
-        // from that of whichever library comes first.
+        // One library's folder can be inside another's. Jellyfin lists each file in one of the two (its TopParentId's), and its
+        // folders are read from that one's: from the deeper one's, a library on an author's folder would turn each file of a
+        // book in the other into a book of its own, without the book's place (tried in 0.13.0.0's review, seen live).
         foreach (var (libId, _, locations) in libraries.List)
         {
             var items = _libraryManager.GetItemList(InLibrary(libId, locations, BaseItemKind.AudioBook));
 
             Dictionary<string, BaseItem>? folders = null; // loaded once, only if a multi-file book needs it
             var kept = _kept;
-            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, libraries.Roots).Where(g => g.Key != kept?.Key);
+            var groups = GroupFiles(items.Where(i => !string.IsNullOrEmpty(i.Path)), i => i.Path, locations).Where(g => g.Key != kept?.Key);
             if (kept?.LibraryIds.Contains(libId) == true)
             {
-                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, libraries.Roots));
+                groups = groups.Concat(GroupFiles(kept.Files, i => i.Path, locations));
             }
 
             foreach (var group in groups)
