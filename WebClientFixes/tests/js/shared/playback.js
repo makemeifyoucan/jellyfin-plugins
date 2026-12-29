@@ -73,11 +73,13 @@ async function jellyfinPlayback(fixes, opts = {}) {
     if (!opts.unseen) {
         w.Events.on(pm, 'playerchange', () => {});
         w.Events.on(pm, 'playbackstop', (e, info) => { // after the fixes
-            if (info.state && info.state.NextItem && w.ApiClient && w.ApiClient.getCurrentUser) {
-                ended = user(w);
-                w.ApiClient.getCurrentUser();
-                ended = null;
-            }
+            try {
+                if (info.state.NextItem) {
+                    ended = user(w);
+                    w.ApiClient.getCurrentUser();
+                }
+            } catch (error) { /* a test's own stop, or API client, that fails */ }
+            ended = null;
         });
     }
     // stopReports(): where each stop was reported, in seconds; starts(): how many starts were reported; started(n):
