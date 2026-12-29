@@ -118,8 +118,8 @@ Left to itself, Jellyfin waits up to 30 seconds, each time it stops, for a film 
   refuses the rest: on its own, a phone got the page without this plugin until it was loaded again, and a computer
   "Server Unavailable". The page now shows Jellyfin's logo until Jellyfin is ready, then opens as usual. A start of over
   30 seconds still says "Server Unavailable". This needs the dialog, the restart card, the health alerts or maintenance
-  mode on, as the page has nothing of this plugin otherwise. Another plugin's script waits only if that plugin has it
-  wait (DogEar does); otherwise it is missing until the page is loaded again.
+  mode on, as the page has nothing of this plugin otherwise. Another plugin's script waits only if that plugin, or Web
+  Client Fixes for it, has it wait; otherwise it is missing until the page is loaded again.
 
 What it doesn't cover:
 - A download is cut off as Jellyfin stops, even one that the 30 seconds would have been enough for. The browser may offer
