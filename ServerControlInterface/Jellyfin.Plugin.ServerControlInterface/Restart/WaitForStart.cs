@@ -74,6 +74,13 @@ public sealed class WaitForStart : IStartupFilter
             }
         }
 
+        // Nobody is left to answer. Jellyfin's 503 would fail to be sent, and be logged as an error (12.4's
+        // ServerStartupMessageMiddleware.cs:48, ExceptionMiddleware.cs:77).
+        if (context.RequestAborted.IsCancellationRequested)
+        {
+            return;
+        }
+
         // Jellyfin would still answer 503: right for a player, but the script needs nothing of Jellyfin's.
         var send = !_host.CoreStartupHasCompleted && ScriptInjectionStartupFilter.IsScript(context.Request);
         await (send ? PageScript.SendAsync(context) : rest(context)).ConfigureAwait(false);
