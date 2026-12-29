@@ -62,7 +62,7 @@ public class WholeImages : DispatchProxy, IDisposable
     }
 
     // Whether a picture is there with its end: Skia says nothing of a write that fails (SkiaEncoder.cs 720 and 762). It
-    // writes WebP, JPEG and PNG; of anything else, only that something is there.
+    // writes WebP, JPEG and PNG; of anything else, only that something is there: not zeros, as a power cut can leave a file.
     private static bool IsWhole(string file)
     {
         try
@@ -77,9 +77,9 @@ public class WholeImages : DispatchProxy, IDisposable
             picture.ReadExactly(start);
             picture.Seek(-end.Length, SeekOrigin.End);
             picture.ReadExactly(end);
-            return start.StartsWith("RIFF"u8) ? picture.Length >= BinaryPrimitives.ReadUInt32LittleEndian(start[4..]) + 8L
+            return start.IndexOfAnyExcept((byte)0) >= 0 && (start.StartsWith("RIFF"u8) ? picture.Length >= BinaryPrimitives.ReadUInt32LittleEndian(start[4..]) + 8L
                 : start.StartsWith<byte>([0xFF, 0xD8]) ? end.EndsWith<byte>([0xFF, 0xD9])
-                : !start.StartsWith<byte>([0x89, .. "PNG"u8]) || end.SequenceEqual<byte>([.. "IEND"u8, 0xAE, 0x42, 0x60, 0x82]);
+                : !start.StartsWith<byte>([0x89, .. "PNG"u8]) || end.SequenceEqual<byte>([.. "IEND"u8, 0xAE, 0x42, 0x60, 0x82]));
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -154,7 +154,7 @@ public class WholeImages : DispatchProxy, IDisposable
                 if (File.Exists(file) && !IsWhole(file))
                 {
                     File.Delete(file);
-                    Record("made a picture again that Jellyfin had left empty or cut off");
+                    Record("deleted a picture Jellyfin had left empty or cut off, to make it again");
                 }
             }
 

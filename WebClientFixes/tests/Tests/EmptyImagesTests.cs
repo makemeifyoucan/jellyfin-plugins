@@ -47,7 +47,13 @@ static class EmptyImagesTests
             check("empty-images: ...and by the one of two that finds the other has deleted it and is still making it", sent == Whole, sent);
             server.Leave("fine", "another picture");
             var made = server.Made;
-            check("empty-images: a file with anything in it is sent as it is", await server.Ask("fine") == "another picture" && server.Made == made, null);
+            check("empty-images: a file of another format is sent as it is", await server.Ask("fine") == "another picture" && server.Made == made, null);
+
+            foreach (var (name, left) in new[] { ("short", "RIF"u8.ToArray()), ("zeros", new byte[500]) })
+            {
+                server.Leave(name, left);
+                check($"empty-images: ...but not one of a few bytes, or of nothing but zeros (a power cut): {name}", await server.Ask(name) == Whole, null);
+            }
 
             // What the encoder can answer besides a picture made.
             server.Encoder.Original = true;

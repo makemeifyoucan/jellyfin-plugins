@@ -249,7 +249,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether an episode without a picture of its own shows its show's picture on a wide card (Next Up, Continue Watching), where jellyfin-web draws an icon when the show has only a poster (jellyfin-web #8784).</summary>
     public bool FixEpisodePoster { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether Jellyfin sends a resized picture only once it is whole, and makes one it left empty again (jellyfin #17135).</summary>
+    /// <summary>Gets or sets a value indicating whether Jellyfin sends a resized picture only once it is whole, and makes one it left empty or cut off again (jellyfin #17135).</summary>
     public bool FixEmptyImages { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether other plugins' scripts and styles, asked for while Jellyfin starts, are sent once it is ready, where Jellyfin refuses them and the page goes without until it is reloaded.</summary>

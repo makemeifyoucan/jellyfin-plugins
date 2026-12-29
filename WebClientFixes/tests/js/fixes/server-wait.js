@@ -869,8 +869,9 @@ test('server-wait', async check => {
 });
 test('server-wait', async check => {
     // After a restart the server has no stream for the channel's LiveStreamId: the retry has to open it anew.
-    const t = await refused({ live: true });
+    const t = await refused({ live: true, between: (s, stream) => { stream.mediaSource.LiveStreamId = 'live1'; } });
     check('live: the retry asks for no old stream, and may take the picture as it is', t.stream.liveStreamId === null && !/TranscodeReasons|StreamCopy/.test(t.stream.url) && t.pm.errors.length === 1 && t.pm.errors[0].retried, t.stream.url + ' ' + JSON.stringify(t.pm.errors));
+    check('live: a stop\'s report still names the stream (2221), for the server to close the channel opened under its id', t.stream.mediaSource.LiveStreamId === 'live1', t.stream.mediaSource.LiveStreamId);
     // An M3U channel gets the same id again, with its tuner to close, for something stopped before it starts (closeLive).
     const m3u = await refused({ live: true, fixes: ['server-wait', 'skipped-load'], between: s => s.pm.getPlayerState(s.player) });
     await until(() => m3u.player.streamInfo !== m3u.stream);
