@@ -47,7 +47,14 @@ public static class PageScript
 
         response.ContentType = "application/javascript; charset=utf-8";
         response.ContentLength = body.Length;
-        await response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
+        try
+        {
+            await response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // The device has gone. Jellyfin would log it as an error (12.4's ExceptionMiddleware.cs:77).
+        }
     }
 
     private static Prepared? Prepare()

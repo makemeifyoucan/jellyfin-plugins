@@ -220,10 +220,10 @@ Check("coding: plain for no header, identity, a refusal, or a header that doesn'
 Check("coding: the one the device prefers by q, Brotli on a tie", Coding("gzip;q=1.0, br;q=0.1") == "gzip" && Coding("br;q=0.5, gzip;q=0.5") == "br" && Coding("br;q=0.2, *;q=0.8") == "gzip");
 Check("coding: the body for each", served.For(new[] { "br" }).Body == served.Brotli && served.For(new[] { "gzip" }).Body == served.Gzip && served.For(Array.Empty<string>()).Body == served.Plain);
 
-async Task<(IHeaderDictionary Headers, byte[] Body)> ScriptSentAsync(string acceptEncoding, string query)
+async Task<(IHeaderDictionary Headers, byte[] Body)> ScriptSentAsync(string acceptEncoding, string query, bool gone = false)
 {
     var body = new MemoryStream();
-    var context = new DefaultHttpContext { Response = { Body = body } };
+    var context = new DefaultHttpContext { Response = { Body = body }, RequestAborted = new CancellationToken(gone) };
     (context.Request.Headers.AcceptEncoding, context.Request.QueryString) = (acceptEncoding, new QueryString(query));
     await PageScript.SendAsync(context);
     return (context.Response.Headers, body.ToArray());
@@ -239,6 +239,17 @@ Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent.Bod
 sent = await ScriptSentAsync("br", "?v=0.1.0.0");
 Check("endpoint: asked for as another version's (a page from before an update), this one's is sent and not kept", sent.Body.AsSpan().SequenceEqual(served.Brotli)
     && sent.Headers.CacheControl == "no-cache", sent.Headers.CacheControl);
+string? thrown = null;
+try
+{
+    await ScriptSentAsync("br", string.Empty, gone: true);
+}
+catch (OperationCanceledException ex)
+{
+    thrown = ex.GetType().Name;
+}
+
+Check("endpoint: a device that has gone as it is sent is no error (Jellyfin would log one)", thrown is null, thrown);
 
 string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
 var scriptSize = $"sci.js {Kb(served.Brotli.Length)} as devices get it (Brotli; gzip {Kb(served.Gzip.Length)}, plain {Kb(served.Plain.Length)} stripped from {Kb(Encoding.UTF8.GetByteCount(source))}), budget {Kb((int)(ScriptBudgetKb * 1024))}";

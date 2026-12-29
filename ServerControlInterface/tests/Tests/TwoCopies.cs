@@ -211,6 +211,16 @@ static class TwoCopies
         check("copies: standing aside, its maintenance gate lets requests by", asideGate.StatusCode == HttpStatusCode.NotFound && !asideGate.Headers.Contains("X-Sci-Maintenance"), asideGate.StatusCode.ToString());
         await aside.StopAsync(); // a copy standing aside starts no timer: nothing to wait for
         await aside.DisposeAsync();
+        (aside, asideBase) = await Host(Web(), PathsIn(asideDir), manager, [copyB], ready: () => false);
+        using (var atOnce = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            var held = Task.WhenAll(new[] { "/Videos/90e99a49212fb89643d3911610cce4a1/stream.mp4", "/ServerControlInterface/sci.js" }.Select(path => http.GetAsync(asideBase + path, atOnce.Token)));
+            var passed = await held.ContinueWith(t => t.IsCompletedSuccessfully && t.Result.All(r => r.StatusCode == HttpStatusCode.ServiceUnavailable), TaskScheduler.Default);
+            check("copies: standing aside, it holds no request while Jellyfin starts", passed, null);
+        }
+
+        await aside.StopAsync();
+        await aside.DisposeAsync();
         check("copies: standing aside, its services write nothing (no history, no stop noted, no settings copied, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
 
         // A copy that couldn't tell at start (Jellyfin hadn't given the running copy its instance yet) starts its timers, and

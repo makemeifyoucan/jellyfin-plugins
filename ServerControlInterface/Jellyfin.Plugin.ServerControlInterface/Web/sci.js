@@ -2014,7 +2014,8 @@
         var watching = s && s.Streams ? s.Streams.length : 0;
         if (d.kind === 'shutdown') {
             d.part.go.textContent = watching ? 'Shut down, stopping ' + plural(watching, 'stream', 'streams') : 'Shut down';
-            d.part.go.disabled = d.part.cancel.disabled = d.part.restart.disabled = !!d.busy;
+            d.part.cancel.disabled = d.part.restart.disabled = !!d.busy;
+            d.part.go.disabled = !!d.busy || !!d.looking || !d.asks;
             return;
         }
         d.part['desc-now'].textContent = watching
@@ -2043,8 +2044,8 @@
     }
 
     // What is happening on the server, once it answers, and Now chosen if nothing is yet: watched or not, as most streams
-    // go on by themselves after a restart. Only then (or once it can't be asked), so nobody presses it before seeing who is
-    // watching.
+    // go on by themselves after a restart. Nothing can be sent before then (or before it can't be asked), so nobody presses
+    // the button before seeing who is watching.
     function fillDialog(d) {
         var look = loadStatus();
         var mine = d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
@@ -2061,6 +2062,10 @@
                 return;
             }
             d.status = s; // a later look may have failed, leaving the shared one older
+            if (d.asks && d.asks.BootId && d.asks.BootId !== s.BootId) { // the answer to what was sent was lost: done, it seems
+                holdBack(d);
+                sayFailure(d, 'Jellyfin has started again since you asked, so it was probably done. Send it again only if you want it once more.');
+            }
             d.asks = asksOf(s.BootId, s.Plan);
             d.part.now.innerHTML = nowSummary(s, d.kind === 'shutdown');
             if (d.kind === 'shutdown') {
@@ -2079,7 +2084,7 @@
             if (stale()) {
                 return;
             }
-            d.asks = d.asks || {};
+            d.asks = d.asks || d.known || {};
             d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
             ready();
         });
@@ -2114,10 +2119,11 @@
             held: held,
             kind: kind,
             mode: preset || null,
-            // At first of what the page knows, should the dialog's own look fail (bootNow: a quick check may have told of a
-            // newer start than the status). Refused as old, it is null, and nothing can be sent, until the server is read
-            // again, or couldn't be: then empty, and nothing is compared.
-            asks: asksOf(bootNow, status && status.Plan),
+            // What is sent names (asksOf). Null, and nothing can be sent, until the dialog's own look has answered or failed.
+            // Failed, it is of what the page knows (bootNow: a quick check may have told of a newer start than the status);
+            // after a refusal as old, empty, and nothing is compared.
+            asks: null,
+            known: asksOf(bootNow, status && status.Plan),
             returnFocus: document.activeElement,
             onKey: function (e) {
                 onDialogKey(d, e);
@@ -2403,8 +2409,13 @@
     // What it shows is no longer so: a restart nobody told this page of (Docker's, say, with the restart card off), or
     // another administrator's plan. Asked once more it is sent, whether or not the server can be read by then.
     function refusedAsOld(d) {
-        d.asks = null;
-        // Nor is anything sent for a second, however soon the server is read: a double click would answer words not read yet.
+        d.asks = d.known = null;
+        holdBack(d);
+        failLooking(d, 'Nothing was done: Jellyfin has restarted since this opened, or a restart is scheduled that it hadn\'t shown. See above what it says now, and send it again if you still want to.');
+    }
+
+    // Nothing is sent for a second, however soon the server is read: a double click would answer words not read yet.
+    function holdBack(d) {
         var mine = d.looking = {};
         setTimeout(function () {
             if (d.looking === mine) {
@@ -2413,7 +2424,6 @@
                 giveFocus(d.part.go, d.focused);
             }
         }, T.readFirst);
-        failLooking(d, 'Jellyfin has restarted, or another restart was scheduled, since this opened, so nothing was done. See above what it says now, and send it again if you still want to.');
     }
 
     // What the server says now is asked for, and shown above the words.
@@ -2445,11 +2455,15 @@
 
     function dialogFail(d, message) {
         d.busy = false;
+        sayFailure(d, message);
+        updateDialog(d);
+        giveFocus(d.part.go, d.focused);
+    }
+
+    function sayFailure(d, message) {
         var el = d.part.error;
         el.textContent = message;
         el.hidden = false;
-        updateDialog(d);
-        giveFocus(d.part.go, d.focused);
     }
 
     // ---------------------------------------------------------------- the sidebar

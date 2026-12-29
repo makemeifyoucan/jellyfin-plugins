@@ -194,7 +194,8 @@ worst first, each with what to do about it; then the detail:
   named.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
   asking for.
-- **Scheduled tasks that failed** the last time they ran, with the error.
+- **Scheduled tasks that failed** the last time they ran, with the error. A task whose last result can't be read is
+  named too; the server's log says why.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
   of long logs only, and says how much, and when the newest entry it read was written. When that takes over 30
@@ -439,7 +440,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   it asks `Ping` once a second (giving up on an answer after 10 seconds), and at once when the tab comes back to the
   front. A page signed in to another server (jellyfin-web's `multiserver`, told by the server's id, which the script's
   address carries) shows nothing of this one. The build strips the script's comments; the plugin compresses it once at
-  the smallest size (about 16 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
+  the smallest size (about 17 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
 - With the dialog, the card and the health alerts all off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
   an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.
@@ -511,7 +512,8 @@ after it, and saves screenshots.
 
 `live-playback.js` plays a film of its own (300 MB, made once with ffmpeg) in a browser and restarts Jellyfin twice. It
 checks that Jellyfin is back within 15 seconds, that the film plays on without standing still, and that `PlaybackInfo`,
-asked as Jellyfin starts, waits for its answer.
+asked as Jellyfin starts, waits for its answer. A page opened then asks for sci.js without a version, and gets it once
+Jellyfin is ready.
 
 `live-shutdown.js` uses the dashboard's Shut down button. On a phone, the form opens instead of Jellyfin's confirm,
 Cancel leaves the server up, and Restart instead restarts it from the Restart dialog. On a desktop, Shut down stops
