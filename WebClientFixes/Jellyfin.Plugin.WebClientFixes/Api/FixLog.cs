@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -218,6 +219,7 @@ public sealed class FixLog : IDisposable
     }
 
     /// <summary>Capped, with control characters (line breaks included) as spaces.</summary>
+    [return: NotNullIfNotNull(nameof(s))]
     public static string? Clean(string? s, int max)
     {
         if (s is null)

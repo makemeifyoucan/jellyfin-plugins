@@ -871,6 +871,16 @@ test('server-wait', async check => {
     // After a restart the server has no stream for the channel's LiveStreamId: the retry has to open it anew.
     const t = await refused({ live: true });
     check('live: the retry asks for no old stream, and may take the picture as it is', t.stream.liveStreamId === null && !/TranscodeReasons|StreamCopy/.test(t.stream.url) && t.pm.errors.length === 1 && t.pm.errors[0].retried, t.stream.url + ' ' + JSON.stringify(t.pm.errors));
+    // An M3U channel gets the same id again, with its tuner to close, for something stopped before it starts (closeLive).
+    const m3u = await refused({ live: true, fixes: ['server-wait', 'skipped-load'], between: s => s.pm.getPlayerState(s.player) });
+    await until(() => m3u.player.streamInfo !== m3u.stream);
+    m3u.player.streamInfo = m3u.stream;
+    m3u.player.streamInfo = Object.assign({}, m3u.pm.streamInfos[m3u.pm.streamInfos.length - 1], { liveStreamId: 'live1', started: false });
+    const stopped = m3u.pm.getPlayerState(m3u.player).PlayState.LiveStreamId;
+    check('live: opened anew under its old id, and stopped before it starts: the fix\'s to close', stopped === null, stopped);
+    const left = await refused({ live: true, paused: true, between: (s, stream) => { stream.mediaSource.LiveStreamId = 'live1'; } });
+    const names = left.stream.mediaSource.LiveStreamId; // what a stop's report names (2221)
+    check('live: paused through the restart: a stop then names no stream the server has no more', names === null, names);
     // It fails again at once: the second time the channel is Jellyfin's to give up.
     await until(() => t.player.streamInfo !== t.stream && t.player._hlsPlayer && !t.player._hlsPlayer.destroyed);
     Object.assign(t.player.streamInfo, { liveStreamId: 'live2' });

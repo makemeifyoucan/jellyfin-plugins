@@ -62,6 +62,22 @@ static class EmptyImagesTests
                 check($"empty-images: where the encoder {what}, the original is sent, and no file is left", sent == "original" && !server.Files.Contains("bad", StringComparison.Ordinal), $"{sent} {server.Files}");
             }
 
+            // The formats Skia writes, whole and cut off (a disk that fills up as it writes).
+            foreach (var (format, whole) in new[]
+            {
+                ("webp", (byte[])[.. "RIFF"u8, 12, 0, 0, 0, .. "WEBPVP8 abcd"u8]), ("jpeg", [0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9]),
+                ("png", [0x89, .. "PNG"u8, 1, 2, 3, .. "IEND"u8, 0xAE, 0x42, 0x60, 0x82])
+            })
+            {
+                server.Encoder.Writes = whole[..^1];
+                sent = await server.Ask(format);
+                var none = !server.Files.Contains(format + ".webp", StringComparison.Ordinal);
+                server.Encoder.Writes = whole;
+                await server.Ask(format);
+                check($"empty-images: a {format} cut off as it is written is dropped, the original sent, and a whole one kept", sent == "original" && none && server.Files.Contains(format + ".webp", StringComparison.Ordinal), $"{sent} {server.Files}");
+            }
+
+            server.Encoder.Writes = null;
             server.Encoder.Failure = Failure.ThrowsOnce;
             sent = await server.TwoAtOnce("once");
             check("empty-images: where the first of two fails, it gets the original and the second makes the picture", sent == $"original, {Whole}", sent);
@@ -222,6 +238,9 @@ static class EmptyImagesTests
 
         public bool Original { get; set; }
 
+        // What it writes, instead of Whole.
+        public byte[]? Writes { get; set; }
+
         public Failure Failure { get; set; }
 
         // Held, the encoder stops with its file open until the gate opens.
@@ -271,7 +290,7 @@ static class EmptyImagesTests
 
             if (failure != Failure.Empty)
             {
-                file.Write(System.Text.Encoding.UTF8.GetBytes(Whole));
+                file.Write(Writes ?? System.Text.Encoding.UTF8.GetBytes(Whole));
             }
 
             return output;

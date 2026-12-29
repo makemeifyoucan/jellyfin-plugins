@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -60,6 +61,21 @@ public class WholeImages : DispatchProxy, IDisposable
             : Own(call, args);
     }
 
+    // Whether a picture just written has its end: Skia says nothing of a write that fails (SkiaEncoder.cs 720 and 762). It
+    // writes WebP, JPEG and PNG; of anything else, only that something is there.
+    private static bool IsWhole(string file)
+    {
+        ReadOnlySpan<byte> picture = File.ReadAllBytes(file); // tens of KB, once for each picture made
+        if (picture.StartsWith("RIFF"u8))
+        {
+            return picture.Length >= 8 && picture.Length >= BinaryPrimitives.ReadUInt32LittleEndian(picture[4..]) + 8L;
+        }
+
+        return picture.StartsWith<byte>([0xFF, 0xD8]) ? picture.EndsWith<byte>([0xFF, 0xD9])
+            : picture.StartsWith<byte>([0x89, .. "PNG"u8]) ? picture.EndsWith<byte>([.. "IEND"u8, 0xAE, 0x42, 0x60, 0x82])
+            : picture.Length > 0;
+    }
+
     private static Lock Making(string file) => _making[(file.GetHashCode(StringComparison.Ordinal) & int.MaxValue) % _making.Length];
 
     private object? Own(MethodInfo call, object?[]? args) => call.Invoke(_own, BindingFlags.DoNotWrapExceptions, null, args, null);
@@ -84,9 +100,9 @@ public class WholeImages : DispatchProxy, IDisposable
                     return made; // the original, nothing to resize
                 }
 
-                if (new FileInfo(part).Length == 0)
+                if (!IsWhole(part))
                 {
-                    throw new IOException("The resized picture came out empty (is the disk full?)"); // Jellyfin sends the original
+                    throw new IOException("The resized picture came out empty or cut off (is the disk full?)"); // Jellyfin sends the original
                 }
 
                 File.Move(part, file, overwrite: true); // an empty one

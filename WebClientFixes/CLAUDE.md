@@ -43,6 +43,7 @@ build.
 
 README *Build and test* has the numbers of `fixes.js`'s budgets (the root's *Scripts every device loads*) and what each
 checks. A fix joining a chain in the recorded list of wraps raises that budget, as a new wrap does.
+`server-wait`'s looks at what plays go on while the page is hidden, unlike other timers: a phone's screen is locked then.
 
 ## When to do what
 

@@ -302,12 +302,16 @@ function reportRefusal(player, code) {
 
 // The retry asks for the stream the server had opened (1717, 1757), which it has no more after a restart: with no
 // LiveStreamId it opens the channel anew. And it takes the picture as it is again only for a stream that isn't a retry's
-// already (by its address, 3505-3523). Once a minute: a channel that fails as often is Jellyfin's to give up.
+// already (by its address, 3505-3523). An M3U channel gets the same id again: what is noted of the old one (opening) goes.
+// Once a minute: a channel that fails as often is Jellyfin's to give up.
 function openAnew(player, stream) {
     var now = Date.now();
     if (now - (player.__wcfOpenedAnew || 0) > 60000) {
         player.__wcfOpenedAnew = now;
-        stream.liveStreamId = null;
+        stream.liveStreamId = stream.__wcfLive = null;
+        if (stream.mediaSource) {
+            stream.mediaSource.LiveStreamId = null; // a stop report's (2221): another device may have the channel by now
+        }
         stream.url = stream.url.replace(/&(TranscodeReasons|Allow(Video|Audio)StreamCopy)=[^&]*/gi, '');
     }
 }
