@@ -7342,13 +7342,13 @@ run(async () => {
         await wait(3000);
         castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
         const n = hellosTo(t.calls, 'sessB');
-        castSend(subs, 'sessB', 'sessA', 'hello', { again: true });
+        castSend(subs, 'sessB', 'sessA', 'hello', { rank: 1 });
         await wait(300);
         const kept = controls(t), said = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').pop();
-        castSend(subs, 'sessB', 'sessA', 'hello', {});
+        castSend(subs, 'sessB', 'sessA', 'hello', { rank: 2 });
         await wait(300);
         check('cast, each controls the other: a hello said again is answered with this one\'s, a first one lets go', kept === 'sessB' && hellosTo(t.calls, 'sessB') === n + 1
-            && !said.again && controls(t) === null, { kept, said, then: controls(t) });
+            && said.rank === 1 && controls(t) === null, { kept, said, then: controls(t) });
         t.w.close();
     }
     {
@@ -7361,19 +7361,36 @@ run(async () => {
         A.w.close();
         B.w.close();
     }
+    for (const sessions of [['sessA', 'sessB'], ['sessB', 'sessA']]) {
+        // ... the second device's page loaded again, its old choice of the first taken up by itself (auto cast): the control
+        // taken since stays, whichever session id comes first
+        const subs = { sessA: [], sessB: [] }, [first, second] = sessions;
+        const A = await setup('#/home', { __api: linkedApi(subs, 'dev-' + first, first) });
+        const B0 = await setup('#/home', { __api: linkedApi(subs, 'dev-' + second, second) });
+        control(A, second);
+        await wait(1500);
+        B0.w.close();
+        subs[second].length = 0;
+        const B = await setup('#/home', { __api: linkedApi(subs, 'dev-' + second, second), __storage: { autocastPlayerId: first } });
+        control(B, first);
+        await wait(2500);
+        check('cast: an old choice taken up by auto cast gives way to the control taken since (' + sessions + ')', controls(A) === second && controls(B) === null, [controls(A), controls(B)]);
+        A.w.close();
+        B.w.close();
+    }
     {
         // ... a control jellyfin-web took itself as the page loaded (its "auto cast", autocast.js 12.4) isn't new: a page
         // here loaded again leaves the control taken since
         const subs = [];
-        const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA'), __before: doc => { doc.defaultView.localStorage.setItem('autocastPlayerId', 'sessB'); } });
+        const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA'), __storage: { autocastPlayerId: 'sessB' } });
         control(t, 'sessB');
         await wait(1500);
         t.pm.setActivePlayer('localplayer');
         await wait(1500);
         control(t, 'sessB');
         await wait(1500);
-        const hellos = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').map(m => !!m.again);
-        check('cast: a device picked by Jellyfin\'s auto cast as the page loads: no new control; picked later: one', hellos.join() === 'true,false', hellos);
+        const hellos = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').map(m => m.rank);
+        check('cast: a device picked by Jellyfin\'s auto cast as the page loads: no new control; picked later: one', hellos.join() === '0,2', hellos);
         t.w.close();
     }
 
@@ -7501,7 +7518,7 @@ run(async () => {
         const { w, doc, pm, calls } = await setup('#/home', { __api: calls => Object.assign(castApi([], 'devA', 'sessA')(calls), net.api) });
         let tries = 0;
         const ws = Object.assign(w.ApiClient._sdk.webSocket, { socket: { readyState: 3 }, reconnectionAttempts: 9 });
-        w.ApiClient._sdk.update = () => tries++;
+        w.ApiClient._sdk.update = () => { tries++; ws.reconnectionAttempts++; }; // one that fails at once
         net.status('disconnected');
         await wait(15000);
         const alone = tries;
@@ -7519,7 +7536,7 @@ run(async () => {
         const back = tries - shown - hidden;
         check('cast: a device controlled, the connection down: tried again every 10 s, not on a hidden page, at once as it shows', alone === 0 && open === 0 && shown === 3 && hidden === 0 && back === 1,
             { alone, open, shown, hidden, back });
-        check('cast: ... tries that don\'t make the SDK\'s own waits longer', ws.reconnectionAttempts === 0, ws.reconnectionAttempts);
+        check('cast: ... tries that don\'t make the SDK\'s own waits longer', ws.reconnectionAttempts === 9, ws.reconnectionAttempts);
         // A device picked while it is down: its first hello waits for the connection, its answer would be lost.
         pm.setActivePlayer(sessionPlayer(), sessionTarget('sessC'));
         await wait(3000);
