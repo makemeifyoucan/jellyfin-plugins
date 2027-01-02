@@ -118,14 +118,15 @@ public sealed class LogController : ControllerBase
         }
     }
 
-    // Null when the file isn't there. (File.Exists would say so of one that couldn't be asked about, too.)
+    // Null when the file isn't there. Its folder away (an unmounted share's) is a failure. (File.Exists would say no to both,
+    // and to one that couldn't be asked about.)
     private static FileStream? Open(string path)
     {
         try
         {
             return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or PathTooLongException)
+        catch (Exception ex) when (ex is FileNotFoundException or PathTooLongException)
         {
             return null;
         }

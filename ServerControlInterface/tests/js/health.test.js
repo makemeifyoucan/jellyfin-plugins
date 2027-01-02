@@ -167,7 +167,7 @@ run(async () => {
             /Database is locked/.test(text('#sciLog')) && text('#sciLog').endsWith(read) && errors.length === 0, none + ' / ' + text('#sciLog'));
         doc.querySelector('#sciCheck').click();
         await wait(20);
-        check('log: read for an earlier check: says when', /\. It was read for an earlier check: .*\d.*\.$/.test(text('#sciLog')), text('#sciLog'));
+        check('log: read for an earlier check: says when', /\. It was read for the check begun at .*\d.*\.$/.test(text('#sciLog')), text('#sciLog'));
         close();
     }
     {

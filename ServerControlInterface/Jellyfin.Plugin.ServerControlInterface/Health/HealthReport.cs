@@ -43,7 +43,7 @@ public sealed class HealthReport
     /// <summary>Gets or sets the fatal entries read of the log's last 24 hours, counted before LogErrors is cut to the latest groups.</summary>
     public int LogFatal { get; set; }
 
-    /// <summary>Gets or sets when the read of the log was begun, when that was for an earlier look (done too late for it); else null.</summary>
+    /// <summary>Gets or sets when the earlier look began whose read of the log this one has, or null when it has its own.</summary>
     public DateTime? LogReadUtc { get; set; }
 
     /// <summary>Gets or sets when the newest log entry read was written, or null when none was.</summary>

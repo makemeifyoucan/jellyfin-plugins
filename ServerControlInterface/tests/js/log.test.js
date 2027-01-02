@@ -444,12 +444,30 @@ run(async () => {
         await until(() => asked(server, 'level').includes('Error'), 500);
         await wait(20);
         check('follow from an empty file, then a level picked: its first entry stays marked', marked(rows) === 'The second*|The first*' && errors.length === 0, marked(rows));
-        // And with the log's folder away, no word of a file deleted.
-        server.read = () => Promise.resolve({ Gone: true, Newest: null, Entries: [] });
-        doc.querySelector('#sciLevel').value = '';
+        close();
+    }
+    {
+        // A conversion's log deleted, on a server with no log of its own in the folder: gone all the same. Before that, Show
+        // older: the file grew past what is read of it, and its end is no beginning.
+        const server = makeServer();
+        server.files = [server.files[1]];
+        const { doc, w, errors, close } = await open(server);
+        const read = server.read, said = () => doc.querySelector('#sciSummary').textContent;
+        const before = said();
+        server.read = () => Promise.resolve({ Entries: [], More: false, Cut: true });
+        doc.querySelector('#sciOlder').click();
+        await wait(20);
+        check('Show older, the file now too large to be read whole: says so', !/64 MB/.test(before) && /only its last 64 MB are read\.$/.test(said()), before + ' / ' + said());
+        server.read = read;
         doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
         await wait(20);
-        check('the log\'s folder away, the list read again: couldn\'t be read, not deleted', doc.querySelector('#sciEntries').textContent === 'Couldn\'t read the log.', doc.querySelector('#sciEntries').textContent);
+        server.read = () => Promise.resolve({ Gone: true, Newest: null, Entries: [] });
+        doc.querySelector('#sciOlder').click();
+        await wait(20);
+        const older = doc.querySelector('#sciOlderFailed').textContent;
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('the file deleted, no log of the server\'s there: both say so', older === 'That log file isn\'t there any more.' && doc.querySelector('#sciEntries').textContent === older && errors.length === 0, older + ' / ' + doc.querySelector('#sciEntries').textContent);
         close();
     }
     {

@@ -774,8 +774,8 @@ hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(newEntry));
 var newAt = hugeLog.Length - System.Text.Encoding.UTF8.GetByteCount(newEntry);
 var acrossTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100);
 var oldMark = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(oldEntry)), "log_20261207.log", null, null, null, null, 1).LastMark;
-bool ReplacedFar(string? mark) => LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100, mark).Replaced && LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, null, 100, mark, last: 0).Replaced;
-var (farStays, farGone) = (!ReplacedFar(oldMark), ReplacedFar("another"));
+bool[] ReplacedFar(string? mark) => [LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100, mark).Replaced, LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, null, 100, mark, last: 0).Replaced];
+var (farStays, farGone) = (ReplacedFar(oldMark).All(r => !r), ReplacedFar("another").All(r => r));
 hugeLog.Dispose();
 Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out, and still whether the entry followed from is there",
     farStays && farGone && acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,

@@ -476,9 +476,6 @@ static class Services
         var stays = LogReader.Newest(Listed("own.log"), "own.log");
         check("log: a file whose size can't be read is listed without it, and is still the newest, or the one followed",
             string.Join(",", today.Select(f => f.Name + "=" + f.Size).Order()) == "log_20261206.log=2,log_20261207.log=" && newest == "log_20261207.log" && stays == "own.log", $"{string.Join(",", today.Select(f => f.Name + f.Size))} {newest} {stays}");
-        var odd = (await denied.Read("a\0.log", null, null, null, null, null, null, null)).Result as BadRequestObjectResult;
-        var longName = (await LogApi(TwoCopies.PathsIn(root)).Read(new string('é', 200) + ".log", null, null, null, null, null, null, null)).Value;
-        check("log: a name no file can have is refused, or not there", odd is not null && longName is { Gone: true }, $"{odd} {longName}");
 
         // Over the API too: the file put in its place answers Replaced to the mark of an entry of the one before.
         var folder = Directory.CreateDirectory(TwoCopies.PathsIn(root).LogDirectoryPath).FullName;
@@ -492,6 +489,11 @@ static class Services
         var replaced = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark, null)).Value;
         var gone = (await api.Read("log_20261206.log", null, null, null, 0, null, "m", null)).Value;
         check("log: following a file that is gone names the newest", gone is { Gone: true, Newest: "log_20261207.log" }, gone?.Newest);
+        var odd = (await api.Read("a\0.log", null, null, null, null, null, null, null)).Result as BadRequestObjectResult;
+        var longName = (await api.Read(new string('é', 200) + ".log", null, null, null, null, null, null, null)).Value;
+        check("log: a name no file can have is refused, or not there", odd is not null && longName is { Gone: true }, $"{odd} {longName}");
+        var away = (await LogApi(TwoCopies.PathsIn(Path.Combine(root, "no-folder"))).Read("log_20261207.log", null, null, null, null, null, null, null)).Result as ObjectResult;
+        check("log: a file whose folder is away isn't said to be gone: 500", away?.StatusCode == 500, $"{away?.StatusCode}");
         var missing = (await api.Read("log_20261208.log", null, null, null, null, null, null, null)).Value;
         var path2 = (await api.Read("../config/system.xml", null, null, null, null, null, null, null)).Result;
         check("log: following says when another file was put in its place, a larger one too", same is { Replaced: false, Newest: "log_20261207.log" } && replaced is { Replaced: true } && replaced.Size > page?.Size, $"{same?.Replaced} {replaced?.Replaced}");

@@ -438,7 +438,7 @@
                 return ApiClient.getJSON(asked + (began ? known('last', began.Last, began.LastMark) : '')).then(function (r) {
                     if (mine !== asking) { return; }
                     if (r && r.Gone) {
-                        nothing('<p class="sciError">' + (r.Newest ? GONE : unread('the log')) + '</p>', ''); // none: the folder is away
+                        nothing('<p class="sciError">' + GONE + '</p>', '');
                         return newDay(mine, r.Newest);
                     }
                     if (r && r.Replaced) { began = null; }
@@ -468,11 +468,12 @@
                 return ApiClient.getJSON(readWith + known('before', last.Offset, last.Mark)).then(function (r) {
                     // Only onto the list it was asked for: a filter changed meanwhile loads another (asked before or since).
                     if (mine !== asking || entries[entries.length - 1] !== last) { return; }
-                    if (r && r.Gone) { q('sciOlderFailed').textContent = r.Newest ? GONE : unread('older entries') + ' Try again.'; return; }
+                    if (r && r.Gone) { q('sciOlderFailed').textContent = GONE; return; }
                     if (r && r.Replaced) { return again(); }
                     var added = mark(list(r && r.Entries)), shown = entries.length;
                     entries = entries.concat(added);
                     more = !!(r && r.More);
+                    cut = cut || !!(r && r.Cut); // the file grew past what is read of it
                     draw(addRows(shown, added));
                 }, function (r) {
                     if (mine === asking) { q('sciOlderFailed').textContent = unread('older entries', r) + ' Try again.'; }
