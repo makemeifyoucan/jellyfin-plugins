@@ -12,7 +12,7 @@ places: the timers that run on a hidden page and the C# types that share a file 
     on the books `./tools/live-media.py --sets books,music` makes (the whole command is at the top of the script);
   - anything else a device shows or loads (the pages, the styles, how the server adds the scripts to the page): a script
     of your own that uses it;
-  - `audiobooks.js` or `player.js`, whatever the part: that script's start-up check too (*The budgets*);
+  - `audiobooks.js` or `player.js`, whatever the part: both start-up checks too (*The budgets*);
   - the settings page: `tools/live-pages.js`.
 - **A live script of your own** clears the book's progress between its cases (`DELETE Audiobooks/Books/{id}/Progress`):
   a place one case leaves has the next one resume there. After a start of DogEar's own, wait 30 s before a start from
@@ -157,8 +157,8 @@ comments at the names.
 
 README *Budgets for the device scripts* gives the numbers and what checks each.
 - **Wraps:** `tests/js/audiobooks.test.js` (*budgets*).
-- **Start-up:** run a script's own live with DogEar alone whenever that script changes, and both with `--together` in
-  the final check before a release:
+- **Start-up:** run both live with DogEar alone whenever either script changes, and with `--together` in the final
+  check before a release:
   - `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget 100,20 --android`
   - `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/player.js --budget 15,5 --android --init-module
     DogEar/tools/live-start-player.js`, whose module also times the making of the player, nearly all of the script.
