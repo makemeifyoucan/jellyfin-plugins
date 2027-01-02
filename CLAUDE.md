@@ -177,7 +177,7 @@ changes):
 - When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
   project, the coordinator) what and why, and go on with what you can reach.
 
-**Which kind of fix** (each bug or limit, after its research and before its first patch; also each limit a review finds).
+**Which kind of fix** (each bug or limit after its research and before its first patch; also each limit a review finds).
 Say the smallest fix in one sentence: "when this happens, the code goes by that". If you can't, simplify the place
 first. Then ask:
 1. **Told?** Does the code read "that", at that moment, from what knows it (the player, the server, the file, the
@@ -267,8 +267,8 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
 **When to do what:**
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
-- Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then its review by rounds
-  (`docs/reviews.md`).
+- Every batch, before its pull request: `/simplify` (skip under 10 changed lines, added plus removed), then its review
+  by rounds (`docs/reviews.md`).
 - Every batch, when its review has ended (or it is a reorganize that needs none): one question to the user, "Push and
   merge?" (`docs/reviews.md` *The question at the end*). Push nothing before the yes. A release follows *Releasing*
   instead.
