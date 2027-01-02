@@ -7199,6 +7199,10 @@ run(async () => {
         // ... the one it is for gone, and this user's other one with no book: that one does a Play
         P.pm.stop();
         await wait(1000);
+        const n = heard(P).length;
+        to('Q', 'hello', { tab: null });
+        await wait(1500);
+        check('cast there, another user in the one given a hello: this user\'s other one answers, with no book too', heard(P).length === n + 1 && heard(Q).length === 0, [heard(P).length - n, heard(Q).length]);
         to('Q', 'play', { book: 'book2', tab: 'gone', opts: { fromStart: true } });
         await wait(3000);
         check('cast there, a tab gone, another user in the one given a Play: done in this user\'s other one', !!P.hub.item() && P.hub.item().Id === B1 && !Q.hub.item(), { P: P.hub.item(), Q: Q.hub.item() });
@@ -7319,6 +7323,12 @@ run(async () => {
         browser.close(D);
     }
 
+    // The SDK's socket (websocket-service.js 1.0.2), connected or not: status(1) is open.
+    const sdk = () => {
+        const fns = [], ws = { socketStatus: 1, onStatusChange: fn => { fns.push(fn); return () => {}; } };
+        return { api: { _sdk: { webSocket: ws } }, status: s => { ws.socketStatus = s; fns.forEach(f => f(s)); } };
+    };
+
     // ---------------- ... devices that control and are controlled (dogear-limit-remote-play-loop). Linked pages, one
     // for each of the sessions given; control(t, session) is Jellyfin's cast menu on t.
     const linkedPages = async (...sessions) => {
@@ -7365,18 +7375,16 @@ run(async () => {
         [A, B, C].forEach(t => t.w.close());
     }
     {
-        // ... a hello from the device controlled here. Its listener picked this device just now: this page lets go, also when
-        // that device never answered this page's own pick. Nobody did: this page's control is the newer, and says so
+        // ... a hello from the device controlled here. Its listener picked this device: this page lets go, also when that
+        // device never answered this page's own pick. Nobody did: both keep their control
         const subs = [];
         const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
-        const last = () => helloMsgs(t.calls, 'sessB').pop().picked;
         control(t, 'sessB');
         await wait(1500);
-        const first = last();
         castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
         castSend(subs, 'sessB', 'sessA', 'hello', { picked: false });
         await wait(300);
-        const kept = controls(t), said = last();
+        const kept = controls(t);
         castSend(subs, 'sessB', 'sessA', 'hello', { picked: true });
         await wait(300);
         const then = controls(t);
@@ -7384,60 +7392,46 @@ run(async () => {
         await wait(60000);
         castSend(subs, 'sessB', 'sessA', 'hello', { picked: true });
         await wait(300);
-        check('cast, each controls the other: a hello lets this one go when its listener picked this device, else it is told to', first === true && kept === 'sessB' && said === true && then === null && controls(t) === null,
-            { first, kept, said, then, unanswered: controls(t) });
+        check('cast, each controls the other: a hello lets this one go only when its listener picked this device', kept === 'sessB' && then === null && controls(t) === null, { kept, then, unanswered: controls(t) });
         t.w.close();
     }
-    {
-        // ... a pick of a device that was gone is an old one once that device is back
-        const subs = [], net = { fail: 404 };
-        const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA', net) });
+    for (const fail of [404, 0]) {
+        // ... a pick is told once: a later hello, the device gone at the first or silent since, is no new pick
+        const net = { fail }, line = sdk();
+        const t = await setup('#/home', { __api: calls => Object.assign(castApi([], 'devA', 'sessA', net)(calls), line.api) });
         control(t, 'sessB');
         await wait(1500);
         net.fail = 0;
-        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
-        setHidden(t.doc, true);
-        await wait(300);
-        setHidden(t.doc, false);
+        line.status('disconnected');
+        line.status(1);
         await wait(1500);
-        const said = helloMsgs(t.calls, 'sessB').map(m => m.picked);
-        check('cast: a device picked while it was gone: its later hellos are no new pick', said.length > 0 && said.every(p => p === false), said);
+        const first = posted(t.calls, 'Sessions/sessB/Command').map(c => JSON.parse(c.body.Arguments.Json).picked);
+        check('cast: a pick is told once (' + (fail || 'no answer') + '), not again once the connection is back', first.join() === 'true,false', first);
         t.w.close();
     }
     {
-        // ... both picked in the same moment, their hellos crossing: both let go, and the next pick stays
-        const [A, B] = await linkedPages('sessA', 'sessB');
-        control(A, 'sessB');
-        control(B, 'sessA');
-        await wait(3000);
-        const both = [controls(A), controls(B)];
-        control(A, 'sessB');
-        await wait(3000);
-        check('cast, two devices that pick each other at once: never both for long, and the next pick stays', !(both[0] && both[1]) && controls(A) === 'sessB' && controls(B) === null, { both, now: [controls(A), controls(B)] });
-        A.w.close();
-        B.w.close();
-    }
-    {
-        // ... the second device's page loaded again, its old choice of the first taken up by itself (auto cast): it gives way
-        // to the control taken since, also when a press came as the page loaded
+        // ... the second device's page loaded again, its old choice of the first taken up by itself (auto cast), a press just
+        // before and the server slow: the control taken since stays. Both have one then, and the next book settles it
         const subs = { sessA: [], sessB: [] };
         const A = await setup('#/home', { __api: linkedApi(subs, 'dev-A', 'sessA') });
         control(A, 'sessB');
         await wait(1500);
         const B = await setup('#/home', { __api: linkedApi(subs, 'dev-B', 'sessB'), __storage: { autocastPlayerId: 'sessA' } });
-        Object.defineProperty(B.w.navigator, 'userActivation', { get: () => ({ isActive: true }) });
+        await wait(12000);
         control(B, 'sessA');
         await wait(2500);
-        check('cast: an old choice taken up by auto cast gives way to the control taken since', controls(A) === 'sessB' && controls(B) === null, [controls(A), controls(B)]);
+        const both = [controls(A), controls(B)];
+        await playFromLibrary(A.doc, 'book2');
+        await wait(5000);
+        check('cast: an old choice taken up by auto cast leaves the control taken since; a book played on one plays on the other, once', both.join() === 'sessB,sessA' && plays(B) === B1 && !plays(A) && controls(A) === 'sessB' && controls(B) === null
+            && sentPlays(A, 'sessB') === 1 && sentPlays(B, 'sessA') === 0, { both, A: plays(A), B: plays(B), now: [controls(A), controls(B)], sent: [sentPlays(A, 'sessB'), sentPlays(B, 'sessA')] });
         A.w.close();
         B.w.close();
     }
     {
-        // ... which choice is the listener's own: any but auto cast's device, and that one after a press; not one auto cast
-        // picks again at a sign-in, nor one found without Jellyfin's playerchange (held already as DogEar came)
+        // ... which choice is the listener's own: any but auto cast's first one after the page's load and after a sign-in,
+        // or one found without Jellyfin's playerchange (held already as DogEar came)
         const t = await setup('#/home', { __api: castApi([], 'devA', 'sessA'), __storage: { autocastPlayerId: 'sessB' } });
-        let pressed = false;
-        Object.defineProperty(t.w.navigator, 'userActivation', { get: () => ({ isActive: pressed }) });
         const picked = async id => {
             control(t, id);
             await wait(1300);
@@ -7446,18 +7440,14 @@ run(async () => {
             await wait(1300);
             return m && m.picked;
         };
-        const said = [await picked('sessB'), await picked('sessC')];
-        await wait(8000);
-        pressed = true;
-        said.push(await picked('sessB'));
+        const said = [await picked('sessC'), await picked('sessB'), await picked('sessB')];
         t.deps.events.trigger(t.deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
-        said.push(await picked('sessB'));
-        await wait(10000);
+        said.push(await picked('sessB'), await picked('sessB'));
         t.pm.getPlayerInfo = () => sessionTarget('sessD');
         t.pm.getCurrentPlayer = () => sessionPlayer();
         await wait(2500);
-        said.push(helloMsgs(t.calls, 'sessD').pop());
-        check('cast: a device the listener picked says so; one taken up by auto cast, or held already, doesn\'t', said.slice(0, 4).join() === 'false,true,true,false' && said[4] && said[4].picked === false, said);
+        said.push((helloMsgs(t.calls, 'sessD').pop() || {}).picked);
+        check('cast: a device the listener picked says so; one taken up by auto cast, or held already, doesn\'t', said.join() === 'true,false,true,false,true,false', said);
         t.w.close();
     }
 
@@ -7554,12 +7544,7 @@ run(async () => {
     }
 
     // ---------------- ... the connection lost and back, as a phone's is once locked (dogear-bug-remote-silent-after-lock):
-    // Jellyfin ended the session meanwhile, and the playing device forgot this one. status: the SDK's socket
-    // (websocket-service.js 1.0.2), connected or not.
-    const sdk = () => {
-        const fns = [], ws = { socketStatus: 1, onStatusChange: fn => { fns.push(fn); return () => {}; } };
-        return { api: { _sdk: { webSocket: ws } }, status: s => { ws.socketStatus = s; fns.forEach(f => f(s)); } };
-    };
+    // Jellyfin ended the session meanwhile, and the playing device forgot this one.
     {
         const subs = [], net = sdk();
         const { w, doc, pm, calls } = await setup('#/home', { __api: calls => Object.assign(castApi(subs, 'devA', 'sessA')(calls), net.api) });
