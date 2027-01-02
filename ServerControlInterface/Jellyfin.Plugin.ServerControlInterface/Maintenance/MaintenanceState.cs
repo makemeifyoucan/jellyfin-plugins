@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using MediaBrowser.Controller.Session;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
@@ -35,8 +36,16 @@ public sealed class FinishingDevice
 {
     public string DeviceId { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets who is signed in on it: only their requests pass (<see cref="MaintenanceRules.Passes"/>).</summary>
     public Guid UserId { get; set; }
+
+    /// <summary>Gets or sets its session in Jellyfin as maintenance mode came on.</summary>
+    public SessionInfo? Session { get; set; }
+
+    /// <summary>
+    /// Gets or sets the token it plays with: only requests with it pass (<see cref="MaintenanceRules.Passes"/>). Null until
+    /// its first report is through Jellyfin (<see cref="PlayingSignIns"/>), a moment after the item shows as playing.
+    /// </summary>
+    public string? Token { get; set; }
 
     /// <summary>Gets or sets the item it may finish; another item ends its pass.</summary>
     public string ItemId { get; set; } = string.Empty;

@@ -238,7 +238,7 @@ static class Services
         }));
         var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
         await writing.WaitAsync();
-        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(true, false, "tv", Guid.NewGuid(), null), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
+        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, null), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
         var answered = await Task.WhenAny(asked, Task.Delay(5000)) == asked;
         var tried = typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!;
         string? late = null;

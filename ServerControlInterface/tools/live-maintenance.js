@@ -5,7 +5,8 @@
 // - the server refuses the viewer's sign-in and requests, but not the web client's files or the administrator's;
 // - the viewer's open page shows the maintenance screen, and returns where it was, still signed in, once it's off;
 // - the sign-in page says so; it stays on through a restart; the activity log records it;
-// - "finish": a device playing may finish that item, and is kept out once it plays another;
+// - "finish": a device playing may finish that item, a Chromecast (said to play here) too, and is kept out once it plays
+//   another; the same viewer's other sign-ins, and Quick Connect, are refused;
 // - "now": a playing device gets the message and the stop command.
 // The devices say they play Alpha and Bravo, two films of the shared live media (tools/live-media.py's movies, which it
 // runs first: it makes only what is missing); nothing streams, so the films' length doesn't matter.
@@ -103,6 +104,8 @@ async function setUp(admin) {
         const signInRefused = await raw('POST', '/Users/AuthenticateByName', { device: 'Fresh', body: { Username: VIEWER, Pw: VIEWER_PASSWORD } });
         check('server: the viewer\'s sign-in is refused (403, marked)', signInRefused.status === 403 && /^\d{18}$/.test(signInRefused.headers.get('x-sci-maintenance')), signInRefused.status);
         const adminAgain = await raw('POST', '/Users/AuthenticateByName', { device: 'Fresh admin', body: { Username: 'admin', Pw: PASSWORD } });
+        const wrong = await Promise.all([VIEWER, 'nobody-here'].map(Username => raw('POST', '/Users/AuthenticateByName', { device: 'Fresh', body: { Username, Pw: 'wrong' } })));
+        check('server: a wrong password is answered the same for the viewer as for a name there isn\'t', wrong.every(r => r.status === 401 && !r.headers.get('x-sci-maintenance')), wrong.map(r => r.status).join());
         check('server: an administrator still signs in', adminAgain.status === 200, adminAgain.status);
         const me = await raw('GET', '/UserViews', { device: 'Viewer TV', token: viewerToken });
         check('server: the viewer\'s requests are refused as ParentalControl, with the message', me.status === 403 && me.headers.get('x-application-error-code') === 'ParentalControl' &&
@@ -174,14 +177,35 @@ async function setUp(admin) {
         const viewer2 = await signIn(VIEWER, VIEWER_PASSWORD, 'Viewer Box');
         const box = await player(viewer2, 'Viewer Box');
         await box.play(items[0]);
+        const phone = await signIn(VIEWER, VIEWER_PASSWORD, 'Viewer phone');
+        await api('POST', '/Sessions/Playing', { device: 'Chromecast', token: phone, body: { ItemId: items[0], PositionTicks: 100000000, PlayMethod: 'Transcode', CanSeek: true } });
+        // A Quick Connect code the viewer authorized before maintenance.
+        const settings = await api('GET', '/System/Configuration', { token: admin });
+        if (!settings.QuickConnectAvailable) { await api('POST', '/System/Configuration', { token: admin, body: Object.assign(settings, { QuickConnectAvailable: true }) }); }
+        const quick = await api('POST', '/QuickConnect/Initiate', { device: 'Quick' });
+        await api('POST', '/QuickConnect/Authorize?code=' + quick.Code, { device: 'Viewer phone', token: phone });
         await sleep(500);
         await api('POST', '/ServerControlInterface/Maintenance', { token: admin, body: { Message: MESSAGE, Mode: 'finish', Hours: 1 } });
         const finishing = await raw('GET', '/UserViews', { device: 'Viewer Box', token: viewer2 });
         const status = await api('GET', '/ServerControlInterface/Status', { token: admin });
         check('finish: the playing device still gets in, and is named', finishing.status === 200 && status.Maintenance.Finishing.some(f => /viewer on Viewer Box/.test(f)) && !!status.Maintenance.UntilUtc,
             finishing.status + ' ' + JSON.stringify(status.Maintenance));
+        const quickly = await raw('POST', '/Users/AuthenticateWithQuickConnect', { device: 'Quick', body: { Secret: quick.Secret } });
+        check('finish: a Quick Connect sign-in of the viewer\'s, authorized before, is refused', quickly.status === 403 && !/AccessToken/.test(await quickly.text()), quickly.status);
         const told = box.received.filter(m => m.MessageType === 'GeneralCommand' && m.Data && m.Data.Name === 'DisplayMessage').map(m => m.Data.Arguments.Text);
         check('finish: told it may finish, not stopped', told.some(t => /You can finish what you're watching/.test(t)) && !box.received.some(m => m.MessageType === 'Playstate'), JSON.stringify(told));
+
+        // The same viewer's sign-in on another device, naming the one that plays; a Chromecast, which reports as a device of
+        // its own with the token of the phone that started it, its stream's address carrying that token alone
+        // (jellyfin-chromecast's jellyfinApi.ts; 12.4's StreamInfo.cs:1034); and the phone itself.
+        const copied = await raw('GET', '/UserViews', { device: 'Viewer Box', token: viewerToken });
+        const elsewhere = await fetch(`${SERVER}/Videos/${items[0]}/stream?static=true&ApiKey=${viewerToken}`, { method: 'HEAD' });
+        check('finish: another sign-in of the same viewer is refused, naming that device or asking for what it plays', copied.status === 403 && elsewhere.status === 403, copied.status + ',' + elsewhere.status);
+        const streamOf = (item, token) => fetch(`${SERVER}/Videos/${item}/stream?static=true&ApiKey=${token}`, { method: 'HEAD' }).then(r => r.status);
+        const casts = [await streamOf(items[0], phone), await raw('POST', '/Sessions/Playing/Progress', { device: 'Chromecast', token: phone, body: { ItemId: items[0], PositionTicks: 200000000 } }).then(r => r.status)];
+        check('finish: a Chromecast\'s stream and reports pass, with its phone\'s sign-in', casts.join() === '200,204', casts.join());
+        const phones = [await streamOf(items[1], phone), await raw('GET', '/UserViews', { device: 'Viewer phone', token: phone }).then(r => r.status)];
+        check('finish: nothing else of that phone\'s does', phones.join() === '403,403', phones.join());
         await box.play(items[1]);
         await sleep(6500);
         const next = await raw('GET', '/UserViews', { device: 'Viewer Box', token: viewer2 });

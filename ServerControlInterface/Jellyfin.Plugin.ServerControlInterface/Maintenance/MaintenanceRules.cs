@@ -41,7 +41,8 @@ public static class MaintenanceRules
     /// <summary>
     /// Requests that pass whoever asks: the web client's files (so the maintenance screen can show), the plugin's own
     /// (its script and the anonymous state; its other endpoints are for administrators anyway), the public server
-    /// info and branding the sign-in page shows, and signing out. Also the server info and the user's own record:
+    /// info and branding the sign-in page shows, asking for a Quick Connect code (it gives nothing by itself, and an
+    /// administrator can want one where a viewer is signed in), and signing out. Also the server info and the user's own record:
     /// jellyfin-web checks its stored sign-in with System/Info as it loads, and forgets the sign-in when that fails
     /// (Jellyfin lets System/Info past parental schedules for the same reason), so a page loaded during maintenance
     /// would come back signed out. And the reports that end playback (the stream stopped, its conversion stopped):
@@ -64,6 +65,8 @@ public static class MaintenanceRules
         p = WithoutEndSlash(p);
         return p.Equals("/System/Info/Public", StringComparison.OrdinalIgnoreCase)
             || p.Equals("/System/Ping", StringComparison.OrdinalIgnoreCase)
+            || (method.Equals("GET", StringComparison.OrdinalIgnoreCase) && (p.Equals("/QuickConnect/Enabled", StringComparison.OrdinalIgnoreCase) || p.Equals("/QuickConnect/Connect", StringComparison.OrdinalIgnoreCase)))
+            || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && p.Equals("/QuickConnect/Initiate", StringComparison.OrdinalIgnoreCase))
             || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && (p.Equals("/Sessions/Logout", StringComparison.OrdinalIgnoreCase) || p.Equals("/Sessions/Playing/Stopped", StringComparison.OrdinalIgnoreCase)))
             || (method.Equals("DELETE", StringComparison.OrdinalIgnoreCase) && (p.Equals("/Videos/ActiveEncodings", StringComparison.OrdinalIgnoreCase) || IsOldStop(p)))
             || (method.Equals("GET", StringComparison.OrdinalIgnoreCase) && (p.Equals("/System/Info", StringComparison.OrdinalIgnoreCase) || p.Equals("/Users/Me", StringComparison.OrdinalIgnoreCase)));
@@ -79,36 +82,37 @@ public static class MaintenanceRules
     }
 
     /// <summary>
-    /// Signing in with a password: refused up front for anyone but an administrator. By name, or by the user's id in
-    /// the path (Jellyfin 12.4 still routes its old <c>POST Users/{userId}/Authenticate?pw=</c>, UserController's
-    /// AuthenticateUser); Jellyfin's routing takes either with a slash at the end too.
+    /// Signing in: with a password, by name or by the user's id in the path (Jellyfin 12.4 still routes its old
+    /// <c>POST Users/{userId}/Authenticate?pw=</c>, UserController's AuthenticateUser), or with Quick Connect.
+    /// <see cref="SignInFilter"/> refuses a viewer's once Jellyfin has read it, so the gate lets each by, whatever sign-in
+    /// it comes with: an administrator can sign in where a viewer is signed in. Jellyfin's routing takes each with a slash
+    /// at the end too.
     /// </summary>
     public static bool IsSignIn(string method, string relativePath)
-        => method.Equals("POST", StringComparison.OrdinalIgnoreCase)
-            && (WithoutEndSlash(relativePath).Equals("/Users/AuthenticateByName", StringComparison.OrdinalIgnoreCase) || SignInUserId(relativePath) is not null);
-
-    /// <summary>The user a sign-in by id names in its path (<c>/Users/{userId}/Authenticate</c>), or null for any other path.</summary>
-    public static Guid? SignInUserId(string relativePath)
     {
         const string Head = "/Users/", Tail = "/Authenticate";
         var p = WithoutEndSlash(relativePath);
-        return p.Length > Head.Length + Tail.Length && p.StartsWith(Head, StringComparison.OrdinalIgnoreCase) && p.EndsWith(Tail, StringComparison.OrdinalIgnoreCase)
-            && Guid.TryParse(p.AsSpan(Head.Length, p.Length - Head.Length - Tail.Length), out var id) ? id : null;
+        return method.Equals("POST", StringComparison.OrdinalIgnoreCase)
+            && (p.Equals("/Users/AuthenticateByName", StringComparison.OrdinalIgnoreCase)
+                || p.Equals("/Users/AuthenticateWithQuickConnect", StringComparison.OrdinalIgnoreCase)
+                || (p.Length > Head.Length + Tail.Length && p.StartsWith(Head, StringComparison.OrdinalIgnoreCase) && p.EndsWith(Tail, StringComparison.OrdinalIgnoreCase)
+                    && Guid.TryParse(p.AsSpan(Head.Length, p.Length - Head.Length - Tail.Length), out _)));
     }
 
     internal static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
 
     /// <summary>
-    /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item under the
-    /// sign-in it plays it with (a request names its device itself, so any viewer's can name that one), nobody else. A
-    /// request that isn't signed in passes: it can only reach what Jellyfin shows anyone. The stream of an item
-    /// (<see cref="StreamItem"/>) passes for the user finishing it, whichever device asks: a Chromecast asks with the token
-    /// alone, that of the phone that started it, and Jellyfin takes it for the phone (its AuthorizationContext.cs:146-148 in
-    /// 12.4 gives a request that names no device the token's).
+    /// Whether a request passes: administrators' and API keys' always, one with the sign-in that a device let finish plays
+    /// with, nobody else's. That sign-in passes from the device itself, or for the stream of the item
+    /// (<see cref="StreamItem"/>), which names no device: a Chromecast's comes with the token alone, that of the phone that
+    /// started it, and Jellyfin takes it for the phone (its AuthorizationContext.cs:146-148 in 12.4). So the phone itself
+    /// passes for that stream alone. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone.
+    /// That includes a stream asked for without a sign-in, as Android's external players ask (jellyfin-android's
+    /// ExternalPlayer.kt:121 in 2.7.3), administrators' too: nothing in it tells whose it is.
     /// </summary>
-    public static bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem, IReadOnlyCollection<FinishingDevice> finishing)
+    public static bool Passes(bool signedIn, bool privileged, string? token, string? deviceId, Guid? streamItem, IReadOnlyCollection<FinishingDevice> finishing)
         => !signedIn || privileged
-            || (userId != Guid.Empty && finishing.Any(f => f.UserId == userId
+            || (!string.IsNullOrEmpty(token) && finishing.Any(f => f.Token == token
                 && (f.DeviceId == deviceId || (streamItem is { } item && f.ItemId == item.ToString("N")))));
 
     /// <summary>

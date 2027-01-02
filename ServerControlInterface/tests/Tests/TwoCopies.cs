@@ -19,6 +19,7 @@ using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.MediaEncoding;
@@ -495,7 +496,7 @@ static class TwoCopies
     // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
     // `ready`: whether its start is complete (always, by default); until it is, most requests get Jellyfin's 503. IndexPage, MaintenanceGate and Playback use it too.
     internal static async Task<(WebApplication App, string Url)> Host(string web, IServerApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
-        Action<IServiceCollection>? inside = null, Func<bool>? ready = null)
+        Action<IServiceCollection>? inside = null, Func<bool>? ready = null, params Assembly[] controllers)
     {
         var server = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
         {
@@ -519,6 +520,8 @@ static class TwoCopies
         services.AddSingleton(Services.NoSessions);
         services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
         services.AddSingleton(Fake<IActivityManager>.Of((_, _) => null));
+        services.AddSingleton(Fake<IEventManager>.Of((_, _) => null));
+        services.AddHttpContextAccessor();
         services.AddSingleton(Fake<IMediaEncoder>.Of((_, _) => null));
         // Every token is a viewer's, not an administrator's: the one kind of request maintenance mode refuses.
         services.AddSingleton(Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })));
@@ -549,7 +552,7 @@ static class TwoCopies
         services.AddControllers().ConfigureApplicationPartManager(parts =>
         {
             parts.ApplicationParts.Clear();
-            foreach (var copy in copies)
+            foreach (var copy in copies.Concat(controllers))
             {
                 parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(copy));
             }

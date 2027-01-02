@@ -9,8 +9,10 @@ using MediaBrowser.Common.Updates;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Events.Updates;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.ServerControlInterface;
@@ -28,6 +30,11 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<HealthService>()); // the alerts' check every few minutes
         serviceCollection.AddSingleton<MaintenanceService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
+        serviceCollection.AddSingleton<PlayingSignIns>();
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStartEventArgs>>(sp => sp.GetRequiredService<PlayingSignIns>());
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackProgressEventArgs>>(sp => sp.GetRequiredService<PlayingSignIns>());
+        serviceCollection.AddSingleton<SignInFilter>();
+        serviceCollection.Configure<MvcOptions>(options => options.Conventions.Add(new SignInFilter.OnSignIns()));
         serviceCollection.AddSingleton<UpdatesService>();
         serviceCollection.AddSingleton<InstallWatch>();
         serviceCollection.AddSingleton<IEventConsumer<PluginInstallingEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());

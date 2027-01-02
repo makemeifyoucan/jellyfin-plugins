@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
@@ -11,6 +12,7 @@ using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Session;
@@ -39,6 +41,10 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     // drive can hold a write up for as long as it likes.
     private readonly object _saving = new();
     private readonly string _path;
+
+    // The token each session last reported its playback with. Jellyfin keeps the sessions: a token goes with its session.
+    private readonly ConditionalWeakTable<SessionInfo, string> _signIns = new();
+
     private MaintenanceState _state;
     private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept() as maintenance.json holds it
     private DateTime _saveTriedUtc;
@@ -94,11 +100,29 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     public void CountRefused() => Interlocked.Increment(ref _refused);
 
     /// <summary>Whether a request passes while maintenance mode is on: <see cref="MaintenanceRules.Passes"/>, with the devices finishing now.</summary>
-    public bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem)
+    /// <param name="who">Who asks, as Jellyfin says.</param>
+    /// <param name="streamItem">The item whose stream is asked for (<see cref="MaintenanceRules.StreamItem"/>), or null.</param>
+    public bool Passes(AuthorizationInfo who, Guid? streamItem)
+    {
+        var privileged = who.IsApiKey || IsAdministrator(who.User);
+        lock (_lock)
+        {
+            return MaintenanceRules.Passes(who.IsAuthenticated, privileged, who.Token, who.DeviceId, streamItem, _state.Finishing);
+        }
+    }
+
+    /// <summary>A session reported its playback with this token: the sign-in it plays with (<see cref="PlayingSignIns"/>).</summary>
+    public void NoteSignIn(SessionInfo session, string token)
     {
         lock (_lock)
         {
-            return MaintenanceRules.Passes(signedIn, privileged, deviceId, userId, streamItem, _state.Finishing);
+            _signIns.AddOrUpdate(session, token);
+
+            // One that was starting as maintenance mode came on: shown as playing, its first report not through yet.
+            foreach (var f in _state.Finishing.Where(f => f.Token is null && f.Session == session))
+            {
+                f.Token = token;
+            }
         }
     }
 
@@ -172,6 +196,8 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                     {
                         DeviceId = s.DeviceId,
                         UserId = s.UserId,
+                        Session = s,
+                        Token = _signIns.TryGetValue(s, out var token) ? token : null,
                         ItemId = s.NowPlayingItem.Id.ToString("N"),
                         Name = $"{s.UserName} on {s.DeviceName}: {s.NowPlayingItem.Name}",
                         LastSeenUtc = now

@@ -1,13 +1,8 @@
 using System;
-using System.Collections.Concurrent;
-using System.IO;
 using System.Text;
-using System.Text.Json;
 using System.Threading.Tasks;
-using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
-using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Cors.Infrastructure;
@@ -23,27 +18,20 @@ namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 /// While maintenance mode is on, refuses everyone but administrators, the way Jellyfin refuses a user outside the
 /// hours their parental access schedule allows: 403 with X-Application-Error-Code ParentalControl, which
 /// jellyfin-web answers with "Access is currently restricted" and its sign-in page (the plugin's page script shows the
-/// maintenance screen over it, and returns to the page afterwards: nobody is signed out). A non-administrator's
-/// sign-in gets a plain 403: "You are not authorized to access the server at this time". With maintenance off, each
-/// request costs one check of a flag.
+/// maintenance screen over it, and returns to the page afterwards: nobody is signed out). Who asks is Jellyfin's answer,
+/// asked for each request: one remembered would need a name for the request's sign-in, and Jellyfin reads that from up to
+/// six places. A sign-in goes by, for <see cref="SignInFilter"/> to refuse. With maintenance off, each request costs one
+/// check of a flag.
 /// </summary>
 public sealed class MaintenanceStartupFilter : IStartupFilter
 {
     public const string MarkHeader = "X-Sci-Maintenance";
 
-    // A longer key (the joined headers can reach Kestrel's 32 KB) is looked up each time rather than remembered.
-    private const int LongestKeyKept = 1024;
-
-    private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
+    public const string RefusalType = "text/plain; charset=utf-8";
 
     private readonly MaintenanceService _maintenance;
     private readonly IServerConfigurationManager _config;
     private readonly ILogger<MaintenanceStartupFilter> _logger;
-    private readonly ConcurrentDictionary<string, (DateTime At, Who? Who)> _who = new();
-
-    // Set once a sign-in is remembered, cleared with the cache: while maintenance is off, a request reads this flag
-    // rather than ask the cache whether it is empty (ConcurrentDictionary.IsEmpty takes every lock when it is).
-    private volatile bool _remembers;
 
     // As Jellyfin takes it, once, as it starts (12.4's Startup.cs:177): one saved since counts from the next start.
     private string? _baseUrl;
@@ -60,30 +48,22 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         return app =>
         {
             _baseUrl = _config.GetNetworkConfiguration().BaseUrl;
-            app.Use((context, rest) => !_maintenance.IsOn || Plugin.StandsAside ? Off(context, rest) : CheckAsync(context, rest)); // see the remarks on Plugin
+            app.Use((context, rest) => !_maintenance.IsOn || Plugin.StandsAside ? rest(context) : CheckAsync(context, rest)); // see the remarks on Plugin
             next(app);
         };
     }
 
-    /// <summary>The token the request carries, in any of the places Jellyfin reads it from, or null for none.</summary>
-    public static string? TokenKey(IHeaderDictionary headers, IQueryCollection query)
+    /// <summary>Counts a refusal and marks its answer, for the page script.</summary>
+    public static void MarkRefusal(HttpResponse response, MaintenanceService maintenance)
     {
-        var key = string.Join('|', headers.Authorization.ToString(), headers["X-Emby-Authorization"].ToString(), headers["X-Emby-Token"].ToString(),
-            headers["X-MediaBrowser-Token"].ToString(), query["ApiKey"].ToString(), query["api_key"].ToString());
-        return key.Replace("|", string.Empty, StringComparison.Ordinal).Length == 0 ? null : key;
+        maintenance.CountRefused();
+        response.Headers.CacheControl = "no-store";
+        response.Headers[MarkHeader] = maintenance.Mark();
+        response.Headers.AccessControlExposeHeaders = "X-Application-Error-Code, " + MarkHeader;
     }
 
-    // Off, the sign-ins remembered are forgotten: on again, each is looked up afresh.
-    private Task Off(HttpContext context, RequestDelegate rest)
-    {
-        if (_remembers)
-        {
-            _remembers = false;
-            _who.Clear();
-        }
-
-        return rest(context);
-    }
+    /// <summary>What a refusal says: the message for viewers.</summary>
+    public static string RefusalText(MaintenanceService maintenance) => maintenance.PublicLine().Message ?? MaintenanceRules.DefaultMessage;
 
     private async Task CheckAsync(HttpContext context, RequestDelegate rest)
     {
@@ -99,14 +79,19 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
             answer = Answer.Pass;
         }
 
-        if (answer == Answer.Pass)
+        switch (answer)
         {
-            // Outside the try: what the rest of the pipeline throws is Jellyfin's, and goes on up as it would without the plugin.
-            await rest(context).ConfigureAwait(false);
-            return;
+            case Answer.Refuse:
+                await RefuseAsync(context).ConfigureAwait(false);
+                break;
+            case Answer.CannotTell:
+                await CannotTellAsync(context).ConfigureAwait(false);
+                break;
+            default:
+                // Outside the try: what the rest of the pipeline throws is Jellyfin's, and goes on up as it would without the plugin.
+                await rest(context).ConfigureAwait(false);
+                break;
         }
-
-        await RefuseAsync(context, answer == Answer.Refuse).ConfigureAwait(false);
     }
 
     // The plugin's own checks, apart from the rest of the pipeline.
@@ -114,147 +99,46 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     {
         var request = context.Request;
         var path = MaintenanceRules.Relative(request, _baseUrl);
-        if (MaintenanceRules.AlwaysOpen(request.Method, path))
+        if (MaintenanceRules.AlwaysOpen(request.Method, path) || MaintenanceRules.IsSignIn(request.Method, path))
         {
             return Answer.Pass;
         }
 
-        if (MaintenanceRules.IsSignIn(request.Method, path))
-        {
-            return await SignInPassesAsync(context, path).ConfigureAwait(false) ? Answer.Pass : Answer.RefuseSignIn;
-        }
-
-        var key = TokenKey(request.Headers, request.Query);
-        var who = key is null ? null : await WhoAsync(context, key).ConfigureAwait(false);
-        return _maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId, who?.UserId ?? Guid.Empty, MaintenanceRules.StreamItem(request.Method, path)) ? Answer.Pass : Answer.Refuse;
-    }
-
-    private async Task<Who?> WhoAsync(HttpContext context, string key)
-    {
-        var now = DateTime.UtcNow;
-        if (_who.TryGetValue(key, out var hit) && now - hit.At < CacheFor)
-        {
-            return hit.Who;
-        }
-
-        Who? who = null;
+        AuthorizationInfo who;
         try
         {
-            var info = await context.RequestServices.GetRequiredService<IAuthorizationContext>().GetAuthorizationInfo(context).ConfigureAwait(false);
-            if (info.IsAuthenticated)
-            {
-                who = new Who(info.IsApiKey || MaintenanceService.IsAdministrator(info.User), info.DeviceId, info.UserId);
-            }
+            who = await context.RequestServices.GetRequiredService<IAuthorizationContext>().GetAuthorizationInfo(context).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            // A token Jellyfin won't take, or a lookup that failed for now (SQLite's "database is locked" during a scan):
-            // Jellyfin answers the request itself. Not remembered: remembered, a failed lookup would let a viewer's token
-            // by for as long as it is kept.
-            _logger.LogDebug(ex, "Server Control Interface: couldn't read the request's sign-in");
-            return null;
+            // A lookup that failed for now (SQLite's "database is locked" during a scan, say): a token Jellyfin doesn't know
+            // doesn't throw. Jellyfin's own lookup, next, could work, and a viewer's request would be let by.
+            _logger.LogWarning(ex, "Server Control Interface: couldn't tell who asks for {Path} during maintenance", request.Path);
+            return Answer.CannotTell;
         }
 
-        if (key.Length <= LongestKeyKept)
-        {
-            if (_who.Count > 5000)
-            {
-                _who.Clear();
-            }
-
-            _who[key] = (now, who);
-            _remembers = true;
-        }
-
-        return who;
+        return _maintenance.Passes(who, MaintenanceRules.StreamItem(request.Method, path)) ? Answer.Pass : Answer.Refuse;
     }
 
-    // An administrator's sign-in passes, and one Jellyfin finds no user for (it answers that itself); anyone else's is
-    // refused. So is a body this can't read: Jellyfin's model binding reads more than this does (UTF-16 too), and a body
-    // let by unread would let any sign-in by. The empty id and a blank name are nobody: Jellyfin's lookups throw on them
-    // (Jellyfin.Server.Implementations/Users/UserManager.cs:125 and :156), and so does its sign-in.
-    private static async Task<bool> SignInPassesAsync(HttpContext context, string path)
+    private async Task RefuseAsync(HttpContext context)
     {
-        var users = context.RequestServices.GetRequiredService<IUserManager>();
-        if (MaintenanceRules.SignInUserId(path) is { } id)
-        {
-            return id == Guid.Empty || AdministratorOrNobody(users.GetUserById(id));
-        }
-
-        var (read, name) = await UserNameAsync(context.Request).ConfigureAwait(false);
-        return read && (string.IsNullOrWhiteSpace(name) || AdministratorOrNobody(users.GetUserByName(name)));
-    }
-
-    private static bool AdministratorOrNobody(User? user) => user is null || MaintenanceService.IsAdministrator(user);
-
-    // The name in a sign-in's body as Jellyfin reads it: of several "Username" keys (in any case) the last; a number,
-    // true or false as its text, as its JsonDefaults' JsonStringConverter reads any token that isn't a string
-    // (src/Jellyfin.Extensions/Json/Converters/JsonStringConverter.cs:16); null as none. Not read: a body that isn't a
-    // JSON object in UTF-8, a name that is an object or an array, or a lone surrogate (Jellyfin's binding fails on those).
-    private static async Task<(bool Read, string? Name)> UserNameAsync(HttpRequest request)
-    {
-        request.EnableBuffering();
-        try
-        {
-            using var doc = await JsonDocument.ParseAsync(request.Body).ConfigureAwait(false);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return (false, null);
-            }
-
-            string? name = null;
-            foreach (var p in doc.RootElement.EnumerateObject())
-            {
-                if (p.Name.Equals("Username", StringComparison.OrdinalIgnoreCase))
-                {
-                    switch (p.Value.ValueKind)
-                    {
-                        case JsonValueKind.String:
-                            name = p.Value.GetString();
-                            break;
-                        case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False:
-                            name = p.Value.GetRawText();
-                            break;
-                        case JsonValueKind.Null:
-                            name = null;
-                            break;
-                        default:
-                            return (false, null);
-                    }
-                }
-            }
-
-            return (true, name);
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
-        {
-            // InvalidOperationException: a key or name with a lone surrogate ("\ud800"), which JsonDocument parses but
-            // JsonProperty.Name and GetString throw on.
-            return (false, null);
-        }
-        finally
-        {
-            request.Body.Position = 0;
-        }
-    }
-
-    private async Task RefuseAsync(HttpContext context, bool signedIn)
-    {
-        _maintenance.CountRefused();
         var response = context.Response;
         response.StatusCode = StatusCodes.Status403Forbidden;
-        response.ContentType = "text/plain; charset=utf-8";
-        response.Headers.CacheControl = "no-store";
-        response.Headers[MarkHeader] = _maintenance.Mark();
-        if (signedIn)
-        {
-            response.Headers["X-Application-Error-Code"] = "ParentalControl";
-        }
-
+        response.ContentType = RefusalType;
+        response.Headers["X-Application-Error-Code"] = "ParentalControl";
+        MarkRefusal(response, _maintenance);
         await AllowOriginAsync(context).ConfigureAwait(false);
-        response.Headers.AccessControlExposeHeaders = "X-Application-Error-Code, " + MarkHeader;
-        var line = _maintenance.PublicLine();
-        await response.WriteAsync(line.Message ?? MaintenanceRules.DefaultMessage, Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
+        await response.WriteAsync(RefusalText(_maintenance), Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    // Not marked: an administrator's page would show the maintenance screen.
+    private async Task CannotTellAsync(HttpContext context)
+    {
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        context.Response.ContentType = RefusalType;
+        context.Response.Headers.CacheControl = "no-store";
+        await AllowOriginAsync(context).ConfigureAwait(false);
+        await context.Response.WriteAsync("Jellyfin couldn't tell who is asking. Try again in a moment.", Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
     }
 
     // The refusal goes out ahead of Jellyfin's UseCors (Jellyfin.Server's Startup, after the startup filters): without
@@ -291,9 +175,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         // Signed in: ParentalControl, and the page script's maintenance screen.
         Refuse,
 
-        // A sign-in: a plain 403.
-        RefuseSignIn
+        // Jellyfin couldn't look the sign-in up.
+        CannotTell
     }
-
-    private sealed record Who(bool Privileged, string? DeviceId, Guid UserId);
 }
