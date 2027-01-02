@@ -34,13 +34,14 @@ For code, tests, tools and docs alike:
   that, test it, and go on.
 - **The live check:** the batch's live checks (`CLAUDE.md` *When to do what*) run before the final round, or, when
   round 1 ends the review, before the question at the end. What they find is fixed as a round's findings are, and read
-  by the next round; when none is left, by a fix round. Run again after the last round only what later fixes changed.
+  by the next round; when none is left, by a fix round, which ends or stops the review as a second extra round does.
+  Run again after the last round only what later fixes changed.
 - **The stop:** when that round finds something serious, such as a lost place or lost edits, ask the user. A release
-  stops here too. When rounds kept finding errors in one part, and it can go back to how `main` has it, fix only what
-  the round found outside that part before asking, and offer, in this order:
+  stops here too. When rounds kept finding errors in one part, and it can go back to its old form (`main`'s, or in
+  a release the last release's), fix only what the round found outside that part before asking, and offer, in this
+  order:
   1. Ship the rest without it. The part goes back in a commit of its own, which gets a fix round, and its work goes in
-     an item with every rule that was tried and why each failed. Recommend this, unless `main`'s form of it does more
-     harm.
+     an item with every rule that was tried and why each failed. Recommend this, unless the old form does more harm.
   2. Keep it: fix it, then one more round on those fixes.
   3. Keep it: fix it, and go on without a round.
 
@@ -66,15 +67,14 @@ For code, tests, tools and docs alike:
 Once per release, when the plugin's C# changed since the last one: `/security-review`, after `/simplify` and before
 round 1, so that every round and the live checks see its fixes, and none comes after the final build.
 - The command reads what the branch has and `origin/HEAD` doesn't, and most of what a release ships is on `main`
-  already. So run `tools/security-diff.sh <Folder> <from>` first: the command then reads the plugin's C# since `<from>`.
-  Exit code 3 says none changed: no security review. The script's header has the rest. Run `tools/security-diff.sh
-  --done` afterwards, before you commit anything.
-- `<from>` is the commit the last release's security review read, so that what that release's rounds changed after it is
-  read now: `git log -1 --format=%B --grep='^Security-Reviewed: <Folder> '` names it. With none yet, the last release's
-  tag, or `none` before a first release. This release's goes in its manifest commit's message: `Security-Reviewed:
-  <Folder> <full SHA>`.
-- It starts agents of its own, which is fine here. Class, confirm and fix its findings as a round's. It isn't run again
-  on the fixes: round 1 reads them.
+  already. So first run `tools/security-diff.sh <Folder> last`: it makes a copy of the repository in which the command
+  reads the plugin's C# since the last release's security review, what that release's rounds changed after it included.
+  Before a plugin's first security review, give the last release's tag in place of `last`, or `none` before its first
+  release. Exit code 3 says none changed: no security review.
+- It starts agents of its own, which is fine here. Class, confirm and fix its findings as a round's, in the checkout,
+  not in the copy. It isn't run again on the fixes: round 1 reads them.
+- The manifest commit's message takes the line the script prints, `Security-Reviewed: <Folder> <commit>`, as `last`
+  goes by it.
 - It leaves out what it isn't sure of, a server made to hang, and faults older than the range: a clean report says no
   more than that.
 
