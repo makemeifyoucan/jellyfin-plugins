@@ -57,6 +57,10 @@ WebView version, system, phone model, screen size, layout, and whether DogEar wa
 is recorded. Measurements stay on your server in `plugins/configurations/HomeLoadProbe/samples.json` (the newest
 1000 by default, and never more than 64 MB).
 
+A measurement is saved to that file 2 seconds after it comes. When the last save was just before, it waits until that
+one is a minute old, or a minute for each MB of the file if that is longer, so that many measurements don't rewrite a
+large file each time. The results page shows it at once all the same, and stopping Jellyfin saves what waits.
+
 ## Cost
 
 Switched off, nothing is added to the page; the server only checks the setting when it serves `index.html`. Switched on,

@@ -12,8 +12,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 
 /// <summary>
-/// The measurements, newest last, kept in samples.json in the plugin's data folder. Writes are batched (at most one
-/// every 2 s) and go to a temporary file that then replaces the real one.
+/// The measurements, newest last, kept in samples.json in the plugin's data folder. Every save writes the whole file, to
+/// a temporary one that then replaces it, so the larger it is, the longer the next save waits (<see cref="GapAfter"/>).
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
@@ -28,27 +28,35 @@ public sealed class SampleStore : IDisposable
     /// </summary>
     public const int MaxTotalBytes = 1024 * MaxSampleBytes;
 
+    // After a quiet time a sample is saved this soon, with those that come just after it.
+    private static readonly TimeSpan Batch = TimeSpan.FromSeconds(2);
+
     private readonly object _lock = new();
     private readonly object _writeLock = new();
     private readonly ILogger<SampleStore> _logger;
     private readonly Queue<byte[]> _samples; // each one's JSON, as the file has it
-    private readonly Timer _timer;
+    private readonly TimeProvider _time;
+    private readonly ITimer _timer;
     private long _bytes;
     private bool _dirty;
+    private bool _saveWaits; // the timer runs: only with something to save
+    private long _lastSave;
+    private TimeSpan _gap; // from the last save to the next; none before the first
 
     public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger)
         : this(Path.Combine(paths.PluginConfigurationsPath, "HomeLoadProbe"), logger)
     {
     }
 
-    public SampleStore(string directory, ILogger<SampleStore> logger)
+    public SampleStore(string directory, ILogger<SampleStore> logger, TimeProvider? time = null)
     {
         _logger = logger;
+        _time = time ?? TimeProvider.System;
         Directory.CreateDirectory(directory);
         FilePath = Path.Combine(directory, "samples.json");
         _samples = new Queue<byte[]>(Load());
         _bytes = _samples.Sum(s => (long)s.Length);
-        _timer = new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
+        _timer = _time.CreateTimer(_ => Flush(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public string FilePath { get; }
@@ -63,6 +71,13 @@ public sealed class SampleStore : IDisposable
             }
         }
     }
+
+    /// <summary>
+    /// How long after a save of this size the next one may come: a minute, and a minute for each MB. However often
+    /// samples come, the saves then write about 1 MB a minute at most, and a save that waits is never put off by the
+    /// next sample. Only a server that is killed loses what waits: a stop saves it.
+    /// </summary>
+    public static TimeSpan GapAfter(long bytes) => TimeSpan.FromMinutes(Math.Max(1, bytes / (1024.0 * 1024)));
 
     /// <summary>
     /// Keeps a sample, unless it is larger than <see cref="MaxSampleBytes"/> or can't be written (half of a surrogate
@@ -97,9 +112,14 @@ public sealed class SampleStore : IDisposable
             }
 
             _dirty = true;
+            if (!_saveWaits)
+            {
+                _saveWaits = true;
+                var wait = _gap - _time.GetElapsedTime(_lastSave);
+                _timer.Change(wait > Batch ? wait : Batch, Timeout.InfiniteTimeSpan);
+            }
         }
 
-        _timer.Change(2000, Timeout.Infinite);
         return true;
     }
 
@@ -145,6 +165,12 @@ public sealed class SampleStore : IDisposable
 
                 samples = _samples.ToArray();
                 _dirty = false;
+
+                // This save takes what the timer waited for: after Clear, the next sample waits by the empty file's size.
+                _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                _saveWaits = false;
+                _lastSave = _time.GetTimestamp();
+                _gap = GapAfter(_bytes);
             }
 
             try

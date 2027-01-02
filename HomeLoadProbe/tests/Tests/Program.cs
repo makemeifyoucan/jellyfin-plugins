@@ -97,6 +97,62 @@ Check("store: writes batched (not yet on disk)", !File.Exists(timed.FilePath));
 await Task.Delay(2600);
 Check("store: written within ~2 s", File.Exists(timed.FilePath) && File.ReadAllText(timed.FilePath).Contains("\"x\":1"));
 timed.Dispose();
+
+// When the saves come, on a clock of the test's own. Each save leaves a new file, seen here as one deleted coming back.
+var clock = new ManualClock();
+var paced = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance, clock);
+bool Saved(SampleStore s, double seconds)
+{
+    File.Delete(s.FilePath);
+    clock.Advance(TimeSpan.FromSeconds(seconds));
+    return File.Exists(s.FilePath);
+}
+
+void AddOne(SampleStore s, int length = 1) => s.Add(new JsonObject { ["x"] = new string('x', length) }, 1000);
+AddOne(paced);
+Check("store: the first sample is saved after 2 s", !Saved(paced, 1.9) && Saved(paced, 0.1));
+var steady = Enumerable.Range(0, 180).Count(_ =>
+{
+    AddOne(paced);
+    return Saved(paced, 1);
+});
+Check("store: a sample each second is saved once a minute, not put off by the next", steady == 3, steady + " saves in 3 minutes");
+clock.Advance(TimeSpan.FromMinutes(1));
+Check("store: nothing new, nothing saved", !Saved(paced, 600));
+AddOne(paced);
+Check("store: after a quiet time a sample is saved after 2 s", !Saved(paced, 1.9) && Saved(paced, 0.1));
+for (var i = 0; i < 175; i++)
+{
+    AddOne(paced, 60000); // 10 MB in all
+}
+
+Check("store: many samples at once are saved together, a minute after the last save", !Saved(paced, 59.9) && Saved(paced, 0.1));
+AddOne(paced);
+Check("store: a file of 10 MB is saved again after 10 minutes", !Saved(paced, 599) && Saved(paced, 3));
+AddOne(paced);
+paced.Clear();
+Check("store: clear is saved at once, and what waited with it", File.ReadAllText(paced.FilePath) == "[]" && !Saved(paced, 1200));
+AddOne(paced, 60000);
+clock.Advance(TimeSpan.FromSeconds(2));
+for (var i = 0; i < 175; i++)
+{
+    AddOne(paced, 60000);
+}
+
+clock.Advance(TimeSpan.FromMinutes(1)); // saved: the next may come in 10 minutes
+AddOne(paced);
+paced.Clear();
+AddOne(paced);
+Check("store: after clear, the next save waits a minute, not as long as the large file's would", Saved(paced, 60));
+Directory.Delete(Path.GetDirectoryName(paced.FilePath)!, true);
+AddOne(paced);
+clock.Advance(TimeSpan.FromMinutes(1)); // this save fails
+Directory.CreateDirectory(Path.GetDirectoryName(paced.FilePath)!);
+AddOne(paced);
+Check("store: after a save that failed, the next one has them all", Saved(paced, 60) && JsonNode.Parse(File.ReadAllText(paced.FilePath))!.AsArray().Count == 3);
+AddOne(paced);
+paced.Dispose();
+Check("store: what waits is saved as the server stops", JsonNode.Parse(File.ReadAllText(paced.FilePath))!.AsArray().Count == 4);
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
 // added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.
 var unwritable = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
@@ -916,6 +972,65 @@ sealed class JellyfinXmlSerializer : IXmlSerializer
     {
         Interlocked.Increment(ref _uses);
         return _serializers.GetOrAdd(type.FullName!, _ => new XmlSerializer(type));
+    }
+}
+
+// A clock that moves only when told to, its timers with it, each run once each time it is set.
+sealed class ManualClock : TimeProvider
+{
+    private readonly List<ManualTimer> _timers = new();
+    private TimeSpan _now = TimeSpan.FromHours(1);
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => _now.Ticks;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, () => callback(state));
+        timer.Change(dueTime, period);
+        _timers.Add(timer);
+        return timer;
+    }
+
+    public void Advance(TimeSpan by)
+    {
+        var end = _now + by;
+        while (_timers.Where(t => t.Due <= end).MinBy(t => t.Due) is { } timer)
+        {
+            _now = timer.Due!.Value;
+            timer.Due = null;
+            timer.Run();
+        }
+
+        _now = end;
+    }
+
+    private sealed class ManualTimer(ManualClock clock, Action run) : ITimer
+    {
+        private bool _gone;
+
+        public TimeSpan? Due { get; set; }
+
+        public Action Run => run;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            Due = _gone || dueTime == Timeout.InfiniteTimeSpan ? null : clock._now + dueTime;
+            return !_gone;
+        }
+
+        public void Dispose()
+        {
+            _gone = true;
+            Due = null;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 }
 
