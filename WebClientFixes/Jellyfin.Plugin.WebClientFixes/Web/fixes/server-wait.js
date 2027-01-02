@@ -584,7 +584,8 @@ function lookAt(w) {
 //    it waits, an answer that comes while a pick is on its way (its intros, a bitrate test) is left, for PLAY_SETTLES at
 //    most: its item would load under the pick, and that throw then lose it.
 //    A web trailer, no item of the server's, isn't asked about there (getPlayer, 3059-3065): it ends the wait at once.
-// 2. Next once it waits, for the same entry, only asks at once: next-twice would keep it for the entry after.
+// 2. Next once it waits, for the same entry, only asks at once. After an entry picked in the queue, or with presses owed
+//    already, it is counted from what waits (next-twice).
 // 3. A theme song leaves what is held alone, as it does what plays (themeMediaPlayer.js v12.4 22-26).
 // 4. A Stop ends the wait, and so does leaving the video page during an episode's: Jellyfin's own stop there fails, the
 //    player holding nothing (video/index.js v12.4 1591, on to playbackmanager.js 1004). Before the request has failed
@@ -592,8 +593,10 @@ function lookAt(w) {
 //    Stop does it (stopEmpty), or nothing could be played after it.
 // 5. After five minutes, by the clock (a phone may have slept through them), Jellyfin has a refusal, and gives its
 //    message.
-// 6. An entry taken out of the queue meanwhile gives way to the next one. Any other change of the queue leaves what
-//    waits alone, as it does what loads: it plays, and the queue goes on from its new place.
+// 6. An entry taken out of the queue meanwhile gives way to the queue's next one; the presses counted from it are
+//    dropped (next-twice): counted from another entry, a Previous would go back to the song that played. Any other
+//    change of the queue leaves what waits alone, as it does what loads: it plays, and the queue goes on from its new
+//    place.
 // Left to Jellyfin:
 // - a server that goes away between an episode's or a film's request and the ones that follow (PlaybackInfo, by
 //   XMLHttpRequest, and the stream), or between a song's last one and its stream: under a second;
@@ -607,6 +610,7 @@ var NEXT_WAITS_FOR = 300000;
 // request is, over: a Stop came, albumAsked: a song's album was asked for, refusals: in
 // a row, the server there }
 var heldMove = null;
+var moveAnsweredAt = 0; // when the last one was: it loads from there on
 var loadingMove = null; // the last move, its last request answered: until its item starts, a song's next one is held as well
 var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
 // The plays on their way: { at, asked: their first requests, giveUp: of those, and while they are held, as heldMove's: drop,
@@ -630,6 +634,7 @@ function itemChosen(pm, item) {
     var move = heldMove = { item: item, player: player, at: Date.now(), answered: function () {
         heldMove = null;
         loadingMove = item.MediaType === 'Audio' ? move : null;
+        moveAnsweredAt = Date.now();
     } };
     Promise.resolve().then(function () {
         if (!move.drop && heldMove === move) {
@@ -924,14 +929,13 @@ function waitForAnswer(held, first, send, resolve) {
 
 // Once the server is back, rule 6: whether the queue goes on to another entry.
 function queueMovedOn(pm, move) {
-    var queue = pm._playQueueManager, paused = pauseWanted;
+    var queue = pm._playQueueManager;
     if (queue.getPlaylist().indexOf(move.item) >= 0) {
         return false;
     }
     if (queue.getNextItemInfo()) {
         dropMove();
-        pm.nextTrack(move.player);
-        pauseWanted = paused; // no press of the user's (early-pause)
+        moveQueue(pm, 'nextTrack', move.player);
     } else {
         endMoveWait(pm);
     }
@@ -942,11 +946,11 @@ function queueMovedOn(pm, move) {
 
 // Rule 2: whether a Next goes no further.
 function nextWhileHeld(pm, player) {
-    if (!heldMove || !heldMove.ask || queueItemAsked(pm, 'nextTrack', player) !== heldMove.item) {
+    if (!asksAgain(pm, 'nextTrack', player)) {
         return false;
     }
     if (on['early-pause']) {
-        earlyPauseAsk(pm, 'nextTrack'); // a Pause before it is over, as at any Next
+        earlyPauseAsk(pm, 'nextTrack', player); // a Pause before it is over, as at any Next
     }
     heldMove.ask();
     return true;

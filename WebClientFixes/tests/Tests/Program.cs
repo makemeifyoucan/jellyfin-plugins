@@ -761,7 +761,7 @@ Check("catalogue: fixes.js has every fix once, in catalogue order, but those on 
 // in it whether on or off. Past the budget, serve only the fixes switched on and not retired (each section ends with
 // FIXES['<id>'], so the server can leave one out), or raise the budget on purpose. The size goes to stderr, which
 // build.sh shows (it shows only the last line of each suite's output).
-const int ScriptBudgetKb = 64;
+const int ScriptBudgetKb = 72;
 var scriptBytes = brScript?.FileContents.Length ?? -1;
 Console.Error.WriteLine($"fixes.js: {Math.Round(scriptBytes / 1024.0)} KB with Brotli ({Math.Round((script?.FileContents.Length ?? 0) / 1024.0)} KB stripped) for {scriptFixes.Split(',').Length} fixes; budget {ScriptBudgetKb} KB");
 Check($"size guard: fixes.js under {ScriptBudgetKb} KB with Brotli", scriptBytes >= 0 && scriptBytes <= ScriptBudgetKb * 1024, $"{scriptBytes} bytes");

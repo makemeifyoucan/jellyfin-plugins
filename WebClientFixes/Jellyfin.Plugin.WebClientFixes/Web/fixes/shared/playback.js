@@ -410,6 +410,24 @@ function queueItemAsked(pm, method, asked) {
     return queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
 }
 
+// Whether what server-wait holds has gone unanswered, so that it waits for the server.
+function moveWaits() {
+    return !!heldMove && !!heldMove.ask;
+}
+
+// Whether a press (as above) is no more than a second ask for what waits so. One after an entry picked in the queue, or after
+// presses counted from what waits, is for the entry beside that (next-twice).
+function asksAgain(pm, method, asked) {
+    return moveWaits() && !nextsOwed && !(nextLoad && nextLoad.pick) && queueItemAsked(pm, method, asked) === heldMove.item;
+}
+
+// A Next or Previous (method) of the script's own: no press of the user's, so what early-pause keeps stands.
+function moveQueue(pm, method, player) {
+    var paused = pauseWanted;
+    pm[method](player);
+    pauseWanted = paused;
+}
+
 // The item a stream plays (its Id), if it has one.
 function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
