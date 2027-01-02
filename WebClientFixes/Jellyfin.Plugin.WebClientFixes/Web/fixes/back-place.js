@@ -11,7 +11,7 @@
 // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
 // window's width, the tab open on the page, and a list's page of results and letter. Back or Forward to an entry left
 // more than PLACE_NEAR down, or of a page with tabs or a list (its tab, or its page of results and letter, put back
-// first: back-view.js), at another address, makes a restore due: it takes the first pageshow at that address
+// first: back-view.js), at another address, makes a restore due: it takes the last pageshow at that address
 // and scrolls there once, as soon as the page can be scrolled that far: in the first frame after it, or in the frame
 // after a later change (seen live: Home and a show's page are tall enough 40 to 140 ms after Back, and
 // change no more). A page that never gets that tall is scrolled as far as it goes once it has stopped changing for
@@ -91,7 +91,7 @@ function pastFirstResults(page) {
 // What is shown of a page, other than how far down. start: where a list's page of results starts, none for other pages.
 function pageView(page) {
     return {
-        width: window.innerWidth, tab: openTab(page), letter: pickedLetter(page), start: placeStarts.get(page),
+        id: page.id, width: window.innerWidth, tab: openTab(page), letter: pickedLetter(page), start: placeStarts.get(page),
         past: pastFirstResults(page)
     };
 }
@@ -206,10 +206,20 @@ function placeNavigate(e) {
     }
 }
 
-// A tab, a letter or a page of results picked by someone: also with no touch or key before it (a screen reader).
+// A tab, a letter or a page of results pressed by someone: also with no touch or key before it (a screen reader).
+// Picked with it: another tab tells so itself (holdTab); a letter always, and its first page comes with it, before the
+// list's answer; Next and Previous unless the list is asking (list.js 462, 472).
 function placeClicked(e) {
-    if (!placePressing && e.target.closest('.emby-tab-button, .alphaPickerButton, .btnNextPage, .btnPreviousPage')) {
-        endPlace();
+    var button = !placePressing && e.target.closest('.emby-tab-button, .alphaPickerButton, .btnNextPage, .btnPreviousPage');
+    if (!button) {
+        return;
+    }
+    endPlace();
+    var page = button.closest('.page');
+    if (button.classList.contains('alphaPickerButton') && placeStarts.has(page)) {
+        placeStarts.set(page, 0);
+    }
+    if (!button.classList.contains('emby-tab-button') && placeStarts.get(page) !== null) {
         placePicked = true;
     }
 }
@@ -233,15 +243,19 @@ function endPlace() {
     if (due) {
         placeDue = null;
         clearTimeout(due.giveUp);
-        clearTimeout(due.still);
-        window.cancelAnimationFrame(due.frame);
-        if (due.anchor !== null) {
-            document.documentElement.style.overflowAnchor = due.anchor;
-        }
-        due.sizes.disconnect();
-        due.changes.disconnect();
+        leavePage(due);
         hearPlace('removeEventListener');
     }
+}
+
+function leavePage(due) {
+    clearTimeout(due.still);
+    window.cancelAnimationFrame(due.frame);
+    if (due.anchor !== null) {
+        document.documentElement.style.overflowAnchor = due.anchor;
+    }
+    due.sizes.disconnect();
+    due.changes.disconnect();
 }
 
 function placeHidden() {
@@ -250,17 +264,20 @@ function placeHidden() {
     }
 }
 
-// Each of Jellyfin's pages as it shows. With a restore due, the first at its address: watched for changes from here on.
+// Each of Jellyfin's pages as it shows. With a restore due, the one at its address: watched for changes from here on. Of
+// two, the later: at two quick Backs the page in between can still show, late (viewContainer.js 98). By its id: what
+// else shows there isn't it.
 function placePageShown(e) {
     var due = placeDue, page = e.target, restored = !!(e.detail && e.detail.isRestored);
     if (!page.classList || !page.classList.contains('page')) {
         return;
     }
     placeShown = window.location.href;
-    if (!dueHere() || due.page) {
+    if (!dueHere() || due.page === page || page.id !== due.place.id) {
         return;
     }
-    due.page = page;
+    leavePage(due);
+    Object.assign(due, { page: page, at: null, judged: false, put: false, anchor: null });
     pickLeftTab(due);
     if (restored) {
         listKept(due);
