@@ -91,7 +91,8 @@ test('list-pick', async check => {
     await t.pick(['a', 'b', 'c', 'a'], 3);
     await t.pick(['a', 'b', 'a', 'c'], 2);
     await t.pick(['a', 'b', 'a', 'c'], 3);
-    check('list-pick: a list with the same song twice: the picked one starts', t.started.join() === 'a,a,c', t.started.join());
+    await t.pick(['x', 'a', 'x', 'c'], 2);
+    check('list-pick: a list with the same song twice: the picked one starts, or, gone itself, the next after it', t.started.join() === 'a,a,c,c', t.started.join());
 });
 test('list-pick', async check => {
     const ids = listIds(10), t = await listPage(['list-pick'], ids.slice(1)), { pm } = t;
@@ -124,41 +125,63 @@ test('list-pick', async check => {
     check('list-pick: off: the item after the picked one starts (the bug the fix is for)', off.started[0] === 's7' && !off.pm.play.__wcfListPick, off.started.join());
 });
 
-test('list-pick', async check => {
-    // A list its page fetches anew at the pick (shortcuts.js v12.4 21-58: every row's place, then play's items): shown with the
-    // rows `shown`, holding `now` by the pick of row n. How: clicked, or 'menu': its menu opened, then a choice there.
-    const again = async (fixes, shown, now, n, how) => {
-        const t = await listPage(fixes, []), { w, pm } = t, doc = w.document;
-        doc.body.insertAdjacentHTML('beforeend', '<div class="itemsContainer">' + shown.map(id => '<div class="listItem itemAction" data-id="' + id + '"><button data-id="' + id + '"></button></div>').join('') +
-            '</div><div class="dialogContainer"><button class="choice"></button></div><p></p>');
-        const list = doc.querySelector('.itemsContainer'), row = list.children[n];
-        if (how !== 'noFetch') { list.fetchData = () => {}; }
-        const click = (el, type = 'click') => el.dispatchEvent(new w.MouseEvent(type, { bubbles: true }));
-        click(row, how === 'menu' ? 'contextmenu' : 'click');
-        if (how === 'menu') { click(doc.querySelector('.choice')); }
-        if (how === 'elsewhere') { click(doc.querySelector('p')); }
-        if (how === 'redrawn') { list.textContent = ''; }
-        const options = { items: now.map(Id => ({ Id })), startIndex: how === 'another' ? n + 1 : n };
-        await pm.play(options);
-        return Object.assign(t, { at: pm.plays[0].startIndex, same: pm.plays[0] === options, options });
+// A list its page fetches anew at the pick, shown with the rows `shown` (jellyfin-web v12.4 shortcuts.js 20-58: the row's
+// place, then the list's fetchData, then play's items). fetched: a list's answers to come, each [ids, its wait].
+const shownList = async (fixes, shown, ...fetched) => {
+    const t = await listPage(fixes, []), { w, pm } = t, doc = w.document;
+    doc.body.insertAdjacentHTML('beforeend', '<div class="itemsContainer">' + shown.map(id => '<div class="listItem itemAction" data-id="' + id + '"><button data-id="' + id + '"></button></div>').join('') +
+        '</div><div class="dialogContainer"><button class="choice"></button></div><p></p>');
+    const list = doc.querySelector('.itemsContainer');
+    list.fetchData = async () => { const [ids, ms] = fetched.shift(); await wait(ms || 1); return { Items: ids.map(Id => ({ Id })) }; };
+    const click = (el, type = 'click') => el.dispatchEvent(new w.MouseEvent(type, { bubbles: true }));
+    const from = async (row, queue) => {
+        const startIndex = [...row.parentNode.querySelectorAll('.listItem[data-id]')].indexOf(row), result = await list.fetchData(queue ? { StartIndex: startIndex } : {});
+        if (!queue) { await pm.play(t.options = { items: result.Items, startIndex }); }
     };
-    const ABC = ['a', 'b', 'c', 'd', 'e'], on = ['list-pick'];
-    const off = await again([], ABC, ['a', 'c', 'd', 'e'], 2);
+    return Object.assign(t, {
+        list, click, from, elsewhere: () => click(doc.querySelector('p')),
+        clicked: n => { click(list.children[n]); return from(list.children[n]); },
+        menu: n => { click(list.children[n], 'contextmenu'); click(doc.querySelector('.choice')); return from(list.children[n]); },
+        asItCame: () => pm.plays.at(-1) === t.options && !appliedCount(w, 'list-pick')
+    });
+};
+const ABC = ['a', 'b', 'c', 'd', 'e'];
+test('list-pick', async check => {
+    const off = await shownList([], ABC, [['a', 'c', 'd', 'e']]);
+    await off.clicked(2);
     check('list-pick: off: an item gone from a playlist elsewhere: the one after the picked one starts (the bug)', off.started[0] === 'd', off.started.join());
-    for (const [what, now, n, starts, how] of [
+    for (const [what, now, n, starts, how = 'clicked'] of [
         ['an item before it gone', ['a', 'c', 'd', 'e'], 2, 'c'], ['one added before it', ['x', 'a', 'b', 'c', 'd', 'e'], 2, 'c'], ['another moved to the start', ['e', 'a', 'b', 'c', 'd'], 2, 'c'],
         ['one added before the first', ['x', 'a', 'b', 'c', 'd', 'e'], 0, 'a'], ['the last one, one before it gone', ['b', 'c', 'd', 'e'], 4, 'e'],
-        ['gone itself: the next one still there', ['a', 'b', 'e'], 2, 'e'], ['gone with all after it: the last', ['a', 'b'], 2, 'b'],
-        ['from its menu', ['a', 'c', 'd', 'e'], 2, 'c', 'menu'], ['the page drawn anew since', ['a', 'c', 'd', 'e'], 2, 'c', 'redrawn']
+        ['gone itself: the next one still there', ['a', 'b', 'e'], 2, 'e'], ['gone with all after it: the last', ['a', 'b'], 2, 'b'], ['from its menu', ['a', 'c', 'd', 'e'], 2, 'c', 'menu']
     ]) {
-        const t = await again(on, ABC, now, n, how);
-        check('list-pick: a list changed since it was shown, ' + what + ': ' + starts + ' starts', t.started[0] === starts && appliedCount(t.w, 'list-pick') === 1 && !t.same && t.options.startIndex === n && !t.w.__webClientFixes.failed.length, t.started + ' ' + t.w.__webClientFixes.failed);
+        const t = await shownList(['list-pick'], ABC, [now]);
+        await t[how](n);
+        check('list-pick: a list changed since it was shown, ' + what + ': ' + starts + ' starts', t.started[0] === starts && appliedCount(t.w, 'list-pick') === 1 && t.options.startIndex === n && !t.w.__webClientFixes.failed.length, t.started + ' ' + t.w.__webClientFixes.failed);
     }
-    const copy = await again(on, ['a', 'b', 'c', 'b', 'd'], ['b', 'c', 'b', 'd'], 3);
-    check('list-pick: ...the second copy of an item picked: that copy starts', copy.at === 2, String(copy.at));
-    for (const [what, now, n, how] of [['the list as it was shown', ABC, 2], ['a click elsewhere since', ['a', 'c', 'd', 'e'], 2, 'elsewhere'], ['a play from another place', ['x', 'a', 'b', 'c', 'd', 'e'], 2, 'another'],
-        ['a list its page doesn\'t fetch anew', ['a', 'c', 'd', 'e'], 2, 'noFetch']]) {
-        const t = await again(on, ABC, now, n, how);
-        check('list-pick: ' + what + ': play as it came', t.same && !appliedCount(t.w, 'list-pick'), t.started.join());
-    }
+    const copy = await shownList(['list-pick'], ['a', 'b', 'c', 'b', 'd'], [['b', 'c', 'b', 'd']]);
+    await copy.clicked(3);
+    check('list-pick: ...the second copy of an item picked: that copy starts', copy.pm.plays[0].startIndex === 2, String(copy.pm.plays[0].startIndex));
+    const same = await shownList(['list-pick'], ABC, [ABC]);
+    await same.clicked(2);
+    check('list-pick: the list as it was shown: play as it came', same.asItCame(), same.started.join());
+});
+test('list-pick', async check => {
+    // On a slow connection: what happens while the list is fetched for the pick.
+    const gone = ['a', 'c', 'd', 'e'], t = await shownList(['list-pick'], ABC, [gone, 60], [gone, 120]), first = t.clicked(2);
+    await wait(20);
+    await Promise.all([first, t.clicked(3)]);
+    check('list-pick: two rows picked while their lists load: each pick plays its own', t.started.join() === 'c,d', t.started.join());
+    const away = await shownList(['list-pick'], ABC, [gone, 60]), pick = away.clicked(2);
+    away.elsewhere();
+    away.list.textContent = ''; // and the page draws it anew
+    await pick;
+    check('list-pick: a click elsewhere, and the list drawn anew, while it loads: the picked one starts', away.started[0] === 'c', away.started.join());
+    const again = await shownList(['list-pick'], ABC, [ABC], [gone], [gone]);
+    await again.clicked(2);
+    await again.from(again.list.children[2], true); // Queue all from here
+    const { Items } = await again.list.fetchData(); // the page's own refresh
+    await again.pm.play(again.options = { items: Items, startIndex: 2 });
+    check('list-pick: items fetched for anything but a pick: play as it came', again.asItCame(), again.started.join());
+    check('list-pick: the list\'s fetchData is stepped into once, however many clicks', again.list.fetchData.__wcfChain.links === 1, String(again.list.fetchData.__wcfChain.links));
 });
