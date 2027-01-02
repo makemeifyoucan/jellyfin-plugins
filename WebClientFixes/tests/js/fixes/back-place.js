@@ -458,7 +458,7 @@ test('back-place', async check => {
 
 // A /list page as Jellyfin builds it (list.js, emby-itemscontainer.js, alphaPicker.js v12.4): 250 films, 25 to a letter
 // from A to J, or as many as o says; its page of results and letter in its own variables, both forgotten with the page.
-// Shown and asked for its first answer at once. p.asked: each request ('100H'); p.drawn: the first film of each drawing.
+// Shown and asked for its first answer at once, its letters made right after. p.asked: each request ('100H'); p.drawn: the first film of each drawing.
 function filmList(p, o = {}) {
     const total = o.total || 250, limit = o.limit || 100, doc = p.doc;
     const el = p.page('listPage', 800, '<div class="paging"></div><div class="alphaPicker"></div><div class="itemsContainer"></div>');
@@ -485,6 +485,10 @@ function filmList(p, o = {}) {
     Object.getPrototypeOf(list).refreshItems = function () {
         return this.fetchData().then(answer => { p.drawn.push(answer.Items[0]); p.grow(el, 2000); });
     };
+    p.swap(el);
+    el.dispatchEvent(new p.w.CustomEvent('pagebeforeshow', { bubbles: true, detail: { isRestored: false } }));
+    p.show(el, false);
+    list.refreshItems();
     'ABCDEFGHIJ'.split('').forEach(l => {
         const b = letters.appendChild(doc.createElement('button'));
         b.className = 'alphaPickerButton'; b.dataset.value = l;
@@ -498,18 +502,14 @@ function filmList(p, o = {}) {
             list.refreshItems();
         });
     });
-    p.swap(el);
-    el.dispatchEvent(new p.w.CustomEvent('pagebeforeshow', { bubbles: true, detail: { isRestored: false } }));
-    p.show(el, false);
-    list.refreshItems();
     return el;
 }
 const press = async (p, what) => { p.doc.querySelector(what.length > 1 ? what : `.alphaPickerButton[data-value="${what}"]`).click(); await sleep(20); };
 const LIST = '#/list?genreId=g';
-// The list opened, each of presses made, scrolled to y; a film opened; Back, the list built again as o says.
-async function listBack(p, presses, y, o) {
+// The list opened as first says, each of presses made, scrolled to y; a film opened; Back, the list built again as o says.
+async function listBack(p, presses, y, o, first) {
     p.push(LIST);
-    filmList(p);
+    filmList(p, first);
     await sleep(20);
     for (const what of presses) { await press(p, what); }
     if (y !== undefined) { await p.scroll(y); }
@@ -534,12 +534,9 @@ test('back-place', async check => {
         ['back-place: ...on its third: the same', [p => listBack(p, [NEXT, NEXT], 694)], r => r.p.state === '0,200 | I200 | 694 | /list: 0 to 694 px'],
         ['back-place: ...at its very top: that page too, told once', [p => listBack(p, [NEXT])], r => r.p.state === `0,100 | E100 | 0 | ${TURNED}`],
         ['back-place: ...then Next and Previous: from that page', [async p => { await listBack(p, [NEXT], 694); await sleep(1200); await press(p, NEXT); await press(p, PREVIOUS); await press(p, PREVIOUS); }], r => r.p.asked.join() === '0,100,200,100,0' && r.p.drawn.join() === 'E100,I200,E100,A0'],
-        ['back-place: a list left with a letter picked: with that letter, at its place', [p => listBack(p, ['H'], 694)], r => r.p.state === '0,0H | H175 | 694 | /list: 0 to 694 px'],
-        ['back-place: ...on that letter\'s second page (smaller pages)', [async p => {
-            p.push(LIST); filmList(p, { limit: 10 }); await sleep(20); await press(p, 'H'); await press(p, NEXT); await p.scroll(694);
-            await p.open('#/details?id=a', 'itemDetailPage', 900); p.asked = []; p.drawn = []; p.back(); filmList(p, { limit: 10 });
-        }], r => r.p.state === '0,0H,10H | H185 | 694 | /list: 0 to 694 px'],
-        ['back-place: ...then the letter pressed again: every film, as Jellyfin does', [async p => { await listBack(p, ['H'], 694); await sleep(1200); await press(p, 'H'); }], r => r.p.asked.join() === '0,0H,0'],
+        ['back-place: a list left with a letter picked: with that letter, at its place', [p => listBack(p, ['H'], 694)], r => r.p.state === '0H | H175 | 694 | /list: 0 to 694 px'],
+        ['back-place: ...on that letter\'s second page (smaller pages)', [p => listBack(p, ['H', NEXT], 694, { limit: 10 }, { limit: 10 })], r => r.p.state === '0H,10H | H185 | 694 | /list: 0 to 694 px'],
+        ['back-place: ...then the letter pressed again: every film, as Jellyfin does', [async p => { await listBack(p, ['H'], 694); await sleep(1200); await press(p, 'H'); }], r => r.p.asked.join() === '0H,0'],
         ['back-place: a list left on its first page, no letter: asked for once', [p => listBack(p, [], 694)], r => r.p.state === '0 | A0 | 694 | /list: 0 to 694 px'],
         ['back-place: a list moved on from a letter, back on its first page: asked for once', [p => listBack(p, ['H', 'H', NEXT, PREVIOUS], 694)], r => r.p.state === '0 | A0 | 694 | /list: 0 to 694 px'],
         ['back-place: a tap while the list is held back: its first page, nothing more asked', [async p => { await listBack(p, [NEXT], 694, { slow: 50 }); await sleep(10); p.w.dispatchEvent(new p.w.Event('pointerdown')); }], r => r.p.state === '0 | A0 | 0 | '],
@@ -547,21 +544,22 @@ test('back-place', async check => {
         ['back-place: ...one page left: that one', [p => listBack(p, [NEXT], 694, { total: 90 })], r => r.p.state === '0 | A0 | 0 | '],
         ['back-place: smaller pages picked since: the page that starts there', [p => listBack(p, [NEXT], 694, { limit: 50 })], r => r.p.state === '0,100 | E100 | 694 | /list: 0 to 694 px'],
         ['back-place: larger pages: the page that holds it, at its top', [p => listBack(p, [NEXT, NEXT], undefined, { limit: 150 })], r => r.p.state === '0,150 | G150 | 0 | '],
-        ['back-place: a letter that can\'t be picked any more: not asked for ever', [p => listBack(p, ['H'], 694, { stuck: true })], r => r.p.state === '0,0,0 | A0 | 0 | '],
+        ['back-place: ...on that letter\'s second page, the letter gone: the first page, not another\'s second', [p => listBack(p, ['H', NEXT], 694, { limit: 10, stuck: true }, { limit: 10 })], r => r.p.state === '0 | A0 | 0 | '],
+        ['back-place: a letter that can\'t be picked any more: not asked for ever', [p => listBack(p, ['H'], 694, { stuck: true })], r => r.p.state === '0 | A0 | 0 | '],
         ['back-place: away and back twice: both times', [async p => {
             await listBack(p, [NEXT], 694); await sleep(1200); await p.open('#/details?id=b', 'itemDetailPage', 900); p.asked = []; p.back(); filmList(p);
         }], r => r.p.asked.join() === '0,100' && r.p.y === 694],
         ['back-place: a letter picked at the top, which scrolls nothing, then Back and Forward: that letter', [async p => {
             p.show(p.page('indexPage', 2000), false); p.push(LIST); filmList(p); await sleep(20); await press(p, 'H');
             p.back(); p.put('indexPage', 2000); p.asked = []; p.drawn = []; p.back(1); filmList(p);
-        }], r => r.p.state === `0,0H | H175 | 0 | ${TURNED}`],
+        }], r => r.p.state === `0H | H175 | 0 | ${TURNED}`],
         ['back-place: the list opened anew (a push): its first page', [async p => { await listBack(p, [NEXT], 694); await sleep(1200); p.asked = []; p.push('#/home'); p.put('indexPage', 2000); p.push(LIST); filmList(p); }], r => r.p.asked.join() === '0' && r.p.y === 0],
         ['back-place check: a list on its second page: put back, the bug told once', [p => listBack(p, [NEXT], 694, { slow: 50 }), 'f=&c=back-place'], r => r.p.state === '0,100 | E100 | 694 | /list: 0 to 694 px' && checksOf(r.p) === 'back-place:bug'],
         ['back-place check: ...left at its top: put back, nothing told', [p => listBack(p, [NEXT]), 'f=&c=back-place'], r => r.p.state === `0,100 | E100 | 0 | ${TURNED}` && !checksOf(r.p)],
         ['back-place watch: a list on its second page: left alone, nothing told', [p => listBack(p, [NEXT], 694), 'f=&w=back-place'], r => r.p.state === '0 | A0 | 0 | ' && !checksOf(r.p)],
         ['back-place: off: its first page (the bug the fix is for)', [p => listBack(p, [NEXT], 694), []], r => r.p.state === '0 | A0 | 0 | '],
         ['back-place: an older library left with a letter picked, built again without it: not scrolled, another film is there', [async p => {
-            const letters = on => tabs(0).replace('></div>', `><button class="alphaPickerButton${on ? ' alphaPickerButton-selected' : ''}" data-value="H"></button></div>`);
+            const letters = on => tabs(0).replace('></div>', `><div class="alphaPicker"><button class="alphaPickerButton${on ? ' alphaPickerButton-selected' : ''}" data-value="H"></button></div></div>`);
             await p.leave(694, letters(true)); await p.home(2000, { html: letters(false) });
         }], r => r.p.y === 0]
     ], r => r.p.state + ' | ' + checksOf(r.p) + ' | ' + r.p.w.__webClientFixes.failed);
