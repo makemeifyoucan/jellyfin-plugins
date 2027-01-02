@@ -708,8 +708,9 @@ Check("maint: the script is wanted while on, even with every part off", ScriptIn
 var maintReport = new HealthReport { FfmpegPath = "/ffmpeg", CheckedUtc = t0, MaintenanceSinceUtc = t0.AddHours(-30) };
 var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, string, PluginStatus)>(), false).Single();
 Check("health: maintenance mode on is a thing to look at, with how long when long", maintFinding.Level == Level.Warning && maintFinding.Text.StartsWith("Maintenance mode is on for 30 hours", StringComparison.Ordinal), maintFinding.Text);
-var stateJson = JsonSerializer.Serialize(new MaintenanceState { On = true, Finishing = { new FinishingDevice { DeviceId = "tv" } } });
-Check("maint: the state round-trips", JsonSerializer.Deserialize<MaintenanceState>(stateJson)!.Finishing.Single().DeviceId == "tv");
+var stateJson = JsonSerializer.Serialize(new MaintenanceState { On = true, Mode = "finish", Message = "Back soon", By = "admin", SinceUtc = t0, UntilUtc = t0.AddHours(1), Finishing = { new FinishingDevice { DeviceId = "tv" } } });
+Check("maint: the state round-trips, without the devices finishing (a restart ends their playback)", JsonSerializer.Deserialize<MaintenanceState>(stateJson) is { On: true, Mode: "finish", Message: "Back soon", By: "admin", Finishing.Count: 0 } read
+    && read.SinceUtc == t0 && read.UntilUtc == t0.AddHours(1) && !stateJson.Contains("tv", StringComparison.Ordinal), stateJson);
 
 // ---------------- The log reader (pure)
 const string LogText =

@@ -121,6 +121,7 @@ static class Services
         check("maint: an unreadable maintenance.json starts off; turned on, it is saved and read back", unreadable is null, unreadable);
 
         await UnsavedChecks(check, Path.Combine(root, "unsaved"));
+        await SlowSaveChecks(check, Path.Combine(root, "slow-save"));
 
         TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
         MaintenanceService? maintenance = null;
@@ -216,6 +217,64 @@ static class Services
             asSaved is null && changed.Unsaved?.Contains("brings back its message", StringComparison.Ordinal) == true && off is { On: false } && off.Unsaved?.Contains("a restart turns it on again", StringComparison.Ordinal) == true
             && report.MaintenanceUnsaved == off.Unsaved && alerted && on is { On: true, Unsaved: null },
             $"{asSaved} / {changed.Unsaved} / {off.Unsaved} / {report.MaintenanceUnsaved} {alerted} / {on.Unsaved}");
+    }
+
+    // A save that takes its time: here one that fails, held in the line it logs, which the save writes before it ends (a
+    // drive can't be held up from a test). Requests are checked and refused meanwhile, and the change isn't told as one
+    // that couldn't be saved until the save has ended.
+    private static async Task SlowSaveChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
+        using var ends = new ManualResetEventSlim();
+        using var writing = new SemaphoreSlim(0);
+        var maintenance = new MaintenanceService(NoSessions, Fake<IUserManager>.Of((_, _) => null), Fake<IActivityManager>.Of((_, _) => null), paths, new Lines<MaintenanceService>([], line =>
+        {
+            if (line.Contains("couldn't save", StringComparison.Ordinal))
+            {
+                writing.Release();
+                ends.Wait();
+            }
+        }));
+        var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
+        await writing.WaitAsync();
+        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(true, false, "tv", Guid.NewGuid(), null), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
+        var answered = await Task.WhenAny(asked, Task.Delay(5000)) == asked;
+        var tried = typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        string? late = null;
+        if (answered)
+        {
+            tried.SetValue(maintenance, DateTime.UtcNow.AddSeconds(-20));
+            late = maintenance.Line().Unsaved;
+        }
+
+        ends.Set();
+        var line = await on;
+        var seen = await asked;
+        check("maint: while a save is under way, requests are still checked and refused", answered && seen is { IsOn: true, Let: false, Message: "Back soon" }, $"{answered} {seen}");
+        check("maint: a save under way isn't told as one that failed, and is told as under way once it takes long",
+            seen.Unsaved is null && late?.Contains("is still being saved: until it is, a restart turns it off", StringComparison.Ordinal) == true && line.Unsaved?.Contains("couldn't be saved: a restart turns it off", StringComparison.Ordinal) == true,
+            $"{seen.Unsaved} / {late} / {line.Unsaved}");
+
+        // The try a minute later: one at a time, and the check goes on without waiting for one under way.
+        ends.Reset();
+        tried.SetValue(maintenance, DateTime.UtcNow.AddMinutes(-2));
+        var tick = Private(maintenance, "Tick");
+        var first = Task.Run(tick);
+        await writing.WaitAsync();
+        tried.SetValue(maintenance, DateTime.UtcNow.AddMinutes(-2));
+        var second = Task.Run(tick);
+        var passed = await Task.WhenAny(second, Task.Delay(5000)) == second;
+        ends.Set();
+        await Task.WhenAll(first, second);
+        check("maint: the check every 5 seconds doesn't wait for a save under way (a thread each time)", passed && writing.CurrentCount == 0, $"{passed} {writing.CurrentCount}");
+
+        // Changed while a save is under way: the state last asked for is the one the file ends with.
+        Directory.Delete(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(() => i % 2 == 0 ? maintenance.TurnOnAsync("admin", Guid.Empty, "Number " + i, "now", null) : maintenance.TurnOffAsync("admin", Guid.Empty))));
+        var now = maintenance.Line();
+        var again = Maintenance(paths).Line();
+        check("maint: changed from several pages at once, the file holds the state it ended in", now.Unsaved is null && again.On == now.On && again.Message == now.Message, $"{now.On} {now.Message} / {again.On} {again.Message} / {now.Unsaved}");
     }
 
     // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).

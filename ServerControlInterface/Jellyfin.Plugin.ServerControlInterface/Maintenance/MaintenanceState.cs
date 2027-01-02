@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
@@ -21,7 +22,12 @@ public sealed class MaintenanceState
     /// <summary>Gets or sets when it turns off by itself, or null.</summary>
     public DateTime? UntilUtc { get; set; }
 
+    /// <summary>Gets or sets the devices let finish: not in the file, as a restart ends their playback.</summary>
+    [JsonIgnore]
     public List<FinishingDevice> Finishing { get; set; } = new();
+
+    /// <summary>The state as it is now, for the file to be written from while this one goes on changing.</summary>
+    public MaintenanceState Copy() => (MaintenanceState)MemberwiseClone();
 }
 
 /// <summary>A device let finish what it was playing when maintenance mode came on.</summary>

@@ -26,15 +26,23 @@ namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 /// </summary>
 public sealed class MaintenanceService : IHostedService, IDisposable
 {
+    /// <summary>A write that takes this long is told as still under way.</summary>
+    private static readonly TimeSpan SavingLong = TimeSpan.FromSeconds(15);
+
     private readonly ISessionManager _sessions;
     private readonly IUserManager _users;
     private readonly IActivityManager _activity;
     private readonly ILogger<MaintenanceService> _logger;
     private readonly object _lock = new();
+
+    // A write's turn. Taken before _lock, never under it: every refusal and every check of a request takes _lock, and a
+    // drive can hold a write up for as long as it likes.
+    private readonly object _saving = new();
     private readonly string _path;
     private MaintenanceState _state;
     private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept() as maintenance.json holds it
     private DateTime _saveTriedUtc;
+    private bool _saveFailed; // the last write to end
     private volatile bool _on;
     private long _refused;
     private Timer? _timer;
@@ -50,7 +58,6 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
         // A file edited by hand can hold null where the rest of the code expects a value (and Jellyfin wouldn't start
         // with this service throwing: both startup filters need it).
-        _state.Finishing = new List<FinishingDevice>(); // a restart ended their playback
         _state.Message = MaintenanceRules.CleanMessage(_state.Message); // null or empty: the default, as TurnOnAsync stores it
         _state.Mode = _state.Mode == "finish" ? "finish" : "now";
         _on = _state.On;
@@ -173,9 +180,9 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             }
 
             _on = true;
-            Save();
         }
 
+        Save();
         if (!wasOn)
         {
             _logger.LogInformation("Server Control Interface: maintenance mode on, by {By} ({Mode}): only administrators can use Jellyfin", by ?? "an administrator", finish ? "finish" : "now");
@@ -215,18 +222,18 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             SwitchOff();
         }
 
+        Save();
         await NoteOffAsync(by, byUserId).ConfigureAwait(false);
         return Line();
     }
 
-    // Under the lock.
+    // Under the lock; Save follows, outside it.
     private void SwitchOff()
     {
         _state.On = false;
         _state.Finishing.Clear();
         _state.UntilUtc = null;
         _on = false;
-        Save();
     }
 
     private async Task NoteOffAsync(string? by, Guid byUserId)
@@ -246,13 +253,16 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 return;
             }
 
+            bool again;
             lock (_lock)
             {
                 // A change that couldn't be saved (a full disk, say), once it can be: each try that fails is an error in the log.
-                if (Unsaved() is not null && DateTime.UtcNow - _saveTriedUtc >= TimeSpan.FromMinutes(1))
-                {
-                    Save();
-                }
+                again = _saveFailed && Unsaved() is not null && DateTime.UtcNow - _saveTriedUtc >= TimeSpan.FromMinutes(1);
+            }
+
+            if (again)
+            {
+                Save(false);
             }
 
             if (!_on)
@@ -273,20 +283,16 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 else if (_state.Finishing.Count > 0)
                 {
                     var playing = _sessions.Sessions.Where(s => s.NowPlayingItem is not null).Select(s => (s.DeviceId, s.UserId, s.NowPlayingItem.Id.ToString("N"))).ToList();
-                    var done = MaintenanceRules.Prune(_state.Finishing, playing, DateTime.UtcNow);
-                    if (done.Count > 0)
+                    foreach (var d in MaintenanceRules.Prune(_state.Finishing, playing, DateTime.UtcNow))
                     {
-                        Save();
-                        foreach (var d in done)
-                        {
-                            _logger.LogInformation("Server Control Interface: {Device} finished; maintenance mode keeps it out now", d.Name);
-                        }
+                        _logger.LogInformation("Server Control Interface: {Device} finished; maintenance mode keeps it out now", d.Name);
                     }
                 }
             }
 
             if (expired)
             {
+                Save();
                 _ = NoteOffAsync(null, Guid.Empty);
             }
         }
@@ -311,24 +317,58 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     // What a restart brings back of the state.
     private (bool On, string Message, DateTime? UntilUtc) Kept() => (_state.On, _state.Message, _state.UntilUtc);
 
-    // Under the lock, as Save is. What a restart would undo, in words, or null. While off, the message changes nothing.
+    // Under the lock. What a restart would undo, in words, or null. While off, the message changes nothing. A write still
+    // under way is told only once it takes long: most end at once.
     private string? Unsaved()
     {
-        if (_saved == Kept() || (!_saved.On && !_state.On))
+        if (_saved == Kept() || (!_saved.On && !_state.On) || (!_saveFailed && DateTime.UtcNow - _saveTriedUtc < SavingLong))
         {
             return null;
         }
 
         var undone = !_state.On ? "turns it on again" : !_saved.On ? "turns it off" : "brings back its message and end from before";
-        return $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change couldn't be saved: a restart {undone}. The server's log says why.";
+        var change = $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change ";
+        return _saveFailed
+            ? change + $"couldn't be saved: a restart {undone}. The server's log says why."
+            : change + $"is still being saved: until it is, a restart {undone}.";
     }
 
-    private void Save()
+    // Writes the state as it is once its turn comes, so the last write to end is the newest state. Never under the lock.
+    // Without waiting, it leaves a write under way to end: the check every 5 seconds would leave a thread each time.
+    private void Save(bool wait = true)
     {
-        _saveTriedUtc = DateTime.UtcNow;
-        if (JsonStateFile.Write(_path, _state, _logger))
+        if (wait)
         {
-            _saved = Kept();
+            Monitor.Enter(_saving);
+        }
+        else if (!Monitor.TryEnter(_saving))
+        {
+            return;
+        }
+
+        try
+        {
+            MaintenanceState state;
+            (bool On, string Message, DateTime? UntilUtc) kept;
+            lock (_lock)
+            {
+                (state, kept) = (_state.Copy(), Kept());
+                _saveTriedUtc = DateTime.UtcNow;
+            }
+
+            var written = JsonStateFile.Write(_path, state, _logger);
+            lock (_lock)
+            {
+                _saveFailed = !written;
+                if (written)
+                {
+                    _saved = kept;
+                }
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_saving);
         }
     }
 }
