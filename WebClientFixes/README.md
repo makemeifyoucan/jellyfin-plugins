@@ -565,8 +565,8 @@ they are on again.
 - **Checks and watches wait**, since no device watches for the bugs: reports from pages loaded before aren't counted, none
   ends, and on again each ends as much later as it waited (`OffSince` in `retirement.json`). One that a Jellyfin upgrade
   starts meanwhile has its full 30 days from when the fixes are on again. While the settings file can't be read, retirement
-  goes by the switches it noted last (`OnStartup`), so the defaults don't end the wait, and through the start-up again once
-  it reads.
+  goes by the switches it noted last (`OnStartup`), so the defaults don't end the wait. Once it reads, a switch changed in
+  it counts as changed then.
 - **In the code:** `PluginConfiguration.EnabledFixes` gives the page no fix, so nothing is added to it, and
   `FixRetirement.ModeNow`, which every fix on the server asks before it acts, gives null. A fix that hooks
   every request reads its switch and `UseFixes` first (`parental-refusal`), which costs less.

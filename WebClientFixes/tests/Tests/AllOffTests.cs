@@ -130,21 +130,25 @@ static class AllOffTests
         check("all off: a reason from before this version no longer names an end, which can move", Of(r, "wake-audio").Reason!.EndsWith("still needs this fix", StringComparison.Ordinal), Of(r, "wake-audio").Reason);
     }
 
-    // ...and the file, once read, has a fix on that was off: the upgrade's check starts then.
+    // ...and the file, once read, has a fix on that was off: on as if an admin had switched it on then. What the start-up
+    // and the devices' reports settled meanwhile stays, and going back to the older Jellyfin is still seen.
     private static void UnreadThenOn()
     {
         var config = new PluginConfiguration { WakeAudio = false };
         var r = open("unreadon");
         r.OnStartup(Before, config);
         r.OnStartup(After, null);
+        r.Report("native-subtitles", CheckResult.Bug, "a", "A", null, Admin);
+        Clean(r, "stale-player");
         config.WakeAudio = true;
         r.SwitchesChanged(config);
-        check("settings unread at an upgrade, a fix on in them: checked once they are read", Of(r, "wake-audio").Mode == FixMode.Checking && Of(r, "stale-player").Mode == FixMode.Checking, $"{Of(r, "wake-audio").Mode}");
-        config.WakeAudio = false;
-        r.SwitchesChanged(config);
-        config.WakeAudio = true;
-        r.SwitchesChanged(config);
-        check("settings read: a fix switched on later is simply on", Of(r, "wake-audio").Mode == FixMode.Active, $"{Of(r, "wake-audio").Mode}");
+        check("settings unread at an upgrade, then read: a fix on in them is on, and what was settled meanwhile stays", Of(r, "wake-audio").Mode == FixMode.Active && Of(r, "native-subtitles").Mode == FixMode.Active && Of(r, "stale-player").Mode == FixMode.Watching, $"{Of(r, "wake-audio").Mode} {Of(r, "native-subtitles").Mode} {Of(r, "stale-player").Mode}");
+        r = open("unreadback");
+        r.OnStartup(Before, new PluginConfiguration());
+        r.OnStartup(After, null);
+        Clean(r, "stale-player");
+        r.OnStartup(Before, new PluginConfiguration());
+        check("settings unread at an upgrade, then back to the older Jellyfin: the fix it needs is back on", Of(r, "stale-player").Mode == FixMode.Active, $"{Of(r, "stale-player").Mode}");
     }
 
     // Jellyfin upgraded, and a fix switched on in the settings file, while it was stopped: checked as any other.

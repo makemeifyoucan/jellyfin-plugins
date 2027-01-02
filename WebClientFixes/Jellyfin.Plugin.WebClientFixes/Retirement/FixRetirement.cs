@@ -56,9 +56,6 @@ public sealed partial class FixRetirement
     private readonly IReadOnlyList<FixInfo> _catalog;
     private Version? _jellyfin;
 
-    // The start-up so far went by the switches noted last: once the settings are read it is gone through again.
-    private bool _unread;
-
     public FixRetirement(IApplicationPaths paths, ILogger<FixRetirement> logger)
         : this(JsonFile.PathFor(paths, "retirement.json"), logger, () => DateTime.UtcNow)
     {
@@ -104,14 +101,13 @@ public sealed partial class FixRetirement
 
     /// <summary>At start-up: an upgrade starts checks, a downgrade brings back fixes it no longer has, known fixes retire.</summary>
     /// <param name="jellyfin">The Jellyfin version running.</param>
-    /// <param name="config">The settings; null while their file can't be read: it goes by those it noted last, and <see cref="SwitchesChanged"/> tells it once they are.</param>
+    /// <param name="config">The settings; null while their file can't be read: it goes by those it noted last. Once they are, <see cref="SwitchesChanged"/> tells it, and one changed in the file counts as changed then, as by an admin.</param>
     public void OnStartup(Version jellyfin, PluginConfiguration? config)
     {
         lock (_lock)
         {
             jellyfin = Normalize(jellyfin);
             _jellyfin = jellyfin;
-            _unread = config is null;
             var now = _now();
             if (config is not null)
             {
@@ -191,12 +187,7 @@ public sealed partial class FixRetirement
                 }
             }
 
-            // Settings unread: an upgrade or a downgrade is still to be gone through by them.
-            if (!_unread)
-            {
-                _data.LastJellyfinVersion = shown;
-            }
-
+            _data.LastJellyfinVersion = shown;
             ExpireLocked(now);
             Save();
         }
@@ -325,12 +316,6 @@ public sealed partial class FixRetirement
     {
         lock (_lock)
         {
-            if (_unread)
-            {
-                OnStartup(_jellyfin!, config); // _unread: set there, with _jellyfin
-                return;
-            }
-
             var now = _now();
             if (NoteAllOffLocked(config, now) | NoteSwitchesLocked(config, now))
             {
