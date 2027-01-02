@@ -16,11 +16,8 @@
 // roughly whether Jellyfin's Play/Pause button shows Play while the item is on its way, which only playPause reads.
 // 1. An ask to play (playbackManager's play, nextTrack, previousTrack, setCurrentPlaylistItem) sets pauseWanted to
 //    no, and pausedBefore to whether the current player is paused when it has an item in hand (below), to no when
-//    none is current or it isn't one of Jellyfin's two web players, and leaves it otherwise. A nextTrack while the
-//    current player's stream has ended changes neither: it is Jellyfin's own, after an item's end (3599), which can also
-//    come once the user's Next has cleared that stream (ownNextAsked, shared/play-numbers.js). The
-//    user's Next looks the same there (pressed in that gap, or after a video's end with next-episode auto-play
-//    off, where Jellyfin never moves on), so it keeps a Pause pressed since that end too: a known limit.
+//    none is current or it isn't one of Jellyfin's two web players, and leaves it otherwise. Jellyfin's own
+//    nextTrack, after an item's end (3599; ownNextAsked, shared/play-numbers.js), changes neither.
 // 2. An item ending with another to follow (playbackstop naming a next item with an Id, the stopped player's stream
 //    marked ended, 3569) sets pauseWanted to no and pausedBefore to yes. A pick's own playbackstop isn't that: the
 //    old stream is cleared before it (3635, 3643). Nor is the second, late one, whose next item is the queue's
@@ -66,7 +63,7 @@ function handPaused(player) {
 // Rule 1.
 function earlyPauseAsk(pm, name, player) {
     var current = pm.getCurrentPlayer();
-    if (name === 'nextTrack' && (streamEnded(current) || ownNextAsked(name, player))) {
+    if (ownNextAsked(name, player)) {
         return;
     }
     if (!webPlayer(current)) {
