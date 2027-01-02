@@ -16,12 +16,12 @@
  * - fixes/shared/: what the fixes share (modes and the console, telling the server, the page, requests, waiting for
  *   jellyfin-web's objects, playback, where a player last was, the query cache, the Chromecast player, Web Audio);
  * - fixes/<id>.js: a fix each, in the settings page's order (Android, phones, TVs, computers, every device), ending with
- *   FIXES['<id>'], the function that installs its hooks. playing-favorite, late-stop, remote-sessions,
- *   app-script-cache, sessions-hardware, library-add-scan, delete-folder, transcode-folder, cache-folder, unflagged-sound,
- *   empty-images and plugin-scripts have none: they work on the server alone
- *   (Web/PlayingFavorite.cs, Web/LateStop.cs, Web/RemoteSessions.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
- *   Web/LibraryAddScan.cs, Web/DeleteFolder.cs, Web/TranscodeFolder.cs, Web/CacheFolder.cs, Web/UnflaggedSound.cs,
- *   Web/EmptyImages.cs, Web/PluginScripts.cs).
+ *   FIXES['<id>'], the function that installs its hooks (back-view.js is back-place's second part). playing-favorite,
+ *   late-stop, remote-sessions, app-script-cache, sessions-hardware, library-add-scan, delete-folder,
+ *   transcode-folder, cache-folder, unflagged-sound, empty-images and plugin-scripts have none: they work on the
+ *   server alone (Web/PlayingFavorite.cs, Web/LateStop.cs, Web/RemoteSessions.cs, Web/AppScriptCache.cs,
+ *   Web/SessionsHardware.cs, Web/LibraryAddScan.cs, Web/DeleteFolder.cs, Web/TranscodeFolder.cs, Web/CacheFolder.cs,
+ *   Web/UnflaggedSound.cs, Web/EmptyImages.cs, Web/PluginScripts.cs).
  * Then the start calls the functions of the fixes that are on, each on its own so one failing can't stop the others.
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
@@ -122,6 +122,7 @@
     // @include fixes/filtered-play.js
     // @include fixes/repeat-mode.js
     // @include fixes/library-flash.js
+    // @include fixes/back-view.js
     // @include fixes/back-place.js
     // @include fixes/random-sort.js
     // @include fixes/genres-refresh.js
