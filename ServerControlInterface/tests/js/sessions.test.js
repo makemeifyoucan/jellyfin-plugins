@@ -468,6 +468,18 @@ run(async () => {
         close();
     }
     {
+        // The same sent with Enter in the message's field, which keeps the focus meanwhile.
+        const alone = Object.assign({}, full, { Sessions: [full.Sessions[0]] });
+        const { w, doc, errors, close } = await open([alone, alone], { every: 300 });
+        doc.querySelector('[data-stop="s1"]').click();
+        const field = doc.activeElement === doc.querySelector('[data-stopmessage]');
+        doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        await until(() => !doc.querySelector('[data-stopform]'), 500);
+        check('stop done, sent from the message\'s field: the focus on the Playing title too', field && !!doc.querySelector('[data-stop="s1"]') && doc.activeElement === doc.querySelector('#sciPlayingTitle') && errors.length === 0,
+            doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
         // A failed refresh takes the table, and the focus on a Stop… with it: the next answer gives it back.
         const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
         shown.hold = true;

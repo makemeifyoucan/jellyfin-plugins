@@ -475,7 +475,7 @@ public sealed class HealthService : IHostedService, IDisposable
         report.LogErrors = read.Groups.Take(50).ToList();
         report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
         report.LogNewestUtc = read.NewestUtc;
-        report.LogReadUtc = read.DoneUtc < report.CheckedUtc ? read.DoneUtc : null;
+        report.LogReadUtc = read.BegunUtc < report.CheckedUtc ? read.BegunUtc : null;
     }
 
     // A run as it begins, the result of the one before it still there (12.4's ScheduledTaskWorker.cs:302-318): a task's
@@ -645,7 +645,7 @@ public sealed class HealthService : IHostedService, IDisposable
             left -= Math.Min(LogTailBytes, file.Size ?? LogTailBytes);
         }
 
-        var read = new LogRead();
+        var read = new LogRead { BegunUtc = nowUtc };
         read.Groups = HealthRules.ScanLog(LogLines(chosen, read, heard), nowUtc.AddHours(-24));
         read.DoneUtc = DateTime.UtcNow;
         return read;
@@ -741,6 +741,9 @@ public sealed class HealthService : IHostedService, IDisposable
         public List<LogGroup> Groups { get; set; } = new();
 
         public DateTime? NewestUtc { get; set; }
+
+        // When the look that began it did.
+        public DateTime BegunUtc { get; set; }
 
         public DateTime DoneUtc { get; set; }
     }

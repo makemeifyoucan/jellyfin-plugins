@@ -773,10 +773,12 @@ for (var i = 0; i <= LogReader.MaxRead / fillerBytes.Length; i++)
 hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(newEntry));
 var newAt = hugeLog.Length - System.Text.Encoding.UTF8.GetByteCount(newEntry);
 var acrossTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100);
-var beforeTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", 10, null, 100, "unread");
+var oldMark = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(oldEntry)), "log_20261207.log", null, null, null, null, 1).LastMark;
+bool ReplacedFar(string? mark) => LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100, mark).Replaced && LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, null, 100, mark, last: 0).Replaced;
+var (farStays, farGone) = (!ReplacedFar(oldMark), ReplacedFar("another"));
 hugeLog.Dispose();
-Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out",
-    !beforeTheGap.Replaced && acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
+Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out, and still whether the entry followed from is there",
+    farStays && farGone && acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
     string.Join(" | ", acrossTheGap.Entries.Select(e => e.Message)) + $" more={acrossTheGap.More} last={acrossTheGap.Last}/{newAt}");
 Check("log: size for following on", all.Size == System.Text.Encoding.UTF8.GetByteCount(LogText));
 var ffmpegLog = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ffmpeg version 7.1\n\nStream #0:0: Video: h264\n")), "FFmpeg.Transcode-x.log", "Error", null, null, null, 100);

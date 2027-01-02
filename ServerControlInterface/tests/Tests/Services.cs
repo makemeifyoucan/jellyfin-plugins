@@ -578,6 +578,21 @@ static class Services
             && !readMeanwhile.LogTimedOut && readMeanwhile.LogReadUtc < readMeanwhile.CheckedUtc && readMeanwhile.LogErrors.Single().Message == "on a slow drive" && asksBefore == 2 && slowReads == asksBefore,
             $"first timed out={stillReading.LogTimedOut} slow={stillReading.LogSlow}; then timed out={readMeanwhile.LogTimedOut} errors={readMeanwhile.LogErrors.Count} reads={asksBefore}/{slowReads}");
 
+        // One that joins that read while it still goes on has it for the earlier look too.
+        var joinedReads = 0;
+        var joined = Health(LogAsked(slowRoot, () =>
+        {
+            if (Interlocked.Increment(ref joinedReads) == 1)
+            {
+                Thread.Sleep(1000);
+            }
+        }), NoPlugins, NoStorage);
+        joined.LogWait = TimeSpan.FromMilliseconds(100);
+        var began = (await joined.CheckAsync()).CheckedUtc;
+        joined.LogWait = TimeSpan.FromSeconds(30);
+        var joining = await joined.CheckAsync();
+        check("health: a look that joins an earlier look's read of the log says so", joining.LogErrors.Count == 1 && joining.LogReadUtc == began && joinedReads == 2, $"{joining.LogErrors.Count} {joining.LogReadUtc:O} {began:O} {joinedReads}");
+
         // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
         // here for the other to have begun, so in either order, one after the other, the
         // first one's wait runs out.

@@ -306,15 +306,8 @@ public static partial class LogReader
         var found = new Queue<LogEntry>();
         var older = skipped;
         LogEntry? end = null; // the last entry read
-        var asked = before ?? after ?? last;
-        LogEntry? known = null; // the one at the offset asked with
         foreach (var e in Entries(lines, query))
         {
-            if (e.Offset == asked)
-            {
-                known = e;
-            }
-
             if (before is { } b && e.Offset >= b)
             {
                 break;
@@ -339,9 +332,15 @@ public static partial class LogReader
         page.More = older;
         page.Last = end?.Offset ?? start;
         page.LastMark = end?.Mark;
-        // Not told of an offset before what is read of a very large file.
-        page.Replaced = mark is not null && !skipped && !(page.Cut && asked <= start) && known?.Mark != mark;
+        page.Replaced = mark is not null && MarkAt(stream, before ?? after ?? last ?? 0, KindOf(name) == "other", heard) != mark;
         return page;
+    }
+
+    // The mark of the entry whose first line is at the offset, wherever that is in a very large file.
+    private static string? MarkAt(Stream stream, long offset, bool complete, Action? heard)
+    {
+        stream.Position = Math.Max(0, offset);
+        return Entries(Lines(stream, complete, heard).Take(1)).FirstOrDefault()?.Mark;
     }
 
     /// <summary>An <see cref="EntryLine"/> match's source, in full and its last part ("ProviderManager"); nulls for none.</summary>

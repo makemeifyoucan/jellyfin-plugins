@@ -531,7 +531,9 @@
                 var message = form.querySelector('[data-stopmessage]').value.trim();
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
                     data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(function () {
-                    if (lost === id) { lost = ''; } // no session's: the title, as with one that stopped (focusStop), also while it still plays
+                    if (lost !== id) { return; }
+                    lost = ''; // no session's: the title, as with one that stopped (focusStop), also while it still plays
+                    if (form.contains(document.activeElement)) { document.activeElement.blur(); } // sent from the message's field
                 }, function (r) {
                     Dashboard.alert(noAnswer(r) ? 'The server didn\'t answer, so that device may or may not have stopped. The list shows whether it still plays.'
                         : 'That device didn\'t stop: it may have stopped already, or it takes no commands.');

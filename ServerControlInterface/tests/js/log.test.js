@@ -430,6 +430,29 @@ run(async () => {
         close();
     }
     {
+        // Followed from an empty file on: its first entry is new, also once the list is read again.
+        const server = makeServer();
+        server.log.length = 0;
+        const { doc, w, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await until(() => follows(server).length > 0, 500);
+        server.log.push(entry(0, 'Error', 'The first'), entry(120, 'Error', 'The second'));
+        await until(() => rows().length === 2, 500);
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await until(() => asked(server, 'level').includes('Error'), 500);
+        await wait(20);
+        check('follow from an empty file, then a level picked: its first entry stays marked', marked(rows) === 'The second*|The first*' && errors.length === 0, marked(rows));
+        // And with the log's folder away, no word of a file deleted.
+        server.read = () => Promise.resolve({ Gone: true, Newest: null, Entries: [] });
+        doc.querySelector('#sciLevel').value = '';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('the log\'s folder away, the list read again: couldn\'t be read, not deleted', doc.querySelector('#sciEntries').textContent === 'Couldn\'t read the log.', doc.querySelector('#sciEntries').textContent);
+        close();
+    }
+    {
         // The list read (a level picked) after its file was deleted, the follow before it failed: on to the newest. Without
         // Follow it is said, and by Show older too.
         for (const following of [true, false]) {
