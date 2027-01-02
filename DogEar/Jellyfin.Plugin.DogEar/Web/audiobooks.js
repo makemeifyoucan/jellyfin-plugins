@@ -3238,7 +3238,7 @@
     // The Play waits for that answer, a second and a half at most; with none, it plays on here as before. An answer that
     // comes far later (a page the phone froze meanwhile) starts nothing: nobody waits for the sound any more.
     var LONG_PAUSE_MS = 30 * 1000, ELSEWHERE_WAIT_MS = 1500, ELSEWHERE_LATE_MS = 10 * 1000;
-    var waitingPlay = null; // the Play that waits: {book, file, leftAt, at, sent, starts}; read through waiting
+    var waitingPlay = null; // the Play that waits: {book, file, leftAt, at, sent, starts, askedBy: another device}; read through waiting
 
     // The last question answered with a Play here (none in time included): the book left at leftAt, answered at.
     var answered = { leftAt: 0, at: 0 };
@@ -5154,7 +5154,7 @@
     function doForRemote(from, op, d) {
         var n = Number(d.n), at = Date.now(), b = state.detail;
         var mine = op === 'play' || (op !== 'hello' && state.playing && b && playingHere() && normId(d.book) === normId(b.Book.Id));
-        var before = state.planned, waitingBefore = waitingPlay;
+        var before = state.planned, waitingBefore = waitingPlay, asker = { id: from, by: d.by };
         if (op === 'play') {
             playHere();
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
@@ -5177,10 +5177,10 @@
             }
         }
         if (op === 'play' || state.planned !== before) { // a Play can keep the start on its way (keepsStart)
-            state.planned.askedBy = { id: from, by: d.by };
+            state.planned.askedBy = asker;
         }
         if (waitingPlay && waitingPlay !== waitingBefore) {
-            waitingPlay.askedBy = { id: from, by: d.by }; // for the start it may end in (elsewhereAnswered)
+            waitingPlay.askedBy = asker; // for the start it may end in (elsewhereAnswered)
         }
         // An action once it has taken effect (a seek, a new book), unless a report has gone since (the player's own
         // events send one); a hello, or an action that doesn't apply, straight away.
@@ -5506,14 +5506,15 @@
                 bookChanged(r.refused.book); // as this page loaded it, the same tap would fail again
             }
         }
-        var shownThere = r.book && normId(r.book) === remote.helloFor && remote.checked; // Jellyfin shows it playing there still (followSession)
+        var awaited = r.book && normId(r.book) === remote.helloFor; // Jellyfin showed it playing there (followSession)
+        var shownThere = awaited && remote.checked;                 // and does still
         if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && !shownThere && activity(r) <= activity(remote.last)) {
             return;
         }
         remote.tab = r.tab || remote.tab;
         remote.last = r;
         remote.got = remote.sleepAt = Date.now(); // the time of its position, and of its sleep timer's time left
-        if (!r.book || normId(r.book) === remote.helloFor) {
+        if (!r.book || awaited) {
             remote.helloFor = null; // not at another book's: the page followed can answer before the one that book plays in
         }
         if (remoteOn()) {

@@ -7674,7 +7674,7 @@ run(async () => {
         await wait(1000);
         castSend(subs, 'sessA', 'sessB', 'hello', { tab: 'gone', picked: false });
         await wait(1500);
-        const told = castSent(calls, 'sessA').slice();
+        const told = castSent(calls, 'sessA');
         pm.stop();
         await wait(1500);
         const last = castSent(calls, 'sessA').pop();
