@@ -188,7 +188,7 @@ public sealed class SampleStore : IDisposable
 
             try
             {
-                WriteFile([], false); // whatever the file holds goes, read or not
+                WriteFile([], keep: false); // whatever the file holds goes, read or not
             }
             catch (Exception ex)
             {
@@ -203,7 +203,6 @@ public sealed class SampleStore : IDisposable
 
             lock (_lock)
             {
-                _known = true;
                 _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
                 _dirty = false;
                 if (_samples.Count > 0)
@@ -212,13 +211,12 @@ public sealed class SampleStore : IDisposable
                 }
             }
 
-            ForgetFailures();
             return DeleteBroken();
         }
     }
 
-    // The timer, Clear and Dispose can all save. Each takes its snapshot in its turn to write, so an older one never lands
-    // after a newer one, and the last save, as the server stops, waits for one still under way.
+    // The timer, a stop and Dispose can all save, and Clear writes too. Each does so in its turn, with a snapshot taken in
+    // it, so an older one never lands after a newer one, and the last save, as the server stops, waits for one under way.
     public void Flush()
     {
         lock (_writeLock)
@@ -247,9 +245,7 @@ public sealed class SampleStore : IDisposable
                     _paidUntil = paid < most ? paid : most;
                 }
 
-                WriteFile(samples, true);
-                _known = true;
-                ForgetFailures();
+                WriteFile(samples, keep: true);
             }
             catch (Exception ex)
             {
@@ -416,6 +412,8 @@ public sealed class SampleStore : IDisposable
 
             _length = written;
             _keepAside = false;
+            _known = true;
+            ForgetFailures();
         }
         catch
         {
