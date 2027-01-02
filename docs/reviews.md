@@ -5,7 +5,9 @@ How to review a batch, a whole plugin or a document. When each is due: `CLAUDE.m
 ## A batch's review, by rounds
 
 For code, tests, tools and docs alike:
-1. **Round 1:** `/code-review xhigh` on the whole batch.
+1. **Round 1:** `/code-review xhigh` on the whole batch. `high` instead when every job in the batch is an S (the
+   `effort` in its item) that can't affect playback, saved places, files or settings; when in doubt, `xhigh`. A
+   release's review and a whole plugin's always start at `xhigh`.
 2. **Fix** what the round found (*Findings*). The fix of an error or a gap starts with a test that fails on the reviewed
    code, or the probe that showed the finding, or, for a statement in a document, its source read again. A missing test
    is itself the fix; a nit's fix needs none.

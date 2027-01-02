@@ -172,6 +172,30 @@ changes):
 - When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
   project, the coordinator) what and why, and go on with what you can reach.
 
+**Which kind of fix** (every bug and limit, after its research and before its first patch; also what replaces an area in
+step 5 of `docs/reviews.md`, where patching again is out). Say the smallest fix in one sentence: "when this happens, the
+code goes by that". If you can't, simplify the place first (that ends no bug by itself). Then answer four questions:
+1. **Told?** Is "that" read at that moment from what knows it: the player, the server, the file, the request? No when it
+   is worked out from a time, a name or size, the order of events, or what was asked for.
+2. **At once?** Is it decided and done in one step? No when anything waits, or is kept for a later answer, event or
+   timer.
+3. **Alone?** Does it leave alone what Jellyfin or another fix also goes by? No when it holds back, stops, undoes or
+   makes up a player's state, a report or a request, or keeps its note on an object that others share.
+4. **First?** No when a fix of the same cause failed review, came back or was taken out.
+
+Four yes: patch it, unless a rewrite ends more (above). When it meets files, pictures, links or items with several
+versions, list the kinds there are and test each first. With any no, take the first of these that fits:
+- **Keep the case from coming up:** take the part out, act at once instead of waiting, or promise less. What the user
+  would notice, or a feature taken out or put behind a switch, is the user's choice.
+- **Rewrite** the part so that the no becomes a yes: a number or an id that goes along with each request, or an answer
+  that can be asked for. Try it on a throwaway copy first. A rewrite that leaves the no is one more patch: don't build
+  it.
+- **Patch all the same,** when a wrong guess does less harm than the bug. In doubt, the patch does the harmless thing.
+- **Leave it,** when a wrong guess could do more harm than the bug. Ask the user first when the bug loses a place, a
+  file, an edit or a setting. A limit found in a review stays only for the reasons in `docs/reviews.md` *Findings*.
+
+Write the sentence, the answers and the choice in the job's item (with no item, in the commit message).
+
 **A fix:**
 1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed, or a review found
    it as a limit (`docs/reviews.md` *Findings*).
@@ -183,8 +207,8 @@ changes):
      stable. A bug the release candidate fixes still gets its fix for the stable release.
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
-3. **Research examples and choose** a patch, a rewrite or no fix (above). For no fix, record why (the ledger, or the
-   item) and stop. Otherwise **write a test that fails on the old code** (*Common commands*).
+3. **Research examples and choose** the kind of fix (both above). To leave it, record why (the ledger, or the item) and
+   stop. Otherwise **write a test that fails on the old code** (*Common commands*).
 4. **Act only on your own players and elements** (`docs/players.md`).
 5. **Run the live check alone.**
 6. **Record it:** the ledger entry, a `release` item with the device steps (the release moves them to the device
