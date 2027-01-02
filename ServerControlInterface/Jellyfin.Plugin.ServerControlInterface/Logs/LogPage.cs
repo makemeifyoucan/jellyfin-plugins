@@ -1,4 +1,7 @@
+using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Logs;
@@ -26,11 +29,23 @@ public sealed class LogPage
     /// </summary>
     public long Last { get; set; }
 
+    /// <summary>Gets or sets that entry's <see cref="LogEntry.Mark"/>, to follow on with; null when none was read.</summary>
+    public string? LastMark { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the entry asked with (before, after or last, with its mark) is no longer there: the
+    /// file was cut back or replaced since, a larger one put in its place included, so what was read of it before is gone.
+    /// </summary>
+    public bool Replaced { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the file asked for isn't there (any more): only <see cref="Newest"/> is told then.</summary>
+    public bool Gone { get; set; }
+
     /// <summary>Gets or sets a value indicating whether only the end of a very large file was read.</summary>
     public bool Cut { get; set; }
 
     /// <summary>
-    /// Gets or sets the newest of Jellyfin's own logs when following (asked with after), else null: a page following
+    /// Gets or sets the newest of Jellyfin's own logs when following (asked with after), or when the file is gone, else null: a page following
     /// another file moves on to it (a new day's, or the next part of a full one).
     /// </summary>
     public string? Newest { get; set; }
@@ -41,6 +56,13 @@ public sealed class LogEntry
 {
     /// <summary>Gets or sets where the entry starts in the file, in bytes: its id, and where to read on from.</summary>
     public long Offset { get; set; }
+
+    /// <summary>Gets what tells the entry from another at the same offset: a short hash of its first line, which never changes.</summary>
+    public string Mark => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Line)), 0, 8);
+
+    /// <summary>Gets or sets its first line as the file has it.</summary>
+    [JsonIgnore]
+    public string Line { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the time as the log wrote it (the server's own time and zone), or null for a line without one.</summary>
     public string? Time { get; set; }

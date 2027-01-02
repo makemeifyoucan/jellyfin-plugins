@@ -68,6 +68,7 @@ const versions = (root, name) => listed(root, name).map(v => v.version);
     check('another plugin CHANGED: its listed version keeps its checksum', listed(root, 'Beta')[0].checksum === '0'.repeat(32));
     check('another plugin CHANGED: a warning on stderr, as not released', /^WARNING: not released/m.test(r.stderr) && /Beta 2\.0\.0\.0/.test(r.stderr), r.stderr);
     check('another plugin CHANGED: the release to create is printed', /Release to create: alpha-1\.1\.0\.0/.test(r.stdout), r.stdout);
+    check('its command makes a pre-release, and not on main', /gh release create .* --target <full head SHA> .* --prerelease$/m.test(r.stdout), r.stdout);
 }
 {
     // No version is new: the change was meant to be released and its version wasn't bumped.
