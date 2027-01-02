@@ -11,10 +11,10 @@ For code, tests, tools and docs alike:
 2. **Fix** what the round found (*Findings*). The fix of an error or a gap starts with a test that fails on the reviewed
    code, or the probe that showed the finding, or, for a statement in a document, its source read again. A missing test
    is itself the fix; a nit's fix needs none.
-3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or, before the
-   final round, step 5's replacement), so that it sees that round's fixes alone, where most new errors are. Repeat steps
-   2 and 3 until a fix round finds only nits or none, at most three before the final round, which reads the third one's
-   fixes.
+3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or, when step 5
+   replaced an area in that round, the last replacement), so that it sees that round's fixes alone, where most new
+   errors are. Repeat steps 2 and 3 until a fix round finds only nits or none, at most three before the final round,
+   which reads the third one's fixes.
 4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, fix it (step 2), then run
    an extra round: a fix round on those fixes. When that finds more than nits, fix it and run a second extra round, the
    last. Run both without asking whether to.
@@ -24,10 +24,10 @@ For code, tests, tools and docs alike:
    and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. When the
    errors hang on the order of presses, requests or events, a script that runs every order of them against the tests'
    fakes comes before the next round: keep it with the tests when it is quick. Code can also be replaced by the first
-   two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the behaviour changes. Commit the
-   fix, then the replacement, then that round's other fixes and those of what the script finds. Before the final round,
-   the next fix round starts after the replacement. The final round, or after it the extra round, sees them with the
-   rest. A redesign is not this: it becomes an item, or a question for the user (for a limit, always the question).
+   two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the behaviour changes. Commit
+   every area's fix and replacement, then that round's other fixes and those of what the script finds. Before the final
+   round, the next fix round starts after the replacement. The final round, or after it the extra round, sees them with
+   the rest. A redesign is not this: it becomes an item, or a question for the user (for a limit, always the question).
 
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
@@ -36,9 +36,10 @@ For code, tests, tools and docs alike:
   or lost edits, ask the user. A release stops here too. When rounds kept finding errors in one part, and it can go
   back to its old form (`main`'s, or in a release the last release's), fix only what the round found outside that part
   before asking, and offer, in this order:
-  1. Ship the rest without it. The part goes back in a commit of its own, its live checks run again, and a fix round
-     on it ends or stops the review as a second extra round does. Its work goes in an item with every rule that was
-     tried and why each failed. Recommend this, unless the old form does more harm.
+  1. Ship the rest without it. The part goes back as it was in a commit of its own, not simplified, and its live checks
+     run again. A fix round from the head the last round reviewed then ends or stops the review as a second extra round
+     does. Its work goes in an item with every rule that was tried and why each failed. Recommend this, unless the old
+     form does more harm.
   2. Keep it: fix it, then one more round on those fixes.
   3. Keep it: fix it, and go on without a round.
 
@@ -78,7 +79,8 @@ none comes after the final build.
   review, the last release's tag; before its first release, the empty tree (`git hash-object -t tree /dev/null`). In a
   clone cut short (`git rev-parse --is-shallow-repository`), `git fetch --unshallow` first.
 - This release's goes in the manifest commit's message: `Security-Reviewed: <Folder> <the HEAD it read>`. Until then,
-  write it in the plugin's `release` item as soon as the review has run.
+  write it in the release's own item (`<prefix>-task-release-<version>`, made when missing) as soon as the review has
+  run.
 - The command starts agents of its own, which is fine here. Class, confirm and fix its findings as a round's. It isn't
   run again on the fixes: round 1 reads them.
 - It reads the server's C# only: the scripts and pages are the rounds' to check. It leaves out what it isn't sure of, a
