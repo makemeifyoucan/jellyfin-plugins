@@ -4887,9 +4887,8 @@
     // the others answer (askPages).
     //
     // A device can control another and be controlled itself. What it is asked to play, it plays itself: passed on, a Play
-    // between two devices that control each other never ended. When the listener picks a device that controls this one, that
-    // one lets go, as Jellyfin's own Play (it moves what plays here to the device picked) would go round too. Where nobody
-    // picked just now, both may keep their control: the next book played settles it.
+    // between two devices that control each other never ended. Nor do they stay so (settleControl): Jellyfin's own Play (a
+    // film's, or what plays here moved to the device picked) would go round too.
     var JUMP_TICKS = 3 * TICKS;    // a position this far off where it was heading has jumped (a seek)
     var SESSION_SETTLE_MS = 3000;  // Jellyfin's session data this soon after a report or an action can be from before it
     var HELLO_WAIT_MS = 8000;      // a book playing there this long that DogEar hasn't reported: hello again
@@ -4902,7 +4901,7 @@
     var observed = null; // the position at the last look, to see a jump
     var byeAt = {};      // devices told bye from here, or asked about, and when (see byeUnlessHeld)
     var asks = {};       // what this page has asked this browser's others and waits on, by its number (askPages)
-    var signInAt = 0;    // the last sign-in without a reload (see pickedByHand)
+    var signInAt = Date.now(); // this page loaded, or the last sign-in since (see pickedByHand)
     var mySession = null; // this session's id, which a remote signs its messages with
 
     function hookRemote() {
@@ -5109,10 +5108,8 @@
             return 0;
         }
         watchers[from] = me;
-        // The listener picked this device there, and it is the one controlled from here: let go. Not when it was picked here
-        // in the same moment (no answer yet): both would. An older DogEar doesn't say, and says hello mostly as it is picked.
-        if (op === 'hello' && d.picked !== false && remote && remote.id === from && (remote.last || !remote.picked)) {
-            playHere();
+        if (op === 'hello' && remote && remote.id === from) {
+            settleControl(d.picked);
         }
         if (how === 'chosen' || (how === 'given' && (mine || !d.tab)) || (!d.tab && bid)) {
             act();
@@ -5135,6 +5132,18 @@
     // What a page does, by its report: a book playing there goes before one paused, and that before none.
     function activity(r) {
         return !r || !r.book ? 0 : r.paused ? 1 : 2;
+    }
+
+    // A hello from the very device controlled from here. The listener picked this one there just now, and it hasn't answered
+    // yet (picked; an older DogEar doesn't say, and says hello mostly then): this page lets go. Otherwise the control taken
+    // here is the newer: had it been there first, that hello would have had it let go. So that device is told the same, and
+    // lets go. Two picked in the same moment both let go: nothing tells which was first, and a pick is made again at once.
+    function settleControl(picked) {
+        if (picked === false) {
+            hello(remote, remote.tab, true);
+        } else {
+            playHere();
+        }
     }
 
     // Jellyfin plays on this device again, whatever it controls from here.
@@ -5292,7 +5301,7 @@
             return;
         }
         if (!remote) {
-            remote = { id: p.id, name: p.name, picked: !!changed && pickedByHand(p.id), told: false, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
+            remote = { id: p.id, name: p.name, picked: !!changed && pickedByHand(p.id), tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
                 session: null, sessionAt: now, tries: 0, dialedAt: 0, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
             hookSessionPlayer(currentPlayer(localPlayer()));
         }
@@ -5343,17 +5352,18 @@
 
     // Whether the listener picked this device just now, or jellyfin-web took up an old choice: its "auto cast" keeps the last
     // one, and picks it again as the page loads and at each sign-in (autocast.js 12.4). For that one it takes a press a
-    // moment ago, which a page just loaded hasn't had, and a browser may not tell: then it counts as the old choice, which
-    // only leaves both devices their control.
+    // moment ago, where the browser tells, and not within 10 s of that, when auto cast may still be waiting for the server's
+    // devices. Taken for the old choice by mistake, a pick is undone when that device controls this one, no more.
     function pickedByHand(id) {
         var auto = safely('remote', function () { return window.localStorage.getItem('autocastPlayerId'); }), press = window.navigator.userActivation;
-        return auto !== id || !!(press && press.isActive && elapsed(signInAt) > 10000);
+        return auto !== id || ((!press || press.isActive) && elapsed(signInAt) > 10000);
     }
 
-    // tab: the page followed there, to hear when it is gone.
-    function hello(to, tab) {
-        sendRemote(to.id, 'hello', { picked: to.picked && !to.told, tab: tab }).then(function (s) {
-            to.told = to.told || s === 'sent';
+    // tab: the page followed there, to hear when it is gone. picked: see settleControl; said until the device answers, or is
+    // found gone.
+    function hello(to, tab, picked) {
+        sendRemote(to.id, 'hello', { picked: picked || to.picked, tab: tab }).then(function (s) {
+            to.picked = to.picked && s !== 'gone';
             if (s === 'failed' && !to.last) {
                 to.helloDue = Date.now() + 10000; // this session's id not known yet, or the connection down: again
             }
@@ -5473,6 +5483,7 @@
         }
         if (how) { // from the device itself
             remote.helloDue = 0; // answered
+            remote.picked = false;
         }
         if (r.refused && r.refused.by === TAB) { // asked for from this page
             if (remote.asked === normId(r.refused.book)) {

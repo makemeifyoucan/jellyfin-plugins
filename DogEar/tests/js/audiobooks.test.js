@@ -7358,52 +7358,76 @@ run(async () => {
         [A, B, C].forEach(t => t.w.close());
     }
     {
-        // ... a hello from the device controlled here, where nobody picked just now: both keep their control. One whose
-        // listener picked this device: it lets go
+        // ... a hello from the device controlled here. Its listener picked this device just now: this page lets go, also when
+        // that device never answered this page's own pick. Nobody did: this page's control is the newer, and says so
         const subs = [];
         const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const last = () => castSent(t.calls, 'sessB').filter(m => m.op === 'hello').pop().picked;
         control(t, 'sessB');
-        await wait(3000);
+        await wait(1500);
+        const first = last();
         castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
         castSend(subs, 'sessB', 'sessA', 'hello', { picked: false });
         await wait(300);
-        const kept = controls(t);
+        const kept = controls(t), said = last();
         castSend(subs, 'sessB', 'sessA', 'hello', { picked: true });
         await wait(300);
-        check('cast, each controls the other: a hello lets this one go only when its listener picked this device', kept === 'sessB' && controls(t) === null, { kept, then: controls(t) });
+        const then = controls(t);
+        control(t, 'sessB');
+        await wait(60000);
+        castSend(subs, 'sessB', 'sessA', 'hello', { picked: true });
+        await wait(300);
+        check('cast, each controls the other: a hello lets this one go when its listener picked this device, else it is told to', first === true && kept === 'sessB' && said === true && then === null && controls(t) === null,
+            { first, kept, said, then, unanswered: controls(t) });
         t.w.close();
     }
     {
-        // ... both picked in the same moment, their hellos crossing: both stay, and the first book played settles it
+        // ... a pick of a device that was gone is an old one once that device is back
+        const subs = [], net = { fail: 404 };
+        const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA', net) });
+        control(t, 'sessB');
+        await wait(1500);
+        net.fail = 0;
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
+        setHidden(t.doc, true);
+        await wait(300);
+        setHidden(t.doc, false);
+        await wait(1500);
+        const said = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').map(m => m.picked);
+        check('cast: a device picked while it was gone: its later hellos are no new pick', said.length > 0 && said.every(p => p === false), said);
+        t.w.close();
+    }
+    {
+        // ... both picked in the same moment, their hellos crossing: both let go, and the next pick stays
         const [A, B] = await linkedPages('sessA', 'sessB');
         control(A, 'sessB');
         control(B, 'sessA');
         await wait(3000);
         const both = [controls(A), controls(B)];
-        await playFromLibrary(A.doc, 'book2');
-        await wait(5000);
-        check('cast, two devices that pick each other at once: a Play on one plays on the other, once, which lets go', both.join() === 'sessB,sessA' && plays(B) === B1 && !plays(A) && controls(A) === 'sessB' && controls(B) === null
-            && sentPlays(A, 'sessB') === 1 && sentPlays(B, 'sessA') === 0, { both, A: plays(A), B: plays(B), now: [controls(A), controls(B)], sent: [sentPlays(A, 'sessB'), sentPlays(B, 'sessA')] });
+        control(A, 'sessB');
+        await wait(3000);
+        check('cast, two devices that pick each other at once: never both for long, and the next pick stays', !(both[0] && both[1]) && controls(A) === 'sessB' && controls(B) === null, { both, now: [controls(A), controls(B)] });
         A.w.close();
         B.w.close();
     }
     {
-        // ... the second device's page loaded again, its old choice of the first taken up by itself (auto cast): the control
-        // taken since stays
+        // ... the second device's page loaded again, its old choice of the first taken up by itself (auto cast): it gives way
+        // to the control taken since, also when a press came as the page loaded
         const subs = { sessA: [], sessB: [] };
         const A = await setup('#/home', { __api: linkedApi(subs, 'dev-A', 'sessA') });
         control(A, 'sessB');
         await wait(1500);
         const B = await setup('#/home', { __api: linkedApi(subs, 'dev-B', 'sessB'), __storage: { autocastPlayerId: 'sessA' } });
+        Object.defineProperty(B.w.navigator, 'userActivation', { get: () => ({ isActive: true }) });
         control(B, 'sessA');
         await wait(2500);
-        check('cast: an old choice taken up by auto cast leaves the control taken since', controls(A) === 'sessB', [controls(A), controls(B)]);
+        check('cast: an old choice taken up by auto cast gives way to the control taken since', controls(A) === 'sessB' && controls(B) === null, [controls(A), controls(B)]);
         A.w.close();
         B.w.close();
     }
     {
         // ... which choice is the listener's own: any but auto cast's device, and that one after a press; not one auto cast
-        // picks again at a sign-in, nor one that Jellyfin held already as DogEar came
+        // picks again at a sign-in, nor one found without Jellyfin's playerchange (held already as DogEar came)
         const t = await setup('#/home', { __api: castApi([], 'devA', 'sessA'), __storage: { autocastPlayerId: 'sessB' } });
         let pressed = false;
         Object.defineProperty(t.w.navigator, 'userActivation', { get: () => ({ isActive: pressed }) });
@@ -7416,11 +7440,17 @@ run(async () => {
             return m && m.picked;
         };
         const said = [await picked('sessB'), await picked('sessC')];
+        await wait(8000);
         pressed = true;
         said.push(await picked('sessB'));
         t.deps.events.trigger(t.deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
         said.push(await picked('sessB'));
-        check('cast: a device the listener picked says so; one taken up by auto cast doesn\'t', said.join() === 'false,true,true,false', said);
+        await wait(10000);
+        t.pm.getPlayerInfo = () => sessionTarget('sessD');
+        t.pm.getCurrentPlayer = () => sessionPlayer();
+        await wait(2500);
+        said.push(castSent(t.calls, 'sessD').filter(c => c.op === 'hello').pop());
+        check('cast: a device the listener picked says so; one taken up by auto cast, or held already, doesn\'t', said.slice(0, 4).join() === 'false,true,true,false' && said[4] && said[4].picked === false, said);
         t.w.close();
     }
 
