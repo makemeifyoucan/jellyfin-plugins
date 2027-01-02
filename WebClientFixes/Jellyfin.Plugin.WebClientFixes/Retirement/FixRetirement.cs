@@ -118,38 +118,7 @@ public sealed partial class FixRetirement
             var autoRetire = NotedOn(AutoRetireSwitch);
             var last = ParseVersion(_data.LastJellyfinVersion);
             var shown = Display(jellyfin);
-            if (last is not null && jellyfin > last)
-            {
-                foreach (var info in _catalog)
-                {
-                    var s = State(info.Id);
-                    if (s.Mode is FixMode.Active or FixMode.Checking && autoRetire && NotedOn(info.Id) && info.Checks != FixCatalog.None)
-                    {
-                        SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix");
-                    }
-                    else if (s.Mode == FixMode.Watching)
-                    {
-                        SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin was upgraded to {shown}: off, and devices watch for the bug again");
-                    }
-                }
-            }
-            else if (last is not null && jellyfin < last)
-            {
-                foreach (var info in _catalog)
-                {
-                    var s = State(info.Id);
-                    var fixedOn = ParseVersion(s.FixedOn);
-                    if (s.Mode is FixMode.Watching or FixMode.Retired && (fixedOn is null || jellyfin < fixedOn))
-                    {
-                        s.FixedInApplied = null;
-                        SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}, older than {Display(fixedOn) ?? "the version"} that handled the bug: switched back on");
-                    }
-                    else if (s.Mode == FixMode.Checking)
-                    {
-                        SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}: checks stopped");
-                    }
-                }
-            }
+            NoteVersionLocked(jellyfin, last, autoRetire, now);
 
             // A fix no longer checked (FixCatalog.None since a plugin update) has nothing to settle a check or a watch it
             // was left in: back on.
@@ -485,6 +454,44 @@ public sealed partial class FixRetirement
         else
         {
             _logger.LogDebug("Web Client Fixes: {Fix} handled by Jellyfin {Version} by itself ({Clean} of {Needed}, on {Days} of {DaysNeeded} days, on {Devices} of {DevicesNeeded} devices{Agreement})", info.Name, version, s.Clean, CleanNeeded, s.CleanDays.Count, DaysNeeded, devices, DevicesNeeded, s.Agreed ? string.Empty : ", " + OneUser);
+        }
+    }
+
+    // Another Jellyfin than last time: an upgrade starts checks, and watches anew; a downgrade brings back the fixes it needs.
+    private void NoteVersionLocked(Version jellyfin, Version? last, bool autoRetire, DateTime now)
+    {
+        var shown = Display(jellyfin);
+        if (last is not null && jellyfin > last)
+        {
+            foreach (var info in _catalog)
+            {
+                var s = State(info.Id);
+                if (s.Mode is FixMode.Active or FixMode.Checking && autoRetire && NotedOn(info.Id) && info.Checks != FixCatalog.None)
+                {
+                    SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix");
+                }
+                else if (s.Mode == FixMode.Watching)
+                {
+                    SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin was upgraded to {shown}: off, and devices watch for the bug again");
+                }
+            }
+        }
+        else if (last is not null && jellyfin < last)
+        {
+            foreach (var info in _catalog)
+            {
+                var s = State(info.Id);
+                var fixedOn = ParseVersion(s.FixedOn);
+                if (s.Mode is FixMode.Watching or FixMode.Retired && (fixedOn is null || jellyfin < fixedOn))
+                {
+                    s.FixedInApplied = null;
+                    SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}, older than {Display(fixedOn) ?? "the version"} that handled the bug: switched back on");
+                }
+                else if (s.Mode == FixMode.Checking)
+                {
+                    SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}: checks stopped");
+                }
+            }
         }
     }
 
