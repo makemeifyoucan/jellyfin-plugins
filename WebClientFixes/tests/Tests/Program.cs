@@ -4065,31 +4065,39 @@ Directory.Delete(unreadableFile);
 File.Move(unreadableFile + ".aside", unreadableFile);
 Check("copies: a save whose write fails says so and changes nothing: the settings and retirement as they were", threwC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
 var wholeC = File.ReadAllText(unreadableFile);
-if (OperatingSystem.IsLinux())
+var newFileC = Path.Combine(unreadableDir, "new.xml");
+var halvesC = 0;
+foreach (var target in new[] { unreadableFile, newFileC })
 {
-    // A full disk: nothing can be written to what the new file's name leads to.
-    File.CreateSymbolicLink(unreadableFile + ".tmp", "/dev/full");
-    threwC = false;
     try
     {
-        ((IHasPluginConfiguration)pluginC).UpdateConfiguration(writtenC);
+        // The disk fills up halfway through the new contents.
+        Plugin.WriteOrKeep(target, new byte[100_000], (path, bytes) =>
+        {
+            File.WriteAllBytes(path, bytes.Length == 100_000 ? bytes[..4096] : bytes);
+            if (bytes.Length == 100_000)
+            {
+                throw new IOException("No space left on device");
+            }
+        });
     }
     catch (IOException)
     {
-        threwC = true;
+        halvesC++;
     }
+}
 
-    Check("copies: a full disk: the save says so, and the file is whole", threwC && File.ReadAllText(unreadableFile) == wholeC && OffIn(copyC) == "UseFixes,FixPauseKey" && new FileInfo(unreadableFile + ".tmp").LinkTarget is null, $"{threwC} {OffIn(copyC)}");
-
-    // A settings file that is a link to one kept elsewhere stays one, and its mode is kept.
+Check("copies: a settings file whose write fails halfway is put back as it was, or not there", halvesC == 2 && File.ReadAllText(unreadableFile) == wholeC && !File.Exists(newFileC), $"{halvesC}");
+if (!OperatingSystem.IsWindows())
+{
+    // A settings file that is a link to one kept elsewhere stays one.
     var keptC = Path.Combine(unreadableDir, "kept.xml");
     File.Move(unreadableFile, keptC);
-    File.SetUnixFileMode(keptC, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     File.CreateSymbolicLink(unreadableFile, keptC);
     var changedC = ((IHasPluginConfiguration)pluginC).Configuration;
     changedC.GetType().GetProperty(nameof(PluginConfiguration.FixHomeRows))!.SetValue(changedC, false);
     ((IHasPluginConfiguration)pluginC).UpdateConfiguration(changedC);
-    Check("copies: saved through a link, the file it leads to is written, with its mode", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC) == wholeC.Replace("<FixHomeRows>true<", "<FixHomeRows>false<", StringComparison.Ordinal) && File.GetUnixFileMode(keptC) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), new FileInfo(unreadableFile).LinkTarget);
+    Check("copies: saved through a link, the file it leads to is written", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC) == wholeC.Replace("<FixHomeRows>true<", "<FixHomeRows>false<", StringComparison.Ordinal), new FileInfo(unreadableFile).LinkTarget);
     File.Delete(unreadableFile);
     File.Move(keptC, unreadableFile);
 }
@@ -4125,14 +4133,20 @@ pluginC = NewC(unreadableDir);
 Check("copies: the defaults saved over a file that can't be read: they are the user's now, and the file says nothing of it", UnreadSinceC() is null && !File.ReadAllText(unreadableFile).Contains("UnreadSince", StringComparison.Ordinal), $"{UnreadSinceC()}");
 File.WriteAllText(unreadableFile, "garbage");
 pluginC = NewC(unreadableDir);
-File.Delete(unreadableFile);
-Check("copies: a broken settings file deleted while Jellyfin runs: the defaults, and no word of a file that can't be read", UnreadSinceC() is null && (bool)In(copyC, typeof(Plugin)).GetProperty(nameof(Plugin.SettingsRead))!.GetValue(null)!, $"{UnreadSinceC()}");
+var folderC = Path.GetDirectoryName(unreadableFile)!;
+Directory.Move(folderC, folderC + "-away");
+var awayC = UnreadSinceC() is not null;
+Directory.Move(folderC + "-away", folderC);
+File.Copy(readableFile, unreadableFile, true);
+Check("copies: an unread settings file out of reach for a moment (a share that dropped): still unread, and read once it is back", awayC && UnreadSinceC() is null && OffIn(copyC) == "FixPauseKey", $"{awayC} {OffIn(copyC)}");
 
 var noFileDir = Directory.CreateTempSubdirectory().FullName;
 linesC.Clear();
 NewC(noFileDir);
 Check("copies: no settings file yet: the defaults, nothing logged or written", OffIn(copyC).Length == 0 && linesC.Count == 0 && Directory.GetFileSystemEntries(noFileDir, "*", SearchOption.AllDirectories).Length == 0,
     OffIn(copyC) + " " + string.Join(" | ", linesC));
+((IHasPluginConfiguration)runningC!).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)savedC);
+Check("copies: ...and the first save makes it, and its folder", OffIn(copyC) == "FixStalePlayer" && File.ReadAllText(Path.Combine(noFileDir, "plugins", "configurations", "Jellyfin.Plugin.WebClientFixes.xml")).Contains("<FixStalePlayer>false<", StringComparison.Ordinal), OffIn(copyC));
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

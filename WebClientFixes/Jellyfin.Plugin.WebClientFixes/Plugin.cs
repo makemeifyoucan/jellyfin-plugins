@@ -126,6 +126,49 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     /// <summary>Reads a settings file that couldn't be read once more, for someone about to look at the settings.</summary>
     public static void ReadUnread() => Instance?.ReadAgain(0);
 
+    /// <summary>
+    /// Writes a file in place (it may be a link, or mounted on its own, so nothing is moved over it). When that fails, which
+    /// throws, what it held is put back: a full disk has room for that again. Pure, for tests.
+    /// </summary>
+    public static void WriteOrKeep(string path, byte[] contents, Action<string, byte[]> write)
+    {
+        var existed = File.Exists(path);
+        byte[]? before = null;
+        try
+        {
+            before = existed ? File.ReadAllBytes(path) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Can't be read, and may be written all the same: nothing to put back then.
+        }
+
+        try
+        {
+            write(path, contents);
+        }
+        catch (Exception failure)
+        {
+            try
+            {
+                if (before is not null)
+                {
+                    write(path, before);
+                }
+                else if (!existed)
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+                throw new IOException($"{path} couldn't be written, nor put back as it was: it may be cut short", failure);
+            }
+
+            throw;
+        }
+    }
+
     // A copy that stands aside offers no page: the dashboard would list both copies' pages.
     public IEnumerable<PluginPageInfo> GetPages()
     {
@@ -222,12 +265,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     {
         ArgumentNullException.ThrowIfNull(configuration);
         var settings = (PluginConfiguration)configuration;
-        settings.UnreadSince = null; // a caller can send back what it was given
         lock (_settingsLock)
         {
             // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
             // place before SettingsRead says so.
             SaveConfiguration(settings);
+            settings.UnreadSince = null; // a caller can send back what it was given
             Configuration = settings;
             Volatile.Write(ref _unreadAt, 0);
         }
@@ -250,7 +293,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
 
         lock (_settingsLock)
         {
-            SettingsFile.Write(ConfigurationFilePath, buffer.ToArray());
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            WriteOrKeep(ConfigurationFilePath, buffer.ToArray(), File.WriteAllBytes);
         }
     }
 
@@ -259,6 +303,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     private PluginConfiguration LoadSettings()
     {
         var path = ConfigurationFilePath;
+        if (!File.Exists(path))
+        {
+            return new PluginConfiguration();
+        }
+
         if (TryRead(path, out var settings, out var error))
         {
             return settings;
@@ -294,16 +343,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
         ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement went by the switches it noted last (FixRetirement.OnStartup)
     }
 
-    // No file, or one deleted to start afresh: the defaults.
     private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)
     {
-        if (!File.Exists(path))
-        {
-            settings = new PluginConfiguration();
-            error = null;
-            return true;
-        }
-
         try
         {
             using var stream = File.OpenRead(path);

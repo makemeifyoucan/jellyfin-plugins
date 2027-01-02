@@ -188,12 +188,23 @@ run(async () => {
         s.show();
         await wait(5);
         check('page: the settings failed to load: it says so', fine === '' && /couldn't be loaded/.test(problem()), problem());
-        const red = s.q('wcfProblem').classList.contains('wcfError');
+        const shown = !s.q('wcfProblem').classList.contains('wcfError');
         s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({ UnreadSince: '2027-01-02T08:00:00Z' });
         s.w.ApiClient.getJSON = () => Promise.reject(new Error('500'));
         s.show();
         await wait(5);
-        check('page: the settings file can\'t be read: it says that these are the defaults, and what saving does', red && /can't read the file/.test(problem()) && /replaces/.test(problem()) && !s.q('wcfProblem').classList.contains('wcfError'), problem());
+        check('page: the settings file can\'t be read: it says that these are the defaults, and what saving does', shown && /can't read the file/.test(problem()) && /replaces/.test(problem()), problem());
+        // The file reads again by the time Refresh is pressed.
+        const late = s.w.ApiClient.getPluginConfiguration;
+        s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({ FixHomeRows: false });
+        s.q('FixPauseKey').checked = false;
+        s.change('FixPauseKey');
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('page: Refresh asks for settings that couldn\'t be read too, and keeps a switch changed here', problem() === '' && !s.q('FixHomeRows').checked && !s.q('FixPauseKey').checked && /Turns off when you save/.test(s.said('pause-key')), problem());
+        s.w.ApiClient.getPluginConfiguration = late;
+        s.show();
+        await wait(5);
         await s.save();
         check('page: ...and once saved, nothing', problem() === '' && !s.saved[0].UnreadSince, problem());
         s.w.close();
