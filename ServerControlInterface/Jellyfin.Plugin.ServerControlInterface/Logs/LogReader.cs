@@ -376,7 +376,9 @@ public static partial class LogReader
     public static IOrderedEnumerable<LogFileLine> Ordered(IEnumerable<LogFileLine> files)
     {
         var all = files.ToList();
-        DateTime? Written(LogFileLine f) => f.ModifiedUtc ?? (f.Day is null ? null : all.Where(o => o.Day is not null && string.CompareOrdinal(o.Name, f.Name) < 0).Max(o => o.ModifiedUtc));
+        var days = all.Where(f => f.Day is not null).ToList();
+        DateTime? Written(LogFileLine f) => f.ModifiedUtc is not null || f.Day is null ? f.ModifiedUtc
+            : days.Where(o => string.CompareOrdinal(o.Name, f.Name) < 0).Max(o => o.ModifiedUtc);
         return all.OrderByDescending(Written).ThenByDescending(f => f.Name, StringComparer.Ordinal);
     }
 
