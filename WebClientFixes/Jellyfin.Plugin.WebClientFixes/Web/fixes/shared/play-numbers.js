@@ -485,8 +485,8 @@ if (on['skipped-load'] || on['next-stop']) {
     });
 }
 
-// Jellyfin's own next item told from a press of Next, for those and next-twice.
-if (on['skipped-load'] || on['next-stop'] || on['next-twice']) {
+// Jellyfin's own next item told from a press of Next, for those, next-twice and early-pause.
+if (on['skipped-load'] || on['next-stop'] || on['next-twice'] || on['early-pause']) {
     withPlaybackManager(function (pm) {
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             // Only an item's end names what comes next in its state too (3463, 3574); a pick's or Next's own stop names

@@ -945,7 +945,7 @@ function nextWhileHeld(pm, player) {
         return false;
     }
     if (on['early-pause']) {
-        earlyPauseAsk(pm, 'nextTrack'); // a Pause before it is over, as at any Next
+        earlyPauseAsk(pm, 'nextTrack', player); // a Pause before it is over, as at any Next
     }
     heldMove.ask();
     return true;

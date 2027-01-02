@@ -18,14 +18,16 @@
 // first entry (before, from the other copy's place).
 // And the playlist's own Play button, its card's, Shuffle and Add to queue play such an item once: play asks for what is
 // in the playlist as for any folder's (playbackmanager.js 1856-1860, GET Items?ParentId=), where the server answers an
-// item once however often the playlist holds it. Seen live on 12.4 with no plugin. So that request goes where the
-// playlist's page gets its rows (GET Playlists/{id}/Items, playlistViewer.js 6-16), as Feishin's do for a playlist it
-// plays, with the same fields and limit; an answer for Shuffle is put in a random order here, and one longer than play
-// asks for is left to the server's own random pick, each item once. Where that address refuses (a playlist that is a
-// file in a library, seen by all but shared with nobody: PlaylistsController.cs 524-531), the request goes as it was.
+// item once however often the playlist holds it. Seen live on 12.4 with no plugin. So the playlist's rows are asked for
+// too (GET Playlists/{id}/Items, as its page does, playlistViewer.js 6-16, and Feishin for a playlist it plays), and the
+// copies they have put into Jellyfin's answer: in the rows' order, or for Shuffle in a random one. Not the rows in its
+// place: they have missing episodes, and items of a library closed to the user (PlaylistsController.cs 541). Where they
+// are refused (a playlist that is a file in a library, seen by all but shared with nobody: 524-531), the answer stays.
+// Left alone: a play for another device's player, and a SyncPlay group, whose members fetch its items by their ids, each
+// once (syncPlay/core/QueueCore.js), and would count past them.
 // The queue is playbackManager's, whichever player its entries play in: no player is called or changed.
-// Checking: items put in the queue that repeat an id tell: entries left sharing one are the bug, none a clean pass. And
-// both requests are made for a playlist played: one holding an item twice tells, by whether Jellyfin's own has it twice.
+// Checking: items put in the queue that repeat an id tell: entries left sharing one are the bug, none a clean pass. So does
+// a playlist played that holds an item twice, by whether Jellyfin's own answer has it twice.
 // Watching (off): the bug is reported, and the fix, back on, gives the ids.
 
 // Of list, the entries that carry the id (key: PlaylistItemId, if not given) of an entry before them. Not one object put in twice, which can
@@ -90,38 +92,39 @@ function playlistAsked(query) {
         !query.Filters && !query.Recursive && !query.IncludeItemTypes;
 }
 
-// What the playlist holds, each copy of an item of its own, as an answer to that request (a promise): null for a longer
-// one than asked for, with Shuffle.
-function playlistItems(api, user, query) {
-    var shuffle = randomSort(query);
-    return api.getJSON(api.getUrl('Playlists/' + query.ParentId + '/Items', {
-        UserId: user, Fields: query.Fields, Limit: query.Limit + (shuffle ? 1 : 0)
-    })).then(function (result) {
-        if (!shuffle) {
-            return result;
-        }
-        return result.Items.length > query.Limit ? null : copyOf(result, { Items: shuffled(result.Items) });
-    });
+// Jellyfin's own answer to that request (theirs), with the copies the playlist's rows have and it left out. Nothing else of
+// the rows: Jellyfin leaves out what this user can't play (a missing episode, a library closed to them).
+function withCopies(theirs, rows, query) {
+    var items = Object.create(null), taken = Object.create(null);
+    theirs.Items.forEach(function (item) { items[item.Id] = item; });
+    var held = rows.filter(function (row) { return items[row.Id]; });
+    if (!sharingEntries(held, 'Id').length) {
+        return theirs;
+    }
+    if (sharingEntries(theirs.Items, 'Id').length) {
+        evidence('playlist-twice', 'clean', 'a playlist played came with the items it holds twice');
+        return theirs;
+    }
+    if (!bug('playlist-twice', 'a playlist played came with an item it holds twice only once')) {
+        return theirs;
+    }
+    var all = held.map(function (row) {
+        var item = taken[row.Id] ? copyOf(items[row.Id]) : items[row.Id]; // the queue keeps an id on each
+        taken[row.Id] = true;
+        return item;
+    }).concat(theirs.Items.filter(function (item) { return !taken[item.Id]; })); // past the rows asked for
+    applied('playlist-twice', 'played a playlist with the items it holds twice');
+    return copyOf(theirs, { Items: (randomSort(query) ? shuffled(all) : all).slice(0, query.Limit) });
 }
 
-// That request (ask: as it was) sent where the playlist's page gets its rows.
+// That request (ask: as it was) and the one for the playlist's rows, at once: each row's id is all that is used, so nothing
+// more is asked for. Shuffle's picks come from anywhere in the playlist.
 function askPlaylist(api, user, query, ask) {
-    var ours = playlistItems(api, user, query).catch(noop);
-    if (fixing('playlist-twice')) {
-        return ours.then(function (found) { // what it mends is counted as the queue takes the copies
-            return found || ask();
-        });
-    }
-    return Promise.all([ask(), ours]).then(function (answers) {
-        var theirs = answers[0], found = answers[1];
-        if (found && sharingEntries(found.Items, 'Id').length) {
-            if (sharingEntries(theirs.Items, 'Id').length) {
-                evidence('playlist-twice', 'clean', 'a playlist played came with the items it holds twice');
-            } else if (bug('playlist-twice', 'a playlist played came with an item it holds twice only once')) {
-                return found;
-            }
-        }
-        return theirs;
+    var rows = api.getJSON(api.getUrl('Playlists/' + query.ParentId + '/Items', {
+        UserId: user, EnableImages: false, EnableUserData: false, Limit: randomSort(query) ? undefined : query.Limit
+    })).catch(noop);
+    return Promise.all([ask(), rows]).then(function (answers) {
+        return (answers[1] && attempt('ApiClient.getItems', withCopies, [answers[0], answers[1].Items, query])) || answers[0];
     });
 }
 
@@ -130,7 +133,7 @@ FIXES['playlist-twice'] = function () {
     whenSet('ApiClient', function (client) { // on its class: each server has an API client of its own
         chainMethod(Object.getPrototypeOf(client), 'getItems', function (getItems) {
             return function (user, query) {
-                if (!playlistAsked(query) || !(repairing('playlist-twice') || watching('playlist-twice'))) {
+                if (!playlistAsked(query) || !(repairing('playlist-twice') || watching('playlist-twice')) || !foundPm || !playsHere(foundPm)) {
                     return getItems.apply(this, arguments);
                 }
                 var self = this, args = arguments, ask = function () { return getItems.apply(self, args); };

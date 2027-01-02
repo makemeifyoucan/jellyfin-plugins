@@ -17,7 +17,8 @@
 // 1. An ask to play (playbackManager's play, nextTrack, previousTrack, setCurrentPlaylistItem) sets pauseWanted to
 //    no, and pausedBefore to whether the current player is paused when it has an item in hand (below), to no when
 //    none is current or it isn't one of Jellyfin's two web players, and leaves it otherwise. A nextTrack while the
-//    current player's stream has ended changes neither: it is Jellyfin's own, after an item's end (3599). The
+//    current player's stream has ended changes neither: it is Jellyfin's own, after an item's end (3599), which can also
+//    come once the user's Next has cleared that stream (ownNextAsked, shared/play-numbers.js). The
 //    user's Next looks the same there (pressed in that gap, or after a video's end with next-episode auto-play
 //    off, where Jellyfin never moves on), so it keeps a Pause pressed since that end too: a known limit.
 // 2. An item ending with another to follow (playbackstop naming a next item with an Id, the stopped player's stream
@@ -63,9 +64,9 @@ function handPaused(player) {
 }
 
 // Rule 1.
-function earlyPauseAsk(pm, name) {
+function earlyPauseAsk(pm, name, player) {
     var current = pm.getCurrentPlayer();
-    if (name === 'nextTrack' && streamEnded(current)) {
+    if (name === 'nextTrack' && (streamEnded(current) || ownNextAsked(name, player))) {
         return;
     }
     if (!webPlayer(current)) {
@@ -136,8 +137,8 @@ function earlyPausePlay(streamInfo, play, player) {
 
 function hookEarlyPause(pm) {
     ['play', 'nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
-        beforeMethod(pm, name, function () {
-            earlyPauseAsk(pm, name);
+        beforeMethod(pm, name, function (self, args) {
+            earlyPauseAsk(pm, name, args[0]);
         });
     });
     ['pause', 'unpause', 'playPause'].forEach(function (name) {

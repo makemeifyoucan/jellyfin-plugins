@@ -114,9 +114,9 @@ function notePick(row, result) {
 
 // A play of a list fetched for a pick: its options, copied, with the picked item's place. Null for any other play, or
 // where that is the place it has.
-function pickedAgain(options) {
+function pickedAgain(pm, options) {
     var pick = options && rowPicks.get(options.items), at = pick && pick.at;
-    if (!pick || !options.items.length || options.startIndex !== at || (options.items[at] && options.items[at].Id === pick.ids[at])) {
+    if (!pick || !playsHere(pm) || !options.items.length || options.startIndex !== at || (options.items[at] && options.items[at].Id === pick.ids[at])) {
         return null;
     }
     return copyOf(options, { startIndex: placeAmong(options.items.map(function (i) { return i.Id; }), pick.ids, at) });
@@ -125,7 +125,7 @@ function pickedAgain(options) {
 function hookListPicks(pm) {
     chainMethod(pm, 'play', function (play) {
         return function (options) {
-            var again = attempt('playbackManager.play', pickedAgain, [options]);
+            var again = attempt('playbackManager.play', pickedAgain, [pm, options]);
             if (again) {
                 applied('list-pick', 'started the item picked in a list that had changed since it was shown');
                 return play.call(this, again);

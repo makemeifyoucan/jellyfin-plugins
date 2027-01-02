@@ -12,11 +12,12 @@
 // started: Jellyfin never has two loads at once, and each call it gets comes as a song has started. (Media3's
 // ExoPlayerImpl and librespot's spirc move their place at the press, and the next press counts from there; here the
 // place is Jellyfin's, so the fix counts beside it.)
-// 1. A load begins at a nextTrack or previousTrack for one of Jellyfin's own players whose queue playbackManager runs,
-//    with a song it started in hand and another queue entry to go to that is a song (not the one playing, as with
-//    Repeat One). The call goes on unchanged; the entry, the place it is asked from, the player and the time are kept.
-// 2. A press for such a player during that load (30 s at most) isn't passed on to Jellyfin: it is counted in what is
-//    owed, Next one way and Previous the other, never past either end of the queue. The fixes that stepped into these
+// 1. A load begins at a nextTrack, previousTrack or setCurrentPlaylistItem (an entry picked in the queue) for one of
+//    Jellyfin's own players whose queue playbackManager runs, with a song it started in hand or such a load under way, and
+//    another queue entry to go to that is a song (not the one playing, as with Repeat One). The call goes on unchanged;
+//    the entry, the place it is asked from, the player and the time are kept.
+// 2. A Next or Previous during that load (30 s at most), for that player or, as it may have been let go (skipped-load),
+//    for none, isn't passed on to Jellyfin: it is counted in what is owed, Next one way and Previous the other, never past either end of the queue. The fixes that stepped into these
 //    two after this one (next-stop, early-pause) still see it, as they do without this fix: a press is an ask to play
 //    to them, kept back or not.
 // 3. When that entry starts in that player (playbackstart, the queue's place at the entry) and the player isn't
@@ -25,7 +26,7 @@
 //    is still owed goes with its load. Jellyfin stops the song passed over as that call's play begins
 //    (onPlaybackChanging, 2646): 2 to 13 ms after its start, seen live. Paused by early-pause, for a Pause pressed
 //    meanwhile: the same, and the last song comes paused. Paused otherwise, what is owed is dropped.
-// 4. The load and what is owed are forgotten at playbackManager's play, setCurrentPlaylistItem or stop, at
+// 4. The load and what is owed are forgotten at playbackManager's play or stop, at the next load, at
 //    playbackcancelled or playbackerror, at a playbackstop naming no next item, and at any other start.
 // 5. As a song ends by itself, Jellyfin goes on with a nextTrack of its own (3599; told from a press by ownNext,
 //    play-numbers.js). That is a load too, and the first Next pressed during it asks for the song already on its way:
@@ -87,14 +88,20 @@ function keepNext(queue, loading, step, own) {
     }
 }
 
-// Rules 1, 2 and 5, at a nextTrack or previousTrack (name) naming player or none: whether it is kept back.
-function nextTwiceAsk(pm, name, player) {
-    var p = player || pm.getCurrentPlayer(), step = name === 'nextTrack' ? 1 : -1, own = !!ownNextAsked(name, player);
+// The player a press naming player, or none, is for: with none current, the one the song loads for.
+function pressedPlayer(pm, player) {
+    return player || pm.getCurrentPlayer() || (placeLoading(pm._playQueueManager) >= 0 ? nextLoad.player : null);
+}
+
+// Rules 1, 2 and 5, at a nextTrack, previousTrack or setCurrentPlaylistItem (name; args: its arguments): whether it is kept
+// back.
+function nextTwiceAsk(pm, name, args) {
+    var step = { nextTrack: 1, previousTrack: -1 }[name], p = pressedPlayer(pm, args[step ? 0 : 1]), own = !!ownNextAsked(name, args[0]);
     if (pm.syncPlayEnabled || !queuedPlayer(p)) {
         return false;
     }
     var queue = pm._playQueueManager, loading = placeLoading(queue), from = queue.getCurrentPlaylistItemId();
-    if (loading >= 0 && !(nextLoad.own && step < 0)) {
+    if (loading >= 0 && step && !(nextLoad.own && step < 0)) {
         if (from === nextLoad.from) {
             var kept = bug('next-twice', 'a press while the next song loaded would have counted from the song before');
             if (kept) {
@@ -107,8 +114,8 @@ function nextTwiceAsk(pm, name, player) {
         }
     }
     forgetNexts();
-    var stream = p.streamInfo, next = queueItemAsked(pm, name, player);
-    if (stream && stream.started && isSong(stream.item) && isSong(next) && next.PlaylistItemId !== from) {
+    var stream = p.streamInfo, next = queueItemAsked(pm, name, args[0]);
+    if ((loading >= 0 || (stream && stream.started && isSong(stream.item))) && isSong(next) && next.PlaylistItemId !== from) {
         nextLoad = { entry: next.PlaylistItemId, from: from, player: p, at: Date.now(), own: own };
     }
     return false;
@@ -138,7 +145,7 @@ function previousClicked(e) {
         return;
     }
     if (e.type === 'click') {
-        var pm = foundPm, player = pm && currentPlayer(pm);
+        var pm = foundPm, player = pm && pressedPlayer(pm);
         previousTaken = repairing('next-twice') && !!pm && !pm.syncPlayEnabled && queuedPlayer(player) &&
             ((placeLoading(pm._playQueueManager) >= 0 && !nextLoad.own) || (e.detail > 2 && pm.isPlayingAudio(player)));
         if (previousTaken) {
@@ -165,12 +172,12 @@ function nextTwicePlay(streamInfo, play, player) {
 }
 
 function hookNextTwice(pm) {
-    ['nextTrack', 'previousTrack'].forEach(function (name) {
+    ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
         chainMethod(pm, name, function (method) {
-            return function (player) {
+            return function () {
                 var kept = false;
                 try { // not attempt(): one less call at each press
-                    kept = nextTwiceAsk(pm, name, player);
+                    kept = nextTwiceAsk(pm, name, arguments);
                 } catch (e) {
                     hookFailed('playbackManager.' + name, e); // the press goes on all the same
                 }
@@ -178,7 +185,7 @@ function hookNextTwice(pm) {
             };
         });
     });
-    ['play', 'setCurrentPlaylistItem', 'stop'].forEach(function (name) {
+    ['play', 'stop'].forEach(function (name) {
         beforeMethod(pm, name, forgetNexts);
     });
     onPlaybackEvent(pm, 'playbackstart', function (e, player) {

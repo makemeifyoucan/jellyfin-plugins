@@ -36,7 +36,6 @@ test('next-twice', async check => {
     // given to Jellyfin later.
     const forgets = {
         'playbackManager.play': t => { t.pm.play({ items: [songItem('other')] }); },
-        'setCurrentPlaylistItem': t => { t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[4].PlaylistItemId, t.pm.getCurrentPlayer()); },
         'stop': t => { t.pm.stop(t.pm.getCurrentPlayer()); },
         'playbackcancelled': t => { t.w.Events.trigger(t.pm, 'playbackcancelled'); },
         'playbackerror': t => { t.w.Events.trigger(t.pm, 'playbackerror', ['x']); },
@@ -239,10 +238,56 @@ test('next-twice', async check => {
     await back.playing(back.songs(5), 2);
     await back.ends(); back.previous(); await back.settle();
     check('next-twice: a Previous there goes to Jellyfin, in place of its own Next', back.place() === 1 && back.starts.join() === 'song3,song2' && quiet(back), back.detail());
+    for (const [keys, place] of [['PP', 0], ['pp', 0], ['PN', 2], ['pn', 2], ['PPN', 1]]) {
+        const t = await nextTwices('f=next-stop,skipped-load,next-twice');
+        await t.playing(t.songs(5), 2);
+        await t.ends();
+        for (const key of keys) { key === 'P' ? t.previous() : key === 'N' ? t.next() : t.pm[key === 'p' ? 'previousTrack' : 'nextTrack'](); await wait(20); }
+        await t.settle();
+        check('next-twice: ' + keys + ' there: every press counts', t.place() === place && quiet(t), t.detail());
+    }
+    for (const [late, fixes] of [[true, 'f=next-stop,skipped-load,next-twice,early-pause'], [false, 'f=next-stop,skipped-load,next-twice,early-pause'], [true, 'f=next-twice,early-pause']]) {
+        const paused = await nextTwices(fixes);
+        await paused.playing(paused.songs(5), 1);
+        await paused.finishes(); paused.next(); await wait(20);
+        if (!late) { await paused.goesOn(); }
+        paused.pm.pause(); await wait(20);
+        if (late) { await paused.goesOn(); }
+        await paused.settle();
+        check('next-twice: ' + fixes + ': Next there, then Pause, ' + (late ? 'before' : 'after') + ' Jellyfin\'s own Next: the song comes paused', paused.place() === 2 && paused.audio.paused() && quiet(paused), paused.audio.paused() + ' ' + paused.detail());
+    }
     const stop = await nextTwices('f=next-stop,skipped-load,next-twice');
     await stop.playing(stop.songs(5), 1);
     await stop.ends(); stop.next(); await wait(20); stop.pm.stop(); await stop.settle();
     check('next-twice: a Stop after a Next there stops: nothing plays', stop.starts.length === 1 && !stop.audio._currentSrc && quiet(stop), stop.detail());
+});
+
+test('next-twice', async check => {
+    // A song picked in the queue, then presses while it loads: they count from it.
+    for (const fixes of ['', 'f=next-twice', 'f=next-stop,skipped-load,next-twice']) {
+        const picked = async (keys, n = 4, opts = {}) => {
+            const t = await nextTwices(fixes);
+            await t.playing(t.songs(6), 1);
+            if (opts.after) { t.next(); await wait(20); t.next(); await wait(20); }
+            t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[n].PlaylistItemId, t.pm.getCurrentPlayer());
+            await wait(20);
+            for (const key of keys) { (key === 'N' ? t.next : t.previous)(); await wait(20); }
+            await t.settle();
+            return t;
+        };
+        const next = await picked('N');
+        if (!fixes) {
+            check('next-twice: off: Next as a song picked in the queue loads goes on from the song before (the bug)', next.place() !== 5, next.detail());
+            continue;
+        }
+        check('next-twice: ' + fixes + ': Next as a song picked in the queue loads goes on from that one', next.place() === 5 && quiet(next), next.detail());
+        const back = await picked('PP'), none = await picked(''), after = await picked('P', 4, { after: true });
+        check('next-twice: ' + fixes + ': ...two Previouses back from it', back.place() === 2 && quiet(back), back.detail());
+        check('next-twice: ' + fixes + ': ...with no press it is what plays', none.place() === 4 && none.loads() === 'song2,song5' && quiet(none), none.detail());
+        if (/skipped/.test(fixes)) {
+            check('next-twice: ' + fixes + ': ...picked while a pressed one\'s loads too, and what was owed is forgotten', after.place() === 3 && quiet(after), after.detail());
+        }
+    }
 });
 
 test('next-twice', async check => {

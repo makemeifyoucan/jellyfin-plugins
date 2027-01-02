@@ -183,5 +183,11 @@ test('list-pick', async check => {
     const { Items } = await again.list.fetchData(); // the page's own refresh
     await again.pm.play(again.options = { items: Items, startIndex: 2 });
     check('list-pick: items fetched for anything but a pick: play as it came', again.asItCame(), again.started.join());
+    for (const change of [pm => { pm.syncPlayEnabled = true; }, pm => { pm.getCurrentPlayer = () => ({ isLocalPlayer: false }); }]) {
+        const far = await shownList(['list-pick'], ABC, [gone]);
+        change(far.pm);
+        await far.clicked(2);
+        check('list-pick: for a SyncPlay group, or another device\'s player: play as it came', far.asItCame(), far.started.join());
+    }
     check('list-pick: the list\'s fetchData is stepped into once, however many clicks', again.list.fetchData.__wcfChain.links === 1, String(again.list.fetchData.__wcfChain.links));
 });
