@@ -155,6 +155,11 @@ message says why, what was checked live, and what still needs a device.
 **Check claims.** A claim from an item, the ledger, another plugin, a peer or an example is checked against Jellyfin's
 code, this repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
 
+**No guessing** (every change of code, patch and rewrite alike). Don't guess when the code can be told. If it can't be
+told, change things so it doesn't need to know. If it still has to guess, choose the guess that does the least harm if
+it's wrong, never one that could lose a place, a file or an edit, and write down why (in the code's comment). When every
+guess left could, don't build it: a bug or limit follows *Leave it* (below); for anything else, ask the user.
+
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
 - As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
@@ -167,10 +172,39 @@ changes):
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
   is of the plugin's own code (a fix still touches as little of Jellyfin as it can), and rests on what the code or the
-  player really reports, or on what was seen live, never on a guess. A rewrite of more than the function or section with
-  the problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
+  player really reports, or on what was seen live (*No guessing*, above). A rewrite of more than the function or section
+  with the problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
 - When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
   project, the coordinator) what and why, and go on with what you can reach.
+
+**Which kind of fix** (each bug or limit a job starts with, after its research and before its first patch; also each
+limit a review finds). Say the smallest fix in one sentence: "when this happens, the code goes by that". If you can't,
+simplify the place first. Then ask:
+1. **Told?** Does the code read "that", at that moment, from what knows it (the player, the server, the file, the
+   request being handled)? No when it works it out from a time, a name, a size or the order of events, or takes
+   something asked for as done (a Play sent isn't a play started).
+2. **At once?** Is it decided and done in one step? No when anything waits or is kept for later, unless the late answer
+   carries its own request's number or id.
+3. **Alone?** Does it leave alone the players, reports, requests and objects that Jellyfin or another fix also uses? No
+   when it holds one back, stops, undoes or makes one up, or keeps a note on a shared object.
+4. **First?** No when an earlier fix of the same cause came back after its release, had errors in two review rounds, or
+   was taken out.
+
+Four yes: patch it, unless a rewrite ends more bugs or limits. If it meets files, pictures, links or items with several
+versions, list the kinds and test each first. Any no: a patch will probably keep failing. Take the first of these that
+fits, or the rewrite sooner when it ends more bugs or limits:
+- **Keep the case from coming up:** take the part out, act at once instead of waiting, or promise less (only when no
+  rewrite lets the code be told). Ask the user before a change they'd notice, before a feature is taken out or put
+  behind a switch, and before promising less for a limit found in a review.
+- **Rewrite** so that question 1 becomes a yes, and 2 and 3 where they can: a number on each request, say, or an answer
+  that can be asked for. After a no at 4, don't go by what failed. Try it on a throwaway copy first. A rewrite that goes
+  by the same guess is one more patch: don't build it.
+- **Patch all the same** when the fix going wrong does less harm than the bug (*No guessing* still holds).
+- **Leave it** when the fix going wrong could do more harm than the bug. Ask the user first when the bug stops playback,
+  keeps Jellyfin from opening, or loses a place, a file, an edit or a setting. A limit found in a review stays only for
+  the reasons in `docs/reviews.md` *Findings*.
+
+Write the sentence, the answers and the choice in the job's item (with no item, in the commit message).
 
 **A fix:**
 1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed, or a review found
@@ -183,8 +217,8 @@ changes):
      stable. A bug the release candidate fixes still gets its fix for the stable release.
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
-3. **Research examples and choose** a patch, a rewrite or no fix (above). For no fix, record why (the ledger, or the
-   item) and stop. Otherwise **write a test that fails on the old code** (*Common commands*).
+3. **Research examples and choose** the kind of fix (both above). To leave it, record why (the ledger, or the item) and
+   stop. Otherwise **write a test that fails on the old code** (*Common commands*).
 4. **Act only on your own players and elements** (`docs/players.md`).
 5. **Run the live check alone.**
 6. **Record it:** the ledger entry, a `release` item with the device steps (the release moves them to the device
@@ -233,8 +267,8 @@ changes):
 **When to do what:**
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
-- Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then its review by rounds
-  (`docs/reviews.md`).
+- Every batch, before its pull request: `/simplify` (skip under 10 changed lines, added plus removed), then its review
+  by rounds (`docs/reviews.md`).
 - Every batch, when its review has ended (or it is a reorganize that needs none): one question to the user, "Push and
   merge?" (`docs/reviews.md` *The question at the end*). Push nothing before the yes. A release follows *Releasing*
   instead.

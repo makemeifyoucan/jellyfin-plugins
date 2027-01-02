@@ -5,7 +5,9 @@ How to review a batch, a whole plugin or a document. When each is due: `CLAUDE.m
 ## A batch's review, by rounds
 
 For code, tests, tools and docs alike:
-1. **Round 1:** `/code-review xhigh` on the whole batch.
+1. **Round 1:** `/code-review xhigh` on the whole batch. `high` instead when every job in the batch is an S, as built
+   and by its item's `effort`, that can't affect playback, saved places, media or stored files, edits, settings, or
+   whether Jellyfin opens; when in doubt, `xhigh`. A release's review and a whole plugin's always start at `xhigh`.
 2. **Fix** what the round found (*Findings*). The fix of an error or a gap starts with a test that fails on the reviewed
    code, or the probe that showed the finding, or, for a statement in a document, its source read again. A missing test
    is itself the fix; a nit's fix needs none.
@@ -19,10 +21,11 @@ For code, tests, tools and docs alike:
 5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
    fix the second round's ones there as step 2 says, then replace the area with something simpler (not with
    `/simplify`) instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
-   and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. Commit both
-   before that round's other fixes. Before the final round, the next fix round starts after them. The final round, or
-   after it the extra round, sees them with the rest. A redesign is not this: it becomes an item, or a question for the
-   user (for a limit, always the question).
+   and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. Code can
+   also be replaced by the first two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the
+   behaviour changes. Commit both before that round's other fixes. Before the final round, the next fix round starts
+   after them. The final round, or after it the extra round, sees them with the rest. A redesign is not this: it becomes
+   an item, or a question for the user (for a limit, always the question).
 
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
