@@ -602,8 +602,8 @@
                                 <div class="wcfResult"></div>
                                 <details class="fieldDescription wcfAbout">
                                     <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
-                                    <div>After a song or episode is deleted, picking a later one on the same page plays the one after it. In a list of more than 300, picking one past the 300th plays nothing.</div>
-                                    <div>Jellyfin fetches the list again by its items' ids, 300 at most, and starts the one at the picked row's place, which has moved when an item before it is gone. The fix finds the picked item's place among those the server still has, and past the 300th asks for the 300 around it. Jellyfin issues:
+                                    <div>After a song or episode is deleted, picking a later one on the same page plays the one after it. In a list of more than 300, picking one past the 300th plays nothing. In a playlist changed on another device since the page was opened, picking a song plays another.</div>
+                                    <div>Jellyfin fetches the list again by its items' ids, 300 at most, and starts the one at the picked row's place, which has moved when an item before it is gone. The fix finds the picked item's place among those the server still has, and past the 300th asks for the 300 around it. A playlist is fetched again as you pick, and the fix finds the picked song in it. Jellyfin issues:
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8419" target="_blank" rel="noopener">jellyfin-web #8419</a>,
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5374" target="_blank" rel="noopener">jellyfin-web #5374</a>.</div>
                                 </details>

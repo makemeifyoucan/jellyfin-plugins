@@ -9,8 +9,11 @@
 // Seen live on 12.4. Here, for a pick past the 300th, play is handed the 300 ids around it; and the place is counted
 // again from the server's answers to play's own requests, before play goes on. Not by fetching the items first and
 // handing play those: what else steps into play (stale-player, DogEar) would hear of the pick a round trip late.
-// Left alone: a list played as items (a playlist, a list page: fetched anew before play), another device's player
-// and a SyncPlay group, whose queue the server puts together. Not checked: play handed the right place doesn't show
+// Left alone: another device's player and a SyncPlay group, whose queue the server puts together.
+// A playlist's page and a list page (All songs in Favourites) fetch their list anew at the pick, and hand play its items
+// with the picked row's place (shortcuts.js 40-58): one that changed since it was shown, on another device say, plays
+// what is at that place now. Seen live on 12.4. Play never hears which row was picked, so the row is noted at the click
+// (its menu's too), and the place is the picked item's among those fetched. Not checked: play handed the right place doesn't show
 // whether it still needs it.
 var LIST_ASKED = 300; // the items play asks the server for
 var LIST_BEFORE = 50; // for a pick past them, how many before it are asked for: what Previous goes back through
@@ -64,9 +67,50 @@ function noteAnswers(options, getItems) {
     };
 }
 
+// ---- A list fetched anew at the pick
+
+var rowPicked = null; // the row last clicked, or whose menu was opened: the list's ids as shown, and its place
+
+// At a click: the rows as the pick counts them (shortcuts.js 21-38), in a list its page fetches anew.
+function noteRow(e) {
+    var target = e.target, row = target && target.closest && target.closest('[data-id]'), list = row && row.closest('.itemsContainer');
+    if (list && list.fetchData) {
+        var rows = Array.prototype.filter.call(row.parentNode.querySelectorAll('[data-id]'), function (r) {
+            return !row.classList.length || r.classList.contains(row.classList[0]);
+        });
+        rowPicked = { at: rows.indexOf(row), ids: rows.map(function (r) { return r.getAttribute('data-id'); }) };
+    } else if (!target || !target.closest || !target.closest('.dialogContainer')) { // a choice in the row's menu is the row's
+        rowPicked = null;
+    }
+}
+
+// A play of a list's items from the place of the row picked: its options, copied, with the place of that row's item
+// among them (of the same copy, where the list has it twice); where it is gone, of the first after it that is there
+// still, or with none, the last. Null where that is the place it has.
+function pickedAgain(options) {
+    var items = options && options.items, at = options && options.startIndex, row = rowPicked;
+    rowPicked = null;
+    if (!Array.isArray(items) || !items.length || options.ids || !row || row.at !== at || (items[at] && items[at].Id === row.ids[at])) {
+        return null;
+    }
+    var id = row.ids.slice(at).filter(function (other) { return items.some(function (item) { return item.Id === other; }); })[0];
+    var copies = [], before = row.ids.slice(0, row.ids.indexOf(id, at)).filter(function (other) { return other === id; }).length;
+    items.forEach(function (item, n) {
+        if (item.Id === id) {
+            copies.push(n);
+        }
+    });
+    return copyOf(options, { startIndex: copies.length ? copies[Math.min(before, copies.length - 1)] : items.length - 1 });
+}
+
 function hookListPicks(pm) {
     chainMethod(pm, 'play', function (play) {
         return function (options) {
+            var again = attempt('playbackManager.play', pickedAgain, [options]);
+            if (again) {
+                applied('list-pick', 'started the item picked in a list that had changed since it was shown');
+                return play.call(this, again);
+            }
             var list = attempt('playbackManager.play', pickedInList, [pm, options]), api = window.ApiClient;
             if (!list || !api || typeof api.getItems !== 'function') {
                 return play.apply(this, arguments);
@@ -82,5 +126,8 @@ function hookListPicks(pm) {
 }
 
 FIXES['list-pick'] = function () {
+    ['click', 'contextmenu'].forEach(function (type) {
+        document.addEventListener(type, noteRow, true);
+    });
     withPlaybackManager(hookListPicks);
 };

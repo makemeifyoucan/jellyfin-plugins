@@ -99,7 +99,7 @@ test('list-pick', async check => {
     await pm.play(options);
     pm.syncPlayEnabled = true;
     await t.pick(ids, 5);
-    check('list-pick: a list played as items, and a SyncPlay group: left alone', pm.plays[0] === options && t.started[0] === 's4' && t.started[1] === 's7', t.started.join());
+    check('list-pick: a list played as items with no row clicked, and a SyncPlay group: left alone', pm.plays[0] === options && t.started[0] === 's4' && t.started[1] === 's7', t.started.join());
     pm.syncPlayEnabled = false;
     pm.getCurrentPlayer = () => ({ isLocalPlayer: false });
     const long = listIds(400);
@@ -122,4 +122,43 @@ test('list-pick', async check => {
     const off = await listPage([], ids.slice(1));
     await off.pick(ids, 5);
     check('list-pick: off: the item after the picked one starts (the bug the fix is for)', off.started[0] === 's7' && !off.pm.play.__wcfListPick, off.started.join());
+});
+
+test('list-pick', async check => {
+    // A list its page fetches anew at the pick (shortcuts.js v12.4 21-58: every row's place, then play's items): shown with the
+    // rows `shown`, holding `now` by the pick of row n. How: clicked, or 'menu': its menu opened, then a choice there.
+    const again = async (fixes, shown, now, n, how) => {
+        const t = await listPage(fixes, []), { w, pm } = t, doc = w.document;
+        doc.body.insertAdjacentHTML('beforeend', '<div class="itemsContainer">' + shown.map(id => '<div class="listItem itemAction" data-id="' + id + '"><button data-id="' + id + '"></button></div>').join('') +
+            '</div><div class="dialogContainer"><button class="choice"></button></div><p></p>');
+        const list = doc.querySelector('.itemsContainer'), row = list.children[n];
+        if (how !== 'noFetch') { list.fetchData = () => {}; }
+        const click = (el, type = 'click') => el.dispatchEvent(new w.MouseEvent(type, { bubbles: true }));
+        click(row, how === 'menu' ? 'contextmenu' : 'click');
+        if (how === 'menu') { click(doc.querySelector('.choice')); }
+        if (how === 'elsewhere') { click(doc.querySelector('p')); }
+        if (how === 'redrawn') { list.textContent = ''; }
+        const options = { items: now.map(Id => ({ Id })), startIndex: how === 'another' ? n + 1 : n };
+        await pm.play(options);
+        return Object.assign(t, { at: pm.plays[0].startIndex, same: pm.plays[0] === options, options });
+    };
+    const ABC = ['a', 'b', 'c', 'd', 'e'], on = ['list-pick'];
+    const off = await again([], ABC, ['a', 'c', 'd', 'e'], 2);
+    check('list-pick: off: an item gone from a playlist elsewhere: the one after the picked one starts (the bug)', off.started[0] === 'd', off.started.join());
+    for (const [what, now, n, starts, how] of [
+        ['an item before it gone', ['a', 'c', 'd', 'e'], 2, 'c'], ['one added before it', ['x', 'a', 'b', 'c', 'd', 'e'], 2, 'c'], ['another moved to the start', ['e', 'a', 'b', 'c', 'd'], 2, 'c'],
+        ['one added before the first', ['x', 'a', 'b', 'c', 'd', 'e'], 0, 'a'], ['the last one, one before it gone', ['b', 'c', 'd', 'e'], 4, 'e'],
+        ['gone itself: the next one still there', ['a', 'b', 'e'], 2, 'e'], ['gone with all after it: the last', ['a', 'b'], 2, 'b'],
+        ['from its menu', ['a', 'c', 'd', 'e'], 2, 'c', 'menu'], ['the page drawn anew since', ['a', 'c', 'd', 'e'], 2, 'c', 'redrawn']
+    ]) {
+        const t = await again(on, ABC, now, n, how);
+        check('list-pick: a list changed since it was shown, ' + what + ': ' + starts + ' starts', t.started[0] === starts && appliedCount(t.w, 'list-pick') === 1 && !t.same && t.options.startIndex === n && !t.w.__webClientFixes.failed.length, t.started + ' ' + t.w.__webClientFixes.failed);
+    }
+    const copy = await again(on, ['a', 'b', 'c', 'b', 'd'], ['b', 'c', 'b', 'd'], 3);
+    check('list-pick: ...the second copy of an item picked: that copy starts', copy.at === 2, String(copy.at));
+    for (const [what, now, n, how] of [['the list as it was shown', ABC, 2], ['a click elsewhere since', ['a', 'c', 'd', 'e'], 2, 'elsewhere'], ['a play from another place', ['x', 'a', 'b', 'c', 'd', 'e'], 2, 'another'],
+        ['a list its page doesn\'t fetch anew', ['a', 'c', 'd', 'e'], 2, 'noFetch']]) {
+        const t = await again(on, ABC, now, n, how);
+        check('list-pick: ' + what + ': play as it came', t.same && !appliedCount(t.w, 'list-pick'), t.started.join());
+    }
 });
