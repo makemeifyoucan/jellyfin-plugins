@@ -6562,7 +6562,18 @@ run(async () => {
         s.fn({ MessageType: 'GeneralCommand', Data: { Name: 'SendKey', ControllingUserId: user, Arguments: { Abp: op, From: from, To: to, Json: JSON.stringify(data || {}) } } }));
     const castSent = (calls, to) => posted(calls, 'Sessions/' + to + '/Command').filter(c => c.body.Name === 'SendKey' && !c.failed)
         .map(c => Object.assign({ op: c.body.Arguments.Abp, from: c.body.Arguments.From }, JSON.parse(c.body.Arguments.Json)));
-    const hellosTo = (calls, to) => castSent(calls, to).filter(m => m.op === 'hello').length;
+    const sentOps = (calls, to, op) => castSent(calls, to).filter(m => m.op === op).length;
+    const hellosTo = (calls, to) => sentOps(calls, to, 'hello');
+    // Two devices' pages linked as Jellyfin links their sessions: a command sent to a session reaches the page on it, a
+    // moment later. subsOf: each session's subscriptions.
+    const linkedApi = (subsOf, device, session) => calls => {
+        const api = castApi(subsOf[session], device, session)(calls), send = api.sendCommand;
+        api.sendCommand = (id, cmd) => send(id, cmd).then(() => {
+            setTimeout(() => (subsOf[id] || []).filter(s => s.types.includes('GeneralCommand')).forEach(s =>
+                s.fn({ MessageType: 'GeneralCommand', Data: Object.assign({ ControllingUserId: 'user1' }, cmd) })), 0);
+        });
+        return api;
+    };
     // jellyfin-web's session player (another device this page controls, as its cast menu sets it), with what the server
     // last sent of that device (state()), and that device as its target (with a web session's commands, unless given).
     const sessionPlayer = (state = () => ({})) => ({ isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', getPlayerState: state });
@@ -6989,25 +7000,16 @@ run(async () => {
     }
 
     // ---------------- ... both ends at once: DogEar on the device that controls (A) and on the playing device (B),
-    // each its own page, linked as Jellyfin links their sessions (a command sent to a session reaches the page on it, a
-    // moment later). B plays the credits book (its end credits skipped) at <seconds>, its stream moving on in real
+    // each its own page, linked (linkedApi). B plays the credits book (its end credits skipped) at <seconds>, its stream moving on in real
     // time, with its player open (it looks at each second of the stream, and reports a jump at once); A follows it, its
     // player open.
     const castPair = async (seconds, cfg, method) => {
         const subsOf = { sessA: [], sessB: [] };
-        const linked = (device, session) => calls => {
-            const api = castApi(subsOf[session], device, session)(calls), send = api.sendCommand;
-            api.sendCommand = (id, cmd) => send(id, cmd).then(() => {
-                setTimeout(() => (subsOf[id] || []).filter(s => s.types.includes('GeneralCommand')).forEach(s =>
-                    s.fn({ MessageType: 'GeneralCommand', Data: Object.assign({ ControllingUserId: 'user1' }, cmd) })), 0);
-            });
-            return api;
-        };
-        const B = await setup('#/home', Object.assign({}, CRED_ROUTES, cfg ? { __cfg: Object.assign({}, CFG16, cfg) } : {}, { __api: linked('devB', 'sessB') }));
+        const B = await setup('#/home', Object.assign({}, CRED_ROUTES, cfg ? { __cfg: Object.assign({}, CFG16, cfg) } : {}, { __api: linkedApi(subsOf, 'devB', 'sessB') }));
         const a = await addAudio(B.w, CRED, seconds, { method });
         const clock = setInterval(() => { if (B.hub.item() && !a.paused && !a.seeking) { B.media.advance(a, 0.1); } }, 100);
         await openQueue(B.w);
-        const A = await setup('#/home', Object.assign({}, CRED_ROUTES, { __api: linked('devA', 'sessA') }));
+        const A = await setup('#/home', Object.assign({}, CRED_ROUTES, { __api: linkedApi(subsOf, 'devA', 'sessA') }));
         const away = sessionPlayer();
         A.pm.setActivePlayer(away, sessionTarget('sessB'));
         A.q = sel => A.doc.querySelector('.abp-player ' + sel);
@@ -7194,7 +7196,7 @@ run(async () => {
         setHidden(C.doc, true);
         await wait(1000);
         const report = (tab, from, r) => castSend(subs[tab], from, 'sessA', 'state', Object.assign({ tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1.5, boost: false, boostOk: true, sleep: null }, r));
-        const byes = id => castSent(C.calls, id).concat(castSent(D.calls, id)).filter(m => m.op === 'bye').length;
+        const byes = id => sentOps(C.calls, id, 'bye') + sentOps(D.calls, id, 'bye');
         report('D', 'sessB');
         report('D', 'sessX');
         await wait(1500);
@@ -7208,29 +7210,26 @@ run(async () => {
         report('D', 'sessB', { tab: 't2', book: null, gone: 't1' });
         await wait(100);
         check('cast, two tabs: a page there that says the one followed is gone is followed from then on', still && !C.doc.querySelector('.abp-player .abp-remote'), still);
-        // D controls it too, and lets go: its bye ends the reports for both, so C says hello again.
+        // D controls it too, and lets go: no bye, which would end the reports for both; the last one to let go says it.
         D.pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
         await waitFor(() => hellosTo(D.calls, 'sessB') > 0, 2500);
-        const n = hellosTo(C.calls, 'sessB');
         D.pm.setActivePlayer('localplayer');
         await wait(1500);
-        check('cast, two tabs that control one device, one lets go: the other says hello again after that bye', castSent(D.calls, 'sessB').some(m => m.op === 'bye') && hellosTo(C.calls, 'sessB') === n + 1, hellosTo(C.calls, 'sessB') - n);
+        const one = byes('sessB');
+        C.pm.setActivePlayer('localplayer');
+        await wait(1500);
+        check('cast, two tabs that control one device: no bye when one lets go, one when both have', one === 0 && byes('sessB') === 1, [one, byes('sessB')]);
         browser.close(C);
         browser.close(D);
     }
 
-    // ---------------- ... devices that control and are controlled (dogear-limit-remote-play-loop). Pages linked as
-    // castPair's are, one for each of the sessions given; control(t, session) is Jellyfin's cast menu on t.
+    // ---------------- ... devices that control and are controlled (dogear-limit-remote-play-loop). Linked pages, one
+    // for each of the sessions given; control(t, session) is Jellyfin's cast menu on t.
     const linkedPages = async (...sessions) => {
         const subs = Object.fromEntries(sessions.map(s => [s, []]));
         const pages = [];
         for (const session of sessions) {
-            const t = await setup('#/home', { __api: calls => {
-                const api = castApi(subs[session], 'dev-' + session, session)(calls), send = api.sendCommand;
-                api.sendCommand = (id, cmd) => send(id, cmd).then(() => { setTimeout(() => (subs[id] || []).filter(s => s.types.includes('GeneralCommand')).forEach(s =>
-                    s.fn({ MessageType: 'GeneralCommand', Data: Object.assign({ ControllingUserId: 'user1' }, cmd) })), 5); });
-                return api;
-            } });
+            const t = await setup('#/home', { __api: linkedApi(subs, 'dev-' + session, session) });
             pages.push(t);
         }
         return pages;
@@ -7241,7 +7240,7 @@ run(async () => {
     };
     const controls = t => { const i = t.pm.getPlayerInfo(); return i && !i.isLocalPlayer ? i.id : null; };
     const plays = t => (t.hub.item() ? t.hub.item().Id : null);
-    const sentPlays = (t, to) => castSent(t.calls, to).filter(m => m.op === 'play').length;
+    const sentPlays = (t, to) => sentOps(t.calls, to, 'play');
     {
         const [A, B] = await linkedPages('sessA', 'sessB');
         control(A, 'sessB');
@@ -7851,7 +7850,7 @@ run(async () => {
         const subs = [];
         const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
         await wait(500);
-        const byes = () => castSent(calls, 'sessX').filter(m => m.op === 'bye').length;
+        const byes = () => sentOps(calls, 'sessX', 'bye');
         const report = () => castSend(subs, 'sessX', 'sessA', 'state', { tab: 't9', book: 'book1', pos: 0, paused: false, rate: 1 });
         report();
         await wait(900);

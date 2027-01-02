@@ -2220,10 +2220,8 @@
         return ws ? ws.socketStatus === 1 : !c || typeof c.isWebSocketOpen !== 'function' || c.isWebSocketOpen();
     }
 
-    function ensureConnection() {
-        if (connectionOpen()) {
-            return Promise.resolve(true);
-        }
+    // A closed connection tried again now, without waiting for it.
+    function redial() {
         var c = client();
         // The SDK reconnects on its own: a socket of jellyfin-apiclient's beside it could take this device's commands
         // from the server, which sends them to one socket (WebSocketController.cs 12.4 lines 98-128), unheard.
@@ -2234,15 +2232,21 @@
             if (s && s.readyState === 3 && c.accessToken()) {
                 safely('reconnect', function () { c._sdk.update({ accessToken: c.accessToken() }); });
             }
-            diag('connection closed, waiting');
         } else {
-            diag('connection closed, reopening');
             try {
                 (c.ensureWebSocket || c.openWebSocket).call(c);
             } catch (e) {
                 diag('reopen failed', String(e));
             }
         }
+    }
+
+    function ensureConnection() {
+        if (connectionOpen()) {
+            return Promise.resolve(true);
+        }
+        diag('connection closed, trying it again');
+        redial();
         return new Promise(function (resolve) {
             var since = { at: Date.now() };
             (function check() {
@@ -2357,21 +2361,21 @@
                 : 'Could not start playback' + (name ? ' on ' + name : '') + (error ? ': ' + error : '');
     }
 
-    // The Play request failed: nothing starts.
-    function playRefused(start, bookId, err) {
-        var gone = notFound(err); // a chapter of files it no longer has: combined or converted since the page loaded it
+    // Nothing starts: the server refused it (error), or the request failed (none). changed: the book isn't as this page
+    // loaded it (the chapter picked is gone: combined or converted since, say). Told here, and on the device that asked.
+    function startRefused(start, error, changed) {
         start.planned.at = 0; // nothing to wait for: where the player is counts again
+        tickSoon();
         if (!start.overtaken()) { // else the listener has gone on to something else
-            toast(refusalText(null));
-            if (gone) {
+            toast(refusalText(error));
+            if (changed) {
                 unshowPicked(start.planned);
             }
-            tellRefused(start.planned, null, gone);
+            tellRefused(start.planned, error, changed);
         }
-        if (gone) {
-            bookChanged(bookId);
+        if (changed) {
+            bookChanged(start.planned.book);
         }
-        tickSoon();
         return false;
     }
 
@@ -2461,7 +2465,7 @@
         return answer.then(function (plan) {
             return planAnswered(start, plan);
         }, function (err) {
-            return playRefused(start, bookId, err);
+            return startRefused(start, null, notFound(err));
         });
     }
 
@@ -2488,23 +2492,6 @@
         }
     }
 
-    // The server's answer to a start (planned: its record) is an error, or none: told.
-    function planRefused(planned, plan) {
-        planned.at = 0; // nothing to wait for: where the player is counts again
-        tickSoon();
-        var error = (plan && plan.Error) || null; // none: an answer with no files (DogEar's server always names them)
-        toast(refusalText(error));
-        if (error) {
-            diag('play error', error);
-            sendDiagnostics('play error: ' + error);
-        }
-        if (error === 'chapters-changed') {
-            unshowPicked(planned); // that chapter is gone
-            bookChanged(plan.BookId);
-        }
-        tellRefused(planned, error, error === 'chapters-changed');
-    }
-
     // The server's answer to a start playBook asked for (start: its record planned, opts, the local player pm or none,
     // send, the book's details on their way, pressedAt, overtaken): played here, or the error told. Its promise tells
     // whether the start was sent, as playBook's does (bookEnded).
@@ -2514,8 +2501,12 @@
             return false; // a newer start was asked for meanwhile, or a Stop or the book's end overtook it
         }
         if (!plan || plan.Error || !plan.ItemIds) {
-            planRefused(planned, plan);
-            return false;
+            var error = (plan && plan.Error) || null; // none: an answer with no files (DogEar's server always names them)
+            if (error) {
+                diag('play error', error);
+                sendDiagnostics('play error: ' + error);
+            }
+            return startRefused(start, error, error === 'chapters-changed');
         }
         planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
         planned.same = planned.file === playingId();
@@ -4907,8 +4898,8 @@
     var observed = null; // the position at the last look, to see a jump
     var byeAt = {};      // devices told bye from here, and when (see fromRemote)
     var pages = null;    // the channel to this browser's other pages; none in an old browser, where each page is alone
-    var handed = 0;      // messages handed to them from here: each goes by a number of its own
-    var untaken = {};    // messages no page has taken yet: their number -> the timer of what is done then (ifUntaken)
+    var handed = 0;      // messages and questions to them from here: each goes by a number of its own (nextNumber)
+    var untaken = {};    // those no page has taken yet: their number -> the timer of what is done then (ifUntaken)
     var mySession = null; // this session's id, which a remote signs its messages with
 
     function hookRemote() {
@@ -4934,10 +4925,7 @@
     // session, a report to it gets a 404, and the playing device forgets it (reportToWatchers).
     function reconnected() {
         helloAgain();
-        if (Object.keys(watchers).length) {
-            reported.owed = true; // what changed here meanwhile may not have gone out
-            tickSoon();
-        }
+        reportToWatchers(true); // what changed here meanwhile may not have gone out
     }
 
     function tellPages(m) {
@@ -4946,25 +4934,39 @@
         }
     }
 
-    // From another page of this browser: a message the server gave to that page (msg, numbered n), one that it took (took),
-    // or a device it no longer controls, and told bye: a page here that still does says hello again, after that bye.
+    // From another page of this browser: a message the server gave to that page (msg, numbered n), a device it asks about
+    // (held: whether this page controls it), or a message or question that one of them took (took: its number).
     function onPagesMessage(e) {
         var m = e.data || {};
         if (m.took) {
             clearTimeout(untaken[m.took]);
             delete untaken[m.took];
-        } else if (m.left) {
-            setTimeout(function () {
-                if (remote && remote.id === m.left) {
-                    hello(remote);
-                }
-            }, 1000);
+        } else if (m.held) {
+            if (remote && remote.id === m.held) {
+                tellPages({ took: m.n });
+            }
         } else {
             onRemoteMessage(m.msg, m.n);
         }
     }
 
-    // What to do about message n when no page has said within ms that it took it.
+    function nextNumber() {
+        return TAB + '-' + (++handed);
+    }
+
+    // A device no longer controlled from here, whose reports go to all this browser's pages: told bye when none of them
+    // controls it a second from now.
+    function byeUnlessHeld(id) {
+        var n = nextNumber();
+        tellPages({ held: id, n: n });
+        ifUntaken(n, 1000, function () {
+            if (!remote || remote.id !== id) {
+                sendRemote(id, 'bye');
+            }
+        });
+    }
+
+    // What to do about message or question n when no page has said within ms that it took it.
     function ifUntaken(n, ms, then) {
         var forUser = knownUser;
         untaken[n] = setTimeout(function () {
@@ -4991,7 +4993,7 @@
         if (!op || cmd.Name !== 'SendKey' || !args.From) {
             return;
         }
-        var n = passedAs || TAB + '-' + (++handed);
+        var n = passedAs || nextNumber();
         if (!passedAs) {
             tellPages({ n: n, msg: msg });
         }
@@ -5006,7 +5008,7 @@
             return;
         }
         if (op === 'state') {
-            fromRemote(args.From, data, n, !!passedAs);
+            fromRemote(args.From, data, passedAs ? 'passed' : 'given');
         } else {
             remoteOp(args.From, args.To, op, data, n, !!passedAs);
         }
@@ -5058,11 +5060,11 @@
 
     // ---- on the playing device
 
-    // A remote's message, number m, given to this page or passed on by the one it was given to: every page here listens to
+    // A remote's message, number n, given to this page or passed on by the one it was given to: every page here listens to
     // that remote from then on (until its bye). One for a page that is gone (closed, or loaded again since: none takes it)
     // is answered by the page a book plays in, else by the one it was given to, which the remote follows from then on. Only
     // a Play is still done there: anything else was meant for the book of the page that is gone.
-    function remoteOp(from, me, op, d, m, passed) {
+    function remoteOp(from, me, op, d, n, passed) {
         if (op === 'bye') {
             delete watchers[from];
             return;
@@ -5071,22 +5073,21 @@
         if (op === 'hello') {
             letGoForNewer(from, Number(d.held) || 0);
         }
-        var busy = state.playing && playingHere();
+        // Whether this page answers for one that is gone, or for them all (a hello to none of them in particular).
+        var busy = state.playing && playingHere(), standsIn = busy || !passed;
         if (d.tab === TAB) {
-            tellPages({ took: m });
-        } else if (d.tab) {
-            if (busy || !passed) {
-                ifUntaken(m, busy ? 400 : 800, function () {
-                    tellPages({ took: m });
-                    sendRemote(from, 'state', Object.assign(remoteReport(), { gone: d.tab }), me);
-                    if (op === 'play') {
-                        doForRemote(from, op, d);
-                    }
-                });
-            }
+            tellPages({ took: n });
+        } else if (!standsIn) {
             return;
-        } else if (passed && !busy) {
-            return; // a hello, to them all: the page it was given to answers for those with no book
+        } else if (d.tab) {
+            ifUntaken(n, busy ? 400 : 800, function () {
+                tellPages({ took: n });
+                sendRemote(from, 'state', Object.assign(remoteReport(), { gone: d.tab }), me);
+                if (op === 'play') {
+                    doForRemote(from, op, d);
+                }
+            });
+            return;
         }
         doForRemote(from, op, d);
     }
@@ -5139,8 +5140,8 @@
                 case 'sleepmore': extendSleep(); break;
             }
         }
-        if (state.planned !== before) {
-            state.planned.askedBy = { id: from, book: d.book };
+        if (op === 'play' || state.planned !== before) { // a Play can keep the start on its way (keepsStart)
+            state.planned.askedBy = from;
         }
         // An action once it has taken effect (a seek, a new book), unless a report has gone since (the player's own
         // events send one); a hello, or an action that doesn't apply, straight away.
@@ -5155,9 +5156,9 @@
     // A start that a remote asked for (a book, or a chapter of the one playing) was refused: it is told why, where the book
     // is, and whether it has changed since the remote loaded it.
     function tellRefused(planned, error, changed) {
-        var by = planned.askedBy;
-        if (by && watchers[by.id]) {
-            sendRemote(by.id, 'state', Object.assign(remoteReport(), { refused: { error: error, changed: changed, book: by.book } }), watchers[by.id]);
+        var to = planned.askedBy;
+        if (to && watchers[to]) {
+            sendRemote(to, 'state', Object.assign(remoteReport(), { refused: { error: error, changed: changed, book: planned.book } }), watchers[to]);
         }
     }
 
@@ -5191,8 +5192,8 @@
         var key = JSON.stringify([r.book, r.paused, r.rate, r.boost, r.boostOk, sl && sl.mode, sl && sl.paused,
             sl && sl.mode === 'time' ? Math.round((sl.paused ? sl.left : now + sl.left) / 2000) : 0]);
         var jumped = !!(was && r.book === was.book && Math.abs(r.pos - movedOn(was, was.at)) > JUMP_TICKS);
-        if (!force && !reported.owed && !jumped && key === reported.key) {
-            return;
+        if (!force && !reported.owed && !jumped && (key === reported.key || (!r.book && !reported.key))) {
+            return; // nor has a page with no book, which never told of one, anything to take back
         }
         reported = { key: key, at: now, owed: false };
         ids.forEach(function (id) {
@@ -5267,9 +5268,12 @@
         // Nothing of that device comes without this one's connection, and the SDK waits longer before each try, up to 5 min.
         if (!connectionOpen() && elapsed(remote.dialedAt) > 10000) {
             remote.dialedAt = now;
-            ensureConnection();
+            redial();
         }
-        if (remote.helloDue && now >= remote.helloDue) {
+        // Again only over an open connection: none of its answers come without one, and reconnected asks then.
+        if (remote.helloDue && now >= remote.helloDue && (!remote.last || connectionOpen())) {
+            remote.helloDue = remote.tries > 0 ? now + 3000 : 0;
+            remote.tries--;
             hello(remote, remote.tab);
         }
         followSession(now);
@@ -5307,8 +5311,6 @@
 
     // tab: the page followed there, to hear when it is gone. None: of whichever pages are there.
     function hello(to, tab) {
-        to.helloDue = to.tries > 0 ? Date.now() + 3000 : 0;
-        to.tries--;
         sendRemote(to.id, 'hello', { held: elapsed(to.since), tab: tab }).then(function (s) {
             if (s === 'failed' && !to.last) {
                 to.helloDue = Date.now() + 10000; // this session's id not known yet, or the connection down: again
@@ -5319,11 +5321,14 @@
     // Reports of the controlled device may have been lost: hello again, up to three times until it answers (the server can
     // still be taking the connection up again).
     function helloAgain() {
-        if (remote && remote.last) {
+        if (!remote) {
+            return;
+        }
+        if (remote.last) {
             remote.helloDue = Date.now();
             remote.tries = 2;
-            watchRemote();
         }
+        watchRemote();
     }
 
     // Jellyfin's own data on the controlled device (the session player's state, as the server last sent it): the file
@@ -5394,8 +5399,7 @@
         clearTimeout(remoteTimer);
         remoteStopped();
         if (!quiet) {
-            sendRemote(id, 'bye');
-            tellPages({ left: id });
+            byeUnlessHeld(id);
         }
     }
 
@@ -5412,26 +5416,19 @@
 
     // ---- the controlled device's reports and commands
 
-    // A report, number n (none: what Jellyfin's session data says), given to this page or passed on by the one it was given
-    // to. From the device controlled here: shown, if it is from the page followed there, or another page there playing a
+    // A report. how: 'given' to this page, 'passed' on by the one it was given to, or none, what Jellyfin's session data
+    // says. From the device controlled here: shown, if it is from the page followed there, or another page there playing a
     // book while that one doesn't, or that says that one is gone. From a device no longer controlled from here (a page here
-    // that did closed or reloaded): told bye when no page here takes it, at most once a minute.
-    function fromRemote(from, r, n, passed) {
+    // that did closed or reloaded): told bye, at most once a minute, unless another page here controls it.
+    function fromRemote(from, r, how) {
         if (!remote || from !== remote.id) {
-            if (!passed) {
-                ifUntaken(n, 1000, function () {
-                    if (!(remote && remote.id === from) && elapsed(byeAt[from] || 0) > 60000) {
-                        byeAt[from] = Date.now();
-                        sendRemote(from, 'bye');
-                    }
-                });
+            if (how === 'given' && elapsed(byeAt[from] || 0) > 60000) {
+                byeAt[from] = Date.now();
+                byeUnlessHeld(from);
             }
             return;
         }
-        if (passed) {
-            tellPages({ took: n });
-        }
-        if (n) {
+        if (how) {
             remote.helloDue = 0; // answered
         }
         if (r.refused) {
@@ -10682,7 +10679,7 @@
         if (cfg && remote) {
             // eachSecond looks for a device only while none is controlled from here. A page the browser froze meanwhile
             // may have been taken for closed, and its device told bye (fromRemote).
-            safely('remote', remote.last ? helloAgain : watchRemote);
+            safely('remote', helloAgain);
         }
         safely('each second', eachSecond);
         pageChecks(); // each of its steps in safely
