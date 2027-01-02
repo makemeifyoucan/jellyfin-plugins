@@ -173,5 +173,5 @@ README *Budgets for the device scripts* gives the numbers and what checks each.
   `tests/organization.json`, its tests in its own section of `audiobooks.test.js`, and the fields of the shared `state`
   only its part uses (the start record `planned`, its kept Pause and watch included, is the playback lane's). Neither
   changes a field both parts use, the start-up part, or a budget.
-- The conversation cherry-picks both, then runs the whole suite, the size budgets and the start-up check on the result:
+- The conversation cherry-picks both, then runs the whole suite, the size budgets and both start-up checks on the result:
   two lanes can each fit a budget and miss it together.

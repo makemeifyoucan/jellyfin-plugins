@@ -5,7 +5,8 @@
 // than the limit. Whether jellyfin-web makes the player, and it works, is live-player.js's to check.
 'use strict';
 
-const LIMIT = 50; // ms, one load with the CPU slowed 4 times: no median here, so with a margin for a busy machine
+// In ms, one load with the CPU slowed 4 times: no median here, so with a margin for a busy machine. 0 prints each time.
+const LIMIT = 50;
 
 module.exports = {
     page: function (limit) {
