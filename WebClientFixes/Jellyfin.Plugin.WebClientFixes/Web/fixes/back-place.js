@@ -6,8 +6,8 @@
 // libraryMenu.js 816-817 scrolls to the top every page whose pageshow doesn't say it was restored: a React page's
 // never does (Page.tsx 49), nor does an older page's built again (jellyfin-web v12.4). The browser puts a place back
 // once, as the page is first drawn, and Home is still empty then.
-// Here each history entry's place is kept as its own page scrolls, as a link leaves it, and as Back or Forward leaves
-// it once a tab, a letter or a page of results was picked on it (by its key in the browser's
+// Here each history entry's place is kept as its own page scrolls, as a link leaves it, as Back or Forward leaves it
+// once another tab was picked on it, and as a list answers someone's letter, Next or Previous (by its key in the browser's
 // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
 // window's width, the tab open on the page, and a list's page of results and letter. Back or Forward to an entry left
 // more than PLACE_NEAR down, or of a page with tabs or a list (its tab, or its page of results and letter, put back
@@ -88,11 +88,11 @@ function pastFirstResults(page) {
 
 // ---- keeping a place
 
-// What is shown of a page, other than how far down. start: where a list's page of results starts, none for other pages.
+// What is shown of a page, other than how far down: of a list what it last answered, not what was pressed since. start: where a list's page of results starts, none for other pages.
 function pageView(page) {
     var list = placeLists.get(page);
     return {
-        width: window.innerWidth, tab: openTab(page), letter: pickedLetter(page), start: list && list.start,
+        width: window.innerWidth, tab: openTab(page), letter: list ? list.letter : pickedLetter(page), start: list && list.start,
         past: pastFirstResults(page)
     };
 }
@@ -207,22 +207,20 @@ function placeNavigate(e) {
     }
 }
 
-// A tab, a letter or a page of results pressed by someone: also with no touch or key before it (a screen reader).
-// Picked with it: another tab tells so itself (holdTab); a letter always; Next and Previous unless the list is asking
-// (list.js 462, 472). A list is at the new page of results from then, as Jellyfin has it, not from its answer.
+// A tab, a letter or a page of results pressed by someone: also with no touch or key before it (a screen reader). Kept
+// once the page shows it: another tab tells so itself (holdTab), a list as it answers (listBuilt; Next and Previous do
+// nothing while it asks, list.js 462, 472).
 function placeClicked(e) {
     var button = !placePressing && e.target.closest('.emby-tab-button, .alphaPickerButton, .btnNextPage, .btnPreviousPage');
     if (!button) {
         return;
     }
     endPlace();
-    var is = button.classList, letter = is.contains('alphaPickerButton'), list = placeLists.get(button.closest('.page'));
-    if (is.contains('emby-tab-button') || (list && list.asking && !letter)) {
-        return;
-    }
-    placePicked = true;
+    var list = placeLists.get(button.closest('.page'));
     if (list) {
-        list.start = letter ? 0 : Math.max(0, list.start + (is.contains('btnNextPage') ? list.step : -list.step));
+        list.picked = list.picked || !list.asking || button.classList.contains('alphaPickerButton');
+    } else if (!button.classList.contains('emby-tab-button')) {
+        placePicked = true;
     }
 }
 
@@ -273,12 +271,12 @@ function shownHere(e) {
 // Each of Jellyfin's pages as it shows. With a restore due, the first at its address: watched for changes from here on.
 function placePageShown(e) {
     var page = e.target, restored = !!(e.detail && e.detail.isRestored);
-    if (!page.classList || !page.classList.contains('page') || !shownHere(e)) {
+    if (!page.classList || !page.classList.contains('page')) {
         return;
     }
-    placeShown = window.location.href;
+    placeShown = shownHere(e) ? window.location.href : '#'; // late: no address's, so nothing of it is kept
     var due = dueHere();
-    if (!due || due.page) {
+    if (!due || due.page || placeShown === '#') {
         return;
     }
     due.page = page;
@@ -353,10 +351,10 @@ function placeChanged() {
 }
 
 // Shown, as wide as it was, on the tab, the page of results and the letter it was left on, and not loading
-// (Jellyfin's spinner; none for a list it kept).
+// (Jellyfin's spinner).
 function placeReady(due) {
-    var place = due.place, spinner = pageSpinner(), list = placeLists.get(due.page);
-    if ((list && list.asking) || (spinner && spinner.classList.contains('mdlSpinnerActive')) || !due.page.getClientRects().length) {
+    var place = due.place, spinner = pageSpinner();
+    if ((spinner && spinner.classList.contains('mdlSpinnerActive')) || !due.page.getClientRects().length) {
         return false;
     }
     var view = pageView(due.page);

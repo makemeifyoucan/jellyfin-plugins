@@ -3,8 +3,9 @@
 // back-place's second part: Jellyfin forgets more than how far down a page was when it builds it again. Here a restore
 // due (placeDue) puts back a list's page of results and its letter, or the tab, before back-place.js scrolls.
 var placePressing = false; // a list's button pressed here, not by someone
-// Each /list page's list, by page (a WeakMap): { start: where its page of results starts, step: what Next moves by,
-// asked: how many times it asked, asking: no answer to the last one yet }.
+// Each /list page's list, by page (a WeakMap): { start, letter: where the page of results it shows starts, and the letter
+// it was asked with; step: what Next moves by; asked: how many times it asked; asking: Jellyfin's isLoading (list.js
+// 461, 506, 517); picked: a letter, Next or Previous was pressed by someone, and not answered yet }.
 var placeLists = null;
 
 // ---- a list's page of results and letter
@@ -27,7 +28,9 @@ function listBuilt(e) {
     }
     // step: list.js reads it as the page is built (userSettings.js 522-528; 0, no pages, has no Next).
     var list = page.getElementsByClassName('itemsContainer')[0];
-    var at = { start: 0, step: parseInt(userSetting('-libraryPageSize'), 10) || 100, asked: 0, asking: false };
+    var at = {
+        start: 0, letter: null, step: parseInt(userSetting('-libraryPageSize'), 10) || 100, asked: 0, asking: false, picked: false
+    };
     placeLists.set(page, at);
     chainMethod(list, 'fetchData', function (ask) {
         return function () {
@@ -39,10 +42,15 @@ function listBuilt(e) {
             return (due && due.page === page ? askWhereLeft(due, page, list, at, ask, latest) : ask.call(list)).then(function (answer) {
                 if (latest()) {
                     at.start = answer && answer.StartIndex || 0;
+                    at.letter = pickedLetter(page);
+                    if (at.picked && shownPage() === page) {
+                        keepPlace(); // the page may not have moved
+                    }
+                    at.picked = false;
                 }
                 return answer;
             }).finally(function () {
-                at.asking = !latest();
+                at.asking = false;
             });
         };
     });
@@ -51,7 +59,7 @@ function listBuilt(e) {
 // A list Jellyfin kept, shown again: paused until it has shown (list.js 877, 942), it asks as it goes on.
 function listKept(due) {
     var page = due.page, at = placeLists.get(page);
-    if (at && (at.start !== due.place.start || pickedLetter(page) !== due.place.letter)) {
+    if (at && (at.start !== due.place.start || at.letter !== due.place.letter)) {
         page.getElementsByClassName('itemsContainer')[0].refreshItems();
     }
 }

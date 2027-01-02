@@ -632,15 +632,33 @@ test('back-place', async check => {
         ['back-place: ...a slow answer, both on their first page: told once', [async p => {
             const el = await openedTwice(p, [], ['H'], 300); el.slow = 1200; p.back(-3); el.again();
         }], r => r.p.y === 300 && appliedCount(r.p.w, 'back-place') === 1],
-        ['back-place: a letter picked on a later page, and Back before its answer: Forward shows that letter\'s first page', [async p => {
-            p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p, { limit: 10 }); await sleep(20); await press(p, NEXT); await press(p, NEXT);
-            el.slow = 50; press(p, 'H'); p.back(); p.put('indexPage', 2000); await sleep(60);
-            p.asked = []; p.back(1); filmList(p, { limit: 10 });
-        }], r => r.p.asked.join() === '0H'],
-        ['back-place: ...the same with Next: its page', [async p => {
-            p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p); await sleep(20);
-            el.slow = 50; press(p, NEXT); p.back(); p.put('indexPage', 2000); await sleep(60); p.asked = []; p.back(1); filmList(p);
-        }], r => r.p.asked.join() === '0,100'],
+        ['back-place: a letter or Next pressed, and Back before its answer: Forward shows what was on the screen', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); let el = filmList(p, { limit: 10 }); await sleep(20); await press(p, NEXT); await p.scroll(600);
+            p.seen = [];
+            for (const what of ['H', NEXT]) {
+                el.slow = 50; press(p, what); p.back(); p.put('indexPage', 2000); await sleep(60);
+                p.asked = []; p.back(1); el = filmList(p, { limit: 10 }); await sleep(1200); p.seen.push(p.asked.join() + '@' + p.y);
+            }
+        }], r => r.p.seen.join(' ') === '0,10@600 0,10@600'],
+        ['back-place: ...a film opened before its answer: Back shows what was on the screen', [async p => {
+            p.push(LIST); const el = filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(600);
+            el.slow = 50; press(p, NEXT); await p.open('#/details?id=a', 'itemDetailPage', 900); await sleep(60); p.asked = []; p.back(); filmList(p);
+        }], r => r.p.asked.join() === '0,100' && r.p.y === 600],
+        ['back-place: ...Next pressed as an older answer comes, the letter\'s still to come: kept', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p, { limit: 10 }); await sleep(20);
+            el.slow = 20; el.ask(); el.slow = 60; press(p, 'H'); await sleep(30); el.slow = 0; press(p, NEXT); await sleep(5);
+            p.back(); p.put('indexPage', 2000); await sleep(80); p.asked = []; p.back(1); filmList(p, { limit: 10 });
+        }], r => r.p.asked.join() === '0H,10H'],
+        ['back-place: a list Jellyfin kept, asking again as it shows, slow and then with no answer: at its place', [async p => {
+            p.push(LIST); const el = filmList(p); await sleep(20); await p.scroll(694); await over(p, el, 'a');
+            Object.assign(el, { slow: 1500, refused: true }); el.ask(); p.back(); el.again();
+        }], r => r.p.y === 694],
+        ['back-place: a film showing late over a list Jellyfin kept: not taken for the list', [async p => {
+            p.push(LIST); const el = filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(694); await over(p, el, 'a');
+            p.back(); el.again(694); await sleep(1200); tap(p);
+            p.put('itemDetailPage', 2000, '', '#/details?id=a'); await p.scroll(300); p.open('#/details?id=b', 'itemDetailPage', 900); await sleep(5);
+            p.asked = []; p.back(); filmList(p);
+        }], r => r.p.asked.join() === '0,100' && r.p.y === 694],
         ['back-place: two quick Backs, the page in between still showing: the list where it was left', [async p => {
             p.push(LIST); filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(694);
             await p.open('#/details?id=a', 'itemDetailPage', 900); await p.open('#/details?id=b', 'itemDetailPage', 900);
