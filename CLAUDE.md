@@ -274,9 +274,10 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
   merge?" (`docs/reviews.md` *The question at the end*). Push nothing before the yes. A release follows *Releasing*
   instead.
 - Every release, before `./build.sh --manifest --release`: a review of its own, by the same rounds, of all it ships
-  (the plugin's changes since its last release's tag), whatever its batches' reviews read. Its live checks, with every
-  plugin installed, come before the final round. When its server code changed, `/security-review` comes first
-  (`docs/reviews.md` *A release's security review*). For a first release, the whole plugin's review is this one.
+  (the plugin's changes since its last release's tag), whatever its batches' reviews read. `/security-review` comes
+  first, when C# changed (`docs/reviews.md` *A release's security review*), and the live checks with every plugin
+  installed before the final round (README *Releasing*, step 1). For a first release, the whole plugin's review is this
+  one.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.
@@ -361,7 +362,9 @@ TODO notes in the repository.
   a device checklist the user reports done, `checked: <date>`.
   Never delete an item.
 - Leave other plugins' items alone, except to hand over a copy.
-- One `device` item per plugin and device (`<prefix>-device-<device>`). A release adds its device steps there.
+- One `device` item per plugin and device (`<prefix>-device-<device>`). A release adds its device steps there: only
+  steps the live checks can't stand in for, whose failure could lose a place or stop playback on an Android phone or a
+  computer. No other step is kept (the user's decision).
 - Reopen an item only when its reason changed, and say what. Ask before reopening one the user closed, except a device
   checklist a release reopens to add its steps.
 - When you add or finish an item for another conversation, or an item of its stops waiting, tell that conversation the

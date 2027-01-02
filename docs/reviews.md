@@ -23,23 +23,19 @@ For code, tests, tools and docs alike:
    `/simplify`) instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
    and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. When the
    errors hang on the order of presses, requests or events, a script that runs every order of them against the tests'
-   fakes comes before the next round: fix what it finds first, and keep it with the tests when it is quick. Code can
-   also be replaced by the first two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the
-   behaviour changes. Commit both before that round's other fixes. Before the final round, the next fix round starts
-   after them. The final round, or after it the extra round, sees them with the rest. A redesign is not this: it becomes
-   an item, or a question for the user (for a limit, always the question).
+   fakes comes before the next round: keep it with the tests when it is quick. Code can also be replaced by the first
+   two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the behaviour changes. Commit the
+   fix and the replacement before that round's other fixes, what the script finds among them. Before the final round,
+   the next fix round starts after the replacement. The final round, or after it the extra round, sees them with the
+   rest. A redesign is not this: it becomes an item, or a question for the user (for a limit, always the question).
 
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
   that, test it, and go on.
-- **The live check:** the batch's live checks (`CLAUDE.md` *When to do what*) run before the final round, or, when
-  round 1 ends the review, before the question at the end. What they find is fixed as a round's findings are, and read
-  by the next round; when none is left, by a fix round, which ends or stops the review as a second extra round does.
-  Run again after the last round only what later fixes changed.
-- **The stop:** when that round finds something serious, such as a lost place or lost edits, ask the user. A release
-  stops here too. When rounds kept finding errors in one part, and it can go back to its old form (`main`'s, or in
-  a release the last release's), fix only what the round found outside that part before asking, and offer, in this
-  order:
+- **The stop:** when the second extra round, or one the user asked for, finds something serious, such as a lost place
+  or lost edits, ask the user. A release stops here too. When rounds kept finding errors in one part, and it can go
+  back to its old form (`main`'s, or in a release the last release's), fix only what the round found outside that part
+  before asking, and offer, in this order:
   1. Ship the rest without it. The part goes back in a commit of its own, which gets a fix round, and its work goes in
      an item with every rule that was tried and why each failed. Recommend this, unless the old form does more harm.
   2. Keep it: fix it, then one more round on those fixes.
@@ -47,6 +43,10 @@ For code, tests, tools and docs alike:
 
   Otherwise fix all it found as after any round, and ask only between one more round on those fixes and none. Ask the
   same again after each round the user asked for that finds something serious.
+- **The live check:** the batch's live checks (`CLAUDE.md` *When to do what*) run before the final round, or, when
+  round 1 ends the review, before the question at the end. What they find is fixed as a round's findings are, and read
+  by the next round; when none is left, by a fix round, which ends or stops the review as a second extra round does.
+  Run again after the last round only what later fixes changed.
 - **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
   fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
   round, then a final round; once an extra round has run, only the second extra round. After that one, what it changes
@@ -64,17 +64,17 @@ For code, tests, tools and docs alike:
 
 ## A release's security review
 
-Once per release, when the plugin's C# changed since the last one: `/security-review`, after `/simplify` and before
-round 1, so that every round and the live checks see its fixes, and none comes after the final build.
+Once per release, when its range (below) has C#: `/security-review`, before round 1, so that every round and the live
+checks see its fixes, and none comes after the final build.
 - The command shows what the branch has and `origin/HEAD` doesn't, and most of what a release ships is on `main`
-  already. So its sub-task reads this diff in place of the one shown, saved to a file:
-  `git diff <from> HEAD -- ':(glob)<Folder>/Jellyfin.Plugin.<Folder>/**/*.cs'`. An empty one means no security review.
-  One over 200 KB goes to several sub-tasks, a few files each, every file to one of them. (The command stops when
-  `origin/HEAD` isn't set: `git remote set-head origin main`.)
+  already. So its sub-task reads this diff in place of the one shown, made in the repository's root and saved to a file:
+  `git diff <from> HEAD -- ':(glob)<Folder>/Jellyfin.Plugin.<Folder>/**/*.cs'`. An empty one means no security review,
+  once `git ls-files` with the same path lists the plugin's C#. One over 200 KB goes to several sub-tasks, a few files
+  each, every file to one of them. (The command stops when `origin/HEAD` isn't set: `git remote set-head origin main`.)
 - `<from>` is the commit the last release's security review read, so that what that release's rounds changed after it is
-  read now: `git log -1 --format=%B --grep='^Security-Reviewed: <Folder> '` names it (in a whole history: `git fetch
-  --unshallow` first). Before a plugin's first security review, the last release's tag; before its first release, the
-  empty tree (`git hash-object -t tree /dev/null`).
+  read now: `git log -1 --format=%B --grep='^Security-Reviewed: <Folder> '` names it. Before a plugin's first security
+  review, the last release's tag; before its first release, the empty tree (`git hash-object -t tree /dev/null`). In a
+  clone cut short (`git rev-parse --is-shallow-repository`), `git fetch --unshallow` first.
 - This release's goes in the manifest commit's message: `Security-Reviewed: <Folder> <the HEAD it read>`.
 - The command starts agents of its own, which is fine here. Class, confirm and fix its findings as a round's. It isn't
   run again on the fixes: round 1 reads them.

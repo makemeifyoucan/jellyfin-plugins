@@ -234,16 +234,14 @@ plugin's zip as its asset. A release goes through a pull request, and the GitHub
 request is merged, so `main`'s `manifest.json` never lists a version Jellyfin can't download yet:
 
 1. On a branch, bump the version: `build.yaml` (with a changelog line) and the csproj. Then the release's reviews
-   (`docs/reviews.md`): the security review first, when the plugin's C# changed, then the rounds, with the live checks
-   before the final one.
-2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest --release <Folder>`
-   (one `--release` for each plugin released) builds them all, runs every test (the side-by-side ones included), adds
-   the new version to `manifest.json`, and writes the zip and its release notes to `artifacts/`. A release that changes
-   a settings page or a device script is also checked live with every plugin installed (the final check's live part:
-   `./build.sh`, then `./tools/live-server.sh`, inside the build lock: *Checking the plugins in a real Jellyfin*). That
-   part comes before this step and before its review's final round (`docs/reviews.md`), so that a review reads the fix
-   of what it finds; after the round, only what changed since. Just before this step, read the changelog line again: the
-   reviews can have changed what it says.
+   (`docs/reviews.md`): the security review first, when C# changed, then the rounds. Before the final round, a release
+   that changes a page, a device script or what the server adds to jellyfin-web is checked live with every plugin
+   installed: `./build.sh`, then `./tools/live-server.sh` and the plugin's live scripts, inside the build lock
+   (*Checking the plugins in a real Jellyfin*). A plugin's file calls this the final check's live part. After the
+   reviews, read the changelog line again: they can have changed what it says.
+2. The final check, every plugin built and tested together: `./build.sh --manifest --release <Folder>` (one `--release`
+   for each plugin released) builds them all, runs every test (the side-by-side ones included), adds the new version to
+   `manifest.json`, and writes the zip and its release notes to `artifacts/`.
    Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
    didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
    as not released (a plugin changes after its release until its next version is set). Run it once per version
