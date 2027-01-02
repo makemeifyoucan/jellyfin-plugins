@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Tasks;
 using MediaBrowser.Common.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -15,7 +16,7 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 
 /// <summary>
 /// The measurements, newest last, kept in samples.json in the plugin's data folder. Every save writes the whole file, to
-/// a temporary one that then replaces it, or in place where it is a link. A sample is on disk 2 s after it came, unless
+/// a temporary one that then replaces it. A sample is on disk 2 s after it came, unless
 /// the saves wrote much lately (<see cref="Allowance"/>). A stop saves what waits; a server that is killed loses it, and
 /// the Windows tray's Stop kills (jellyfin-server-windows v12.4-202610261649,
 /// Jellyfin.Windows.Tray/TrayApplicationContext.cs:329-331).
@@ -58,9 +59,11 @@ public sealed class SampleStore : IDisposable
     public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger, IHostApplicationLifetime lifetime)
         : this(Path.Combine(paths.PluginConfigurationsPath, "HomeLoadProbe"), logger)
     {
-        // Dispose comes only once every open response has ended, a film playing on among them, or after 30 s: too late for
-        // whoever kills the server sooner (docker stop, after 10 s).
-        lifetime.ApplicationStopping.Register(Flush);
+        // Dispose comes only once every open response has ended, a film playing on among them, or after .NET's 30 s
+        // (HostOptions.ShutdownTimeout): Jellyfin.Server/Program.cs:258 waits for that, and :297 disposes (v12.4). That is
+        // too late for whoever kills the server sooner (docker stop, after 10 s). On a thread of its own: the rest of the
+        // stop waits for what is registered here.
+        lifetime.ApplicationStopping.Register(() => Task.Run(Flush));
     }
 
     public SampleStore(string directory, ILogger<SampleStore> logger, TimeProvider? time = null)
@@ -145,7 +148,8 @@ public sealed class SampleStore : IDisposable
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    return null; // logged when it first failed, and tried again on the timer
+                    LogFirst(ex, "read");
+                    return null;
                 }
             }
         }
@@ -181,6 +185,7 @@ public sealed class SampleStore : IDisposable
 
             _keepAside = false;
             _failures = 0;
+            _failing = null; // what fails now is logged for whoever pressed Clear
             Flush();
             return DeleteBroken() && _failures == 0;
         }
@@ -274,21 +279,26 @@ public sealed class SampleStore : IDisposable
     }
 
     // Tries again by itself, as the sample may be the last for days: after a minute, then twice as long each time, up to
-    // ten minutes. The log has the first failure to read and the first to save.
+    // ten minutes.
     private void TryAgain(Exception ex, string what)
     {
-        if (_failing != what)
-        {
-            _failing = what;
-            _logger.LogWarning(ex, "Home Load Probe: could not {What} {Path}", what, FilePath);
-        }
-
+        LogFirst(ex, what);
         lock (_lock)
         {
             _timer.Change(TimeSpan.FromMinutes(Math.Min(10, Math.Pow(2, _failures))), Timeout.InfiniteTimeSpan);
         }
 
         _failures++;
+    }
+
+    // Not each try: the first that fails to read, and the first that fails to save.
+    private void LogFirst(Exception ex, string what)
+    {
+        if (_failing != what)
+        {
+            _failing = what;
+            _logger.LogWarning(ex, "Home Load Probe: could not {What} {Path}", what, FilePath);
+        }
     }
 
     private void TrimLocked(int max)
@@ -298,8 +308,6 @@ public sealed class SampleStore : IDisposable
             _bytes -= _samples.Dequeue().Length;
         }
     }
-
-    private bool IsLink() => new FileInfo(FilePath).LinkTarget is not null;
 
     // The first name beside the file that nothing has.
     private string FreeAside()
@@ -326,35 +334,16 @@ public sealed class SampleStore : IDisposable
         }
     }
 
+    // A link gives way to a file of its own, as in 1.0.7.0 and older: the file it led to is left as it was.
     private void WriteFile(byte[][] samples)
     {
         Directory.CreateDirectory(_directory); // deleted while the server runs, maybe
-        var aside = _keepAside && File.Exists(FilePath) ? FreeAside() : null;
-        if (IsLink())
-        {
-            WriteThroughLink(samples, aside);
-        }
-        else
-        {
-            ReplaceFile(samples, aside);
-        }
-
-        _keepAside = false;
-    }
-
-    private void ReplaceFile(byte[][] samples, string? aside)
-    {
         var tmp = FilePath + ".tmp";
+        var aside = _keepAside && File.Exists(FilePath) ? FreeAside() : null;
         try
         {
             File.Delete(tmp);
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-            if (!OperatingSystem.IsWindows() && File.Exists(FilePath))
-            {
-                options.UnixCreateMode = File.GetUnixFileMode(FilePath); // kept from other accounts, maybe
-            }
-
-            using (var file = new FileStream(tmp, options))
+            using (var file = CreateLikeTheOld(tmp))
             {
                 Write(file, samples);
                 file.Flush(true); // on the disk before it replaces the old one, or a power cut could leave neither
@@ -368,6 +357,8 @@ public sealed class SampleStore : IDisposable
             {
                 File.Move(tmp, FilePath, true);
             }
+
+            _keepAside = false;
         }
         catch
         {
@@ -381,33 +372,28 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    // Replacing would put a file in the link's place, so the file it leads to is written over as it is: the system finds
-    // it, and FileMode.Open throws when it isn't there. Its disk may only be away, and a file made in the disk's folder
-    // would be hidden once it is back. A kill meanwhile can cut the file short: Load reads it up to there.
-    private void WriteThroughLink(byte[][] samples, string? aside)
+    // Open to the accounts the old file was open to, and to no others for a moment either.
+    private FileStream CreateLikeTheOld(string path)
     {
-        using var file = new FileStream(FilePath, FileMode.Open, FileAccess.ReadWrite);
-        if (aside is not null)
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (OperatingSystem.IsWindows() || !File.Exists(FilePath))
         {
-            try
-            {
-                using var copy = File.Create(aside);
-                file.CopyTo(copy);
-                copy.Flush(true);
-            }
-            catch
-            {
-                TryDelete(aside);
-                throw;
-            }
-
-            _keepAside = false; // done, whatever becomes of the save
-            file.Position = 0;
+            return new FileStream(path, options);
         }
 
-        Write(file, samples);
-        file.SetLength(file.Position);
-        file.Flush(true);
+        var mode = File.GetUnixFileMode(FilePath);
+        options.UnixCreateMode = mode;
+        var file = new FileStream(path, options);
+        try
+        {
+            File.SetUnixFileMode(file.SafeFileHandle, mode); // what the system's usual limit took off
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // a disk that keeps no permissions
+        }
+
+        return file;
     }
 
     // Takes in what the file holds, once. A file that can't be read now (another program has it open, say) throws: it is
@@ -486,7 +472,7 @@ public sealed class SampleStore : IDisposable
                 file = Encoding.UTF8.GetBytes(File.ReadAllText(FilePath)); // a byte order mark: saved elsewhere
             }
         }
-        catch (FileNotFoundException) when (!IsLink())
+        catch (FileNotFoundException)
         {
             return null; // none yet
         }

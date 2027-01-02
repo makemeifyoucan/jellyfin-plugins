@@ -31,6 +31,7 @@
         #HomeLoadProbePage .fieldDescription { padding-left: 0; font-size: .92em; }
         #HomeLoadProbePage .secondaryText { font-size: .92em; font-weight: 400; }
         #HomeLoadProbePage .hlpNothing { opacity: .7; }
+        #HomeLoadProbePage .hlpError { color: var(--jf-palette-error-light, #f44336); }
         #HomeLoadProbePage form { max-width: none; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description, which starts under the label. */
         #HomeLoadProbePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
@@ -133,6 +134,7 @@
                         <button is="emby-button" type="button" class="button-flat" id="hlpDownload"><span>Download</span></button>
                         <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
                     </div>
+                    <div id="hlpLoadError" class="hlpError" role="alert"></div>
                     <div id="hlpDiff" class="hlpBlock"></div>
                     <div id="hlpSummary" class="hlpBlock"></div>
                     <div id="hlpRecent" class="hlpBlock"></div>
@@ -204,7 +206,7 @@
                     }).join('') + '</tbody></table></div></div>';
             }
 
-            function render(nothing) {
+            function render() {
                 var groups = {}, order = [];
                 samples.forEach(function (s) {
                     var key = clientLabel(s) + '|' + (s.audiobooks.active ? 'with' : 'without') + '|' + (s.cache || '?');
@@ -213,7 +215,7 @@
                 });
                 order.sort();
                 if (!order.length) {
-                    q('hlpSummary').innerHTML = '<div class="paperList hlpPanel"><p class="hlpNothing">' + (nothing || 'No measurements yet.') + '</p></div>';
+                    q('hlpSummary').innerHTML = '<div class="paperList hlpPanel"><p class="hlpNothing">No measurements yet.</p></div>';
                     q('hlpDiff').innerHTML = '';
                     q('hlpRecent').innerHTML = '';
                     return;
@@ -295,9 +297,9 @@
                         return r;
                     });
                     render();
+                    q('hlpLoadError').textContent = '';
                 }, function () {
-                    samples = [];
-                    render('The measurements could not be loaded. Press Refresh to try again; the server log may say why.');
+                    q('hlpLoadError').textContent = 'The measurements could not be loaded. Press Refresh to try again; the server log may say why.';
                 });
             }
 
