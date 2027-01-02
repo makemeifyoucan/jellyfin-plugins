@@ -53,7 +53,8 @@ public sealed class LogController : ControllerBase
     public async Task<ActionResult<LogPage>> Read([FromQuery] string? file, [FromQuery] string? level, [FromQuery] string? q, [FromQuery] long? before, [FromQuery] long? after, [FromQuery] int? limit, [FromQuery] string? mark)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!string.IsNullOrEmpty(file) && !LogReader.SafeName(file))
+        file = string.IsNullOrEmpty(file) ? null : file;
+        if (file is not null && !LogReader.SafeName(file))
         {
             return BadRequest("Not a log file.");
         }
@@ -66,7 +67,7 @@ public sealed class LogController : ControllerBase
         var paths = _paths; // as in Files
         LogPage ReadFile(Action heard)
         {
-            var name = string.IsNullOrEmpty(file) ? NewestServerLog(paths, heard) : file;
+            var name = file ?? NewestServerLog(paths, heard);
             if (name is null)
             {
                 return new LogPage();
@@ -77,13 +78,13 @@ public sealed class LogController : ControllerBase
             var read = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit), mark, heard);
             if (after is not null)
             {
-                read.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog(paths, heard, name);
+                read.Newest = file is null ? name : NewestServerLog(paths, heard, name);
             }
 
             return read;
         }
 
-        return await AnswerAsync("log " + (string.IsNullOrEmpty(file) ? "(the newest)" : file), ReadFile).ConfigureAwait(false);
+        return await AnswerAsync("log " + (file ?? "(the newest)"), ReadFile).ConfigureAwait(false);
     }
 
     // What a read of the log's drive gives; 404 when the file isn't there. A silent drive is answered (504) as a proxy in front of Jellyfin
@@ -98,6 +99,7 @@ public sealed class LogController : ControllerBase
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
+            Failing.TryRemove(what, out _);
             return NotFound();
         }
         catch (DriveSilentException ex)

@@ -308,15 +308,14 @@
             function summary() {
                 var what = [readFilters.level, readFilters.words].filter(Boolean).join(', ');
                 var end = cut ? ' The file is very large: only its last 64 MB are read.' : '';
-                var following = q('sciFollow').checked;
+                end += !q('sciFollow').checked ? '' : stalled ? ' Following' + SILENT : entries.length ? ' Following: new entries come in at the top.' : '';
                 if (!entries.length) {
-                    return (what ? 'No entries: ' + what + '.' : 'The file is empty.') + end + (following && stalled ? ' Following' + SILENT : '');
+                    return (what ? 'No entries: ' + what + '.' : 'The file is empty.') + end;
                 }
                 // The server sends them whatever level is asked for (LogReader.AtLeast): said, so they aren't taken for it.
                 var plain = readFilters.level && entries.some(function (e) { return !e.Level; });
                 return (more ? 'The newest ' + plural(entries.length, 'entry', 'entries') : plural(entries.length, 'entry', 'entries')) + (what ? ': ' + what : '') + '.' +
-                    (plain ? ' Lines that name no level are shown too.' : '') + end +
-                    (following ? ' Following' + (stalled ? SILENT : ': new entries come in at the top.') : '');
+                    (plain ? ' Lines that name no level are shown too.' : '') + end;
             }
 
             // Following only the newest server log: back on the page after a new day's file began, the one shown isn't.

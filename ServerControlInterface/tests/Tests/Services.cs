@@ -431,18 +431,17 @@ static class Services
         check("log: a folder or file that can't be read: 500, for the files too; one that isn't there has no files",
             deniedFiles?.StatusCode == 500 && deniedFile?.StatusCode == 500 && unlistedFiles?.StatusCode == 500 && unlistedFile?.StatusCode == 500 && noFolder is { Length: 0 },
             $"{deniedFiles?.StatusCode} {deniedFile?.StatusCode} {unlistedFiles?.StatusCode} {unlistedFile?.StatusCode} {noFolder?.Length}");
-        var told = 0;
+        List<string> told = new();
         var failing = true;
-        var logger = Fake<ILogger<LogController>>.Of((m, _) => m.Name == "Log" ? Interlocked.Increment(ref told) : null);
-        var followedFailing = new LogController(LogAsked(Path.Combine(root, "told"), () => { if (failing) { throw new IOException("gone bad"); } }), new DriveReads(), logger) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var followedFailing = LogApi(LogAsked(Path.Combine(root, "told"), () => { if (failing) { throw new IOException("gone bad"); } }), logged: told);
         await followedFailing.Files();
         await followedFailing.Files();
-        var toldOnce = told;
+        var toldOnce = told.Count;
         failing = false;
         await followedFailing.Files();
         failing = true;
         await followedFailing.Files();
-        check("log: a log that can't be read is logged once, not at every follow, and again once it was read since", toldOnce == 1 && told == 2, $"{toldOnce} {told}");
+        check("log: a log that can't be read is logged once, not at every follow, and again once it was read since", toldOnce == 1 && told.Count == 2, $"{toldOnce} {string.Join(" | ", told)}");
 
         // One file that can't be asked about leaves the others listed; when none can, the listing fails.
         var some = Directory.CreateDirectory(Path.Combine(root, "some")).FullName;
@@ -453,7 +452,7 @@ static class Services
         string? none = null;
         try
         {
-            _ = LogReader.Files(some, name => name == "log_20261207.log", () => { }, LineOf).ToList();
+            _ = LogReader.Files(some, name => name == "log_20261207.log", () => { }, LineOf);
         }
         catch (IOException ex)
         {
@@ -1736,8 +1735,9 @@ static class Services
         drives ?? new DriveReads(),
         NullLogger<HealthService>.Instance);
 
-    private static LogController LogApi(IApplicationPaths paths, DriveReads? drives = null)
-        => new(paths, drives ?? new DriveReads(), NullLogger<LogController>.Instance) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+    // Its log lines go to `logged` when given.
+    private static LogController LogApi(IApplicationPaths paths, DriveReads? drives = null, List<string>? logged = null)
+        => new(paths, drives ?? new DriveReads(), logged is null ? NullLogger<LogController>.Instance : new Lines<LogController>(logged)) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
 
     // The paths in root; `asked` runs each time the log's folder is asked for (only reading the log does).
     private static IApplicationPaths LogAsked(string root, Action asked)

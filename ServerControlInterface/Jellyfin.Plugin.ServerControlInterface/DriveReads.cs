@@ -68,8 +68,10 @@ public sealed class DriveReads
             {
                 lock (_lock)
                 {
-                    // When one ended after last (this one just now, perhaps), the thing stays not silent: IsSilent compares the two.
-                    thing.SilentSince = thing.IsSilent ? thing.SilentSince : last;
+                    if (!thing.IsSilent)
+                    {
+                        thing.SilentSince = last; // still not silent when one ended after that (this one just now, perhaps)
+                    }
                 }
 
                 throw new DriveSilentException();
