@@ -261,7 +261,7 @@ static class MaintenanceGate
             LetBy(again[0]) && Refused(again[1]) && LetBy(again[2]), Saw(again));
 
         await Reported(services, new PlaybackStartEventArgs { Session = cast, PlaySessionId = "again" }, "phone", casting: true); // told twice
-        foreach (var hears in services.GetServices<IEventConsumer<PlaybackStopEventArgs>>().OfType<PlayingSignIns>().Cast<IEventConsumer<PlaybackStopEventArgs>>())
+        foreach (var hears in services.GetServices<IEventConsumer<PlaybackStopEventArgs>>()) // none now; one that forgot the sign-ins would fail here
         {
             await hears.OnEvent(new PlaybackStopEventArgs { Session = cast });
         }

@@ -133,9 +133,10 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             }
 
             var signIns = SignInsOf(session, item.Id);
-            if (starts && (signIns is null || string.IsNullOrEmpty(playSessionId) || signIns.PlaySessionId != playSessionId))
+            var toldAgain = !string.IsNullOrEmpty(playSessionId) && signIns?.PlaySessionId == playSessionId;
+            if (starts && !toldAgain)
             {
-                _signIns.AddOrUpdate(session, signIns = new SignIns(item.Id, []));
+                _signIns.AddOrUpdate(session, signIns = new SignIns(item.Id));
             }
 
             if (signIns is not null)
@@ -425,8 +426,10 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         }
     }
 
-    private sealed record SignIns(Guid ItemId, HashSet<string> Tokens)
+    private sealed record SignIns(Guid ItemId)
     {
+        public HashSet<string> Tokens { get; } = [];
+
         public string? PlaySessionId { get; set; }
     }
 }

@@ -17,11 +17,11 @@ using Microsoft.AspNetCore.Mvc.Filters;
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
 /// <summary>
-/// While maintenance mode is on, gives no sign-in to anyone but an administrator. It sits on the actions that answer with
-/// a sign-in, Jellyfin's own and other plugins', so it goes by the request as Jellyfin read it, and by the user in the
-/// answer. Should it ever miss one,
-/// little is lost: the gate (<see cref="MaintenanceStartupFilter"/>) refuses what is asked with that sign-in. With
-/// maintenance off, a sign-in costs one check of a flag, and no other action has the filter.
+/// While maintenance mode is on, gives no sign-in to anyone but an administrator. It sits on the actions that answer
+/// with a sign-in, Jellyfin's own and other plugins', so it goes by the request as Jellyfin read it, and by the user in
+/// the answer. Should it ever miss one, little is lost: the gate (<see cref="MaintenanceStartupFilter"/>) refuses what
+/// is asked with that sign-in. With maintenance off, a sign-in costs one check of a flag, and no other action has the
+/// filter.
 /// </summary>
 public sealed class SignInFilter : IAsyncActionFilter
 {

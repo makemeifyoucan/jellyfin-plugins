@@ -422,15 +422,15 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   administrator's, an API key's, or one a finishing device plays with: from that device, or for its item's stream
   (`/Videos/{id}/`, `/Audio/{id}/`; there, naming that device's playback by its `PlaySessionId` does too, with any
   sign-in of its user's). Jellyfin's sessions don't hold their sign-in, so the plugin notes it from each playback
-  report, with maintenance mode off too (in memory only). Until an item's start is told, that is any of its viewer's,
-  and stays so for one that maintenance came on before, or that started before Jellyfin did. That device's progress
-  reports pass with any sign-in of its user's: a Chromecast reports with that of the phone or browser that spoke to it
-  last. When Jellyfin can't look a sign-in up, the answer is 503. Always let through: the web client's files, the
-  plugin's own endpoints, the public server info and branding, asking for a Quick Connect code, signing out, and
-  `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it loads, and would forget the
-  sign-in if refused). Signing in is checked by a filter on every action that answers with a sign-in, once Jellyfin has
-  read the request: Jellyfin's own before they give one, another plugin's by its answer. The state is kept in
-  `plugins/configurations/ServerControlInterface/maintenance.json`.
+  report, with maintenance mode off too (in memory only). Until an item's start is told, any of its viewer's sign-ins
+  counts. It stays so for that item when maintenance came on before its start was told, or when it started before
+  Jellyfin did. That device's progress reports pass with any sign-in of its user's: a Chromecast reports with that of
+  the phone or browser that spoke to it last. When Jellyfin can't look a sign-in up, the answer is 503. Always let
+  through: the web client's files, the plugin's own endpoints, the public server info and branding, asking for a Quick
+  Connect code, signing out, and `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it
+  loads, and would forget the sign-in if refused). Signing in is checked by a filter on every action that answers with a
+  sign-in, once Jellyfin has read the request: Jellyfin's own before they give one, another plugin's by its answer. The
+  state is kept in `plugins/configurations/ServerControlInterface/maintenance.json`.
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
   file cache the kernel can take back, as Docker counts it). Health uses Jellyfin's own storage report, its scheduled
