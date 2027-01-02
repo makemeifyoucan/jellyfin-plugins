@@ -939,7 +939,7 @@ function queueMovedOn(pm, move) {
 
 // ------------------------------------------------------------------ server-wait: the next item, presses meanwhile
 
-// Rule 2: whether a Next goes no further.
+// Rule 2: whether a Next goes no further. One after an entry picked in the queue does, to the entry after that (next-twice).
 function nextWhileHeld(pm, player) {
     if (!heldMove || !heldMove.ask || queueItemAsked(pm, 'nextTrack', player) !== heldMove.item) {
         return false;
@@ -948,7 +948,7 @@ function nextWhileHeld(pm, player) {
         earlyPauseAsk(pm, 'nextTrack', player); // a Pause before it is over, as at any Next
     }
     heldMove.ask();
-    return true;
+    return !(nextLoad && nextLoad.pick);
 }
 
 // Rule 4.

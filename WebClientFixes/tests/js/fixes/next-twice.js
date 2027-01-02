@@ -291,6 +291,20 @@ test('next-twice', async check => {
 });
 
 test('next-twice', async check => {
+    // A book in the queue, which another plugin's player takes: picked, or gone on to by Next, it is no load of the fix's.
+    for (const how of ['pick', 'next']) {
+        const t = await nextTwices('f=next-stop,skipped-load,next-twice', { book: true });
+        await t.playing([songItem('song1'), Object.assign(songItem('book1'), { Type: 'AudioBook' }), songItem('song3')], 0);
+        if (how === 'next') { t.next(); } else { t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[1].PlaylistItemId, t.pm.getCurrentPlayer()); }
+        await wait(20);
+        const before = t.reached();
+        t.next(); await wait(20);
+        check('next-twice: Next as a book for another plugin\'s player loads (' + how + ') goes to Jellyfin', t.reached() === before + 1 && !appliedCount(t.w, 'next-twice') && quiet(t), t.detail());
+        await t.settle();
+    }
+});
+
+test('next-twice', async check => {
     // Rule 6: the now-playing bar's Previous as jellyfin-web has it (nowPlayingBar.js v12.4 181-209), and n quick clicks
     // as a browser sends them: detail counts them, and a dblclick follows the second alone (Chromium, seen live).
     const bar = async (fixes, from, at = 0, opts = {}) => {

@@ -14,8 +14,8 @@
 // place is Jellyfin's, so the fix counts beside it.)
 // 1. A load begins at a nextTrack, previousTrack or setCurrentPlaylistItem (an entry picked in the queue) for one of
 //    Jellyfin's own players whose queue playbackManager runs, with a song it started in hand or such a load under way, and
-//    another queue entry to go to that is a song (not the one playing, as with Repeat One). The call goes on unchanged;
-//    the entry, the place it is asked from, the player and the time are kept.
+//    another queue entry to go to that is a song for one of them (not the one playing, as with Repeat One). The call goes
+//    on unchanged; the entry, the place it is asked from, the player and the time are kept.
 // 2. A Next or Previous during that load (30 s at most), for such a player or, as it may have been let go
 //    (skipped-load), for none, isn't passed on to Jellyfin: it is counted in what is owed, Next one way and Previous the
 //    other, never past either end of the queue. The fixes that stepped into these two after this one (next-stop,
@@ -51,7 +51,7 @@
 // After an upgrade, at rule 2: the queue's place still where the load was asked from is the bug; the place already at
 // the loading entry is Jellyfin having moved it at the press (clean). A Jellyfin that fixes this another way reads as
 // the bug: retired by a plugin release then (FixedIn).
-var nextLoad = null; // the song asked for while it loads: { entry, from, player, at, own: Jellyfin's own Next }
+var nextLoad = null; // the song asked for while it loads: { entry, from, player, at, own: Jellyfin's own Next, pick }
 var nextsOwed = 0; // what was pressed during it: Nexts, less the Previouses
 var NEXT_LOAD_LASTS = 30000;
 var NEXTS_OWED_AT_MOST = 2;
@@ -66,10 +66,10 @@ function isSong(item) {
     return !!item && item.MediaType === 'Audio';
 }
 
-// The place in the queue of the song that loads; -1 with none, or gone from the queue, or once it waits for the server
-// to come back (server-wait), where a press takes its place.
+// The place in the queue of the song that loads; -1 with none, or gone from the queue. Once it waits for the server to come
+// back (server-wait), a press counts from an entry picked, however long that takes, and takes the place of any other.
 function placeLoading(queue) {
-    if (!nextLoad || Date.now() - nextLoad.at >= NEXT_LOAD_LASTS || (heldMove && heldMove.waits)) {
+    if (!nextLoad || (heldMove && heldMove.waits ? !nextLoad.pick : Date.now() - nextLoad.at >= NEXT_LOAD_LASTS)) {
         return -1;
     }
     return queue.getPlaylist().findIndex(function (i) { return i.PlaylistItemId === nextLoad.entry; });
@@ -92,6 +92,14 @@ function keepNext(queue, loading, step, own) {
 // The player a press naming player, or none, is for: with none current, the one the song loads for.
 function pressedPlayer(pm, player) {
     return player || currentPlayer(pm) || (placeLoading(pm._playQueueManager) >= 0 ? nextLoad.player : null);
+}
+
+// Whether item is for a player of Jellyfin's, as Jellyfin picks one (getPlayer, 3054): a book of a queue can be for another
+// plugin's. The options say that no play asks (playAsks).
+function forJellyfin(pm, item) {
+    return jellyfinPlayer(pm.getPlayers().filter(function (p) {
+        return p.isLocalPlayer && p.canPlayMediaType(item.MediaType) && (!p.canPlayItem || p.canPlayItem(item, {}));
+    })[0]);
 }
 
 // Rules 1, 2 and 5, at a nextTrack, previousTrack or setCurrentPlaylistItem (name; args: its arguments): whether it is kept
@@ -117,8 +125,8 @@ function nextTwiceAsk(pm, name, args) {
     }
     forgetNexts();
     var stream = p.streamInfo, next = queueItemAsked(pm, name, args[0]);
-    if ((loading >= 0 || (stream && stream.started && isSong(stream.item))) && isSong(next) && next.PlaylistItemId !== from) {
-        nextLoad = { entry: next.PlaylistItemId, from: from, player: p, at: Date.now(), own: own };
+    if ((loading >= 0 || (stream && stream.started && isSong(stream.item))) && isSong(next) && next.PlaylistItemId !== from && forJellyfin(pm, next)) {
+        nextLoad = { entry: next.PlaylistItemId, from: from, player: p, at: Date.now(), own: own, pick: pick };
     }
     return false;
 }

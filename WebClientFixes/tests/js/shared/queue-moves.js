@@ -10,7 +10,7 @@ const { filmItem, jellyfinPlayback, liveChannels, songItem } = require('./playba
 // previous(): its Previous. ends(): the song playing ends by itself, as far as Jellyfin's own nextTrack: finishes(),
 // then the user answered (goesOn()). reached: the nextTrack and previousTrack calls that reached Jellyfin; loads():
 // the items handed to a player; place(): the queue's place, from 0.
-// opts.other: Jellyfin's audio player is another plugin's; opts.syncPlay: in a SyncPlay group; opts.moves: a
+// opts.other: Jellyfin's audio player is another plugin's; opts.book: another plugin's player takes the books; opts.syncPlay: in a SyncPlay group; opts.moves: a
 // Jellyfin that moves the queue's place as Next is pressed; opts.errorDelay: how long Jellyfin waits before it
 // handles a failed play (100 ms in 12.4), 0 if not given.
 // press(keys): Next or Previous by the bar (N, P) or by a key, which names no player (n, p), 20 ms apart.
@@ -20,7 +20,7 @@ async function nextTwices(fixes, opts = {}) {
     let reached = 0;
     const t = await jellyfinPlayback(fixes, {
         pm: { hold: ['playbackInfo', 'user'], errorDelay: opts.errorDelay || 0 },
-        players: opts.other ? p => [p.another('otherplayer'), p.video] : undefined,
+        players: opts.other ? p => [p.another('otherplayer'), p.video] : opts.book ? p => [Object.assign(p.another('otherbooks'), { canPlayItem: item => item.Type === 'AudioBook' }), p.audio, p.video] : undefined,
         made: pm => {
             if (opts.made) { opts.made(pm); }
             for (const name of ['nextTrack', 'previousTrack']) {

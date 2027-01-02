@@ -19,8 +19,8 @@
 var LIST_ASKED = 300; // the items play asks the server for
 var LIST_BEFORE = 50; // for a pick past them, how many before it are asked for: what Previous goes back through
 
-// A play of a list's ids from a place past the first, in one of this device's players: its options, copied, with the
-// ids to ask for and the picked one's place among them; null for any other play.
+// A play of a list's ids from a place past the first: its options, copied, with the ids to ask for and the picked
+// one's place among them; null for any other play.
 function pickedInList(options) {
     var ids = options && options.ids, at = options && options.startIndex;
     if (!Array.isArray(ids) || options.items || !(at > 0 && at < ids.length)) {

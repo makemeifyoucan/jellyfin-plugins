@@ -1237,7 +1237,7 @@ test('server-wait', async check => {
     // Next, when what waits isn't the queue's next.
     for (const [name, move, expected] of [
         ['Previous', t => t.previous(), 'song3'],
-        ['an entry picked', t => t.tap(0), 'song3'],
+        ['an entry picked', t => t.tap(0), 'song1,song2'], // after that one (next-twice)
         ['Repeat One\'s repeat', t => { t.pm.setRepeatMode('RepeatOne'); t.media.finish(t.lastElement()); }, 'song3']
     ]) {
         const t = await queue(songs(), { fixes: SCRIPT_FIXES });
@@ -1249,7 +1249,7 @@ test('server-wait', async check => {
         t.next();
         await wait(5000);
         await t.back();
-        check('Next while ' + name + ' waits: the entry after the one played', t.starts.join() === 'song1,song2,' + expected && !t.said(), t.detail());
+        check('Next while ' + name + ' waits: ' + expected, t.starts.join() === 'song1,song2,' + expected && !t.said(), t.detail());
     }
 });
 test('server-wait', async check => {
@@ -1369,6 +1369,19 @@ test('server-wait', async check => {
     t.pm.queueNext({ items: [songItem('sooner')] });
     await t.back(5000);
     check('queue: an entry tapped, another then put before it: the one tapped plays', t.starts.join() === 'song1,song2', t.detail());
+});
+test('server-wait', async check => {
+    // An entry picked in the queue waits for the server, then Next or Previous: they count from it (next-twice), a minute on too.
+    for (const [i, press, ms, want] of [[3, 'next', 5000, 'song5'], [1, 'next', 5000, 'song3'], [3, 'previous', 60000, 'song3']]) {
+        const t = await queue(['song1', 'song2', 'song3', 'song4', 'song5'].map(songItem), { fixes: ['server-wait', 'next-twice'] });
+        t.server.status = 0;
+        t.tap(i);
+        await wait(ms);
+        t[press]();
+        await wait(1000);
+        await t.back(5000);
+        check('queue: entry ' + (i + 1) + ' picked, waiting, then ' + press + ': ' + want + ' is what plays', t.starts[t.starts.length - 1] === want, t.detail());
+    }
 });
 test('server-wait', async check => {
     // An entry clicked, and again as it waits.
