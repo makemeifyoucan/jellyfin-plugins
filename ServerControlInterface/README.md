@@ -376,7 +376,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 
 - **What's playing** either stops at once, with the message on the viewer's screen, or **can finish**: each device
   playing keeps going until that item ends (a pause is fine), told it can finish; the next item is refused. Only the
-  sign-in that is playing gets through: the same viewer's other devices are refused. A Chromecast finishes too, with the
+  sign-in that is playing gets through: the same viewer's other devices are refused (but not for what was only just
+  starting then: which sign-in plays isn't known yet, so any of that viewer's can stream that item to its end). A Chromecast finishes too, with the
   sign-in of the phone that started it, so that phone can stream the same item, and nothing else. (Changing its audio or
   subtitles, or seeking in a converted stream, from a phone or browser that wasn't on it before maintenance is refused.)
 - **While it's on**, only administrators can use Jellyfin. Everyone else's apps get Jellyfin's own "access is
@@ -416,7 +417,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   `X-Application-Error-Code: ParentalControl`, marked `X-Sci-Maintenance`, with when maintenance began) unless it is an
   administrator's, an API key's, or one a finishing device plays with: from that device, or for its item's stream
   (`/Videos/{id}/`, `/Audio/{id}/`). Jellyfin's sessions don't hold their sign-in, so the plugin notes it from each
-  playback report, with maintenance mode off too (in memory only). That device's progress reports pass with any sign-in
+  playback report, with maintenance mode off too (in memory only). Until an item's first report, that is any of its
+  viewer's, and stays so for an item that was starting as maintenance came on. That device's progress reports pass with any sign-in
   of its user's: a Chromecast reports with that of the phone or browser that spoke to it last. When Jellyfin can't look a sign-in up, the answer is
   503. Always let through: the web client's files, the plugin's own endpoints, the public server info and branding, asking
   for a Quick Connect code, signing out, and `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them

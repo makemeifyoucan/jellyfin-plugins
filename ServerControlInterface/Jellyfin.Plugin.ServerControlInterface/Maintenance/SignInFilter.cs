@@ -93,20 +93,28 @@ public sealed class SignInFilter : IAsyncActionFilter
             RemoteEndPoint = context.HttpContext.GetNormalizedRemoteIP().ToString()
         };
 
-        // The password null too, as Jellyfin passes it. A name nobody has throws, as it would from Jellyfin's sign-in.
-        if (await _users.AuthenticateUser(name, password!, request.RemoteEndPoint, false).ConfigureAwait(false) is not { } user)
+        try
         {
-            await _events.PublishAsync(new AuthenticationRequestEventArgs(request)).ConfigureAwait(false);
-            throw new AuthenticationException("Invalid username or password entered."); // Jellyfin's own (SessionManager.cs:1745)
-        }
+            // The password null too, as Jellyfin passes it. A name nobody has throws, as it would from Jellyfin's sign-in. Asked as
+            // for a session, so that the user's last sign-in is noted: Jellyfin notes it so for one it refuses next, too.
+            if (await _users.AuthenticateUser(name, password!, request.RemoteEndPoint, true).ConfigureAwait(false) is not { } user)
+            {
+                await _events.PublishAsync(new AuthenticationRequestEventArgs(request)).ConfigureAwait(false);
+                throw new AuthenticationException("Invalid username or password entered."); // Jellyfin's own (SessionManager.cs:1745)
+            }
 
-        if (!MaintenanceService.IsAdministrator(user))
+            if (!MaintenanceService.IsAdministrator(user))
+            {
+                return Refusal(context.HttpContext);
+            }
+
+            request.UserId = user.Id;
+            return new ObjectResult(await _sessions.AuthenticateDirect(request).ConfigureAwait(false));
+        }
+        catch (SecurityException ex)
         {
-            return Refusal(context.HttpContext);
+            throw new SecurityException($"[{request.RemoteEndPoint}] {ex.Message}", ex); // as 12.4's UserController.cs:231-235
         }
-
-        request.UserId = user.Id;
-        return new ObjectResult(await _sessions.AuthenticateDirect(request).ConfigureAwait(false));
     }
 
     // The name and password a sign-in is asked with: by the user's id (UserController's AuthenticateUser, which goes on with

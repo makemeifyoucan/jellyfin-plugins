@@ -76,6 +76,17 @@ public sealed class StateFile<T>
         }
     }
 
+    /// <summary>
+    /// For the end of the service: the save under way, if any, or one last try of one that failed. The task ends with it.
+    /// </summary>
+    public Task FinishAsync()
+    {
+        lock (_lock)
+        {
+            return _sinceUtc is not null ? _saving : _failedUtc is not null ? StartAsync() : Task.CompletedTask;
+        }
+    }
+
     // Under the lock.
     private Task StartAsync()
     {

@@ -150,8 +150,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
         if (failing && !Plugin.StandsAside)
         {
-            // No longer than Jellyfin waits for its services: a drive may not answer.
-            await _failingFile.SaveAsync().WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await _failingFile.SaveAsync().ConfigureAwait(false); // not cut short: see RestartService.OnStopping
         }
     }
 

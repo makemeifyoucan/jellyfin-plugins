@@ -87,7 +87,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     public Task StopAsync(CancellationToken cancellationToken)
     {
         Timers.Stop(_timer);
-        return Task.CompletedTask;
+        return _file.FinishAsync(); // not cut short: see RestartService.OnStopping
     }
 
     public void Dispose() => _timer?.Dispose();

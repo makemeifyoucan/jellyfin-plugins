@@ -229,7 +229,8 @@ static class Services
     private static async Task SlowSaveChecks(Action<string, bool, string?> check, string root)
     {
         var paths = TwoCopies.PathsIn(root);
-        Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
+        var file = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
+        Directory.CreateDirectory(file);
         using var held = new HeldSave();
         var told = new List<string>();
         var viewers = new[] { Playing("one"), Playing("two") };
@@ -269,10 +270,9 @@ static class Services
         check("maint: an alert of a save under way and one of a save that failed are two (the first dismissed, the second still shows)",
             AlertKey(saving) is { } savingKey && failedKey is not null && savingKey != failedKey, $"{AlertKey(saving)} {failedKey}");
 
-        await LateSaveChecks(check, maintenance, held);
+        await LateSaveChecks(check, maintenance, held, file);
 
         // Changed while a save is under way: the state last asked for is the one the file ends with.
-        Directory.Delete(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
         await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(() => i % 2 == 0 ? maintenance.TurnOnAsync("admin", Guid.Empty, "Number " + i, "now", null) : maintenance.TurnOffAsync("admin", Guid.Empty))));
         var now = maintenance.Line();
         var again = Maintenance(paths).Line();
@@ -280,7 +280,7 @@ static class Services
     }
 
     // The same, a save that has failed before.
-    private static async Task LateSaveChecks(Action<string, bool, string?> check, MaintenanceService maintenance, HeldSave held)
+    private static async Task LateSaveChecks(Action<string, bool, string?> check, MaintenanceService maintenance, HeldSave held, string file)
     {
         // The try a minute later: one at a time, and the check goes on without waiting for one under way.
         held.Ends.Reset();
@@ -303,6 +303,18 @@ static class Services
         held.Ends.Set();
         var unsavedAgain = await changing;
         check("maint: a change after a save that failed is told as failed only once its own save has", fresh is { Message: "Another", Unsaved: null } && unsavedAgain is { Unsaved: not null, Saving: false }, $"{fresh.Unsaved} / {unsavedAgain.Unsaved}");
+
+        // Jellyfin stops while a save is under way, then after one that failed: the file ends with the state.
+        held.Ends.Reset();
+        var last = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Last", "now", null));
+        await held.Writing.WaitAsync();
+        var stopping = maintenance.StopAsync(CancellationToken.None);
+        var waits = !stopping.IsCompleted;
+        held.Ends.Set();
+        await Task.WhenAll(last, stopping);
+        Directory.Delete(file);
+        await maintenance.StopAsync(CancellationToken.None);
+        check("maint: Jellyfin's stop waits for a save under way, and tries one that failed once more", waits && File.Exists(file) && File.ReadAllText(file).Contains("\"Last\"", StringComparison.Ordinal), $"{waits} {File.Exists(file)}");
     }
 
     // Turned off while the viewers are being told that it came on.
@@ -361,9 +373,12 @@ static class Services
         {
             threw = ex.Message;
         }
+        finally
+        {
+            stop.Cancel();
+            await flicker;
+        }
 
-        stop.Cancel();
-        await flicker;
         check("maint: a playback that ends as maintenance mode comes on doesn't stop it halfway", threw is null, $"{looks} {threw}");
     }
 
@@ -372,7 +387,7 @@ static class Services
     private static async Task SlowFilesChecks(Action<string, bool, string?> check, string root)
     {
         var paths = TwoCopies.PathsIn(root);
-        foreach (var file in new[] { "history.json", "failing-tasks.json", "stopping.json" })
+        foreach (var file in new[] { "history.json", "failing-tasks.json" })
         {
             Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), file));
         }
@@ -408,18 +423,6 @@ static class Services
         await health.StopAsync(CancellationToken.None);
         health.Dispose();
         check("health: while the failing tasks' file is being written, a task ends and the health check goes on", ended && (await checking).FailedTasks.Count == 1, $"{ended}");
-
-        // Jellyfin stops, and its wait for its services is over.
-        held.Ends.Reset();
-        using var over = new CancellationTokenSource();
-        over.Cancel();
-        var restart = Restart(paths, NoPlugins, Fake<IServerApplicationHost>.Of((_, _) => null), seen: held.Seen);
-        var stopping = Task.Run(() => StopAsync(restart, over.Token));
-        await held.Writing.WaitAsync();
-        var stopped = await Soon(stopping);
-        held.Ends.Set();
-        await stopping;
-        check("restart: a drive that doesn't answer doesn't hold Jellyfin's stop longer than it waits for its services", stopped, null);
     }
 
     // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
@@ -1742,7 +1745,7 @@ static class Services
         coming.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
         foreach (var stopping in new[] { due, coming })
         {
-            await StopAsync(stopping);
+            Private(stopping, "OnStopping")();
             Private(stopping, "OnTick")();
         }
 
@@ -1766,7 +1769,7 @@ static class Services
         var (later, laterRestarts) = CountingRestarts();
         var taken = Restart(TwoCopies.PathsIn(Path.Combine(root, "taken")), NoPlugins, true, null, later);
         var took = taken.RestartSoon("admin", "now");
-        await StopAsync(taken);
+        Private(taken, "OnStopping")();
         await Task.Delay(700);
         check("restart: Jellyfin stopping another way just after a restart now was taken: the restart doesn't follow, the shutdown stays one",
             took && laterRestarts() == 0, $"took: {took}, {laterRestarts()} restarts");
@@ -1782,7 +1785,7 @@ static class Services
         var asked = Restart(TwoCopies.PathsIn(Path.Combine(root, "sent")), NoPlugins, true, null, sent);
         asked.RestartSoon("admin", "now");
         await TwoCopies.Until(() => sentRestarts() > 0);
-        await StopAsync(asked);
+        Private(asked, "OnStopping")();
         var named = asked.History.TakeStopping();
         check("restart: a restart now that went ahead: its stop names who asked, and how",
             sentRestarts() == 1 && named is { By: "admin", How: "now" }, $"{sentRestarts()} restarts, by {named?.By} ({named?.How})");
@@ -1807,7 +1810,7 @@ static class Services
         var restartAfter = shut.RestartSoon("admin", "now");
         var planAfter = shut.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
         await TwoCopies.Until(() => calls().Length > 0);
-        await StopAsync(shut);
+        Private(shut, "OnStopping")();
         var named = shut.History.TakeStopping();
         check("shutdown: the endpoint shuts Jellyfin down once (no restart), and its stop names who asked",
             answer is NoContentResult && calls() == "Shutdown" && named is { By: "admin", How: "now" }, $"{answer.GetType().Name}, calls: {calls()}, by {named?.By} ({named?.How})");
@@ -1826,11 +1829,11 @@ static class Services
         var (late, lateCalls) = CountingStops();
         var stopping = Restart(TwoCopies.PathsIn(Path.Combine(root, "stopping")), NoPlugins, true, null, late);
         var took = stopping.ShutdownSoon("admin");
-        await StopAsync(stopping); // Jellyfin's own restart (or update, or docker stop) within the 500 ms
+        Private(stopping, "OnStopping")(); // Jellyfin's own restart (or update, or docker stop) within the 500 ms
         await Task.Delay(700);
         var theirs = stopping.History.TakeStopping();
         var gone = Restart(TwoCopies.PathsIn(Path.Combine(root, "gone")), NoPlugins, true, null, late);
-        await StopAsync(gone);
+        Private(gone, "OnStopping")();
         var afterStop = Api(gone, "admin").Shutdown();
         await Task.Delay(700);
         check("shutdown: Jellyfin stopping another way just after it was taken: no Shutdown call (it would make a restart a shutdown), and the stop names nobody",
@@ -1949,13 +1952,6 @@ static class Services
 
     private static async Task<bool> Soon(Task task) => await Task.WhenAny(task, Task.Delay(5000)) == task;
 
-    // Jellyfin stops: its callback, then its services' stop, which waits for the record.
-    private static async Task StopAsync(RestartService restart, CancellationToken over = default)
-    {
-        Private(restart, "OnStopping")();
-        await restart.StopAsync(over);
-    }
-
     private static SessionInfo Converting(string id, TranscodingInfo info)
     {
         var session = Playing(id);
@@ -2003,7 +1999,7 @@ static class Services
     internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) =>
         Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system, liveTv, recordings);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null, Action<string>? seen = null) => new(
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) => new(
         system ?? Fake<ISystemManager>.Of((_, _) => null),
         host,
         sessions ?? NoSessions,
@@ -2013,7 +2009,7 @@ static class Services
         Fake<IHostApplicationLifetime>.Of((_, _) => null),
         liveTv ?? [],
         recordings ?? Fake<IRecordingsManager>.Of((_, _) => null),
-        seen is null ? NullLogger<RestartService>.Instance : new Lines<RestartService>([], seen));
+        NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
     private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, DriveReads? drives = null, Action<string>? seen = null) => new(

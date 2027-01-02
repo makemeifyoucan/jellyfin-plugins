@@ -126,7 +126,7 @@ static class MaintenanceGate
         var caught = new List<string>();
         var gateLog = new List<string>();
         var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.AddSingleton(network).AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton(events).AddSingleton<ILogger<MaintenanceStartupFilter>>(new Lines<MaintenanceStartupFilter>(gateLog)).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
+            services => services.AddSingleton(network).AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton(events).AddSingleton(signIns).AddSingleton<ILogger<MaintenanceStartupFilter>>(new Lines<MaintenanceStartupFilter>(gateLog)).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
             services => services.AddSingleton<IStartupFilter>(Throws(thrown)), null, typeof(MaintenanceGate).Assembly);
         try
         {
@@ -146,7 +146,7 @@ static class MaintenanceGate
             await ModeChecks(check, maintenance, http, baseUrl);
             signIns.Clear();
             var offSignIn = await Request(http, HttpMethod.Post, baseUrl + "/Users/AuthenticateByName", body: Named("viewer"), app: "Phone");
-            check("gate: off, a sign-in is Jellyfin's alone", offSignIn.StatusCode == HttpStatusCode.OK && signIns.Said() == "viewer/session", $"{Seen(offSignIn)} {signIns.Said()}");
+            check("gate: off, a sign-in is Jellyfin's alone", offSignIn.StatusCode == HttpStatusCode.OK && signIns.Said() == "viewer/check viewer/token", $"{Seen(offSignIn)} {signIns.Said()}");
         }
         finally
         {
@@ -320,7 +320,7 @@ static class MaintenanceGate
         signIns.Clear();
         var adminIn = await ByName("admin");
         var onViewers = await ByName("admin", token: "viewer");
-        check("sign-in: an administrator's goes by, where a viewer is signed in too, and is Jellyfin's alone", In(adminIn) && In(onViewers) && signIns.Said() == "admin/session admin/session", $"{Seen(adminIn)} {Seen(onViewers)} {signIns.Said()}");
+        check("sign-in: an administrator's goes by, where a viewer is signed in too, and is Jellyfin's alone", In(adminIn) && In(onViewers) && signIns.Said() == "admin/check admin/token admin/check admin/token", $"{Seen(adminIn)} {Seen(onViewers)} {signIns.Said()}");
 
         signIns.Clear();
         var wrong = await Whole(await ByName("viewer", "wrong"));
@@ -507,7 +507,7 @@ sealed class Around(Func<HttpContext, RequestDelegate, Task> middleware) : IStar
     };
 }
 
-// Jellyfin's password check, faked: "right" is everyone's. Each is noted, as the one a new session comes from or not.
+// Jellyfin's password check, faked: "right" is everyone's. Each is noted, and each token made.
 public sealed class SignIns
 {
     public const string Right = "right";
@@ -524,6 +524,13 @@ public sealed class SignIns
 
     public string Said() => string.Join(" ", _checked);
 
+    // As Jellyfin's SessionManager once it knows who it is: a new token.
+    public AuthenticationResult Session(User user)
+    {
+        _checked.Add(user.Username + "/token");
+        return Answer(user.Id, user.Username);
+    }
+
     public static AuthenticationResult Answer(Guid id, string? name) => new() { User = new UserDto { Id = id, Name = name }, AccessToken = "new" };
 
     // As Jellyfin's SessionManager.AuthenticateDirect: a token without a password check.
@@ -537,7 +544,7 @@ public sealed class SignIns
     // what a sign-in plugin knows and changes counts ("newcomer", "viewer@mail", "promoted", "demoted").
     public Task<User?> Check(string name, string? password, bool session, User[] everyone)
     {
-        _checked.Add(name + (session ? "/session" : "/check"));
+        _checked.Add(name + (session ? "/check" : "/check-no-session"));
         var user = name == "newcomer" ? new User(name, "provider", "reset") : everyone.FirstOrDefault(u => u.Username == (name == "viewer@mail" ? "viewer" : name));
         if (name is "promoted" or "demoted")
         {
@@ -551,7 +558,7 @@ public sealed class SignIns
 // Jellyfin's sign-in actions (12.4's UserController.cs), with what its session manager does for them.
 [ApiController]
 [Route("Users")]
-public sealed class SignInActions(IUserManager users, IAuthorizationContext auth, IEventManager events) : ControllerBase
+public sealed class SignInActions(IUserManager users, IAuthorizationContext auth, IEventManager events, SignIns signIns) : ControllerBase
 {
     [HttpPost("{userId}/Authenticate")]
     public async Task<ActionResult<AuthenticationResult>> AuthenticateUser([FromRoute, Required] Guid userId, [FromQuery, Required] string pw)
@@ -573,7 +580,7 @@ public sealed class SignInActions(IUserManager users, IAuthorizationContext auth
             throw new AuthenticationException("Invalid username or password entered.");
         }
 
-        return SignIns.Answer(user.Id, user.Username);
+        return signIns.Session(user);
     }
 
     [HttpPost("AuthenticateWithQuickConnect")]
