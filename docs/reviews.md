@@ -5,26 +5,26 @@ How to review a batch, a whole plugin or a document. When each is due: `CLAUDE.m
 ## A batch's review, by rounds
 
 For code, tests, tools and docs alike:
-1. **Round 1:** `/code-review xhigh` on the whole batch. `high` instead when every job in the batch is an S (the
-   `effort` in its item) that can't affect playback, saved places, files or settings; when in doubt, `xhigh`. A
-   release's review and a whole plugin's always start at `xhigh`.
+1. **Round 1:** `/code-review xhigh` on the whole batch. `high` instead when every job in the batch is an S, as built
+   and by its item's `effort`, that can't affect playback, saved places, media or stored files, settings, or whether
+   Jellyfin opens; when in doubt, `xhigh`. A release's review and a whole plugin's always start at `xhigh`.
 2. **Fix** what the round found (*Findings*). The fix of an error or a gap starts with a test that fails on the reviewed
    code, or the probe that showed the finding, or, for a statement in a document, its source read again. A missing test
    is itself the fix; a nit's fix needs none.
-3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or, before the
-   final round, step 5's last commit), so that it sees that round's fixes alone, where most new errors are. Repeat steps
-   2 and 3 until a fix round finds only nits or none, at most three before the final round, which reads the third one's
-   fixes.
-4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, fix it (step 2), then run
-   an extra round: a fix round on those fixes. When that finds more than nits, fix it and run a second extra round, the
+3. **Fix round:** `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or, before the final
+   round, step 5's last commit), so that it sees that round's fixes alone, where most new errors are. Repeat steps 2 and
+   3 until a fix round finds only nits or none, at most three before the final round, which reads the third one's fixes.
+4. **Final round:** `/code-review high` on the whole batch. When it finds more than nits, fix it (step 2), then run an
+   extra round: a fix round on those fixes. When that finds more than nits, fix it and run a second extra round, the
    last. Run both without asking whether to.
 5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
-   fix the second round's ones there as step 2 says, then replace the area with something simpler (not with
-   `/simplify`) instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
-   and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. Commit both
-   before that round's other fixes. Before the final round, the next fix round starts after them. The final round, or
-   after it the extra round, sees them with the rest. A redesign is not this: it becomes an item, or a question for the
-   user (for a limit, always the question).
+   fix the second round's ones there as step 2 says, then replace the area with something simpler (not with `/simplify`)
+   instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first, and a probe
+   where reading doesn't settle it (named in the message); for a document, a plainer statement. `CLAUDE.md` *Which kind
+   of fix* says how to choose; a choice that changes behaviour is a fix, with a failing test, not a *Simplify*, and one
+   the user would notice is asked first. Commit both before that round's other fixes. Before the final round, the next
+   fix round starts after them. The final round, or after it the extra round, sees them with the rest. A redesign is not
+   this: it becomes an item, or a question for the user (for a limit, always the question).
 
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
