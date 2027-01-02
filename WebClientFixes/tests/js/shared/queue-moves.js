@@ -13,7 +13,7 @@ const { filmItem, jellyfinPlayback, liveChannels, songItem } = require('./playba
 // opts.other: Jellyfin's audio player is another plugin's; opts.book: another plugin's player takes the books; opts.syncPlay: in a SyncPlay group; opts.moves: a
 // Jellyfin that moves the queue's place as Next is pressed; opts.errorDelay: how long Jellyfin waits before it
 // handles a failed play (100 ms in 12.4), 0 if not given.
-// press(keys): Next or Previous by the bar (N, P) or by a key, which names no player (n, p), 20 ms apart.
+// tap(i): the queue's entry i picked. press(keys): Next or Previous by the bar (N, P) or by a key, which names no player (n, p), 20 ms apart.
 const PRESSES = { N: pm => pm.nextTrack(pm.getCurrentPlayer()), P: pm => pm.previousTrack(pm.getCurrentPlayer()), n: pm => pm.nextTrack(), p: pm => pm.previousTrack() };
 async function nextTwices(fixes, opts = {}) {
     const starts = [];
@@ -60,6 +60,7 @@ async function nextTwices(fixes, opts = {}) {
         songs: n => list(i => songItem('song' + i), n), films: n => list(i => filmItem('film' + i), n),
         playing: async (items, startIndex) => { pm.play({ items, startIndex }); await answer(); },
         next: () => pm.nextTrack(pm.getCurrentPlayer()), previous: () => pm.previousTrack(pm.getCurrentPlayer()),
+        tap: i => pm.setCurrentPlaylistItem(pm._playQueueManager.getPlaylist()[i].PlaylistItemId, pm.getCurrentPlayer()),
         press: async keys => { for (const key of keys) { PRESSES[key](pm); await wait(20); } },
         finishes: async () => { t.media.finish(t.audio._mediaElement); await until(() => pm.held('user'), 30000); },
         goesOn: async () => { pm.release('user'); await wait(50); },

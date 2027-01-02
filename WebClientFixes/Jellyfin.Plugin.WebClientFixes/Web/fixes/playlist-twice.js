@@ -95,11 +95,10 @@ function playlistAsked(query) {
 // Jellyfin's own answer to that request (theirs), with the copies it left out: held, the ids of all the playlist holds, tells
 // them. What Jellyfin leaves out for this user stays out (a missing episode, an item of a library closed to them).
 function withCopies(theirs, held, query) {
-    var items = Object.create(null), rows = Object.create(null);
+    var items = Object.create(null), met = Object.create(null);
     theirs.Items.forEach(function (item) { items[item.Id] = item; });
-    held.forEach(function (id) { rows[id] = true; });
-    var ids = Object.keys(items), all = held.filter(function (id) { return items[id]; });
-    if (all.length === ids.length || !ids.every(function (id) { return rows[id]; })) {
+    var ids = Object.keys(items), all = held.filter(function (id) { return items[id] && (met[id] = true); });
+    if (all.length === ids.length || Object.keys(met).length < ids.length) {
         return theirs; // nothing twice; or the playlist changed between the two
     }
     if (theirs.Items.length > ids.length) {
@@ -123,11 +122,11 @@ var PLAYLIST_WAITS = 2000; // for the playlist's ids, once Jellyfin's answer is 
 // too. They are waited for a little: the playlist plays without them.
 function askPlaylist(api, query, answer) {
     var held = api.getJSON(api.getUrl('Playlists/' + query.ParentId)).catch(noop);
-    var late = answer.then(function () {
-        return new Promise(function (resolve) { setTimeout(resolve, PLAYLIST_WAITS); });
-    });
-    return Promise.all([answer, Promise.race([held, late])]).then(function (answers) {
-        return (answers[1] && attempt('ApiClient.getItems', withCopies, [answers[0], answers[1].ItemIds, query])) || answers[0];
+    return answer.then(function (theirs) {
+        var late = new Promise(function (resolve) { setTimeout(resolve, PLAYLIST_WAITS); });
+        return Promise.race([held, late]).then(function (playlist) {
+            return (playlist && attempt('ApiClient.getItems', withCopies, [theirs, playlist.ItemIds, query])) || theirs;
+        });
     });
 }
 

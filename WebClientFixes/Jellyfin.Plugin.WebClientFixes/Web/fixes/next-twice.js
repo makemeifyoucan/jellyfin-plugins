@@ -16,10 +16,11 @@
 //    Jellyfin's own players whose queue playbackManager runs, with a song it started in hand or such a load under way, and
 //    another queue entry to go to that is a song for one of them (not the one playing, as with Repeat One). The call goes
 //    on unchanged; the entry, the place it is asked from, the player and the time are kept.
-// 2. A Next or Previous during that load (30 s at most), for such a player or, as it may have been let go
-//    (skipped-load), for none, isn't passed on to Jellyfin: it is counted in what is owed, Next one way and Previous the
-//    other, never past either end of the queue. The fixes that stepped into these two after this one (next-stop,
-//    early-pause) still see it, as they do without this fix: a press is an ask to play to them, kept back or not.
+// 2. A Next or Previous during that load (30 s at most, but for a picked entry that waits for the server), for such a
+//    player or, as it may have been let go (skipped-load), for none, isn't passed on to Jellyfin: it is counted in
+//    what is owed, Next one way and Previous the other, never past either end of the queue. The fixes that stepped
+//    into these two after this one (next-stop, early-pause) still see it, as they do without this fix: a press is an
+//    ask to play to them, kept back or not.
 // 3. When that entry starts in that player (playbackstart, the queue's place at the entry) and the player isn't
 //    paused, nextTrack or previousTrack is called once, a microtask after the start is announced (onPlaybackStarted
 //    has returned, 3398; no timer, so with the page hidden too). That call is a pressed one as any (rule 1), and what
@@ -97,9 +98,9 @@ function pressedPlayer(pm, player) {
 // Whether item is for a player of Jellyfin's, as Jellyfin picks one (getPlayer, 3054): a book of a queue can be for another
 // plugin's. The options say that no play asks (playAsks).
 function forJellyfin(pm, item) {
-    return jellyfinPlayer(pm.getPlayers().filter(function (p) {
+    return jellyfinPlayer(pm.getPlayers().find(function (p) {
         return p.isLocalPlayer && p.canPlayMediaType(item.MediaType) && (!p.canPlayItem || p.canPlayItem(item, {}));
-    })[0]);
+    }));
 }
 
 // Rules 1, 2 and 5, at a nextTrack, previousTrack or setCurrentPlaylistItem (name; args: its arguments): whether it is kept

@@ -110,7 +110,7 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
                 given(held);
                 if (opts.refuses) { throw new Error('403'); }
                 if (opts.late) { await wait(opts.late); }
-                return /\/Items/.test(url) ? { Items: holds.slice(0, +(/Limit=(\d+)/.exec(url) || [0, 1e9])[1]).map(Id => ({ Id, PlaylistItemId: Id })), TotalRecordCount: holds.length } : { ItemIds: holds.filter(id => id !== opts.newer) };
+                return { ItemIds: holds.filter(id => id !== opts.newer) };
             }
         });
     } });

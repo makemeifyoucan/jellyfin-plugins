@@ -269,7 +269,7 @@ test('next-twice', async check => {
             const t = await nextTwices(fixes);
             await t.playing(t.songs(6), 1);
             if (opts.after) { await t.press('NN'); }
-            t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[n].PlaylistItemId, t.pm.getCurrentPlayer());
+            t.tap(n);
             await wait(20);
             await t.press(keys);
             await t.settle();
@@ -295,7 +295,7 @@ test('next-twice', async check => {
     for (const how of ['pick', 'next']) {
         const t = await nextTwices('f=next-stop,skipped-load,next-twice', { book: true });
         await t.playing([songItem('song1'), Object.assign(songItem('book1'), { Type: 'AudioBook' }), songItem('song3')], 0);
-        if (how === 'next') { t.next(); } else { t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[1].PlaylistItemId, t.pm.getCurrentPlayer()); }
+        if (how === 'next') { t.next(); } else { t.tap(1); }
         await wait(20);
         const before = t.reached();
         t.next(); await wait(20);
