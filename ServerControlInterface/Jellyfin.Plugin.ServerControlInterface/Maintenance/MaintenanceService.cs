@@ -186,18 +186,17 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         lock (_lock)
         {
             wasOn = _state.On;
-            var finishing = finish && !wasOn ? Finishing(viewers, now) : []; // first: nothing has changed should it throw
-            _state.On = true;
-            _state.Message = text;
-            _state.UntilUtc = untilUtc;
             if (!wasOn)
             {
+                _state.Finishing = finish ? Finishing(viewers, now) : []; // first: nothing has changed should it throw
                 _state.Mode = finish ? "finish" : "now";
                 _state.SinceUtc = now;
                 _state.By = by;
-                _state.Finishing = finishing;
             }
 
+            _state.On = true;
+            _state.Message = text;
+            _state.UntilUtc = untilUtc;
             _on = true;
             saving = _file.SaveAsync(); // awaited at the end: the viewers are refused from now on, so each is told, and stopped, now
         }
@@ -331,7 +330,15 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 }
                 else if (_state.Finishing.Count > 0)
                 {
-                    var playing = _sessions.Sessions.Select(s => (s.DeviceId, s.UserId, Item: s.NowPlayingItem)).Where(s => s.Item is not null).Select(s => (s.DeviceId, s.UserId, s.Item.Id.ToString("N"))).ToList();
+                    var playing = new List<(string DeviceId, Guid UserId, string ItemId)>();
+                    foreach (var s in _sessions.Sessions)
+                    {
+                        if (s.NowPlayingItem is { } item) // read once, as in Finishing
+                        {
+                            playing.Add((s.DeviceId, s.UserId, item.Id.ToString("N")));
+                        }
+                    }
+
                     foreach (var d in MaintenanceRules.Prune(_state.Finishing, playing, DateTime.UtcNow))
                     {
                         _logger.LogInformation("Server Control Interface: {Device} finished; maintenance mode keeps it out now", d.Name);

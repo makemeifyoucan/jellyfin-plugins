@@ -524,11 +524,13 @@ public sealed class SignIns
 
     public string Said() => string.Join(" ", _checked);
 
+    public static AuthenticationResult Answer(Guid id, string? name) => new() { User = new UserDto { Id = id, Name = name }, AccessToken = "new" };
+
     // As Jellyfin's SessionManager.AuthenticateDirect: a token without a password check.
     public Task<AuthenticationResult> Direct(AuthenticationRequest request)
     {
         _checked.Add(request.Username + "/direct");
-        return Task.FromResult(new AuthenticationResult { User = new UserDto { Id = request.UserId, Name = request.Username }, AccessToken = "new" });
+        return Task.FromResult(Answer(request.UserId, request.Username));
     }
 
     // As Jellyfin's UserManager.AuthenticateUser (12.4's UserManager.cs:536): no such name throws, a wrong password is null;
@@ -571,12 +573,12 @@ public sealed class SignInActions(IUserManager users, IAuthorizationContext auth
             throw new AuthenticationException("Invalid username or password entered.");
         }
 
-        return new AuthenticationResult { User = new UserDto { Id = user.Id, Name = user.Username }, AccessToken = "new" };
+        return SignIns.Answer(user.Id, user.Username);
     }
 
     [HttpPost("AuthenticateWithQuickConnect")]
     public ActionResult<AuthenticationResult> AuthenticateWithQuickConnect([FromBody, Required] Quick request)
-        => users.GetUserByName(request.Secret) is { } user ? new AuthenticationResult { User = new UserDto { Id = user.Id, Name = user.Username }, AccessToken = "new" } : throw new KeyNotFoundException("no such request");
+        => users.GetUserByName(request.Secret) is { } user ? SignIns.Answer(user.Id, user.Username) : throw new KeyNotFoundException("no such request");
 
     public sealed class ByName
     {

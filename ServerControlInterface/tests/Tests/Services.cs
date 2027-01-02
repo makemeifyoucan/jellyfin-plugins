@@ -233,14 +233,11 @@ static class Services
         using var held = new HeldSave();
         var told = new List<string>();
         var viewers = new[] { Playing("one"), Playing("two") };
-        var sessions = Fake<ISessionManager>.Of((m, args) =>
+        var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
         {
-            if (m.Name == nameof(ISessionManager.SendMessageCommand))
-            {
-                return Reach(told, (string)args![1]!, (CancellationToken)args[3]!);
-            }
-
-            return m.Name == "get_Sessions" ? viewers : null;
+            nameof(ISessionManager.SendMessageCommand) => Reach(told, (string)args![1]!, (CancellationToken)args[3]!),
+            "get_Sessions" => viewers,
+            _ => null
         });
         var maintenance = Maintenance(paths, sessions, seen: held.Seen);
         var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
@@ -334,32 +331,35 @@ static class Services
     // A viewer's playback that ends just as maintenance mode comes on: its item is there at the first look, then gone.
     private static async Task EndingCheck(Action<string, bool, string?> check, string root)
     {
-        var ending = Playing("one");
-        var looks = 0;
-        ending.DeviceId = "tv";
-        var maintenance = Maintenance(TwoCopies.PathsIn(root), Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { ending } : null));
+        var ending = Playing("one", connected: false);
+        var viewers = Enumerable.Repeat(ending, 20000).ToArray(); // as many looks as that each time it comes on
+        var maintenance = Maintenance(TwoCopies.PathsIn(root), Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? viewers : null));
+        using var begun = new ManualResetEventSlim();
         using var stop = new CancellationTokenSource();
         var flicker = Task.Run(() =>
         {
             var item = ending.NowPlayingItem;
+            begun.Set();
             while (!stop.IsCancellationRequested)
             {
                 ending.NowPlayingItem = null;
                 ending.NowPlayingItem = item;
             }
         });
+        begun.Wait();
         string? threw = null;
-        for (; looks < 300 && threw is null; looks++)
+        var looks = 0;
+        try
         {
-            try
+            for (; looks < 3; looks++)
             {
                 await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
                 await maintenance.TurnOffAsync("admin", Guid.Empty);
             }
-            catch (NullReferenceException ex)
-            {
-                threw = ex.Message;
-            }
+        }
+        catch (NullReferenceException ex)
+        {
+            threw = ex.Message;
         }
 
         stop.Cancel();
@@ -372,7 +372,7 @@ static class Services
     private static async Task SlowFilesChecks(Action<string, bool, string?> check, string root)
     {
         var paths = TwoCopies.PathsIn(root);
-        foreach (var file in new[] { "history.json", "failing-tasks.json" })
+        foreach (var file in new[] { "history.json", "failing-tasks.json", "stopping.json" })
         {
             Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), file));
         }
@@ -408,6 +408,18 @@ static class Services
         await health.StopAsync(CancellationToken.None);
         health.Dispose();
         check("health: while the failing tasks' file is being written, a task ends and the health check goes on", ended && (await checking).FailedTasks.Count == 1, $"{ended}");
+
+        // Jellyfin stops, and its wait for its services is over.
+        held.Ends.Reset();
+        using var over = new CancellationTokenSource();
+        over.Cancel();
+        var restart = Restart(paths, NoPlugins, Fake<IServerApplicationHost>.Of((_, _) => null), seen: held.Seen);
+        var stopping = Task.Run(() => StopAsync(restart, over.Token));
+        await held.Writing.WaitAsync();
+        var stopped = await Soon(stopping);
+        held.Ends.Set();
+        await stopping;
+        check("restart: a drive that doesn't answer doesn't hold Jellyfin's stop longer than it waits for its services", stopped, null);
     }
 
     // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
@@ -1003,6 +1015,12 @@ static class Services
             following.Dispose();
         }
 
+        async Task StopAsync()
+        {
+            await following.StopAsync(CancellationToken.None);
+            await GoneAsync();
+        }
+
         void Run(TaskCompletionStatus status, DateTime? startedUtc = null)
         {
             executing?.Invoke(null, new GenericEventArgs<IScheduledTaskWorker>(scan)); // as Jellyfin does: with the last run's result still there
@@ -1025,8 +1043,7 @@ static class Services
         Run(TaskCompletionStatus.Failed);
         var afterSuccess = await TaskAlertAsync();
         var startedBefore = DateTime.UtcNow;
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         check("alerts: a task that succeeds and fails again between two checks is told again, one that goes on failing isn't",
             firstAlert is not null && goingOn == firstAlert && afterSuccess is not null && afterSuccess != firstAlert, $"{firstAlert} {goingOn} {afterSuccess}");
         check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null && executing is null, null);
@@ -1036,8 +1053,7 @@ static class Services
         var afterRestart = await TaskAlertAsync();
         await following.StartAsync(CancellationToken.None);
         Run(TaskCompletionStatus.Completed);
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         var failedSince = await TaskAlertAsync();
@@ -1049,41 +1065,35 @@ static class Services
         // when the task runs again before the first check.
         following = Follow();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         following = Follow();
         await following.StartAsync(CancellationToken.None);
         var noRun = await TaskAlertAsync();
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         var afterOff = await TaskAlertAsync();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         await following.StartAsync(CancellationToken.None);
         Run(TaskCompletionStatus.Failed);
         var ranFirst = await TaskAlertAsync();
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         check("alerts: a task that failed while the plugin was off is told, one that didn't run meanwhile isn't told again",
             noRun == failedSince && afterOff is not null && afterOff != noRun && ranFirst is not null && ranFirst != afterOff, $"{failedSince} {noRun} {afterOff} {ranFirst}");
         // On for a moment only, no check run: the times are kept for the next start to compare.
         following = Follow();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         following = Follow();
         var afterMoment = await TaskAlertAsync();
         await GoneAsync();
@@ -1102,8 +1112,7 @@ static class Services
             stoppedBy = ex.Message;
         }
 
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         check("alerts: following the tasks' runs never stops one", stoppedBy is null, stoppedBy);
         var others = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, tasks: Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? new[] { unreadable, scan } : null));
         string checkedOthers;
@@ -1138,8 +1147,7 @@ static class Services
         await TaskAlertAsync();
         Run(TaskCompletionStatus.Failed);
         var again = await TaskAlertAsync();
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         check("alerts: ...and is told once more when it fails again", again is not null && again != readable, $"{readable} {again}");
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
@@ -1150,8 +1158,7 @@ static class Services
         Directory.Delete(failingFile);
         await TaskAlertAsync();
         startedBefore = DateTime.UtcNow;
-        await following.StopAsync(CancellationToken.None);
-        await GoneAsync();
+        await StopAsync();
         Run(TaskCompletionStatus.Failed, startedBefore);
         following = Follow();
         var savedLater = await TaskAlertAsync();
@@ -1735,7 +1742,7 @@ static class Services
         coming.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
         foreach (var stopping in new[] { due, coming })
         {
-            Private(stopping, "OnStopping")();
+            await StopAsync(stopping);
             Private(stopping, "OnTick")();
         }
 
@@ -1759,7 +1766,7 @@ static class Services
         var (later, laterRestarts) = CountingRestarts();
         var taken = Restart(TwoCopies.PathsIn(Path.Combine(root, "taken")), NoPlugins, true, null, later);
         var took = taken.RestartSoon("admin", "now");
-        Private(taken, "OnStopping")();
+        await StopAsync(taken);
         await Task.Delay(700);
         check("restart: Jellyfin stopping another way just after a restart now was taken: the restart doesn't follow, the shutdown stays one",
             took && laterRestarts() == 0, $"took: {took}, {laterRestarts()} restarts");
@@ -1775,7 +1782,7 @@ static class Services
         var asked = Restart(TwoCopies.PathsIn(Path.Combine(root, "sent")), NoPlugins, true, null, sent);
         asked.RestartSoon("admin", "now");
         await TwoCopies.Until(() => sentRestarts() > 0);
-        Private(asked, "OnStopping")();
+        await StopAsync(asked);
         var named = asked.History.TakeStopping();
         check("restart: a restart now that went ahead: its stop names who asked, and how",
             sentRestarts() == 1 && named is { By: "admin", How: "now" }, $"{sentRestarts()} restarts, by {named?.By} ({named?.How})");
@@ -1800,7 +1807,7 @@ static class Services
         var restartAfter = shut.RestartSoon("admin", "now");
         var planAfter = shut.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
         await TwoCopies.Until(() => calls().Length > 0);
-        Private(shut, "OnStopping")();
+        await StopAsync(shut);
         var named = shut.History.TakeStopping();
         check("shutdown: the endpoint shuts Jellyfin down once (no restart), and its stop names who asked",
             answer is NoContentResult && calls() == "Shutdown" && named is { By: "admin", How: "now" }, $"{answer.GetType().Name}, calls: {calls()}, by {named?.By} ({named?.How})");
@@ -1819,11 +1826,11 @@ static class Services
         var (late, lateCalls) = CountingStops();
         var stopping = Restart(TwoCopies.PathsIn(Path.Combine(root, "stopping")), NoPlugins, true, null, late);
         var took = stopping.ShutdownSoon("admin");
-        Private(stopping, "OnStopping")(); // Jellyfin's own restart (or update, or docker stop) within the 500 ms
+        await StopAsync(stopping); // Jellyfin's own restart (or update, or docker stop) within the 500 ms
         await Task.Delay(700);
         var theirs = stopping.History.TakeStopping();
         var gone = Restart(TwoCopies.PathsIn(Path.Combine(root, "gone")), NoPlugins, true, null, late);
-        Private(gone, "OnStopping")();
+        await StopAsync(gone);
         var afterStop = Api(gone, "admin").Shutdown();
         await Task.Delay(700);
         check("shutdown: Jellyfin stopping another way just after it was taken: no Shutdown call (it would make a restart a shutdown), and the stop names nobody",
@@ -1942,6 +1949,13 @@ static class Services
 
     private static async Task<bool> Soon(Task task) => await Task.WhenAny(task, Task.Delay(5000)) == task;
 
+    // Jellyfin stops: its callback, then its services' stop, which waits for the record.
+    private static async Task StopAsync(RestartService restart, CancellationToken over = default)
+    {
+        Private(restart, "OnStopping")();
+        await restart.StopAsync(over);
+    }
+
     private static SessionInfo Converting(string id, TranscodingInfo info)
     {
         var session = Playing(id);
@@ -1989,7 +2003,7 @@ static class Services
     internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) =>
         Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system, liveTv, recordings);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) => new(
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null, Action<string>? seen = null) => new(
         system ?? Fake<ISystemManager>.Of((_, _) => null),
         host,
         sessions ?? NoSessions,
@@ -1999,7 +2013,7 @@ static class Services
         Fake<IHostApplicationLifetime>.Of((_, _) => null),
         liveTv ?? [],
         recordings ?? Fake<IRecordingsManager>.Of((_, _) => null),
-        NullLogger<RestartService>.Instance);
+        seen is null ? NullLogger<RestartService>.Instance : new Lines<RestartService>([], seen));
 
     // Jellyfin started (core startup completed) unless said otherwise.
     private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, DriveReads? drives = null, Action<string>? seen = null) => new(

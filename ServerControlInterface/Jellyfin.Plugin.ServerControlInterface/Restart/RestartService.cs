@@ -33,6 +33,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private readonly IRecordingsManager _recordings;
     private readonly ILiveTvService? _recorder; // Jellyfin's own (12.4's DefaultLiveTvService.cs:32): another's records without Jellyfin
     private readonly ILogger<RestartService> _logger;
+    private volatile Task _stopNoted = Task.CompletedTask; // the write of the stop's record
     private readonly object _lock = new();
     private Timer? _timer;
     private DateTime _lastPlanCheck;
@@ -121,10 +122,12 @@ public sealed class RestartService : IHostedService, IDisposable
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
         Timers.Stop(_timer);
-        return Task.CompletedTask;
+
+        // No longer than Jellyfin waits for its services: a drive may not answer.
+        await _stopNoted.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     public void Dispose()
@@ -445,7 +448,7 @@ public sealed class RestartService : IHostedService, IDisposable
 
             record.AtUtc = DateTime.UtcNow;
             record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
-            History.WriteStopping(record);
+            _stopNoted = Task.Run(() => History.WriteStopping(record)); // StopAsync waits for it
         }
         catch (Exception ex)
         {
