@@ -593,8 +593,9 @@ function lookAt(w) {
 //    Stop does it (stopEmpty), or nothing could be played after it.
 // 5. After five minutes, by the clock (a phone may have slept through them), Jellyfin has a refusal, and gives its
 //    message.
-// 6. An entry taken out of the queue meanwhile gives way to the next one. Any other change of the queue leaves what
-//    waits alone, as it does what loads: it plays, and the queue goes on from its new place.
+// 6. An entry taken out of the queue meanwhile gives way to the queue's next one, and the presses made since count from
+//    that (next-twice). Any other change of the queue leaves what waits alone, as it does what loads: it plays, and the
+//    queue goes on from its new place.
 // Left to Jellyfin:
 // - a server that goes away between an episode's or a film's request and the ones that follow (PlaybackInfo, by
 //   XMLHttpRequest, and the stream), or between a song's last one and its stream: under a second;
@@ -932,10 +933,8 @@ function queueMovedOn(pm, move) {
         return false;
     }
     if (queue.getNextItemInfo()) {
-        var owed = nextsOwed;
         dropMove();
-        moveQueue(pm, 'nextTrack', move.player);
-        nextsOwed = nextLoad ? owed : 0; // what was pressed meanwhile counts from that one (next-twice)
+        moveQueue(pm, 'nextTrack', move.player, nextsOwed);
     } else {
         endMoveWait(pm);
     }

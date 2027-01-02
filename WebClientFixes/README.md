@@ -415,10 +415,10 @@ What counts, for each fix:
   already at the loading entry. A Jellyfin that fixes it another way reads as the bug: a plugin release retires the fix then (`FixedIn`).
 - `next-repeat`: not checked. On a Jellyfin that moves on by itself the fix changes nothing, until a plugin release
   retires it (`FixedIn`).
-- `playlist-twice`: items put in the play queue that repeat an id. The bug: entries of the queue left sharing one.
-  A clean pass: each has its own. And a playlist played that holds an item twice: Jellyfin's own answer with the item
-  once is the bug. A clean pass is both right, in one visit: the answer with its copies, and an id for each in the queue; nothing where no copy is due among the 300 that Play asks for, or Shuffle has 300
-  different ones.
+- `playlist-twice`: items put in the play queue that repeat an id. The bug: entries of the queue left sharing one. And a
+  playlist played that holds an item twice. The bug: Jellyfin's own answer has the item once. A clean pass is both right,
+  in one visit: the answer with its copies, then an id for each in the queue. Nothing is told where no copy is due among
+  the 300 that Play asks for, or Shuffle has 300 different ones.
 - `old-segments`: not checked. Whether Jellyfin forgets the segments itself doesn't show. A plugin release retires it once
   Jellyfin does (`FixedIn`).
 - `next-episode-box`: not checked. A box first asked for in the outro may be Jellyfin waiting for it, or a seek past the

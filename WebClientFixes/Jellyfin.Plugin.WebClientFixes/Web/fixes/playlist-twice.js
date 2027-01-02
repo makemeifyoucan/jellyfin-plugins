@@ -50,8 +50,8 @@ function sharingEntries(list) {
 var playGaveCopies = false; // whether a playlist's Play has come with the copies from Jellyfin itself
 
 // After the queue, holding held before, took items: its entries sharing an id told apart (the bug), or, where items
-// repeated one, none left sharing noted (a clean pass). An entry it held keeps its id wherever the new ones went: a
-// load under way is known by it (next-twice).
+// repeated one and a playlist's Play has come with its copies, none left sharing noted (a clean pass). An entry it held
+// keeps its id wherever the new ones went: a load under way is known by it (next-twice).
 function setApart(queue, held, items) {
     var list = queue.getPlaylist();
     if (!sharingEntries(list).length) {

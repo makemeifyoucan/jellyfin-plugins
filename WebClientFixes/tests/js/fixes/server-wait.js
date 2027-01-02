@@ -1384,7 +1384,7 @@ test('server-wait', async check => {
         ['entry 2 picked, then a key held down: two at most', [pickOf(2), t => { for (let i = 0; i < 20; i++) { t.next(); } }], 'song4'],
         ['entry 5 picked, then Next: nothing after it', [pickOf(5), next], 'song5'],
         ['Next, then Previous: back where it was', [next, previous], 'song1'],
-        ['entry 4 picked, Next, and that entry removed: the Next counts from the one in its place', [pickOf(4), next, remove(4)], 'song3'],
+        ['entry 4 picked, Next, and that entry removed: the Next counts from the queue\'s next one', [pickOf(4), next, remove(4)], 'song3'],
         ['Next, Previous, and Next', [next, previous, next], 'song2'],
         ['Next pressed twice, then Previous', [next, next, previous], 'song1'],
         ['Previous from a picked one, then again', [pickOf(4), previous, previous], 'song2']

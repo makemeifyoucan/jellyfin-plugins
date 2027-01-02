@@ -91,7 +91,8 @@ test('playlist-twice', async check => {
 // else its query has), on a server whose playlist p1 holds `holds`. Its two addresses: Items?ParentId= gives each item once
 // (opts.fixed: each copy) but for those this user can't play (opts.lacks), Playlists/p1 the id of each row (opts.refuses:
 // nothing; opts.late: after so long; opts.newer: an item more). opts.dropped: both given up, as server-wait does for a newer
-// pick. asked: what was asked for; took: how long it took.
+// pick. The answer is then put in a queue that gives each entry an id of its own (opts.sharedIds: its item's, as 12.4 has
+// it). asked: what was asked for; took: how long it took.
 const ownPlay = async (fixes, holds, more, opts = {}) => {
     const asked = [], given = over => { if (over) { throw new Error('dropped'); } };
     let held = !!opts.dropped; // what is asked for in the play's own turn
