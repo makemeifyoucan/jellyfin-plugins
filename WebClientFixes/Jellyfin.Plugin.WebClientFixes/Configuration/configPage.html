@@ -33,6 +33,7 @@
         #WebClientFixesPage .checkboxContainer { margin: 0; }
         #WebClientFixesPage .emby-checkbox-label { height: auto; min-height: 2.35em; margin: 0; padding-top: .35em; padding-bottom: .35em; }
         #WebClientFixesPage .checkboxFieldDescription { padding-left: 2.6em; }
+        #WebClientFixesPage .infoBanner:empty,
         #WebClientFixesPage .wcfUnsaved:empty,
         #WebClientFixesPage .wcfNone:empty { display: none; }
         #WebClientFixesPage .wcfPanel > .checkboxContainer + .checkboxContainer { margin-top: .75em; padding-top: .75em; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
@@ -91,7 +92,7 @@
                 <p class="wcfIntro">Works around bugs in Jellyfin's web client, which the Android app also runs, until Jellyfin fixes
                     them. The fixes apply to all media: music, video and audiobooks.</p>
 
-                <div class="infoBanner hide" id="wcfAllOff" role="status"></div>
+                <div class="infoBanner" id="wcfAllOff" role="status"></div>
 
                 <div class="paperList wcfPanel">
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -1090,23 +1091,17 @@
             // All fixes off, in the settings as last loaded or saved.
             function allOff() { return !!stored && !on(stored, 'UseFixes'); }
 
-            // A check or a watch: both wait while all fixes are off.
-            function waits(f) { return allOff() && (kind(f) === 'checking' || kind(f) === 'watching'); }
-
             // Words always carry the state; the dot marks a fix being checked or watched. A fix that is simply on says nothing:
-            // its switch does.
+            // its switch does. While all fixes are off, a check and a watch wait.
             function state(f) {
-                if (waits(f)) {
-                    return muted(kind(f) === 'checking' ? 'Check waiting until the fixes are on' : 'Off, and not watching for the bug until the fixes are on');
-                }
                 switch (kind(f)) {
                     case 'off': return muted('Off');
-                    case 'checking': return lines([DOT + 'On, checking until ' + esc(day(f.Until)), small(f.Waiting
+                    case 'checking': return allOff() ? muted('Check waiting until the fixes are on') : lines([DOT + 'On, checking until ' + esc(day(f.Until)), small(f.Waiting
                         ? 'Waiting for ' + esc(f.Waiting)
                         : 'Jellyfin handled it ' + f.Clean + ' of ' + f.CleanNeeded + ' times, on ' + f.CleanDays + ' of ' + f.DaysNeeded +
                             ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices'),
                         f.NeedsAgreement && small('Still needs a report from an administrator or a second user')]);
-                    case 'watching': return DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
+                    case 'watching': return allOff() ? muted('Off, and not watching for the bug until the fixes are on') : DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
                     case 'retired': return muted('Retired');
                     default: return allOff() && f.ProtectsFiles ? 'On: it protects your files' : '';
                 }
@@ -1116,15 +1111,12 @@
             function summary(list) {
                 var n = { on: 0, checking: 0, watching: 0, retired: 0, off: 0 };
                 list.forEach(function (f) { n[kind(f)]++; });
-                var parts = Object.keys(n).filter(function (k) { return n[k] || k === 'on'; }).map(function (k) {
+                var kept = list.filter(function (f) { return f.ProtectsFiles && kind(f) === 'on'; }).length;
+                var parts = allOff() ? ['all off' + (kept ? ' but ' + kept : '')] : Object.keys(n).filter(function (k) { return n[k] || k === 'on'; }).map(function (k) {
                     return n[k] + ' ' + (k === 'watching' ? 'watching for the bug' : k);
                 });
                 var version = list[0] && list[0].JellyfinVersion;
                 var needed = list.filter(function (f) { return f.VersionCount; }).length;
-                if (allOff()) {
-                    var kept = list.filter(function (f) { return f.ProtectsFiles && kind(f) === 'on'; }).length;
-                    parts = [kept ? 'all off but ' + kept : 'all off'];
-                }
                 return (version ? 'Jellyfin ' + esc(version) + ' · ' : '') + parts.join(', ') + '. ' + (needed || 'None') +
                     ' stepped in on this version: a fix with nothing beside it hasn\'t been needed yet.';
             }
@@ -1166,7 +1158,7 @@
                     ? '<button is="emby-button" type="button" class="raised wcfRestore"><span>Turn back on</span></button>' : '';
                 row.querySelector('.wcfResult').innerHTML = lines([
                     f ? state(f) : '',
-                    f && f.Reason && f.Enabled && !waits(f) ? small(esc(f.Reason)) : '',
+                    f && f.Reason && f.Enabled ? small(esc(f.Reason)) : '',
                     unsaved(row.querySelector('input[type="checkbox"]')),
                     f ? stepped(f) : '',
                     back]);
@@ -1207,7 +1199,6 @@
                     q('wcfSummary').innerHTML = summary(list);
                 }
                 var since = list[0] && list[0].AllOffSince;
-                q('wcfAllOff').classList.toggle('hide', !allOff());
                 q('wcfAllOff').textContent = !allOff() ? '' : (since ? 'The fixes have been off since ' + day(since) : 'The fixes are off') +
                     ', except those that keep Jellyfin from deleting your files. Turn on Use the fixes and save to have them back.';
             }

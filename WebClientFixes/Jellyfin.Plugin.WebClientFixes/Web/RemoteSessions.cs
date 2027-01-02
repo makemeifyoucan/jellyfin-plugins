@@ -116,7 +116,7 @@ public class RemoteSessionsListener : DispatchProxy, IAsyncDisposable
                     Connection = _connections.GetValue(connection, c => RemoteSessionsConnection.Before(c, _sessions))
                 }
             ];
-            if (message.MessageType == SessionMessageType.SessionsStart && Plugin.Config is { UseFixes: true, FixRemoteSessions: true })
+            if (message.MessageType == SessionMessageType.SessionsStart && FixRetirement.ModeNow(RemoteSessions.FixId) is not null)
             {
                 return Start(message.Connection.AuthorizationInfo, (WebSocketMessageInfo)args[0]!);
             }

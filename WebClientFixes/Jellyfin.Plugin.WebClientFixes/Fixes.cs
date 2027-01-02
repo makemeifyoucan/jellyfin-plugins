@@ -138,5 +138,7 @@ public static class FixCatalog
         new FixInfo("keep-sign-in", "Signed out when the server can't answer for a moment", "kept the saved sign-in, which jellyfin-web forgets when the server can't answer its check at start-up for a moment (jellyfin-web #8905)", c => c.FixKeepSignIn, None)
     };
 
-    public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
+    private static readonly Dictionary<string, FixInfo> ById = All.ToDictionary(f => f.Id);
+
+    public static FixInfo? Find(string id) => ById.GetValueOrDefault(id);
 }

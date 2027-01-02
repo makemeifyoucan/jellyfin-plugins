@@ -162,7 +162,7 @@ run(async () => {
     {
         const s = await open('ok', 'ok');
         const use = on => { s.q('UseFixes').checked = on; s.change('UseFixes'); };
-        const shows = id => !s.q(id).classList.contains('hide');
+        const shows = id => !s.q(id).classList.contains('hide') && s.q(id).textContent !== '';
         check('all off: Use the fixes is the first switch, on by default, with no notice while it is', s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('UseFixes') && s.q('UseFixes').checked && !shows('wcfAllOff'));
         s.q('FixPauseKey').checked = false;
         s.change('FixPauseKey');
@@ -171,7 +171,7 @@ run(async () => {
         use(false);
         check('all off: turned off and not saved, it says so, and nothing reloads', /Turns off when you save/.test(s.q('wcfUseFixesNote').innerHTML) && s.reloads === 0 && !shows('wcfAllOff'), s.q('wcfUseFixesNote').innerHTML);
         // The server's status once it is saved: since when, and the fixes that stay on.
-        const off = [...STATUS, { Id: 'delete-folder', Enabled: true, Mode: 'Active', Count: 0, VersionCount: 0, ProtectsFiles: true }, { Id: 'wake-audio', Enabled: true, Mode: 'Watching', Until: '2026-12-31T00:00:00Z', Reason: 'until 2026-12-31', Count: 0, VersionCount: 0 }]
+        const off = [...STATUS, { Id: 'delete-folder', Enabled: true, Mode: 'Active', Count: 0, VersionCount: 0, ProtectsFiles: true }, { Id: 'wake-audio', Enabled: true, Mode: 'Watching', Until: '2026-12-31T00:00:00Z', Count: 0, VersionCount: 0 }]
             .map(f => ({ ...f, JellyfinVersion: '12.5.0', AllOffSince: '2026-12-20T12:00:00Z' }));
         s.w.ApiClient.getJSON = () => Promise.resolve(off);
         await s.save();
@@ -180,7 +180,7 @@ run(async () => {
         check('all off: a notice says so, and since when', shows('wcfAllOff') && s.q('wcfAllOff').textContent.includes('off since ' + new Date('2026-12-20T12:00:00Z').toLocaleDateString()), s.q('wcfAllOff').textContent);
         check('all off: the summary counts none as on but those that protect files', s.summary().startsWith('Jellyfin 12.5.0 · all off but 1. 1 stepped in'), s.summary());
         check('all off: a fix that protects files says it is on', /On: it protects your files/.test(s.said('delete-folder')), s.said('delete-folder'));
-        check('all off: a check and a watch say they wait, and give no end date', /Check waiting/.test(s.said('native-subtitles')) && /not watching/.test(s.said('wake-audio')) && !/until [\d<]|2026/.test(s.said('wake-audio')), s.said('wake-audio'));
+        check('all off: a check and a watch say they wait, and give no end date', /Check waiting/.test(s.said('native-subtitles')) && /not watching/.test(s.said('wake-audio')) && !/until \d/.test(s.said('wake-audio')), s.said('wake-audio'));
         use(true);
         await s.save();
         check('all off: turned on again and saved, this page reloads, and the notice goes', s.saved[2].UseFixes === true && s.reloads === 2 && !shows('wcfAllOff'), s.reloads);

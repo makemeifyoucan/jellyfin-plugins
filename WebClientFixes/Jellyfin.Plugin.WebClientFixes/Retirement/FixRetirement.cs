@@ -116,11 +116,11 @@ public sealed class FixRetirement
                     var s = State(info.Id);
                     if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && info.IsOn(config) && info.Checks != FixCatalog.None)
                     {
-                        SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix, until {(now + CheckFor):yyyy-MM-dd} at the latest");
+                        SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix");
                     }
                     else if (s.Mode == FixMode.Watching)
                     {
-                        SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin was upgraded to {shown}: off, and devices watch for the bug again until {(now + WatchFor):yyyy-MM-dd}");
+                        SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin was upgraded to {shown}: off, and devices watch for the bug again");
                     }
                 }
             }
@@ -463,8 +463,7 @@ public sealed class FixRetirement
         if (s.Clean >= CleanNeeded && s.CleanDays.Count >= DaysNeeded && devices >= DevicesNeeded && s.Agreed)
         {
             s.FixedOn = version;
-            var until = now + WatchFor;
-            SetMode(info, s, FixMode.Watching, now, until, $"Jellyfin {version} handled it by itself {s.Clean} times on {s.CleanDays.Count} days, on {devices} devices: off, and devices watch for the bug until {until:yyyy-MM-dd}");
+            SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin {version} handled it by itself {s.Clean} times on {s.CleanDays.Count} days, on {devices} devices: off, and devices watch for the bug");
         }
         else
         {
@@ -494,7 +493,6 @@ public sealed class FixRetirement
             if (s.Until is { } until && waited > TimeSpan.Zero)
             {
                 s.Until = until + waited;
-                s.Reason = s.Reason?.Replace($"{until:yyyy-MM-dd}", $"{s.Until:yyyy-MM-dd}", StringComparison.Ordinal); // the reason names the end
             }
         }
 
@@ -617,7 +615,7 @@ public sealed class FixRetirement
             s.Trusted = false;
         }
 
-        _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}: {Reason}", info.Name, mode, reason);
+        _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}{End}: {Reason}", info.Name, mode, until is null ? string.Empty : $" until {until:yyyy-MM-dd} at the latest", reason);
     }
 
     // A fix switched on: as retirement has it, or Active while automatic retirement is off.

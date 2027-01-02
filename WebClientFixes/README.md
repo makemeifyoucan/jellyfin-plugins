@@ -565,8 +565,8 @@ they are on again.
   ends, and on again each ends as much later as it waited (`OffSince` in `retirement.json`). One that a Jellyfin upgrade
   starts meanwhile has its full 30 days from when the fixes are on again.
 - **In the code:** `PluginConfiguration.EnabledFixes` gives the page no fix, so nothing is added to it, and
-  `FixRetirement.ModeNow`, which every fix on the server asks before it acts, gives null. A fix on the server that reads
-  its own switch first, to keep something ready or to hook a request, reads `UseFixes` there too.
+  `FixRetirement.ModeNow`, which every fix on the server asks before it acts, gives null. A fix that hooks
+  every request reads its switch and `UseFixes` first (`parental-refusal`), which costs less.
 
 ## How it works
 

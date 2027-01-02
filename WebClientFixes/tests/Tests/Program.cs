@@ -3139,7 +3139,7 @@ await PluginScriptsTests.Run((name, ok, detail) => Check(name, ok, detail), id =
 
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
-AllOffTests.Run((name, ok, detail) => Check(name, ok, detail), dir);
+AllOffTests.Run((name, ok, detail) => Check(name, ok, detail), (name, clock) => Retirement("alloff-" + name, clock: clock));
 LongIdTests.Run((name, ok, detail) => Check(name, ok, detail), Retirement("late-stop"));
 
 // ---------------- app-script-cache on the server: the Android app's main script request with a new URL at every start
@@ -4007,10 +4007,13 @@ Check("copies: a settings file that can't be read: the defaults, logged once, th
 File.Copy(readableFile, unreadableFile, true);
 var beforeMinute = OffIn(copyC);
 var unreadAt = In(copyC, typeof(Plugin)).GetField("_unreadAt", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+var toldC = new List<MediaBrowser.Model.Plugins.BasePluginConfiguration>();
+pluginC.GetType().GetProperty("ConfigurationChanged")!.SetValue(pluginC, new EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>((_, c) => toldC.Add(c)));
 unreadAt.SetValue(pluginC, (long)unreadAt.GetValue(pluginC)! - 61_000); // a minute later
 Check("copies: ...read again a minute later, once it can be: its settings, and said so",
     beforeMinute.Length == 0 && OffIn(copyC) == "FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
     beforeMinute + " " + string.Join(" | ", linesC));
+Check("copies: ...and told as a save is, once: retirement knew only the defaults", toldC.Count == 1 && ReferenceEquals(toldC[0], ((IHasPluginConfiguration)pluginC).Configuration), $"{toldC.Count}");
 
 File.WriteAllText(unreadableFile, "garbage");
 linesC.Clear();

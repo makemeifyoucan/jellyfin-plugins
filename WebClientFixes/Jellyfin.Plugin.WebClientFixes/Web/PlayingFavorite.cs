@@ -123,9 +123,9 @@ public sealed class PlayingFavoriteService : IHostedService
             return;
         }
 
-        if (Plugin.Config is not { UseFixes: true, FixPlayingFavorite: true })
+        if (FixRetirement.ModeNow(FixId) is null)
         {
-            Forget(); // what was remembered may be out of date once it is back on
+            Forget(); // off or retired: what was remembered may be out of date once it is back on
             return;
         }
 
@@ -147,12 +147,6 @@ public sealed class PlayingFavoriteService : IHostedService
     // A save that may set the favourite: the user's choice, remembered while sessions of theirs play the item.
     private void Chosen(Guid userId, BaseItem item, bool favorite)
     {
-        if (FixRetirement.ModeNow(FixId) is null)
-        {
-            Forget(); // retired
-            return;
-        }
-
         // The sessions of the user playing the item, each with its copy of it and whether that copy has another favourite:
         // its next report would write that back. The copy just saved through was refreshed by the save.
         var copies = new List<Copy>();

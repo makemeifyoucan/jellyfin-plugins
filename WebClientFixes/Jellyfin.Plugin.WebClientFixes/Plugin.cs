@@ -247,6 +247,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     private void ReadAgain()
     {
+        PluginConfiguration? settings;
         lock (_settingsLock)
         {
             if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < ReadAgainAfterMs)
@@ -254,7 +255,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 return; // read or saved meanwhile, or tried just now
             }
 
-            if (TryRead(ConfigurationFilePath, out var settings, out _))
+            if (TryRead(ConfigurationFilePath, out settings, out _))
             {
                 Configuration = settings;
                 Volatile.Write(ref _unreadAt, 0);
@@ -264,6 +265,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             {
                 Volatile.Write(ref _unreadAt, Environment.TickCount64);
             }
+        }
+
+        if (settings is not null)
+        {
+            ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement noted the defaults at start-up
         }
     }
 
