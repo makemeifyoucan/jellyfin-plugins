@@ -29,6 +29,7 @@ static class AllOffTests
         Waits();
         Edges();
         Unread();
+        UnreadThenOn();
         OnInTheFile();
     }
 
@@ -129,6 +130,23 @@ static class AllOffTests
         check("all off: a reason from before this version no longer names an end, which can move", Of(r, "wake-audio").Reason!.EndsWith("still needs this fix", StringComparison.Ordinal), Of(r, "wake-audio").Reason);
     }
 
+    // ...and the file, once read, has a fix on that was off: the upgrade's check starts then.
+    private static void UnreadThenOn()
+    {
+        var config = new PluginConfiguration { WakeAudio = false };
+        var r = open("unreadon");
+        r.OnStartup(Before, config);
+        r.OnStartup(After, null);
+        config.WakeAudio = true;
+        r.SwitchesChanged(config);
+        check("settings unread at an upgrade, a fix on in them: checked once they are read", Of(r, "wake-audio").Mode == FixMode.Checking && Of(r, "stale-player").Mode == FixMode.Checking, $"{Of(r, "wake-audio").Mode}");
+        config.WakeAudio = false;
+        r.SwitchesChanged(config);
+        config.WakeAudio = true;
+        r.SwitchesChanged(config);
+        check("settings read: a fix switched on later is simply on", Of(r, "wake-audio").Mode == FixMode.Active, $"{Of(r, "wake-audio").Mode}");
+    }
+
     // Jellyfin upgraded, and a fix switched on in the settings file, while it was stopped: checked as any other.
     private static void OnInTheFile()
     {
@@ -157,7 +175,7 @@ static class AllOffTests
         r.OnStartup(Before, null);
         check("settings unread after going back to an older Jellyfin: the fix it needs is back on", Of(r, "stale-player").Mode == FixMode.Active && r.JellyfinVersion == "12.4.0", $"{Of(r, "stale-player").Mode} {r.JellyfinVersion}");
         r.SwitchesChanged(config);
-        check("settings unread, then read: nothing else changes", Of(r, "stale-player").Mode == FixMode.Active && Of(r, "wake-audio").Mode == FixMode.Active, null);
+        check("settings unread, then read: the older Jellyfin's fixes stay on", Of(r, "stale-player").Mode == FixMode.Active && Of(r, "wake-audio").Mode == FixMode.Active, null);
     }
 
     // Enough clean passes, from an administrator, for the fix to be turned off and watched.

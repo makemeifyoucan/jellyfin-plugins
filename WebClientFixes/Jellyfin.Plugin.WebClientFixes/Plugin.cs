@@ -232,7 +232,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         lock (_settingsLock)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
+            var whole = ConfigurationFilePath + ".tmp"; // as JsonFile.Write: a write that fails halfway leaves the file as it was
+            File.WriteAllBytes(whole, buffer.ToArray());
+            File.Move(whole, ConfigurationFilePath, true);
         }
     }
 
@@ -280,7 +282,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         if (settings is not null)
         {
-            ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement waits for it (RetirementService)
+            ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement went by the switches it noted last (FixRetirement.OnStartup)
         }
     }
 

@@ -457,6 +457,11 @@ pagesDown.OnStartup(new Version(12, 8, 0), pconf);
 Check("0.15 retire: going back below the Jellyfin that fixed it switches it back on", S(pagesDown, "dashboard-pages").Mode == FixMode.Active);
 pagesDown.OnStartup(new Version(12, 9, 1), pconf);
 Check("0.15 retire: ...and up past it again retires it again", S(pagesDown, "dashboard-pages").Mode == FixMode.Retired, S(pagesDown, "dashboard-pages").Reason);
+var pagesBackup = Retirement("pages3", knownPages);
+pagesBackup.OnStartup(new Version(12, 9, 0), pconf);
+pagesBackup.OnStartup(new Version(12, 8, 0), new PluginConfiguration { AutoRetire = false });
+pagesBackup.OnStartup(new Version(12, 9, 1), pconf);
+Check("0.34 retire: ...also when older settings, with AutoRetire off, were put back with the older Jellyfin", S(pagesBackup, "dashboard-pages").Mode == FixMode.Retired, S(pagesBackup, "dashboard-pages").Reason);
 var pagesOff = Retirement("pagesoff", knownPages);
 pagesOff.OnStartup(new Version(12, 9, 0), new PluginConfiguration { AutoRetire = false });
 Check("0.15 retire: with AutoRetire off a FixedIn retires nothing", S(pagesOff, "dashboard-pages").Mode == FixMode.Active);
@@ -4030,17 +4035,18 @@ unreadAt.SetValue(pluginC, (long)unreadAt.GetValue(pluginC)! - 61_000); // a min
 Check("copies: ...read again a minute later, once it can be: its settings, and said so",
     beforeMinute.Length == 0 && OffIn(copyC) == "UseFixes,FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
     beforeMinute + " " + string.Join(" | ", linesC));
-Check("copies: ...and told as a save is, once: retirement knew only the defaults", toldC.Count == 1 && ReferenceEquals(toldC[0], ((IHasPluginConfiguration)pluginC).Configuration), $"{toldC.Count}");
+Check("copies: ...and told as a save is, once: retirement went by the switches it noted last", toldC.Count == 1 && ReferenceEquals(toldC[0], ((IHasPluginConfiguration)pluginC).Configuration), $"{toldC.Count}");
 
 Check("all off: settings that can't be read at start-up: retirement goes by those it noted last, the fixes still off since then", waitedC && OffSinceC() == offSince && VersionC() == "12.5.0", $"{waitedC} {OffSinceC()} {VersionC()}");
 // A change told late, after a newer one: it goes by the settings in force.
 var staleC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
 ((EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>)pluginC.GetType().GetProperty("ConfigurationChanged")!.GetValue(pluginC)!)(pluginC, staleC);
 Check("all off: a change told after a newer one: retirement goes by the settings in force", OffSinceC() == offSince, $"{OffSinceC()}");
-// A save whose write fails changes nothing, as the page then says: retirement and the fixes go by the same settings.
+// A save whose write fails (a full disk, say) changes nothing, as the page then says: written whole beside the file, then
+// put in its place and in force.
 var writtenC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
-File.Delete(unreadableFile);
-Directory.CreateDirectory(unreadableFile);
+var wholeC = File.ReadAllText(unreadableFile);
+Directory.CreateDirectory(unreadableFile + ".tmp");
 var threwC = false;
 try
 {
@@ -4051,8 +4057,8 @@ catch (Exception)
     threwC = true;
 }
 
-Directory.Delete(unreadableFile);
-Check("copies: a save whose write fails says so, and changes nothing", threwC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
+Directory.Delete(unreadableFile + ".tmp");
+Check("copies: a save whose write fails says so and changes nothing: the file whole, the settings and retirement as they were", threwC && File.ReadAllText(unreadableFile) == wholeC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
 await serviceC.StopAsync(default);
 ((IDisposable)serviceC).Dispose();
 

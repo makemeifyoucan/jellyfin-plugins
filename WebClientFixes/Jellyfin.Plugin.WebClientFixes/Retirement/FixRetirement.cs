@@ -56,6 +56,9 @@ public sealed partial class FixRetirement
     private readonly IReadOnlyList<FixInfo> _catalog;
     private Version? _jellyfin;
 
+    // The start-up so far went by the switches noted last: once the settings are read it is gone through again.
+    private bool _unread;
+
     public FixRetirement(IApplicationPaths paths, ILogger<FixRetirement> logger)
         : this(JsonFile.PathFor(paths, "retirement.json"), logger, () => DateTime.UtcNow)
     {
@@ -108,6 +111,7 @@ public sealed partial class FixRetirement
         {
             jellyfin = Normalize(jellyfin);
             _jellyfin = jellyfin;
+            _unread = config is null;
             var now = _now();
             if (config is not null)
             {
@@ -141,7 +145,6 @@ public sealed partial class FixRetirement
                     var fixedOn = ParseVersion(s.FixedOn);
                     if (s.Mode is FixMode.Watching or FixMode.Retired && (fixedOn is null || jellyfin < fixedOn))
                     {
-                        s.FixedInApplied = null;
                         SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}, older than {Display(fixedOn) ?? "the version"} that handled the bug: switched back on");
                     }
                     else if (s.Mode == FixMode.Checking)
@@ -168,7 +171,11 @@ public sealed partial class FixRetirement
             {
                 var s = State(info.Id);
                 var fixedIn = Display(info.FixedIn);
-                if (fixedIn is not null && autoRetire && jellyfin >= Normalize(info.FixedIn!) && s.FixedInApplied != fixedIn)
+                if (fixedIn is not null && jellyfin < Normalize(info.FixedIn!))
+                {
+                    s.FixedInApplied = null;
+                }
+                else if (fixedIn is not null && autoRetire && s.FixedInApplied != fixedIn)
                 {
                     s.FixedInApplied = fixedIn;
                     if (s.Mode != FixMode.Retired)
@@ -179,7 +186,8 @@ public sealed partial class FixRetirement
                 }
             }
 
-            _data.LastJellyfinVersion = shown;
+            // Settings unread: an upgrade or a downgrade is still to be gone through by them.
+            _data.LastJellyfinVersion = _unread ? _data.LastJellyfinVersion : shown;
             ExpireLocked(now);
             Save();
         }
@@ -308,6 +316,12 @@ public sealed partial class FixRetirement
     {
         lock (_lock)
         {
+            if (_unread)
+            {
+                OnStartup(_jellyfin!, config); // _unread: set there, with _jellyfin
+                return;
+            }
+
             var now = _now();
             if (NoteAllOffLocked(config, now) | NoteSwitchesLocked(config, now))
             {

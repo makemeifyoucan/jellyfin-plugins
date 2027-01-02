@@ -186,14 +186,14 @@ run(async () => {
         check('all off: saved, this page reloads once: the server has nothing playing on this device', last().UseFixes === false && s.reloads === 1 && s.asked.join() === 'this-device', s.reloads);
         check('all off: the fixes\' own switches are saved as they were', last().FixStalePlayer === true && last().FixPauseKey === false && last().FixNowPlayingStop === false && last().AutoRetire === true);
         const notice = s.q('wcfAllOff').textContent;
-        check('all off: a notice says so, since when, and that one stays on', shows('wcfAllOff') && notice.includes('off since ' + new Date('2026-12-20T12:00:00Z').toLocaleDateString() + ', except those that keep Jellyfin from deleting your files.'), notice);
+        check('all off: a notice says so, since when, and what those that protect files do', shows('wcfAllOff') && notice.includes('off since ' + new Date('2026-12-20T12:00:00Z').toLocaleDateString() + '. Those that keep Jellyfin from deleting your files go by their own switches.'), notice);
         check('all off: the summary counts none as on but those that protect files', s.summary() === 'Jellyfin 12.5.0 · all off but 1. 1 stepped in on this version.', s.summary());
         check('all off: a fix that protects files says it is on, another that it is off, without the reason it would stay on', /On: it protects your files/.test(s.said('delete-folder')) && /Off with all the fixes/.test(s.said('bitrate-cap')) && !/stays on/.test(s.said('bitrate-cap')), s.said('bitrate-cap'));
         check('all off: a check and a watch say they wait, and give no end date', /Check waiting/.test(s.said('native-subtitles')) && /not watching/.test(s.said('wake-audio')) && !/until \d|devices watch/.test(s.said('wake-audio')), s.said('wake-audio'));
         off = off.map(f => ({ ...f, Enabled: !f.ProtectsFiles }));
         s.q('wcfRefresh').click();
         await wait(5);
-        check('all off: with those that protect files switched off too, the notice names none', !/except/.test(s.q('wcfAllOff').textContent) && /all off\. /.test(s.summary()), s.q('wcfAllOff').textContent);
+        check('all off: with those that protect files switched off too, the summary counts none as on', /all off\. /.test(s.summary()), s.q('wcfAllOff').textContent);
         // The settings fail to load, the status doesn't: the status says it.
         const load = s.w.ApiClient.getPluginConfiguration;
         s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('500'));
@@ -240,6 +240,13 @@ run(async () => {
         await s.save();
         check('all off: another device changed it, and another switch: saving one here leaves both, shows them, and reloads nothing', last().UseFixes === true && last().FixShuffleOrder === false && last().FixPauseKey === true && s.q('UseFixes').checked && !s.q('FixShuffleOrder').checked && s.reloads === 4, s.reloads);
 
+        // Switched and put back before any save, then changed on another device: not this page's to write.
+        set('FixHomeRows', false);
+        set('FixHomeRows', true);
+        server.FixHomeRows = false;
+        await s.save();
+        check('page: a switch put back before a save isn\'t written over another device\'s change, and shows it', server.FixHomeRows === false && !s.q('FixHomeRows').checked, server.FixHomeRows);
+
         // A save that fails, and one that ends after the page was left.
         const update = s.w.ApiClient.updatePluginConfiguration;
         s.w.ApiClient.updatePluginConfiguration = () => Promise.reject(new Error('500'));
@@ -268,6 +275,13 @@ run(async () => {
         const between = [server.FixPauseKey, s.q('FixPauseKey').checked, /Turns on when you save/.test(s.said('pause-key'))].join();
         await s.save();
         check('page: a switch put back while its save is under way: one save at a time, and the next one writes it', between === 'false,true,true' && server.FixPauseKey === true && s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), `${between} ${server.FixPauseKey}`);
+        go = slow();
+        const button = s.q('WebClientFixesForm').querySelector('[type="submit"]');
+        button.focus();
+        await s.save();
+        check('page: Save keeps the focus while it saves: a remote or keyboard stays where it was', !button.disabled && s.w.document.activeElement === button);
+        go();
+        await wait(20);
         // Left and shown again before a save ends: what the server had before it isn't shown as a change.
         go = slow(false);
         set('FixPauseKey', false);
@@ -307,7 +321,7 @@ run(async () => {
         s.w.ApiClient.getJSON = () => Promise.reject(new Error('500'));
         s.q('wcfRefresh').click();
         await wait(5);
-        check('all off: the status failed, the notice still says that some stay on', /except those that keep Jellyfin from deleting your files/.test(s.q('wcfAllOff').textContent), s.q('wcfAllOff').textContent);
+        check('all off: the status failed, the notice says the same', /go by their own switches/.test(s.q('wcfAllOff').textContent), s.q('wcfAllOff').textContent);
         s.w.ApiClient.getJSON = getStatus;
         const before = s.reloads;
         use(true);
