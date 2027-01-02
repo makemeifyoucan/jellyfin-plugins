@@ -594,8 +594,9 @@ function lookAt(w) {
 // 5. After five minutes, by the clock (a phone may have slept through them), Jellyfin has a refusal, and gives its
 //    message.
 // 6. An entry taken out of the queue meanwhile gives way to the queue's next one; the presses counted from it are
-//    dropped (next-twice). Any other change of the queue leaves what waits alone, as it does what loads: it plays, and the
-//    queue goes on from its new place.
+//    dropped (next-twice): counted from another entry, a Previous would go back to the song that played. Any other
+//    change of the queue leaves what waits alone, as it does what loads: it plays, and the queue goes on from its new
+//    place.
 // Left to Jellyfin:
 // - a server that goes away between an episode's or a film's request and the ones that follow (PlaybackInfo, by
 //   XMLHttpRequest, and the stream), or between a song's last one and its stream: under a second;

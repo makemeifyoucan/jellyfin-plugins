@@ -292,6 +292,12 @@ test('next-twice', async check => {
             continue;
         }
         check('next-twice: ' + fixes + ': Next as a song picked in the queue loads goes on from that one', next.place() === 5 && quiet(next), next.detail());
+        const gone = await nextTwices(fixes); // the song that loads taken out of the queue: Jellyfin would go on from its start
+        await gone.playing(gone.songs(5), 2);
+        gone.next(); await wait(20); gone.next();
+        gone.pm.removeFromPlaylist([gone.pm._playQueueManager.getPlaylist()[3].PlaylistItemId]);
+        await gone.settle();
+        check('next-twice: ' + fixes + ': two Nexts, and the song that loads taken out of the queue: it plays, and nothing after it', gone.starts.join() === 'song3,song4' && quiet(gone), gone.detail());
         const film = await nextTwices(fixes); // picked while a film plays
         await film.playing(film.films(1).concat(film.songs(5)), 0);
         film.tap(3); await wait(20); film.next(); await film.settle();

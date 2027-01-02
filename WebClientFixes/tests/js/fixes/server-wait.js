@@ -1372,6 +1372,7 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     // What was asked for in the queue waits for the server, then Next or Previous: counted from it, a minute on too, and
     // carried out as it starts (next-twice).
+    const remove = i => t => t.pm.removeFromPlaylist([t.pm._playQueueManager.getPlaylist()[i - 1].PlaylistItemId]);
     const pickOf = i => t => t.tap(i - 1), minute = () => wait(55000), next = t => t.next(), previous = t => t.previous();
     for (const [name, moves, want] of [
         ['entry 4 picked, then Next', [pickOf(4), next], 'song5'],
@@ -1383,6 +1384,8 @@ test('server-wait', async check => {
         ['entry 2 picked, then a key held down: two at most', [pickOf(2), t => { for (let i = 0; i < 20; i++) { t.next(); } }], 'song4'],
         ['entry 5 picked, then Next: nothing after it', [pickOf(5), next], 'song5'],
         ['Next, then Previous: back where it was', [next, previous], 'song1'],
+        ['entry 4 picked, Next, and that entry removed: the queue\'s next one', [pickOf(4), next, remove(4)], 'song2'],
+        ['entry 4 picked, Previous, and that entry removed: the queue\'s next one', [pickOf(4), previous, remove(4)], 'song2'],
         ['Next, Previous, and Next', [next, previous, next], 'song2'],
         ['Next pressed twice, then Previous', [next, next, previous], 'song1'],
         ['Previous from a picked one, then again', [pickOf(4), previous, previous], 'song2']

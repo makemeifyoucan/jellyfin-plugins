@@ -143,9 +143,12 @@ function nextTwiceAsk(pm, name, args) {
 
 // Rule 3, at each playbackstart.
 function nextTwiceStart(pm, player) {
-    var load = nextLoad, owed = nextsOwed;
+    var load = nextLoad, owed = nextsOwed, queue = pm._playQueueManager;
     forgetNexts();
-    if (!load || !owed || player !== load.player || pm._playQueueManager.getCurrentPlaylistItemId() !== load.entry || (player.paused() && !pauseWanted)) {
+    if (!load || !owed || player !== load.player || queue.getCurrentPlaylistItemId() !== load.entry || (player.paused() && !pauseWanted)) {
+        return;
+    }
+    if (queue.getCurrentPlaylistIndex() < 0) { // taken out of the queue meanwhile: a Next would go to the queue's first
         return;
     }
     Promise.resolve().then(function () {
