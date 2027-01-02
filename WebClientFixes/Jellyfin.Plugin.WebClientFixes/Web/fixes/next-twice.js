@@ -12,11 +12,11 @@
 // started: Jellyfin never has two loads at once, and each call it gets comes as a song has started. (Media3's
 // ExoPlayerImpl and librespot's spirc move their place at the press, and the next press counts from there; here the
 // place is Jellyfin's, so the fix counts beside it.)
-// 1. A load begins at a nextTrack, previousTrack or setCurrentPlaylistItem (an entry picked in the queue) for one of
-//    Jellyfin's own players whose queue playbackManager runs, with a song it started in hand, such a load under way or
-//    anything server-wait holds, and another queue entry to go to that is a song for one of them (not the one playing,
-//    as with Repeat One). The call goes on unchanged; the entry, the place it is asked from, the player and the time
-//    are kept.
+// 1. A load begins at a nextTrack, previousTrack or setCurrentPlaylistItem (an entry picked in the queue) while one of
+//    Jellyfin's own players whose queue playbackManager runs is current, or such a load under way, with another queue
+//    entry to go to that is a song for one of Jellyfin's (not the one playing, as with Repeat One). Not at a Next of
+//    Jellyfin's own that comes once the song pressed for meanwhile plays: that one loads nothing (skipped-load). The
+//    call goes on unchanged; the entry, the place it is asked from, the entry's player and the time are kept.
 // 2. A Next or Previous during that load (30 s at most, but for what server-wait holds), for such a player or, as it
 //    may have been let go (skipped-load), for none, isn't passed on to Jellyfin: it is counted in what is owed, Next
 //    one way and Previous the other, never past either end of the queue. The fixes that stepped into these two after
@@ -51,7 +51,7 @@
 // limit, playback would go on by all of them after the key's release; with it, by two at most (each load's start
 // carries one out, and the repeats during the next load top the count up again). Its cost: a fourth press and any
 // later one during a single load is lost.
-// Left alone: videos (jellyfin-web calls nextTrack for them itself: upnextdialog.js 112, mediaSegmentManager.ts 55); a
+// Left alone: a video to go to (jellyfin-web calls nextTrack for them itself: upnextdialog.js 112, mediaSegmentManager.ts 55); a
 // SyncPlay group; another plugin's player; a player with a queue of its own.
 // After an upgrade, at rule 2: the queue's place still where the load was asked from is the bug; the place already at
 // the loading entry is Jellyfin having moved it at the press (clean). A Jellyfin that fixes this another way reads as
@@ -102,12 +102,13 @@ function pressedPlayer(pm, player) {
     return player || currentPlayer(pm) || (placeLoading(pm._playQueueManager) >= 0 ? nextLoad.player : null);
 }
 
-// Whether item is for a player of Jellyfin's, as Jellyfin picks one (getPlayer, 3054): a book of a queue can be for another
+// The player of Jellyfin's that item is for, as Jellyfin picks one (getPlayer, 3054), or none: a book of a queue can be for another
 // plugin's. The options say that no play asks (playAsks).
 function forJellyfin(pm, item) {
-    return jellyfinPlayer(pm.getPlayers().find(function (p) {
+    var player = pm.getPlayers().find(function (p) {
         return p.isLocalPlayer && p.canPlayMediaType(item.MediaType) && (!p.canPlayItem || p.canPlayItem(item, {}));
-    }));
+    });
+    return jellyfinPlayer(player) ? player : null;
 }
 
 // Rules 1, 2, 5 and 7, at a nextTrack, previousTrack or setCurrentPlaylistItem (name; args: its arguments): whether it is
@@ -133,8 +134,9 @@ function nextTwiceAsk(pm, name, args) {
     }
     forgetNexts();
     var stream = p.streamInfo, next = queueItemAsked(pm, name, args[0]);
-    if ((loading >= 0 || heldMove || (stream && stream.started && isSong(stream.item))) && isSong(next) && next.PlaylistItemId !== from && forJellyfin(pm, next)) {
-        nextLoad = { entry: next.PlaylistItemId, from: from, player: p, at: Date.now(), own: own, pick: pick };
+    var into = (!own || !stream || stream.ended) && isSong(next) && next.PlaylistItemId !== from && forJellyfin(pm, next);
+    if (into) {
+        nextLoad = { entry: next.PlaylistItemId, from: from, player: into, at: Date.now(), own: own, pick: pick };
     }
     return false;
 }
@@ -172,6 +174,9 @@ function previousClicked(e) {
     }
     if (previousTaken) {
         e.stopImmediatePropagation();
+        if (e.type === 'click') { // jellyfin-web knows by each that the user is there (inputManager.js 251)
+            document.body.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        }
     }
 }
 

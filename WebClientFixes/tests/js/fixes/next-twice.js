@@ -218,6 +218,17 @@ test('next-twice', async check => {
         await sooner.playing(sooner.songs(5), 1);
         await sooner.finishes(); sooner.next(); await wait(20); await sooner.goesOn(); await sooner.settle();
         check('next-twice: ' + fixes + ': a Next before Jellyfin\'s own has come is the one that loads', sooner.place() === 2 && sooner.loads() === 'song2,song3' && sooner.reached() === 1 && quiet(sooner), sooner.detail());
+        if (/skipped/.test(fixes)) {
+            // The user's answer so late that the song pressed for plays by then: Jellyfin's own Next is no load (skipped-load).
+            const overdue = await nextTwices(fixes);
+            await overdue.playing(overdue.songs(5), 1);
+            await overdue.finishes(); overdue.next(); await overdue.settle(); await overdue.goesOn(); await overdue.settle();
+            const plays = overdue.place();
+            overdue.next(); await overdue.settle();
+            check('next-twice: ' + fixes + ': Jellyfin\'s own once the song pressed for plays: the next Next goes on from that song', plays === 2 && overdue.place() === 3 && quiet(overdue), plays + ' ' + overdue.detail());
+            await overdue.ends(); await overdue.settle();
+            check('next-twice: ' + fixes + ': ...and the queue by itself', overdue.place() === 4 && quiet(overdue), overdue.detail());
+        }
         const ending = await nextTwices(fixes);
         await ending.playing(ending.songs(5), 1);
         ending.pm.hold('precheck'); // the connection test, before Jellyfin stops the song for the one asked for
@@ -281,6 +292,10 @@ test('next-twice', async check => {
             continue;
         }
         check('next-twice: ' + fixes + ': Next as a song picked in the queue loads goes on from that one', next.place() === 5 && quiet(next), next.detail());
+        const film = await nextTwices(fixes); // picked while a film plays
+        await film.playing(film.films(1).concat(film.songs(5)), 0);
+        film.tap(3); await wait(20); film.next(); await film.settle();
+        check('next-twice: ' + fixes + ': ...over a film too', film.place() === 4 && quiet(film), film.detail());
         const back = await picked('PP'), none = await picked(''), after = await picked('P', 4, { after: true });
         check('next-twice: ' + fixes + ': ...two Previouses back from it', back.place() === 2 && quiet(back), back.detail());
         check('next-twice: ' + fixes + ': ...with no press it is what plays', none.place() === 4 && none.loads() === 'song2,song5' && quiet(none), none.detail());
@@ -350,8 +365,11 @@ test('next-twice', async check => {
     slow.click(1); await wait(600); slow.pm.currentTime = () => 6000; slow.click(1); await slow.settle();
     check('next-twice: a click once the song before is 5 s in, the one asked for still loading, goes back too', slow.place() === 4 && !slow.seeks && quiet(slow), slow.seeks + ' ' + slow.detail());
     const emptied = await bar('f=next-twice', 6, 0);
+    let heard = 0;
+    emptied.w.document.addEventListener('click', () => { heard++; }); // as jellyfin-web's inputManager (v12.4 251), which tells an idle user by it
     emptied.click(1); await wait(20); emptied.pm.isPlayingAudio = () => false; emptied.click(2); await emptied.settle(); // the player holds nothing by now
     check('next-twice: the second of two clicks, the player already emptied, counts once', emptied.place() === 4 && quiet(emptied), emptied.detail());
+    check('next-twice: a click carried out here still tells the page that the user is there', heard === 2, String(heard));
     const own = await bar('f=next-stop,skipped-load,next-twice', 2);
     await own.ends(); own.click(1); await own.settle();
     check('next-twice: a click as Jellyfin\'s own next song loads goes to the song before the one that ended', own.place() === 1 && own.starts.join() === 'song3,song2' && quiet(own), own.detail());

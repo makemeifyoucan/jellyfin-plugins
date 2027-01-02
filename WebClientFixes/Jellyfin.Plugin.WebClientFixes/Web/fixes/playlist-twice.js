@@ -27,9 +27,10 @@
 // Left alone: a play for another device's player, and a SyncPlay group, whose members fetch its items by their ids, each
 // once (syncPlay/core/QueueCore.js), and would count past them.
 // The queue is playbackManager's, whichever player its entries play in: no player is called or changed.
-// Checking: items put in the queue that repeat an id tell: entries left sharing one are the bug, none a clean pass. So
-// does a playlist played that holds an item twice, by whether Jellyfin's own answer has it twice; nothing where no copy
-// is due among the 300 play asks for, or Shuffle has 300 different ones.
+// Checking: items put in the queue that repeat an id tell: entries left sharing one are the bug. So does a playlist
+// played that holds an item twice, if Jellyfin's own answer has it once; but not where no copy is due among the 300
+// play asks for, or Shuffle has 300 different ones. A Jellyfin can mend the one and not the other, so a clean pass is
+// both right: an answer with the copies, and then a queue with an id for each.
 // Watching (off): the bug is reported, and the fix, back on, gives the ids.
 
 // Of list, the entries that carry the PlaylistItemId of an entry before them. Not one object put in twice, which can
@@ -46,14 +47,16 @@ function sharingEntries(list) {
     });
 }
 
+var playGaveCopies = false; // whether a playlist's Play has come with the copies from Jellyfin itself
+
 // After the queue, holding held before, took items: its entries sharing an id told apart (the bug), or, where items
 // repeated one, none left sharing noted (a clean pass). An entry it held keeps its id wherever the new ones went: a
 // load under way is known by it (next-twice).
 function setApart(queue, held, items) {
     var list = queue.getPlaylist();
     if (!sharingEntries(list).length) {
-        if (checking('playlist-twice') && sharingEntries(held.concat(items)).length) {
-            evidence('playlist-twice', 'clean', 'the queue gave an item put in twice an id for each');
+        if (playGaveCopies && checking('playlist-twice') && sharingEntries(held.concat(items)).length) {
+            evidence('playlist-twice', 'clean', 'a playlist played came with the items it holds twice, and the queue gave them an id for each');
         }
     } else if (bug('playlist-twice', 'the queue held one id for an item put in twice')) {
         var added = list.filter(function (item) { return held.indexOf(item) < 0; });
@@ -104,7 +107,7 @@ function withCopies(theirs, held, query) {
         return theirs; // nothing twice; or the playlist changed between the two
     }
     if (theirs.Items.length > ids.length) {
-        evidence('playlist-twice', 'clean', 'a playlist played came with the items it holds twice');
+        playGaveCopies = true;
         return theirs;
     }
     var random = randomSort(query), most = query.Limit;

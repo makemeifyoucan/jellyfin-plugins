@@ -932,8 +932,10 @@ function queueMovedOn(pm, move) {
         return false;
     }
     if (queue.getNextItemInfo()) {
+        var owed = nextsOwed;
         dropMove();
         moveQueue(pm, 'nextTrack', move.player);
+        nextsOwed = nextLoad ? owed : 0; // what was pressed meanwhile counts from that one (next-twice)
     } else {
         endMoveWait(pm);
     }

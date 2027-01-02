@@ -75,7 +75,7 @@ test('playlist-twice', async check => {
     check('playlist-twice check: entries sharing an id are the bug, and set apart', checksOf(c) === 'playlist-twice:bug' && c.apart(), c.detail());
     const clean = await twice('f=&c=playlist-twice', { copies: true });
     await wait(20);
-    check('playlist-twice check: a queue that gives each copy an id: a clean pass, nothing changed', checksOf(clean) === 'playlist-twice:clean' && clean.ids().join() === 'own0,own1,own2,own3' && !appliedCount(clean.w, 'playlist-twice'), clean.detail());
+    check('playlist-twice check: a queue that gives each copy an id: nothing changed, and nothing told before a playlist\'s Play has given them all', !checksOf(clean) && clean.ids().join() === 'own0,own1,own2,own3' && !appliedCount(clean.w, 'playlist-twice'), clean.detail());
     const none = await twice('f=&c=playlist-twice', { items: x => x.songs(3) });
     await wait(20);
     check('playlist-twice check: items that repeat no id tell nothing', !checksOf(none), none.detail());
@@ -114,7 +114,9 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
             }
         });
     } });
-    const w = t.w, pm = fakePm({ syncPlayEnabled: !!opts.syncPlay, getCurrentPlayer: () => (opts.cast ? { isLocalPlayer: false } : null) });
+    let list = [];
+    const queue = { getPlaylist: () => list, setPlaylist: items => { list = items.map((item, i) => Object.assign({}, item, { PlaylistItemId: opts.sharedIds ? item.Id : 'own' + i })); }, queue() {}, queueNext() {} };
+    const w = t.w, pm = fakePm({ _playQueueManager: queue, syncPlayEnabled: !!opts.syncPlay, getCurrentPlayer: () => (opts.cast ? { isLocalPlayer: false } : null) });
     w.Events.on(pm, 'playbackstart', () => {}); // how the script finds playbackManager
     await wait(20);
     const query = Object.assign({ ParentId: 'p1', SortBy: undefined, Limit: 300, Fields: ['Chapters', 'MediaSources', 'Trickplay'], ExcludeLocationTypes: 'Virtual', EnableTotalRecordCount: false, CollapseBoxSetItems: false }, more);
@@ -122,6 +124,8 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
     held = false;
     const inTurn = asked.join();
     const items = await answer.then(r => r.Items, e => [{ Id: String(e.message) }]), got = items.map(i => i.Id), took = w.Date.now() - from;
+    queue.setPlaylist(items.map(i => Object.assign(i, { PlaylistItemId: i.Id })));
+    await wait(20);
     return Object.assign(t, { asked, inTurn, took, items, got, detail: () => got.slice(0, 8).join() + ' (' + got.length + '); asked ' + asked.join(' ') + '; checks ' + checksOf(t) + '; failed ' + w.__webClientFixes.failed });
 };
 const HELD = ['a', 'b', 'b', 'c', 'a'], sorted = list => list.slice().sort().join();
@@ -175,7 +179,9 @@ test('playlist-twice', async check => {
 test('playlist-twice', async check => {
     const c = await ownPlay('f=&c=playlist-twice', HELD), fixed = await ownPlay('f=&c=playlist-twice', HELD, {}, { fixed: true }), none = await ownPlay('f=&c=playlist-twice', ['a', 'b']);
     check('playlist-twice check: Play leaving copies out is the bug, and mended', checksOf(c) === 'playlist-twice:bug' && c.got.join() === HELD.join(), c.detail());
-    check('playlist-twice check: a server that gives them all is a clean pass, its answer used', checksOf(fixed) === 'playlist-twice:clean' && fixed.got.join() === HELD.join(), fixed.detail());
+    check('playlist-twice check: a server that gives them all, and a queue that gives each an id: a clean pass, its answer used', checksOf(fixed) === 'playlist-twice:clean' && fixed.got.join() === HELD.join(), fixed.detail());
+    const half = await ownPlay('f=&c=playlist-twice', HELD, {}, { fixed: true, sharedIds: true });
+    check('playlist-twice check: ...the queue not giving them ids: the bug', checksOf(half) === 'playlist-twice:bug', half.detail());
     check('playlist-twice check: a playlist with no item twice tells nothing', !checksOf(none) && none.got.join() === 'a,b', none.detail());
     // Play asks for 300 at most: a server that gives every copy has none to give of one past them.
     const first = Array.from({ length: 300 }, (x, i) => 's' + i);
