@@ -5,7 +5,7 @@ webOS TV app load the same web client from the server, so the fixes apply there 
 (jellyfin-web's audio and video players, and those of Jellyfin Desktop and the Android, iOS and Xbox apps), for music,
 video and audiobooks alike; another plugin's player, such as DogEar's for books (from DogEar 0.9.0.0), is left to that plugin, which handles
 these bugs for itself. The fixes made on the server alone touch no player: they cover every app, another plugin's player
-included. The plugin doesn't look for other plugins. Each fix has its own switch. After each Jellyfin upgrade the plugin checks whether
+included. The plugin doesn't look for other plugins. Each fix has its own switch, and one switch turns them all off at once. After each Jellyfin upgrade the plugin checks whether
 Jellyfin still needs each fix, and turns off the ones it no longer needs (see [After a Jellyfin upgrade](#after-a-jellyfin-upgrade)).
 
 ## Install
@@ -29,6 +29,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
    stepped in and when it last did. *Search* and *Show* find one, or those that stepped in. The server log gets a line such as
    `Web Client Fixes cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900) on Pixel 8 (Jellyfin Android)`,
    at most once every 10 minutes per device and fix.
+4. *Use the fixes*, at the top of that page, turns every fix off at once and back on, with no restart, to see Jellyfin
+   without them: [All fixes off at once](#all-fixes-off-at-once).
 
 ## The fixes
 
@@ -548,6 +550,24 @@ its switch. The state is kept in `plugins/configurations/WebClientFixes/retireme
 hashes), and every change of mode is a line in the server log, such as
 `Web Client Fixes: Stuck now-playing bar (phones) is now Active: Jellyfin 12.5.0 still needs it (on Test Phone: Cannot read properties of undefined (reading 'Type')): stays on until the next upgrade`.
 
+## All fixes off at once
+
+*Use the fixes* on the settings page (`UseFixes`), off, turns off every fix; each one's own switch stays as it is for when
+they are on again.
+
+- **Who changes, and when.** What the server does stops or starts at once. The page where the change is saved reloads by
+  itself, off and on; every other device, browser and tab is left alone, whoever is signed in there, and changes at its
+  next page load. With Jellyfin's playing bar showing on the page that would reload, it asks first (*Reload now*,
+  *Later*), since a reload stops what plays. A page left before the save ended isn't reloaded.
+- **What stays on:** the fixes that keep Jellyfin from deleting the user's files (`delete-folder`, `transcode-folder` and
+  `cache-folder`; `ProtectsFiles` in `Fixes.cs`). They act on the server alone, and their own switches turn them off.
+- **Checks and watches wait**, since no device watches for the bugs: reports from pages loaded before aren't counted, none
+  ends, and on again each ends as much later as it waited (`OffSince` in `retirement.json`). One that a Jellyfin upgrade
+  starts meanwhile has its full 30 days from when the fixes are on again.
+- **In the code:** `PluginConfiguration.EnabledFixes` gives the page no fix, so nothing is added to it, and
+  `FixRetirement.ModeNow`, which every fix on the server asks before it acts, gives null. A fix on the server that reads
+  its own switch first, to keep something ready or to hook a request, reads `UseFixes` there too.
+
 ## How it works
 
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
@@ -845,7 +865,7 @@ What it leaves:
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
-     (and `Waiting` for a check one look settles)
+     (and `Waiting` for a check one look settles; `ProtectsFiles` if it keeps Jellyfin from deleting the user's files)
    - `configPage.html`: a row in its device's group, `<div class="wcfFix" data-fix="<id>">` (copy a row next to it),
      with the checkbox, its id the setting's name (every checkbox on the form is loaded and saved as its setting), then
      the empty `wcfResult` the status fills, then *About this fix* (`wcfAbout`). The label is the symptom, then the scope

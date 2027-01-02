@@ -191,6 +191,7 @@ public sealed class FixLog : IDisposable
                 {
                     Name = f.Name,
                     Waiting = f.Waiting,
+                    ProtectsFiles = f.ProtectsFiles,
                     CountSince = _data.Since,
                     CountVersion = version,
                     VersionCount = onThisVersion ? e!.VersionCount : 0,

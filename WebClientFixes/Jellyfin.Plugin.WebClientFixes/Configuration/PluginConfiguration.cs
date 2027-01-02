@@ -6,6 +6,12 @@ namespace Jellyfin.Plugin.WebClientFixes.Configuration;
 
 public class PluginConfiguration : BasePluginConfiguration
 {
+    /// <summary>
+    /// Gets or sets a value indicating whether the fixes run at all. Off, none does, whatever its own switch says, except
+    /// those that keep Jellyfin from deleting files (<see cref="FixInfo.ProtectsFiles"/>). The switches stay as they are.
+    /// </summary>
+    public bool UseFixes { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether to clear the audio player that playbackManager leaves current after a video (jellyfin-web #8900).</summary>
     public bool FixStalePlayer { get; set; } = true;
 
@@ -267,8 +273,8 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AutoRetire { get; set; } = true;
 
-    /// <summary>The ids of the fixes switched on, in catalogue order, as the device script reads them.</summary>
-    public IReadOnlyList<string> EnabledFixes() => FixCatalog.All.Where(f => f.IsOn(this)).Select(f => f.Id).ToList();
+    /// <summary>The ids of the fixes switched on, in catalogue order, as the device script reads them: none while <see cref="UseFixes"/> is off.</summary>
+    public IReadOnlyList<string> EnabledFixes() => FixCatalog.All.Where(f => UseFixes && f.IsOn(this)).Select(f => f.Id).ToList();
 
     /// <summary>Settings with every switch off, AutoRetire too: what a copy of the plugin that stands aside reads (Plugin.StandsAside).</summary>
     public static PluginConfiguration AllOff()

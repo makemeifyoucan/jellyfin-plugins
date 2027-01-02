@@ -123,7 +123,7 @@ public sealed class PlayingFavoriteService : IHostedService
             return;
         }
 
-        if (!Plugin.Config.FixPlayingFavorite)
+        if (Plugin.Config is not { UseFixes: true, FixPlayingFavorite: true })
         {
             Forget(); // what was remembered may be out of date once it is back on
             return;

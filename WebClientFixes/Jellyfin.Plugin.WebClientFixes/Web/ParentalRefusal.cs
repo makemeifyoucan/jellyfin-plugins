@@ -68,7 +68,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
 
     private Task Watch(HttpContext context, RequestDelegate next)
     {
-        if (Plugin.Config.FixParentalRefusal)
+        if (Plugin.Config is { UseFixes: true, FixParentalRefusal: true })
         {
             // Outermost, so this runs after every other response-starting callback (CORS's, Jellyfin's own).
             context.Response.OnStarting(_onStarting, context);

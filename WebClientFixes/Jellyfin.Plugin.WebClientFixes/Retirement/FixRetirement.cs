@@ -21,7 +21,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 /// Where one look settles it, the device reports that Jellyfin fixed the bug and the fix retires at once.
 /// Any signed-in user can post a report, naming any device, so turning a fix off takes an administrator's word or that of
 /// two users (<see cref="FixState.Agreed"/>); the bug counts from anyone.
-/// Every check and watch ends by a set date, and a watch that ends quietly retires the fix for good.
+/// Every check and watch ends by a set date, and a watch that ends quietly retires the fix for good. While all fixes are
+/// off (<see cref="PluginConfiguration.UseFixes"/>) they wait, and end that much later.
 /// </summary>
 public sealed class FixRetirement
 {
@@ -105,6 +106,7 @@ public sealed class FixRetirement
             jellyfin = Normalize(jellyfin);
             _jellyfin = jellyfin;
             var now = _now();
+            NoteAllOffLocked(config, now); // first: what follows starts checks and ends those that ran out
             var last = ParseVersion(_data.LastJellyfinVersion);
             var shown = Display(jellyfin);
             if (last is not null && jellyfin > last)
@@ -187,7 +189,7 @@ public sealed class FixRetirement
         }
     }
 
-    /// <summary>A device's report; for a fix switched off, none is taken.</summary>
+    /// <summary>A device's report; for a fix switched off, or while all are, none is taken.</summary>
     /// <param name="fix">The fix id.</param>
     /// <param name="result">One of <see cref="CheckResult"/>'s results, or an older script's (<see cref="CheckResult.Read"/>).</param>
     /// <param name="deviceId">The device's id, as Jellyfin's claims give it for the request (its Authorization header's, else its sign-in's): one device counts once an hour at most.</param>
@@ -215,7 +217,7 @@ public sealed class FixRetirement
 
         lock (_lock)
         {
-            if (_data.Switches.TryGetValue(info.Id, out var on) && !on)
+            if (_data.OffSince is not null || (_data.Switches.TryGetValue(info.Id, out var on) && !on))
             {
                 return true; // switched off: a page loaded before still runs it, and still reports
             }
@@ -293,12 +295,13 @@ public sealed class FixRetirement
         }
     }
 
-    /// <summary>The settings were saved: a fix switched on comes back; retirement switched off sets every fix as its switch says.</summary>
+    /// <summary>The settings were saved: all fixes off or on again pauses or resumes the checks; a fix switched on comes back; retirement switched off sets every fix as its switch says.</summary>
     public void SwitchesChanged(PluginConfiguration config)
     {
         lock (_lock)
         {
-            if (NoteSwitchesLocked(config, _now()))
+            var now = _now();
+            if (NoteAllOffLocked(config, now) | NoteSwitchesLocked(config, now))
             {
                 Save();
             }
@@ -335,11 +338,11 @@ public sealed class FixRetirement
 
     /// <summary>
     /// What a fix runs now (Active, Checking or Watching), as the device script gets it from <see cref="Modes"/>; null when
-    /// it doesn't run: switched off, retired, or no such fix. Before retirement exists, a fix switched on is Active.
+    /// it doesn't run: switched off (by its own switch, or with all of them), retired, or no such fix. Before retirement exists, a fix switched on is Active.
     /// </summary>
     public static FixMode? ModeOf(string id, PluginConfiguration config, FixRetirement? retirement)
     {
-        if (FixCatalog.Find(id) is not { } info || !info.IsOn(config))
+        if (FixCatalog.Find(id) is not { } info || !info.IsOn(config) || !(config.UseFixes || info.ProtectsFiles))
         {
             return null;
         }
@@ -360,6 +363,18 @@ public sealed class FixRetirement
     /// <see cref="ModeOf"/> for a server-side fix as it runs: with the plugin's settings and the retirement in place.
     /// </summary>
     public static FixMode? ModeNow(string id) => ModeOf(id, Plugin.Config, Current);
+
+    /// <summary>Gets since when all fixes are off (UTC); null while they are on.</summary>
+    public DateTime? OffSince
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _data.OffSince;
+            }
+        }
+    }
 
     /// <summary>A copy of every fix's state, for the settings page.</summary>
     public IReadOnlyDictionary<string, FixState> Snapshot()
@@ -457,6 +472,37 @@ public sealed class FixRetirement
         }
     }
 
+    // All fixes off: checks and watches wait, since nobody watches for the bugs. On again: each ends as much later as it
+    // waited, which for one begun meanwhile (a Jellyfin upgrade) is from when it began.
+    private bool NoteAllOffLocked(PluginConfiguration config, DateTime now)
+    {
+        if (config.UseFixes == (_data.OffSince is null))
+        {
+            return false;
+        }
+
+        if (!config.UseFixes)
+        {
+            _data.OffSince = now;
+            _logger.LogInformation("Web Client Fixes: all fixes are off, except those that keep Jellyfin from deleting files; checks wait until they are on again");
+            return true;
+        }
+
+        foreach (var s in _data.Fixes.Values)
+        {
+            var waited = now - (s.Since > _data.OffSince ? s.Since : _data.OffSince);
+            if (s.Until is { } until && waited > TimeSpan.Zero)
+            {
+                s.Until = until + waited;
+                s.Reason = s.Reason?.Replace($"{until:yyyy-MM-dd}", $"{s.Until:yyyy-MM-dd}", StringComparison.Ordinal); // the reason names the end
+            }
+        }
+
+        _logger.LogInformation("Web Client Fixes: the fixes are on again, each as its own switch says, after being off since {Since:yyyy-MM-dd}", _data.OffSince);
+        _data.OffSince = null;
+        return true;
+    }
+
     private bool NoteSwitchesLocked(PluginConfiguration config, DateTime now)
     {
         var changed = false;
@@ -505,6 +551,11 @@ public sealed class FixRetirement
 
     private bool ExpireLocked(DateTime now)
     {
+        if (_data.OffSince is not null)
+        {
+            return false;
+        }
+
         var changed = false;
         foreach (var info in _catalog)
         {

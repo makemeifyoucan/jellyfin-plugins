@@ -115,6 +115,7 @@ public sealed class RetirementService : IHostedService, IDisposable
     {
         try
         {
+            _retirement.SwitchesChanged(Plugin.Config); // settings read late (Plugin.ReadAgain) raise no event
             _retirement.Expire();
         }
         catch (Exception ex)
