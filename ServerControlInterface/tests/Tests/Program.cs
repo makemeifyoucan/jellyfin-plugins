@@ -683,14 +683,14 @@ Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any 
     && !MaintenanceRules.IsSignIn("GET", $"/Users/{someUser:N}/Authenticate") && !MaintenanceRules.IsSignIn("POST", "/Users/me/Authenticate") && !MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Password")
     && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
 var film = Guid.NewGuid();
-var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, Token = "playing", ItemId = film.ToString("N"), LastSeenUtc = t0 } };
-bool Lets(bool signedIn, bool privileged, string? token, string? device, Guid? stream = null) => MaintenanceRules.Passes(signedIn, privileged, token, device, stream, finishing);
+var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, ItemId = film.ToString("N"), LastSeenUtc = t0 } };
+bool Lets(bool signedIn, bool privileged, string? token, string? device, Guid? stream = null) => MaintenanceRules.Passes(signedIn, privileged, token, device, stream, [("playing", "tv", film.ToString("N"))]);
 Check("maint: anonymous, administrators and the sign-in a finishing device plays with pass", Lets(false, false, null, null) && Lets(true, true, "x", "x") && Lets(true, false, "playing", "tv"));
 Check("maint: another sign-in doesn't, whatever device it names or stream it asks for", !Lets(true, false, "other", "phone") && !Lets(true, false, "other", "tv") && !Lets(true, false, "other", "phone", film) && !Lets(true, false, "", "tv") && !Lets(true, false, null, "tv"));
 Check("maint: that sign-in from a device that isn't the one finishing (the phone that started a Chromecast) passes for the item's stream alone",
     Lets(true, false, "playing", "phone", film) && !Lets(true, false, "playing", "phone") && !Lets(true, false, "playing", "phone", Guid.NewGuid()) && !Lets(true, false, "playing", null));
 Check("maint: a finishing device whose sign-in isn't known yet lets nobody by",
-    !MaintenanceRules.Passes(true, false, null, "tv", film, [new() { DeviceId = "tv", ItemId = film.ToString("N") }]) && !MaintenanceRules.Passes(true, false, "", "tv", film, [new() { DeviceId = "tv", Token = "", ItemId = film.ToString("N") }]));
+    !MaintenanceRules.Passes(true, false, null, "tv", film, [(null, "tv", film.ToString("N"))]) && !MaintenanceRules.Passes(true, false, "", "tv", film, [("", "tv", film.ToString("N"))]));
 Check("maint: the item of a stream: a read under /Videos/{id}/ or /Audio/{id}/, any form of id, nothing else",
     MaintenanceRules.StreamItem("GET", $"/videos/{someUser}/hls1/main/0.ts") == someUser && MaintenanceRules.StreamItem("HEAD", $"/Audio/{someUser:N}/universal") == someUser
     && MaintenanceRules.StreamItem("POST", $"/Videos/{someUser}/AlternateSources") is null && MaintenanceRules.StreamItem("GET", $"/Items/{someUser}/PlaybackInfo") is null && MaintenanceRules.StreamItem("GET", "/Videos") is null

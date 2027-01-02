@@ -204,7 +204,7 @@ static class Services
         var tick = Private(maintenance, "Tick");
         tick(); // each try that fails is an error in the log: not again at once
         var waits = maintenance.Line().Unsaved is not null;
-        typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(maintenance, DateTime.UtcNow.AddMinutes(-2));
+        SaveTried(maintenance, TimeSpan.FromMinutes(2));
         tick();
         check("maint: a change that couldn't be saved is saved a minute or so later, once it can be, with maintenance mode off too",
             waits && maintenance.Line().Unsaved is null && File.Exists(file) && !Maintenance(paths).IsOn, $"{waits} {maintenance.Line().Unsaved} {File.Exists(file)}");
@@ -228,23 +228,22 @@ static class Services
         Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
         using var ends = new ManualResetEventSlim();
         using var writing = new SemaphoreSlim(0);
-        var maintenance = new MaintenanceService(NoSessions, Fake<IUserManager>.Of((_, _) => null), Fake<IActivityManager>.Of((_, _) => null), paths, new Lines<MaintenanceService>([], line =>
+        var maintenance = Maintenance(paths, seen: line =>
         {
             if (line.Contains("couldn't save", StringComparison.Ordinal))
             {
                 writing.Release();
                 ends.Wait();
             }
-        }));
+        });
         var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
         await writing.WaitAsync();
         var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, null), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
         var answered = await Task.WhenAny(asked, Task.Delay(5000)) == asked;
-        var tried = typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!;
         string? late = null;
         if (answered)
         {
-            tried.SetValue(maintenance, DateTime.UtcNow.AddSeconds(-20));
+            SaveTried(maintenance, TimeSpan.FromSeconds(20));
             late = maintenance.Line().Unsaved;
         }
 
@@ -258,11 +257,11 @@ static class Services
 
         // The try a minute later: one at a time, and the check goes on without waiting for one under way.
         ends.Reset();
-        tried.SetValue(maintenance, DateTime.UtcNow.AddMinutes(-2));
+        SaveTried(maintenance, TimeSpan.FromMinutes(2));
         var tick = Private(maintenance, "Tick");
         var first = Task.Run(tick);
         await writing.WaitAsync();
-        tried.SetValue(maintenance, DateTime.UtcNow.AddMinutes(-2));
+        SaveTried(maintenance, TimeSpan.FromMinutes(2));
         var second = Task.Run(tick);
         var passed = await Task.WhenAny(second, Task.Delay(5000)) == second;
         ends.Set();
@@ -1759,6 +1758,10 @@ static class Services
     private static Action Private(object service, string name) =>
         service.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action>(service);
 
+    // As if maintenance mode's last save had begun that long ago.
+    private static void SaveTried(MaintenanceService maintenance, TimeSpan ago) =>
+        typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(maintenance, DateTime.UtcNow - ago);
+
     private static SessionInfo Converting(string id, TranscodingInfo info)
     {
         var session = Playing(id);
@@ -1797,10 +1800,10 @@ static class Services
     private static SessionsService Sessions(ISessionManager sessions) =>
         new(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
 
-    // Its log lines go to `logged` when given.
-    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null, List<string>? logged = null) =>
+    // Its log lines go to `logged`, and each to `seen` as it is logged, when given.
+    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null, List<string>? logged = null, Action<string>? seen = null) =>
         new(sessions ?? NoSessions, Fake<IUserManager>.Of((_, _) => null), activity ?? Fake<IActivityManager>.Of((_, _) => null), paths,
-            logged is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged));
+            logged is null && seen is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged ?? [], seen));
 
     // A server that has started, or is still starting, as `started` says.
     internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) =>

@@ -653,7 +653,7 @@ sealed class Lines<T> : ILogger<T>
 
     public Lines(List<string> lines) => _lines = lines;
 
-    public Lines(List<string> lines, Action<string> seen)
+    public Lines(List<string> lines, Action<string>? seen)
         : this(lines) => _seen = seen;
 
     public IDisposable? BeginScope<TState>(TState state)

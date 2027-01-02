@@ -110,8 +110,9 @@ async function setUp(admin) {
         const me = await raw('GET', '/UserViews', { device: 'Viewer TV', token: viewerToken });
         check('server: the viewer\'s requests are refused as ParentalControl, with the message', me.status === 403 && me.headers.get('x-application-error-code') === 'ParentalControl' &&
             (await me.text()) === MESSAGE, me.status);
-        const stream = await fetch(`${SERVER}/Videos/${items[0]}/stream?static=true&ApiKey=${viewerToken}`, { method: 'HEAD' });
-        check('server: a stream with the token in its address is refused too', stream.status === 403, stream.status);
+        const streamOf = (item, token) => fetch(`${SERVER}/Videos/${item}/stream?static=true&ApiKey=${token}`, { method: 'HEAD' }).then(r => r.status);
+        const stream = await streamOf(items[0], viewerToken);
+        check('server: a stream with the token in its address is refused too', stream === 403, stream);
         const adminMe = await raw('GET', '/UserViews', { token: admin });
         check('server: the administrator\'s requests pass', adminMe.status === 200, adminMe.status);
         const open = await Promise.all(['/web/', '/System/Info/Public', '/ServerControlInterface/Maintenance'].map(u => raw('GET', u, { device: 'Viewer TV', token: viewerToken })));
@@ -199,9 +200,8 @@ async function setUp(admin) {
         // its own with the token of the phone that started it, its stream's address carrying that token alone
         // (jellyfin-chromecast's jellyfinApi.ts; 12.4's StreamInfo.cs:1034); and the phone itself.
         const copied = await raw('GET', '/UserViews', { device: 'Viewer Box', token: viewerToken });
-        const elsewhere = await fetch(`${SERVER}/Videos/${items[0]}/stream?static=true&ApiKey=${viewerToken}`, { method: 'HEAD' });
-        check('finish: another sign-in of the same viewer is refused, naming that device or asking for what it plays', copied.status === 403 && elsewhere.status === 403, copied.status + ',' + elsewhere.status);
-        const streamOf = (item, token) => fetch(`${SERVER}/Videos/${item}/stream?static=true&ApiKey=${token}`, { method: 'HEAD' }).then(r => r.status);
+        const elsewhere = await streamOf(items[0], viewerToken);
+        check('finish: another sign-in of the same viewer is refused, naming that device or asking for what it plays', copied.status === 403 && elsewhere === 403, copied.status + ',' + elsewhere);
         const casts = [await streamOf(items[0], phone), await raw('POST', '/Sessions/Playing/Progress', { device: 'Chromecast', token: phone, body: { ItemId: items[0], PositionTicks: 200000000 } }).then(r => r.status)];
         check('finish: a Chromecast\'s stream and reports pass, with its phone\'s sign-in', casts.join() === '200,204', casts.join());
         const phones = [await streamOf(items[1], phone), await raw('GET', '/UserViews', { device: 'Viewer phone', token: phone }).then(r => r.status)];

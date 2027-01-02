@@ -110,7 +110,16 @@ public static class MaintenanceRules
     /// That includes a stream asked for without a sign-in, as Android's external players ask (jellyfin-android's
     /// ExternalPlayer.kt:121 in 2.7.3), administrators' too: nothing in it tells whose it is.
     /// </summary>
-    public static bool Passes(bool signedIn, bool privileged, string? token, string? deviceId, Guid? streamItem, IReadOnlyCollection<FinishingDevice> finishing)
+    /// <param name="signedIn">Whether Jellyfin takes the request's sign-in.</param>
+    /// <param name="privileged">Whether it is an administrator's or an API key.</param>
+    /// <param name="token">The request's token.</param>
+    /// <param name="deviceId">The device it names.</param>
+    /// <param name="streamItem">The item whose stream it asks for, or null.</param>
+    /// <param name="finishing">
+    /// The devices let finish. One's token is null until its first report is through Jellyfin, a moment after its item shows
+    /// as playing: nobody passes for it until then.
+    /// </param>
+    public static bool Passes(bool signedIn, bool privileged, string? token, string? deviceId, Guid? streamItem, IEnumerable<(string? Token, string DeviceId, string ItemId)> finishing)
         => !signedIn || privileged
             || (!string.IsNullOrEmpty(token) && finishing.Any(f => f.Token == token
                 && (f.DeviceId == deviceId || (streamItem is { } item && f.ItemId == item.ToString("N")))));

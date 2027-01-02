@@ -8,6 +8,7 @@
 // throws for /Throws; the server has a CORS policy that allows any origin.
 using System.ComponentModel.DataAnnotations;
 using System.Net;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Jellyfin.Data;
@@ -63,8 +64,7 @@ static class MaintenanceGate
             return request.Headers["X-Emby-Token"].ToString() switch
             {
                 "key" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }),
-                "finishing" => Task.FromResult(As(viewer, "finishing-tv")),
-                "copied" => Task.FromResult(As(viewer, "finishing-tv")),
+                "finishing" or "copied" => Task.FromResult(As(viewer, "finishing-tv")),
                 "borrowed" => Task.FromResult(As(other, "finishing-tv")),
                 // A phone's token: the phone's own requests and, naming no device, a Chromecast's for its stream, which
                 // Jellyfin takes for the phone's (AuthorizationContext.cs:146-148 in 12.4). Its reports name the Chromecast.
@@ -118,14 +118,14 @@ static class MaintenanceGate
         var caught = new List<string>();
         var gateLog = new List<string>();
         var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.AddSingleton(network).AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton(events).AddSingleton(signIns).AddSingleton<ILogger<MaintenanceStartupFilter>>(new Lines<MaintenanceStartupFilter>(gateLog)).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
+            services => services.AddSingleton(network).AddSingleton(auth).AddSingleton(users).AddSingleton(sessions).AddSingleton(events).AddSingleton<ILogger<MaintenanceStartupFilter>>(new Lines<MaintenanceStartupFilter>(gateLog)).AddSingleton<IStartupFilter>(Catches(caught)).AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin())),
             services => services.AddSingleton<IStartupFilter>(Throws(thrown)), null, typeof(MaintenanceGate).Assembly);
         try
         {
             var maintenance = app.Services.GetRequiredService<MaintenanceService>();
             using var http = new HttpClient();
-            await GateChecks(check, maintenance, baseUrl, () => lookups);
-            await FinishChecks(check, app.Services, baseUrl, playing, cast);
+            await GateChecks(check, maintenance, http, baseUrl, () => lookups);
+            await FinishChecks(check, app.Services, http, baseUrl, playing, cast);
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, gateLog, thrown, caught);
             await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, signIns, () => blankLookups);
@@ -147,9 +147,8 @@ static class MaintenanceGate
         }
     }
 
-    private static async Task GateChecks(Action<string, bool, string?> check, MaintenanceService maintenance, string baseUrl, Func<int> lookups)
+    private static async Task GateChecks(Action<string, bool, string?> check, MaintenanceService maintenance, HttpClient http, string baseUrl, Func<int> lookups)
     {
-        using var http = new HttpClient();
         Task<HttpResponseMessage> Send(string path, string? token = null) => Request(http, HttpMethod.Get, baseUrl + path, token);
         var off = await Send("/UserViews", "viewer");
         check("gate: off, a viewer's request goes by, and nobody's sign-in is looked up", LetBy(off) && lookups() == 0, $"{Seen(off)} lookups={lookups()}");
@@ -178,28 +177,32 @@ static class MaintenanceGate
     }
 
     // "finish" lets by the sign-in each device reports its playback with. Off before and after.
-    private static async Task FinishChecks(Action<string, bool, string?> check, IServiceProvider services, string baseUrl, SessionInfo playing, SessionInfo cast)
+    private static async Task FinishChecks(Action<string, bool, string?> check, IServiceProvider services, HttpClient http, string baseUrl, SessionInfo playing, SessionInfo cast)
     {
-        using var http = new HttpClient();
         var maintenance = services.GetRequiredService<MaintenanceService>();
         var reports = services.GetServices<IEventConsumer<PlaybackProgressEventArgs>>().OfType<PlayingSignIns>().Single();
         var starts = services.GetServices<IEventConsumer<PlaybackStartEventArgs>>().OfType<PlayingSignIns>().Single();
         var request = services.GetRequiredService<IHttpContextAccessor>();
         Task<HttpResponseMessage> Send(string path, string token) => Request(http, HttpMethod.Get, baseUrl + path, token);
 
-        // What Jellyfin raises as it handles the report a session's device sends with this token.
-        void During(string? token, bool casting)
+        // The request a session's device reports with, with this token, its authentication done as Jellyfin does it
+        // (12.4's CustomAuthenticationHandler.cs:60-71).
+        async Task<HttpContext> Report(string token, bool casting = false)
         {
-            request.HttpContext = token is null ? null : new DefaultHttpContext { Request = { Headers = { ["X-Emby-Token"] = token } } };
+            var context = new DefaultHttpContext { Request = { Headers = { ["X-Emby-Token"] = token } } };
             if (casting)
             {
-                request.HttpContext!.Request.Headers["X-Cast"] = "1";
+                context.Request.Headers["X-Cast"] = "1";
             }
+
+            var who = await services.GetRequiredService<IAuthorizationContext>().GetAuthorizationInfo(context);
+            context.User = new ClaimsPrincipal(new ClaimsIdentity([new("Jellyfin-UserId", who.UserId.ToString("N")), new("Jellyfin-DeviceId", who.DeviceId!), new("Jellyfin-Client", who.Client!), new("Jellyfin-Token", who.Token!)], "test"));
+            return context;
         }
 
         async Task Progress(SessionInfo session, string? token, bool casting = false, bool automated = false)
         {
-            During(token, casting);
+            request.HttpContext = token is null ? null : await Report(token, casting);
             await reports.OnEvent(new PlaybackProgressEventArgs { Session = session, IsAutomated = automated });
             request.HttpContext = null;
         }
@@ -207,7 +210,7 @@ static class MaintenanceGate
         // Starting as maintenance mode comes on: the item shows, the start's report isn't through yet.
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
         var early = await Send("/UserViews", "finishing");
-        During("finishing", false);
+        request.HttpContext = await Report("finishing");
         await starts.OnEvent(new PlaybackStartEventArgs { Session = playing });
         request.HttpContext = null;
         var through = await Send("/UserViews", "finishing");

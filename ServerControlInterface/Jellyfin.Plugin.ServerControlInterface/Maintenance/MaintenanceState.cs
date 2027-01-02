@@ -38,14 +38,8 @@ public sealed class FinishingDevice
 
     public Guid UserId { get; set; }
 
-    /// <summary>Gets or sets its session in Jellyfin as maintenance mode came on.</summary>
+    /// <summary>Gets or sets its session in Jellyfin: only requests with the token it reports with pass (<see cref="MaintenanceService.NoteSignIn"/>).</summary>
     public SessionInfo? Session { get; set; }
-
-    /// <summary>
-    /// Gets or sets the token it plays with: only requests with it pass (<see cref="MaintenanceRules.Passes"/>). Null until
-    /// its first report is through Jellyfin (<see cref="PlayingSignIns"/>), a moment after the item shows as playing.
-    /// </summary>
-    public string? Token { get; set; }
 
     /// <summary>Gets or sets the item it may finish; another item ends its pass.</summary>
     public string ItemId { get; set; } = string.Empty;

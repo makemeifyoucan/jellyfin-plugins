@@ -46,7 +46,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     private readonly ConditionalWeakTable<SessionInfo, string> _signIns = new();
 
     private MaintenanceState _state;
-    private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept() as maintenance.json holds it
+    private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept as maintenance.json holds it
     private DateTime _saveTriedUtc;
     private bool _saveFailed; // the last write to end
     private volatile bool _on;
@@ -67,7 +67,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _state.Message = MaintenanceRules.CleanMessage(_state.Message); // null or empty: the default, as TurnOnAsync stores it
         _state.Mode = _state.Mode == "finish" ? "finish" : "now";
         _on = _state.On;
-        _saved = Kept();
+        _saved = Kept(_state);
     }
 
     /// <summary>Gets a value indicating whether maintenance mode is on: read on every request, so without a lock.</summary>
@@ -107,24 +107,17 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         var privileged = who.IsApiKey || IsAdministrator(who.User);
         lock (_lock)
         {
-            return MaintenanceRules.Passes(who.IsAuthenticated, privileged, who.Token, who.DeviceId, streamItem, _state.Finishing);
+            return MaintenanceRules.Passes(who.IsAuthenticated, privileged, who.Token, who.DeviceId, streamItem, _state.Finishing.Select(f => (SignInOf(f.Session), f.DeviceId, f.ItemId)));
         }
     }
 
     /// <summary>A session reported its playback with this token: the sign-in it plays with (<see cref="PlayingSignIns"/>).</summary>
     public void NoteSignIn(SessionInfo session, string token)
     {
-        lock (_lock)
-        {
-            _signIns.AddOrUpdate(session, token);
-
-            // One that was starting as maintenance mode came on: shown as playing, its first report not through yet.
-            foreach (var f in _state.Finishing.Where(f => f.Token is null && f.Session == session))
-            {
-                f.Token = token;
-            }
-        }
+        _signIns.AddOrUpdate(session, token);
     }
+
+    private string? SignInOf(SessionInfo? session) => session is not null && _signIns.TryGetValue(session, out var token) ? token : null;
 
     public MaintenanceLine Line()
     {
@@ -197,7 +190,6 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                         DeviceId = s.DeviceId,
                         UserId = s.UserId,
                         Session = s,
-                        Token = _signIns.TryGetValue(s, out var token) ? token : null,
                         ItemId = s.NowPlayingItem.Id.ToString("N"),
                         Name = $"{s.UserName} on {s.DeviceName}: {s.NowPlayingItem.Name}",
                         LastSeenUtc = now
@@ -341,13 +333,13 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     }
 
     // What a restart brings back of the state.
-    private (bool On, string Message, DateTime? UntilUtc) Kept() => (_state.On, _state.Message, _state.UntilUtc);
+    private static (bool On, string Message, DateTime? UntilUtc) Kept(MaintenanceState state) => (state.On, state.Message, state.UntilUtc);
 
     // Under the lock. What a restart would undo, in words, or null. While off, the message changes nothing. A write still
     // under way is told only once it takes long: most end at once.
     private string? Unsaved()
     {
-        if (_saved == Kept() || (!_saved.On && !_state.On) || (!_saveFailed && DateTime.UtcNow - _saveTriedUtc < SavingLong))
+        if (_saved == Kept(_state) || (!_saved.On && !_state.On) || (!_saveFailed && DateTime.UtcNow - _saveTriedUtc < SavingLong))
         {
             return null;
         }
@@ -363,11 +355,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     // Without waiting, it leaves a write under way to end: the check every 5 seconds would leave a thread each time.
     private void Save(bool wait = true)
     {
-        if (wait)
-        {
-            Monitor.Enter(_saving);
-        }
-        else if (!Monitor.TryEnter(_saving))
+        if (!Monitor.TryEnter(_saving, wait ? Timeout.Infinite : 0))
         {
             return;
         }
@@ -375,10 +363,9 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         try
         {
             MaintenanceState state;
-            (bool On, string Message, DateTime? UntilUtc) kept;
             lock (_lock)
             {
-                (state, kept) = (_state.Copy(), Kept());
+                state = _state.Copy();
                 _saveTriedUtc = DateTime.UtcNow;
             }
 
@@ -388,7 +375,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 _saveFailed = !written;
                 if (written)
                 {
-                    _saved = kept;
+                    _saved = Kept(state);
                 }
             }
         }

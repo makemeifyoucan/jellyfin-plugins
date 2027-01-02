@@ -70,7 +70,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         Answer answer;
         try
         {
-            answer = await AnswerAsync(context).ConfigureAwait(false);
+            answer = await JudgeAsync(context).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -85,7 +85,9 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
                 await RefuseAsync(context).ConfigureAwait(false);
                 break;
             case Answer.CannotTell:
-                await CannotTellAsync(context).ConfigureAwait(false);
+                // Not marked: an administrator's page would show the maintenance screen.
+                context.Response.Headers.CacheControl = "no-store";
+                await AnswerAsync(context, StatusCodes.Status503ServiceUnavailable, "Jellyfin couldn't tell who is asking. Try again in a moment.").ConfigureAwait(false);
                 break;
             default:
                 // Outside the try: what the rest of the pipeline throws is Jellyfin's, and goes on up as it would without the plugin.
@@ -95,7 +97,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     }
 
     // The plugin's own checks, apart from the rest of the pipeline.
-    private async Task<Answer> AnswerAsync(HttpContext context)
+    private async Task<Answer> JudgeAsync(HttpContext context)
     {
         var request = context.Request;
         var path = MaintenanceRules.Relative(request, _baseUrl);
@@ -120,25 +122,19 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         return _maintenance.Passes(who, MaintenanceRules.StreamItem(request.Method, path)) ? Answer.Pass : Answer.Refuse;
     }
 
-    private async Task RefuseAsync(HttpContext context)
+    private Task RefuseAsync(HttpContext context)
     {
-        var response = context.Response;
-        response.StatusCode = StatusCodes.Status403Forbidden;
-        response.ContentType = RefusalType;
-        response.Headers["X-Application-Error-Code"] = "ParentalControl";
-        MarkRefusal(response, _maintenance);
-        await AllowOriginAsync(context).ConfigureAwait(false);
-        await response.WriteAsync(RefusalText(_maintenance), Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
+        context.Response.Headers["X-Application-Error-Code"] = "ParentalControl";
+        MarkRefusal(context.Response, _maintenance);
+        return AnswerAsync(context, StatusCodes.Status403Forbidden, RefusalText(_maintenance));
     }
 
-    // Not marked: an administrator's page would show the maintenance screen.
-    private async Task CannotTellAsync(HttpContext context)
+    private async Task AnswerAsync(HttpContext context, int status, string text)
     {
-        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        context.Response.StatusCode = status;
         context.Response.ContentType = RefusalType;
-        context.Response.Headers.CacheControl = "no-store";
         await AllowOriginAsync(context).ConfigureAwait(false);
-        await context.Response.WriteAsync("Jellyfin couldn't tell who is asking. Try again in a moment.", Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
+        await context.Response.WriteAsync(text, Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
     }
 
     // The refusal goes out ahead of Jellyfin's UseCors (Jellyfin.Server's Startup, after the startup filters): without
