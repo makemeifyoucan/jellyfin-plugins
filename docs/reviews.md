@@ -21,7 +21,9 @@ For code, tests, tools and docs alike:
 5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
    fix the second round's ones there as step 2 says, then replace the area with something simpler (not with
    `/simplify`) instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first,
-   and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. Code can
+   and a probe where reading doesn't settle it (named in the message); for a document, a plainer statement. When the
+   errors hang on the order of presses, requests or events, a script that runs every order of them against the tests'
+   fakes comes before the next round: fix what it finds first, and keep it with the tests when it is quick. Code can
    also be replaced by the first two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the
    behaviour changes. Commit both before that round's other fixes. Before the final round, the next fix round starts
    after them. The final round, or after it the extra round, sees them with the rest. A redesign is not this: it becomes
@@ -30,8 +32,20 @@ For code, tests, tools and docs alike:
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix
   that, test it, and go on.
-- **The stop:** when that round finds something serious, such as a lost place or lost edits, fix all it found as
-  after any round, then ask the user: one more round on those fixes, or go on without one? A release stops here too.
+- **The live check:** the batch's live checks (`CLAUDE.md` *When to do what*) run before the final round, or, when
+  round 1 ends the review, before the question at the end. What they find is fixed as a round's findings are, and read
+  by the next round; when none is left, by a fix round. Run again after the last round only what later fixes changed.
+- **The stop:** when that round finds something serious, such as a lost place or lost edits, ask the user. A release
+  stops here too. When rounds kept finding errors in one part, and it can go back to how `main` has it, fix only what
+  the round found outside that part before asking, and offer, in this order:
+  1. Ship the rest without it. The part goes back in a commit of its own, which gets a fix round, and its work goes in
+     an item with every rule that was tried and why each failed. Recommend this, unless `main`'s form of it does more
+     harm.
+  2. Keep it: fix it, then one more round on those fixes.
+  3. Keep it: fix it, and go on without a round.
+
+  Otherwise fix all it found as after any round, and ask only between one more round on those fixes and none. Ask the
+  same again after each round the user asked for that finds something serious.
 - **`/simplify` between rounds:** when a round's fixes change 50 lines or more (added plus removed), run it on those
   fixes alone before the next round, whose diff then includes what it changed. After the end, what it changes gets a fix
   round, then a final round; once an extra round has run, only the second extra round. After that one, what it changes

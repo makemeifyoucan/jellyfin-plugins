@@ -237,8 +237,10 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest --release <Folder>`
    (one `--release` for each plugin released) builds them all, runs every test (the side-by-side ones included), adds
    the new version to `manifest.json`, and writes the zip and its release notes to `artifacts/`. A release that changes
-   a settings page or a device script is also checked live with every plugin installed (`./tools/live-server.sh`, inside
-   the build lock: *Checking the plugins in a real Jellyfin*).
+   a settings page or a device script is also checked live with every plugin installed (`./build.sh`, then
+   `./tools/live-server.sh`, inside the build lock: *Checking the plugins in a real Jellyfin*): before this step, and
+   before its review's final round (`docs/reviews.md`), so that a review reads the fix of what it finds. After it, only
+   what changed since.
    Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
    didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
    as not released (a plugin changes after its release until its next version is set). Run it once per version
@@ -250,7 +252,12 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 5. Create the GitHub release at the pull request's head commit, not `main`, with exactly that zip (its MD5 is in
    `manifest.json`) and the notes, as a pre-release:
    `gh release create <tag> artifacts/<zip> --target <head commit> --title "<Name> <version>" --notes-file
-   artifacts/<tag>.notes.md --prerelease`. On the website: *Target*, the *Branches* tab, the pull request's branch.
+   artifacts/<tag>.notes.md --prerelease`. On the website, a link fills the form in:
+   `https://github.com/<owner>/<repository>/releases/new?tag=<tag>&target=<branch>&title=<title>&prerelease=1&body=<notes>`,
+   each value URL-encoded (a `/` as `%2F`). Without `target` the release is made on `main`, and has to be deleted with
+   its tag. By hand: *Target*, the *Branches* tab, the pull request's branch. Attach the zip under its own name: a
+   second download of it is saved as `<name> (1).zip`, which GitHub publishes as `<name>.1.zip`, and Jellyfin's
+   download fails.
 6. Check the release: its tag points at the head commit, and its zip's MD5 matches `manifest.json`.
 7. Merge the pull request with a merge commit (not squash or rebase, which would leave the tagged commit outside
    `main`'s history). Only now does Jellyfin see the new version.

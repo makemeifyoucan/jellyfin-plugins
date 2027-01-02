@@ -91,7 +91,7 @@ happen still waits past the timer that would do it. Run a new one under each of 
   code.
 - Work for another plugin goes in an item in Plugin TODOs (below), not in code. Tell the user.
 - Build, test and run your plugin alone. All plugins together only for the final check before a release (README
-  *Releasing*, step 2, then the live checks with every plugin installed), for `tools/dev-check.sh` on Jellyfin's next
+  *Releasing*, step 2, and the live checks with every plugin installed), for `tools/dev-check.sh` on Jellyfin's next
   version, and for a change to the shared files.
 - A bug in Jellyfin itself goes to Web Client Fixes, except one that hits audiobooks in DogEar's player: DogEar fixes
   that. A bug is Jellyfin's when it shows with no plugin installed, or, for a plugin's own player or pages, when
@@ -266,15 +266,16 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
 
 **When to do what:**
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
-- A page or device script changed: the live check alone, per fix or once per batch.
+- A page or device script changed: the live check alone, per fix or once per batch, before the review's final round
+  (`docs/reviews.md` *A batch's review, by rounds*).
 - Every batch, before its pull request: `/simplify` (skip under 10 changed lines, added plus removed), then its review
   by rounds (`docs/reviews.md`).
 - Every batch, when its review has ended (or it is a reorganize that needs none): one question to the user, "Push and
   merge?" (`docs/reviews.md` *The question at the end*). Push nothing before the yes. A release follows *Releasing*
   instead.
 - Every release, before `./build.sh --manifest --release`: a review of its own, by the same rounds, of all it ships
-  (the plugin's changes since its last release's tag), whatever its batches' reviews read. For a first release,
-  the whole plugin's review is this one.
+  (the plugin's changes since its last release's tag), whatever its batches' reviews read. Its live checks, with every
+  plugin installed, come before the final round. For a first release, the whole plugin's review is this one.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.
@@ -305,8 +306,9 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
 ## Releasing
 
 - Release only when the user asks. Follow README *Releasing*, in order.
-- Claude can't create GitHub releases. Send the user the zip and notes from `artifacts/`, with the website steps and the
-  `gh release create --target <full head SHA> --prerelease` command, and wait.
+- Claude can't create GitHub releases. Send the user the zip and notes from `artifacts/`, with the website steps and
+  their filled-in link (README *Releasing*, step 5) and the `gh release create --target <full head SHA> --prerelease`
+  command, and wait.
 - `git fetch origin main` before opening the pull request and before merging. If it moved, merge it, build again,
   check the version still reports `unchanged`, push, and give the user the new head SHA if the release isn't made yet.
 - Merge only after the release exists and checks out (README *Releasing*, step 6). Merge through the API with
