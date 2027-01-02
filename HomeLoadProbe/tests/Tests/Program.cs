@@ -101,58 +101,50 @@ timed.Dispose();
 // When the saves come, on a clock of the test's own. Each save leaves a new file, seen here as one deleted coming back.
 var clock = new ManualClock();
 var paced = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance, clock);
-bool Saved(SampleStore s, double seconds)
+bool Saved(double seconds)
 {
-    File.Delete(s.FilePath);
+    File.Delete(paced.FilePath);
     clock.Advance(TimeSpan.FromSeconds(seconds));
-    return File.Exists(s.FilePath);
+    return File.Exists(paced.FilePath);
 }
 
-void AddOne(SampleStore s, int length = 1) => s.Add(new JsonObject { ["x"] = new string('x', length) }, 1000);
-AddOne(paced);
-Check("store: the first sample is saved after 2 s", !Saved(paced, 1.9) && Saved(paced, 0.1));
+int OnDisk() => JsonNode.Parse(File.ReadAllText(paced.FilePath))!.AsArray().Count;
+void AddOne(int length = 1) => paced.Add(new JsonObject { ["x"] = new string('x', length) }, 1000);
+AddOne();
+Check("store: the first sample is saved after 2 s", !Saved(1.9) && Saved(0.1));
 var steady = Enumerable.Range(0, 180).Count(_ =>
 {
-    AddOne(paced);
-    return Saved(paced, 1);
+    AddOne();
+    return Saved(1);
 });
 Check("store: a sample each second is saved once a minute, not put off by the next", steady == 3, steady + " saves in 3 minutes");
 clock.Advance(TimeSpan.FromMinutes(1));
-Check("store: nothing new, nothing saved", !Saved(paced, 600));
-AddOne(paced);
-Check("store: after a quiet time a sample is saved after 2 s", !Saved(paced, 1.9) && Saved(paced, 0.1));
+Check("store: nothing new, nothing saved", !Saved(600));
+AddOne();
+Check("store: after a quiet time a sample is saved after 2 s", !Saved(1.9) && Saved(0.1));
 for (var i = 0; i < 175; i++)
 {
-    AddOne(paced, 60000); // 10 MB in all
+    AddOne(60000); // 10 MB in all
 }
 
-Check("store: many samples at once are saved together, a minute after the last save", !Saved(paced, 59.9) && Saved(paced, 0.1));
-AddOne(paced);
-Check("store: a file of 10 MB is saved again after 10 minutes", !Saved(paced, 599) && Saved(paced, 3));
-AddOne(paced);
+Check("store: many samples at once are saved together, a minute after the last save", !Saved(59.9) && Saved(0.1));
+AddOne();
+Check("store: a file of 10 MB is saved again after 10 minutes", !Saved(599) && Saved(3));
+AddOne();
 paced.Clear();
-Check("store: clear is saved at once, and what waited with it", File.ReadAllText(paced.FilePath) == "[]" && !Saved(paced, 1200));
-AddOne(paced, 60000);
-clock.Advance(TimeSpan.FromSeconds(2));
-for (var i = 0; i < 175; i++)
-{
-    AddOne(paced, 60000);
-}
-
-clock.Advance(TimeSpan.FromMinutes(1)); // saved: the next may come in 10 minutes
-AddOne(paced);
-paced.Clear();
-AddOne(paced);
-Check("store: after clear, the next save waits a minute, not as long as the large file's would", Saved(paced, 60));
+Check("store: clear is saved at once", File.ReadAllText(paced.FilePath) == "[]");
+AddOne();
+Check("store: after clear, the next save waits a minute, not as long as the large file's would", !Saved(59.9) && Saved(0.1));
+Check("store: the save that waited before clear is gone", !Saved(1200));
 Directory.Delete(Path.GetDirectoryName(paced.FilePath)!, true);
-AddOne(paced);
+AddOne();
 clock.Advance(TimeSpan.FromMinutes(1)); // this save fails
 Directory.CreateDirectory(Path.GetDirectoryName(paced.FilePath)!);
-AddOne(paced);
-Check("store: after a save that failed, the next one has them all", Saved(paced, 60) && JsonNode.Parse(File.ReadAllText(paced.FilePath))!.AsArray().Count == 3);
-AddOne(paced);
+AddOne();
+Check("store: after a save that failed, the next one has them all", Saved(60) && OnDisk() == 3);
+AddOne();
 paced.Dispose();
-Check("store: what waits is saved as the server stops", JsonNode.Parse(File.ReadAllText(paced.FilePath))!.AsArray().Count == 4);
+Check("store: what waits is saved as the server stops", OnDisk() == 4);
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
 // added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.
 var unwritable = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
@@ -167,7 +159,7 @@ Check("1.0.6: a file with such a sample is read, and saved again", File.ReadAllT
 
 // What the samples take is capped as a whole, whatever number is kept, and reading them back takes little more than the
 // file: a document of every value in it took 12 bytes for each, so 64 KB of zeros took 400.
-var full = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
+var full = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance, clock); // the clock stands still: saved only below
 for (var i = 0; i < 1200; i++)
 {
     full.Add(new JsonObject { ["n"] = i, ["x"] = new string('x', 60000) }, 10000);
@@ -176,12 +168,6 @@ for (var i = 0; i < 1200; i++)
 Check("1.0.6: at most 64 MB are kept, the newest", full.Count * 60000L is > 60_000_000 and <= SampleStore.MaxTotalBytes
     && JsonNode.Parse(full.ToJson())!.AsArray()[^1]!["n"]!.GetValue<int>() == 1199, full.Count + " kept");
 // The server stopping as a save writes: the store is done only once that save is on disk, or the server could end first.
-full.Clear();
-for (var i = 0; i < 1000; i++)
-{
-    full.Add(new JsonObject { ["n"] = i, ["x"] = new string('x', 60000) }, 1000);
-}
-
 var saving = Task.Run(full.Flush);
 while (!File.Exists(full.FilePath + ".tmp") && !saving.IsCompleted)
 {
@@ -189,9 +175,9 @@ while (!File.Exists(full.FilePath + ".tmp") && !saving.IsCompleted)
 }
 
 full.Dispose();
-Check("store: a save under way as the server stops is on disk once the store is done", new FileInfo(full.FilePath).Length > 60_000_000 && !File.Exists(full.FilePath + ".tmp"), new FileInfo(full.FilePath).Length + " bytes");
+Check("store: a save under way as the server stops is on disk once the store is done", !File.Exists(full.FilePath + ".tmp") && File.Exists(full.FilePath) && new FileInfo(full.FilePath).Length > 60_000_000);
 await saving;
-File.Delete(full.FilePath);
+full.Clear();
 var zerosDir = TempFolder();
 var zeros = "{\"t\":{},\"x\":[0" + string.Concat(Enumerable.Repeat(",0", 32000)) + "]}";
 File.WriteAllText(Path.Combine(zerosDir, "samples.json"), "[" + string.Join(',', Enumerable.Repeat(zeros, 200)) + "]");
@@ -1008,23 +994,17 @@ sealed class ManualClock : TimeProvider
 
     private sealed class ManualTimer(ManualClock clock, Action run) : ITimer
     {
-        private bool _gone;
-
         public TimeSpan? Due { get; set; }
 
         public Action Run => run;
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
-            Due = _gone || dueTime == Timeout.InfiniteTimeSpan ? null : clock._now + dueTime;
-            return !_gone;
+            Due = dueTime == Timeout.InfiniteTimeSpan ? null : clock._now + dueTime;
+            return true;
         }
 
-        public void Dispose()
-        {
-            _gone = true;
-            Due = null;
-        }
+        public void Dispose() => Due = null;
 
         public ValueTask DisposeAsync()
         {

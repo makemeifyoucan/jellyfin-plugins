@@ -14,6 +14,7 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 /// <summary>
 /// The measurements, newest last, kept in samples.json in the plugin's data folder. Every save writes the whole file, to
 /// a temporary one that then replaces it, so the larger it is, the longer the next save waits (<see cref="GapAfter"/>).
+/// Only a server that is killed loses what waits: a stop saves it.
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
@@ -40,8 +41,7 @@ public sealed class SampleStore : IDisposable
     private long _bytes;
     private bool _dirty;
     private bool _saveWaits; // the timer runs: only with something to save
-    private long _lastSave;
-    private TimeSpan _gap; // from the last save to the next; none before the first
+    private TimeSpan _nextSave; // the soonest the next save may come, on Now's clock; zero before the first
 
     public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger)
         : this(Path.Combine(paths.PluginConfigurationsPath, "HomeLoadProbe"), logger)
@@ -72,12 +72,8 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    /// <summary>
-    /// How long after a save of this size the next one may come: a minute, and a minute for each MB. However often
-    /// samples come, the saves then write about 1 MB a minute at most, and a save that waits is never put off by the
-    /// next sample. Only a server that is killed loses what waits: a stop saves it.
-    /// </summary>
-    public static TimeSpan GapAfter(long bytes) => TimeSpan.FromMinutes(Math.Max(1, bytes / (1024.0 * 1024)));
+    // A clock that only moves on, whatever is done to the server's time.
+    private TimeSpan Now => _time.GetElapsedTime(0);
 
     /// <summary>
     /// Keeps a sample, unless it is larger than <see cref="MaxSampleBytes"/> or can't be written (half of a surrogate
@@ -115,7 +111,7 @@ public sealed class SampleStore : IDisposable
             if (!_saveWaits)
             {
                 _saveWaits = true;
-                var wait = _gap - _time.GetElapsedTime(_lastSave);
+                var wait = _nextSave - Now;
                 _timer.Change(wait > Batch ? wait : Batch, Timeout.InfiniteTimeSpan);
             }
         }
@@ -169,8 +165,7 @@ public sealed class SampleStore : IDisposable
                 // This save takes what the timer waited for: after Clear, the next sample waits by the empty file's size.
                 _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                 _saveWaits = false;
-                _lastSave = _time.GetTimestamp();
-                _gap = GapAfter(_bytes);
+                _nextSave = Now + GapAfter(_bytes);
             }
 
             try
@@ -199,6 +194,10 @@ public sealed class SampleStore : IDisposable
         _timer.Dispose();
         Flush();
     }
+
+    // How long after a save of this size the next one may come: a minute, or a minute for each MB when that is longer.
+    // However often samples come, the saves then write about 1 MB a minute at most.
+    private static TimeSpan GapAfter(long bytes) => TimeSpan.FromMinutes(Math.Max(1, bytes / (1024.0 * 1024)));
 
     // The samples as one JSON array.
     private static void Write(Stream to, byte[][] samples)
