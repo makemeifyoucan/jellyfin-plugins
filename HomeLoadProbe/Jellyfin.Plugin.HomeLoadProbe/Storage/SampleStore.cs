@@ -117,12 +117,7 @@ public sealed class SampleStore : IDisposable
             _samples.Enqueue(json);
             _bytes += json.Length;
             TrimLocked(Math.Max(1, max));
-            if (!_dirty) // else a save waits already: the next sample never puts it off
-            {
-                _dirty = true;
-                var wait = _paidUntil - Allowance - Now;
-                _timer.Change(wait > Batch ? wait : Batch, Timeout.InfiniteTimeSpan);
-            }
+            SaveSoonLocked();
         }
 
         return true;
@@ -142,7 +137,9 @@ public sealed class SampleStore : IDisposable
         return Encoding.UTF8.GetString(json.GetBuffer(), 0, (int)json.Length);
     }
 
-    public void Clear()
+    /// <summary>Deletes every sample, and every file <see cref="Load"/> put aside.</summary>
+    /// <returns>Whether the disk has none left either; if not, the save is tried again, and the log says why.</returns>
+    public bool Clear()
     {
         lock (_writeLock)
         {
@@ -158,7 +155,7 @@ public sealed class SampleStore : IDisposable
             _failures = 0;
 
             Flush();
-            DeleteBroken();
+            return DeleteBroken() & _failures == 0;
         }
     }
 
@@ -209,7 +206,7 @@ public sealed class SampleStore : IDisposable
         Flush();
         if (_dirty)
         {
-            _logger.LogWarning("Home Load Probe: the measurements since the last save are lost: {Path} could not be written as Jellyfin stopped", FilePath);
+            _logger.LogWarning("Home Load Probe: {Path} could not be written as Jellyfin stopped: what changed since the last save is lost", FilePath);
         }
     }
 
@@ -233,8 +230,19 @@ public sealed class SampleStore : IDisposable
         to.WriteByte((byte)']');
     }
 
-    // Tries again by itself, as the sample may be the last for days: after a minute, then twice as long each time, up to an
-    // hour. The log has the first failure to read and the first to save.
+    // A save that waits already stays as it is: the next sample never puts it off.
+    private void SaveSoonLocked()
+    {
+        if (!_dirty)
+        {
+            _dirty = true;
+            var wait = _paidUntil - Allowance - Now;
+            _timer.Change(wait > Batch ? wait : Batch, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    // Tries again by itself, as the sample may be the last for days: after a minute, then twice as long each time, up to
+    // ten minutes. The log has the first failure to read and the first to save.
     private void TryAgain(Exception ex)
     {
         if (_failures == 0)
@@ -245,7 +253,7 @@ public sealed class SampleStore : IDisposable
         lock (_lock)
         {
             _dirty |= _read; // once the file is read, what failed is a save
-            _timer.Change(TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, _failures))), Timeout.InfiniteTimeSpan);
+            _timer.Change(TimeSpan.FromMinutes(Math.Min(10, Math.Pow(2, _failures))), Timeout.InfiniteTimeSpan);
         }
 
         _failures++;
@@ -260,12 +268,12 @@ public sealed class SampleStore : IDisposable
     }
 
     // The file itself when samples.json is a link to it: a save would put a file in the link's place. LinkTarget is asked
-    // first because ResolveLinkTarget throws when there is no file; for a link it gives one (the "!"). While the link leads
-    // nowhere (its disk isn't there), nothing is read or saved: what the disk holds can't be told, and isn't written over.
+    // first because ResolveLinkTarget throws when there is no file; for a link it gives one (the "!").
     private string RealPath() => new FileInfo(FilePath).LinkTarget is null ? FilePath : File.ResolveLinkTarget(FilePath, true)!.FullName;
 
     private void WriteFile(byte[][] samples)
     {
+        Directory.CreateDirectory(_directory); // deleted while the server runs, maybe
         var path = RealPath();
         var tmp = path + ".tmp";
         try
@@ -297,65 +305,90 @@ public sealed class SampleStore : IDisposable
     // left as it is, and read before the first save.
     private void ReadFile()
     {
-        Directory.CreateDirectory(_directory); // gone, when it was deleted while the server runs
         if (_read)
         {
             return;
         }
 
-        var kept = Load();
+        Directory.CreateDirectory(_directory);
+        var kept = Load(out var putAside);
         lock (_lock)
         {
             _samples = new Queue<byte[]>(kept.Concat(_samples));
             _bytes = _samples.Sum(s => (long)s.Length);
             TrimLocked(int.MaxValue);
             _read = true;
+            if (putAside)
+            {
+                SaveSoonLocked();
+            }
         }
 
         _failures = 0;
     }
 
-    // The files Load put aside hold measurements too.
-    private void DeleteBroken()
+    private bool DeleteBroken()
     {
+        var all = true;
         try
         {
             var path = new FileInfo(RealPath());
             foreach (var file in path.Directory?.GetFiles(path.Name + ".*.broken") ?? [])
             {
-                file.Delete();
+                try
+                {
+                    file.Delete();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    all = false;
+                    _logger.LogWarning(ex, "Home Load Probe: could not delete {File}", file.FullName);
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Home Load Probe: could not delete the unreadable measurements kept beside {Path}", FilePath);
+            // The folder can't be read: the save failed there too, and the log says so.
+            return false;
         }
+
+        return all;
     }
 
-    // Each sample's bytes are cut out of the file as they are. Parsed into a document instead, a sample full of small
-    // values took 29 times its size.
-    private List<byte[]> Load()
+    // The samples that can be read, up to where the file breaks off. A file that holds anything else is kept as it was,
+    // beside the new one (putAside). Each sample's bytes are cut out of it as they are: parsed into a document instead, a
+    // sample full of small values took 29 times its size.
+    private List<byte[]> Load(out bool putAside)
     {
+        putAside = false;
         var samples = new List<byte[]>();
         var path = RealPath();
+        byte[] file;
         try
         {
-            ReadOnlySpan<byte> json = File.ReadAllBytes(path);
-            if (json is [0xEF or 0xFE or 0xFF, ..])
+            file = File.ReadAllBytes(path);
+            if (file is [0xEF or 0xFE or 0xFF, ..])
             {
-                json = Encoding.UTF8.GetBytes(File.ReadAllText(path)); // a byte order mark: saved elsewhere
+                file = Encoding.UTF8.GetBytes(File.ReadAllText(path)); // a byte order mark: saved elsewhere
             }
+        }
+        catch (FileNotFoundException) when (path == FilePath)
+        {
+            return samples; // none yet. A link's file must be there: its disk may only be away, with all of them on it.
+        }
 
+        Exception? odd = null;
+        try
+        {
             // The file is one level deeper than its samples, each of which the parser took at up to 64 levels, its
             // default: at that default here, one such sample made the whole file unreadable.
-            var reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = 128 });
+            var reader = new Utf8JsonReader(file, new JsonReaderOptions { MaxDepth = 128 });
             reader.Read();
             if (reader.TokenType != JsonTokenType.StartArray)
             {
                 throw new JsonException("Not a list of measurements");
             }
 
-            var others = false;
             while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
             {
                 var start = (int)reader.TokenStartIndex;
@@ -363,31 +396,29 @@ public sealed class SampleStore : IDisposable
                 reader.Skip();
                 if (isObject)
                 {
-                    samples.Add(json[start..(int)reader.BytesConsumed].ToArray());
+                    samples.Add(file[start..(int)reader.BytesConsumed]);
                 }
                 else
                 {
-                    others = true;
+                    odd = new JsonException("Something else than a measurement at byte " + start.ToString(CultureInfo.InvariantCulture));
                 }
             }
 
-            if (others && samples.Count == 0)
-            {
-                throw new JsonException("A list with no measurements in it");
-            }
-
-            return samples;
-        }
-        catch (FileNotFoundException)
-        {
-            return samples; // none yet
+            reader.Read(); // throws when something follows the list
         }
         catch (JsonException ex)
         {
+            odd = ex;
+        }
+
+        if (odd is not null)
+        {
             var aside = path + _time.GetUtcNow().ToString("'.'yyyyMMdd'-'HHmmss'.broken'", CultureInfo.InvariantCulture);
             File.Move(path, aside);
-            _logger.LogWarning(ex, "Home Load Probe: {Path} holds no measurements that can be read; starting fresh, and keeping it as {Aside}", path, aside);
-            return new List<byte[]>();
+            putAside = true;
+            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the file is kept as {Aside}", samples.Count, path, aside);
         }
+
+        return samples;
     }
 }

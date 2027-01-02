@@ -60,9 +60,10 @@ is recorded. Measurements stay on your server in `plugins/configurations/HomeLoa
 A measurement is saved to that file 2 seconds after it comes. Only after more than about 60 saves or 60 MB within an
 hour does a save wait, for a minute or longer, so that many measurements don't rewrite a large file each time. The
 results page shows them at once all the same, and stopping Jellyfin saves what waits (not from its Windows tray icon,
-which ends it on the spot). A save that fails is tried again until it works, and the server log says why. A
-`samples.json` that holds no readable measurements is kept beside the new one, as `samples.json.<date>.broken`, until
-**Clear**. It may be a link to a file elsewhere: while that place can't be reached, nothing is saved.
+which ends it on the spot). A save that fails is tried again until it works, at least every 10 minutes, and the server
+log says why. When `samples.json` can't be read in full, it is kept as `samples.json.<date>.broken` until **Clear**,
+beside a new one with the measurements that could be read. It may be a link to a file elsewhere, an empty list (`[]`) at
+first: while that file isn't there, nothing is saved.
 
 ## Cost
 

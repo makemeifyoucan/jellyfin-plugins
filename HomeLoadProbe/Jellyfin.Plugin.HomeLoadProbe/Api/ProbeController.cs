@@ -129,7 +129,6 @@ public sealed class ProbeController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult Clear()
     {
-        _store.Clear();
-        return NoContent();
+        return _store.Clear() ? NoContent() : StatusCode(StatusCodes.Status500InternalServerError);
     }
 }

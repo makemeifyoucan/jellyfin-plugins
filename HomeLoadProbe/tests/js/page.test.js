@@ -34,7 +34,7 @@ async function open(samples, opts = {}) {
         getJSON: () => opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples))),
         getPluginConfiguration: () => (opts.firstSettings && !shown.asked++) ? opts.firstSettings : Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
         updatePluginConfiguration: () => opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}),
-        ajax: () => Promise.resolve()
+        ajax: () => opts.clearFails ? Promise.reject(new Error('500')) : Promise.resolve()
     };
     const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) {
@@ -111,6 +111,13 @@ run(async () => {
         doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
         await wait(50);
         check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
+    }
+    for (const clearFails of [false, true]) {
+        const { w, doc, shown, errors } = await open([], { clearFails });
+        w.confirm = () => true;
+        doc.querySelector('#hlpClear').click();
+        await wait(50);
+        check('clear: says so only when the server could not delete them, fails: ' + clearFails, shown.alerts.length === (clearFails ? 1 : 0) && shown.alerts.every(a => /could not be deleted/.test(a)) && errors.length === 0, shown.alerts.join(' | ') + errors.join(' | '));
     }
     {
         // Save writes what the fields hold: before the settings are in them, that is the probe off.
