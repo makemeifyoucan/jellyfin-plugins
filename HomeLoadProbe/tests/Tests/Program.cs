@@ -100,7 +100,8 @@ timed.Dispose();
 
 // When the saves come, on a clock of the test's own. Each save leaves a new file, seen here as one deleted coming back.
 var clock = new ManualClock();
-var paced = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance, clock);
+var pacedLog = new List<string>();
+var paced = new SampleStore(TempFolder(), new Lines<SampleStore>(pacedLog), clock);
 bool Saved(double seconds)
 {
     File.Delete(paced.FilePath);
@@ -110,41 +111,103 @@ bool Saved(double seconds)
 
 int OnDisk() => JsonNode.Parse(File.ReadAllText(paced.FilePath))!.AsArray().Count;
 void AddOne(int length = 1) => paced.Add(new JsonObject { ["x"] = new string('x', length) }, 1000);
-AddOne();
-Check("store: the first sample is saved after 2 s", !Saved(1.9) && Saved(0.1));
-var steady = Enumerable.Range(0, 180).Count(_ =>
+int SavesIn(int seconds) => Enumerable.Range(0, seconds).Count(_ =>
 {
     AddOne();
     return Saved(1);
 });
-Check("store: a sample each second is saved once a minute, not put off by the next", steady == 3, steady + " saves in 3 minutes");
-clock.Advance(TimeSpan.FromMinutes(1));
-Check("store: nothing new, nothing saved", !Saved(600));
-AddOne();
-Check("store: after a quiet time a sample is saved after 2 s", !Saved(1.9) && Saved(0.1));
-for (var i = 0; i < 175; i++)
+void AddMb(int mb)
 {
-    AddOne(60000); // 10 MB in all
+    for (var i = 0; i < mb * 1024 / 64; i++)
+    {
+        AddOne(65000);
+    }
 }
 
-Check("store: many samples at once are saved together, a minute after the last save", !Saved(59.9) && Saved(0.1));
 AddOne();
-Check("store: a file of 10 MB is saved again after 10 minutes", !Saved(599) && Saved(3));
+Check("store: a sample is saved after 2 s", !Saved(1.9) && Saved(0.1));
+var steady = SavesIn(60);
+Check("store: samples each second are saved every 2 s, not put off by the next", steady == 30, steady + " saves in a minute");
+SavesIn(600);
+steady = SavesIn(600);
+Check("store: a sample each second for long is saved once a minute", steady == 10, steady + " saves in 10 minutes");
+clock.Advance(TimeSpan.FromMinutes(1));
+Check("store: nothing new, nothing saved", !Saved(7200));
+AddMb(4);
+Check("store: many samples at once are saved together after 2 s", !Saved(1.9) && Saved(0.1));
+var loads = 0;
+for (var i = 0; i < 10; i++)
+{
+    AddOne();
+    loads += Saved(2) ? 1 : 0;
+}
+
+Check("store: ten home screens one after another are each saved after 2 s, with a file of 4 MB", loads == 10, loads + " saves");
+AddMb(50);
+Check("store: with 44 MB written just before, 54 MB more are saved after 2 s", Saved(2));
+AddOne();
+Check("store: and the next save waits until they are paid for", !Saved(1800) && Saved(1200));
 AddOne();
 paced.Clear();
 Check("store: clear is saved at once", File.ReadAllText(paced.FilePath) == "[]");
 AddOne();
-Check("store: after clear, the next save waits a minute, not as long as the large file's would", !Saved(59.9) && Saved(0.1));
-Check("store: the save that waited before clear is gone", !Saved(1200));
+Check("store: after clear, a sample is saved after 2 s again", !Saved(1.9) && Saved(0.1));
+Check("store: the save that waited before clear is gone", !Saved(7200));
+
+// A save that fails: here a folder has the temporary file's name.
+Directory.CreateDirectory(paced.FilePath + ".tmp");
+AddOne();
+clock.Advance(TimeSpan.FromMinutes(10));
+Check("store: a save that fails is logged once, not at each try", pacedLog.Count == 1 && pacedLog[0].Contains("could not save"), string.Join(" | ", pacedLog));
+Directory.Delete(paced.FilePath + ".tmp");
+Check("store: and tried again by itself, a minute later at most", Saved(60) && OnDisk() == 2);
 Directory.Delete(Path.GetDirectoryName(paced.FilePath)!, true);
 AddOne();
-clock.Advance(TimeSpan.FromMinutes(1)); // this save fails
-Directory.CreateDirectory(Path.GetDirectoryName(paced.FilePath)!);
-AddOne();
-Check("store: after a save that failed, the next one has them all", Saved(60) && OnDisk() == 3);
+clock.Advance(TimeSpan.FromSeconds(2));
+Check("store: its folder deleted while the server runs is made again", File.Exists(paced.FilePath) && OnDisk() == 3);
 AddOne();
 paced.Dispose();
 Check("store: what waits is saved as the server stops", OnDisk() == 4);
+
+// A file that can't be read as the server starts (here a folder with its name) is never written over before it is read.
+string Unread(out SampleStore s, List<string> log)
+{
+    var folder = TempFolder();
+    Directory.CreateDirectory(Path.Combine(folder, "samples.json"));
+    s = new SampleStore(folder, new Lines<SampleStore>(log), clock);
+    s.Add(new JsonObject { ["new"] = 1 }, 1000);
+    clock.Advance(TimeSpan.FromMinutes(5));
+    Directory.Delete(s.FilePath);
+    File.WriteAllText(s.FilePath, "[{\"old\":1}]");
+    return s.FilePath;
+}
+
+var unreadLog = new List<string>();
+var unreadPath = Unread(out var unread, unreadLog);
+clock.Advance(TimeSpan.FromMinutes(1));
+Check("store: a file that can't be read at first is read before the first save", File.ReadAllText(unreadPath) == "[{\"old\":1},{\"new\":1}]" && unread.ToJson() == File.ReadAllText(unreadPath)
+    && unreadLog.Count == 1 && unreadLog[0].Contains("could not read"), File.ReadAllText(unreadPath) + string.Join(" | ", unreadLog));
+unreadPath = Unread(out unread, new List<string>());
+unread.Clear();
+Check("store: clear empties it too", File.ReadAllText(unreadPath) == "[]" && unread.Count == 0);
+foreach (var broken in new[] { "{not json", "", "{}" })
+{
+    unreadPath = Path.Combine(TempFolder(), "samples.json");
+    File.WriteAllText(unreadPath, broken);
+    _ = new SampleStore(Path.GetDirectoryName(unreadPath)!, NullLogger<SampleStore>.Instance, clock);
+    Check("store: a file with no measurements to read is kept beside the new one", File.Exists(unreadPath + ".broken") && File.ReadAllText(unreadPath + ".broken") == broken, broken);
+}
+
+// A samples.json linked to a file elsewhere stays a link.
+var elsewhere = Path.Combine(TempFolder(), "elsewhere.json");
+File.WriteAllText(elsewhere, "[{\"old\":1}]");
+var linkPath = Path.Combine(TempFolder(), "samples.json");
+File.CreateSymbolicLink(linkPath, elsewhere);
+var linked = new SampleStore(Path.GetDirectoryName(linkPath)!, NullLogger<SampleStore>.Instance, clock);
+linked.Add(new JsonObject { ["new"] = 1 }, 1000);
+linked.Dispose();
+Check("store: a save goes through a link", new FileInfo(linkPath).LinkTarget == elsewhere && File.ReadAllText(elsewhere) == "[{\"old\":1},{\"new\":1}]");
+
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
 // added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.
 var unwritable = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
@@ -174,8 +237,9 @@ while (!File.Exists(full.FilePath + ".tmp") && !saving.IsCompleted)
     Thread.Yield();
 }
 
+var underWay = File.Exists(full.FilePath + ".tmp");
 full.Dispose();
-Check("store: a save under way as the server stops is on disk once the store is done", !File.Exists(full.FilePath + ".tmp") && File.Exists(full.FilePath) && new FileInfo(full.FilePath).Length > 60_000_000);
+Check("store: a save under way as the server stops is on disk once the store is done", underWay && !File.Exists(full.FilePath + ".tmp") && File.Exists(full.FilePath) && new FileInfo(full.FilePath).Length > 60_000_000, "under way: " + underWay);
 await saving;
 full.Clear();
 var zerosDir = TempFolder();
