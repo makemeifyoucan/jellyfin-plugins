@@ -421,15 +421,11 @@ function asksAgain(pm, method, asked) {
     return moveWaits() && !nextsOwed && !(nextLoad && nextLoad.pick) && queueItemAsked(pm, method, asked) === heldMove.item;
 }
 
-// A Next or Previous (method) of the script's own: no press of the user's, so what early-pause keeps stands. owed: the
-// presses that go with its load, if it makes one (next-twice).
-function moveQueue(pm, method, player, owed) {
+// A Next or Previous (method) of the script's own: no press of the user's, so what early-pause keeps stands.
+function moveQueue(pm, method, player) {
     var paused = pauseWanted;
     pm[method](player);
     pauseWanted = paused;
-    if (nextLoad) {
-        nextsOwed = owed;
-    }
 }
 
 // The item a stream plays (its Id), if it has one.

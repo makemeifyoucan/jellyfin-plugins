@@ -52,10 +52,10 @@ var playGaveCopies = false; // whether a playlist's Play has come with the copie
 // After the queue, holding held before, took items: its entries sharing an id told apart (the bug), or, where items
 // repeated one and a playlist's Play has come with its copies, none left sharing noted (a clean pass). An entry it held
 // keeps its id wherever the new ones went: a load under way is known by it (next-twice).
-function setApart(queue, held, items) {
+function setApart(queue, held, repeated) {
     var list = queue.getPlaylist();
     if (!sharingEntries(list).length) {
-        if (playGaveCopies && checking('playlist-twice') && sharingEntries(held.concat(items)).length) {
+        if (playGaveCopies && repeated) {
             evidence('playlist-twice', 'clean', 'a playlist played came with the items it holds twice, and the queue gave them an id for each');
         }
     } else if (bug('playlist-twice', 'the queue held one id for an item put in twice')) {
@@ -81,8 +81,10 @@ function hookPlaylistTwice(pm) {
         chainMethod(queue, name, function (method) {
             return function (items) {
                 var held = name === 'setPlaylist' ? [] : queue.getPlaylist();
+                // before they are in the queue, which can give an item its new id on the item itself
+                var repeated = checking('playlist-twice') && sharingEntries(held.concat(items)).length > 0;
                 var result = method.apply(this, arguments);
-                attempt('the queue\'s ' + name, setApart, [queue, held, items]);
+                attempt('the queue\'s ' + name, setApart, [queue, held, repeated]);
                 return result;
             };
         });

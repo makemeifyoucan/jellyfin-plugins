@@ -88,11 +88,12 @@ test('playlist-twice', async check => {
 });
 
 // The playlist's own Play: play's request for what is in it (playbackmanager.js v12.4 1856-1860 and 146-157; more: what
-// else its query has), on a server whose playlist p1 holds `holds`. Its two addresses: Items?ParentId= gives each item once
-// (opts.fixed: each copy) but for those this user can't play (opts.lacks), Playlists/p1 the id of each row (opts.refuses:
-// nothing; opts.late: after so long; opts.newer: an item more). opts.dropped: both given up, as server-wait does for a newer
-// pick. The answer is then put in a queue that gives each entry an id of its own (opts.sharedIds: its item's, as 12.4 has
-// it). asked: what was asked for; took: how long it took.
+// else its query has), on a server whose playlist p1 holds `holds`. Its two addresses: Items?ParentId= gives each item
+// once (opts.fixed: each copy) but for those this user can't play (opts.lacks), Playlists/p1 the id of each row
+// (opts.refuses: nothing; opts.late: after so long; opts.newer: an item more). opts.dropped: both given up, as server-
+// wait does for a newer pick. opts.ownIds: the answer is then put in the queue, and after it a play from the playlist's
+// first row, whose entries come with their items' ids; true: the queue gives each an id of its own, false: it keeps one
+// they have. asked: what was asked for; took: how long it took.
 const ownPlay = async (fixes, holds, more, opts = {}) => {
     const asked = [], given = over => { if (over) { throw new Error('dropped'); } };
     let held = !!opts.dropped; // what is asked for in the play's own turn
@@ -116,7 +117,10 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
         });
     } });
     let list = [];
-    const queue = { getPlaylist: () => list, setPlaylist: items => { list = items.map((item, i) => Object.assign({}, item, { PlaylistItemId: opts.sharedIds ? item.Id : 'own' + i })); }, queue() {}, queueNext() {} };
+    const queue = { getPlaylist: () => list.slice(), queue() {}, queueNext() {}, setPlaylist: items => {
+        items.forEach((item, i) => { item.PlaylistItemId = (opts.ownIds ? '' : item.PlaylistItemId) || 'own' + i; }); // on the item (playqueuemanager.js 4-9)
+        list = items;
+    } };
     const w = t.w, pm = fakePm({ _playQueueManager: queue, syncPlayEnabled: !!opts.syncPlay, getCurrentPlayer: () => (opts.cast ? { isLocalPlayer: false } : null) });
     w.Events.on(pm, 'playbackstart', () => {}); // how the script finds playbackManager
     await wait(20);
@@ -125,7 +129,8 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
     held = false;
     const inTurn = asked.join();
     const items = await answer.then(r => r.Items, e => [{ Id: String(e.message) }]), got = items.map(i => i.Id), took = w.Date.now() - from;
-    queue.setPlaylist(items.map(i => Object.assign(i, { PlaylistItemId: i.Id })));
+    const puts = opts.ownIds === undefined ? [] : [items, holds.map(Id => ({ Id, PlaylistItemId: Id }))]; // that play's, then a row's
+    puts.forEach(put => queue.setPlaylist(put));
     await wait(20);
     return Object.assign(t, { asked, inTurn, took, items, got, detail: () => got.slice(0, 8).join() + ' (' + got.length + '); asked ' + asked.join(' ') + '; checks ' + checksOf(t) + '; failed ' + w.__webClientFixes.failed });
 };
@@ -178,10 +183,10 @@ test('playlist-twice', async check => {
 });
 
 test('playlist-twice', async check => {
-    const c = await ownPlay('f=&c=playlist-twice', HELD), fixed = await ownPlay('f=&c=playlist-twice', HELD, {}, { fixed: true }), none = await ownPlay('f=&c=playlist-twice', ['a', 'b']);
+    const c = await ownPlay('f=&c=playlist-twice', HELD), fixed = await ownPlay('f=&c=playlist-twice', HELD, {}, { fixed: true, ownIds: true }), none = await ownPlay('f=&c=playlist-twice', ['a', 'b']);
     check('playlist-twice check: Play leaving copies out is the bug, and mended', checksOf(c) === 'playlist-twice:bug' && c.got.join() === HELD.join(), c.detail());
     check('playlist-twice check: a server that gives them all, and a queue that gives each an id: a clean pass, its answer used', checksOf(fixed) === 'playlist-twice:clean' && fixed.got.join() === HELD.join(), fixed.detail());
-    const half = await ownPlay('f=&c=playlist-twice', HELD, {}, { fixed: true, sharedIds: true });
+    const half = await ownPlay('f=&c=playlist-twice', HELD, {}, { fixed: true, ownIds: false });
     check('playlist-twice check: ...the queue not giving them ids: the bug', checksOf(half) === 'playlist-twice:bug', half.detail());
     check('playlist-twice check: a playlist with no item twice tells nothing', !checksOf(none) && none.got.join() === 'a,b', none.detail());
     // Play asks for 300 at most: a server that gives every copy has none to give of one past them.

@@ -30,8 +30,7 @@
 //    meanwhile: the same, and the last song comes paused. Paused otherwise, what is owed is dropped.
 // 4. The load and what is owed are forgotten at playbackManager's play or stop, at a Next, Previous or pick that is passed
 //    on (a load of its own, or none), at playbackcancelled or playbackerror, at a playbackstop naming no next item, and
-//    at any other start. But what is owed goes with the Next server-wait makes when the entry that waits has left the
-//    queue (its rule 6).
+//    at any other start.
 // 5. As a song ends by itself, Jellyfin goes on with a nextTrack of its own (3599; told from a press by ownNext,
 //    play-numbers.js). That is a load too, and the first Next pressed during it asks for the song already on its way:
 //    dropped, not owed. Pressed before Jellyfin's own has come, the press is the load and Jellyfin's own is dropped. A
@@ -151,8 +150,11 @@ function nextTwiceStart(pm, player) {
     }
     Promise.resolve().then(function () {
         attempt('playbackManager.nextTrack', function () {
-            moveQueue(pm, owed > 0 ? 'nextTrack' : 'previousTrack', player, owed - (owed > 0 ? 1 : -1));
+            moveQueue(pm, owed > 0 ? 'nextTrack' : 'previousTrack', player);
             applied('next-twice', 'went ' + (owed > 0 ? 'on by a Next' : 'back by a Previous') + ' pressed while the song before was loading');
+            if (nextLoad) {
+                nextsOwed = owed - (owed > 0 ? 1 : -1); // with that one's load
+            }
         }, []);
     });
 }
@@ -168,8 +170,6 @@ function previousClicked(e) {
             ((placeLoading(pm._playQueueManager) >= 0 && !nextLoad.own) || (e.detail > 2 && pm.isPlayingAudio(player)));
         if (previousTaken) {
             pm.previousTrack(player);
-            // jellyfin-web knows by each click that the user is there (inputManager.js 251)
-            document.body.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
         }
     }
     if (previousTaken) {

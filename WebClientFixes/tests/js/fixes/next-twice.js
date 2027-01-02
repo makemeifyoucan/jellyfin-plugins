@@ -365,11 +365,8 @@ test('next-twice', async check => {
     slow.click(1); await wait(600); slow.pm.currentTime = () => 6000; slow.click(1); await slow.settle();
     check('next-twice: a click once the song before is 5 s in, the one asked for still loading, goes back too', slow.place() === 4 && !slow.seeks && quiet(slow), slow.seeks + ' ' + slow.detail());
     const emptied = await bar('f=next-twice', 6, 0);
-    let heard = 0;
-    emptied.w.document.addEventListener('click', () => { heard++; }); // as jellyfin-web's inputManager (v12.4 251), which tells an idle user by it
     emptied.click(1); await wait(20); emptied.pm.isPlayingAudio = () => false; emptied.click(2); await emptied.settle(); // the player holds nothing by now
     check('next-twice: the second of two clicks, the player already emptied, counts once', emptied.place() === 4 && quiet(emptied), emptied.detail());
-    check('next-twice: a click carried out here still tells the page that the user is there', heard === 2, String(heard));
     const own = await bar('f=next-stop,skipped-load,next-twice', 2);
     await own.ends(); own.click(1); await own.settle();
     check('next-twice: a click as Jellyfin\'s own next song loads goes to the song before the one that ended', own.place() === 1 && own.starts.join() === 'song3,song2' && quiet(own), own.detail());
