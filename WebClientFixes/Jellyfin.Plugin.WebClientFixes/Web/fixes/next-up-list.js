@@ -20,7 +20,9 @@
 // The list's page, from when it is about to show until the next page is: not by the address, which changes as a link is
 // pressed, while the list may still be fetched again and is then kept as it is for Back.
 var nextUpPage = null;
-var nextUpPress = null; // the button pressed ('next', 'previous' or 'play'), until its call is made or the press is over
+// The pages pressed for, Next less Previous, or 'play', until the call is made or the press is over: back-place presses
+// Next several times for one call.
+var nextUpPress = 0;
 
 function nextUpShowing(e) {
     var hash = window.location.hash;
@@ -30,8 +32,8 @@ function nextUpShowing(e) {
 function nextUpPressed(e) {
     var button = nextUpPage && e.target && e.target.closest ? e.target.closest('.btnNextPage, .btnPreviousPage, .btnPlay') : null;
     if (button) {
-        nextUpPress = button.classList.contains('btnPlay') ? 'play' : button.classList.contains('btnNextPage') ? 'next' : 'previous';
-        setTimeout(function () { nextUpPress = null; }, 0);
+        nextUpPress = button.classList.contains('btnPlay') ? 'play' : (Number(nextUpPress) || 0) + (button.classList.contains('btnNextPage') ? 1 : -1);
+        setTimeout(function () { nextUpPress = 0; }, 0);
     }
 }
 
@@ -52,13 +54,13 @@ function nextUpAsking(options) {
         fixed('next-up-list', 'Jellyfin asks for the page and the total of the full Next Up list');
     } else if (!hasStart && !hasTotal && bug('next-up-list', 'the full Next Up list asked for without a start or a total')) {
         var press = nextUpPress, place = nextUpPlace(), limit = options.Limit || 0;
-        nextUpPress = null; // one call a press: the list may be fetched again by itself before the press's timer
+        nextUpPress = 0; // one call a press: the list may be fetched again by itself before the press's timer
         if (press === 'play') {
             return press;
         }
         if (press) {
             place.presses++;
-            place.wanted = Math.max(0, press === 'next' ? place.wanted + limit : place.wanted - limit);
+            place.wanted = Math.max(0, place.wanted + press * limit);
         }
         return place;
     }
