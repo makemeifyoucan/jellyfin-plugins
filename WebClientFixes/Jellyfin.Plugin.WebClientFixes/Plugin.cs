@@ -231,10 +231,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         lock (_settingsLock)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            var whole = ConfigurationFilePath + ".tmp"; // as JsonFile.Write: a write that fails halfway leaves the file as it was
-            File.WriteAllBytes(whole, buffer.ToArray());
-            File.Move(whole, ConfigurationFilePath, true);
+            JsonFile.WriteWhole(ConfigurationFilePath, buffer.ToArray());
         }
     }
 

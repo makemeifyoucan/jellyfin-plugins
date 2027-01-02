@@ -170,12 +170,17 @@ public sealed partial class FixRetirement
             foreach (var info in _catalog)
             {
                 var s = State(info.Id);
+                if (info.FixedIn is null)
+                {
+                    continue;
+                }
+
                 var fixedIn = Display(info.FixedIn);
-                if (fixedIn is not null && jellyfin < Normalize(info.FixedIn!))
+                if (jellyfin < Normalize(info.FixedIn))
                 {
                     s.FixedInApplied = null;
                 }
-                else if (fixedIn is not null && autoRetire && s.FixedInApplied != fixedIn)
+                else if (autoRetire && s.FixedInApplied != fixedIn)
                 {
                     s.FixedInApplied = fixedIn;
                     if (s.Mode != FixMode.Retired)
@@ -187,7 +192,11 @@ public sealed partial class FixRetirement
             }
 
             // Settings unread: an upgrade or a downgrade is still to be gone through by them.
-            _data.LastJellyfinVersion = _unread ? _data.LastJellyfinVersion : shown;
+            if (!_unread)
+            {
+                _data.LastJellyfinVersion = shown;
+            }
+
             ExpireLocked(now);
             Save();
         }

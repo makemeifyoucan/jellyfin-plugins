@@ -1250,10 +1250,11 @@
             // The switches to save: those that differ from the settings last loaded or saved, and those of a save that failed.
             function changed() { return SWITCHES.filter(function (id) { return unsure[id] || differs(q(id)); }); }
 
-            // The settings as the server has them; a switch changed here and not saved stays. sent: what a save of them wrote.
+            // The settings as the server has them; a switch changed here and not saved stays. sent: what a save just wrote,
+            // each switch then as saved or changed since.
             function fill(c, sent) {
                 SWITCHES.forEach(function (id) {
-                    if (!stored || q(id).checked === (id in sent ? sent[id] : on(stored, id))) { q(id).checked = on(c, id); }
+                    if (!(id in sent) && !differs(q(id))) { q(id).checked = on(c, id); }
                 });
                 stored = c;
                 unsure = {};

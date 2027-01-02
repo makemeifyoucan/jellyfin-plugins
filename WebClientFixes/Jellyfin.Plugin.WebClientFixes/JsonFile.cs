@@ -35,14 +35,20 @@ internal static class JsonFile
         return null;
     }
 
+    /// <summary>Writes a file beside its place, then puts it there: a write that fails, which throws, leaves the file as it was.</summary>
+    public static void WriteWhole(string path, byte[] contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!); // never a root: a file of the plugin's has a folder
+        var tmp = path + ".tmp";
+        File.WriteAllBytes(tmp, contents);
+        File.Move(tmp, path, true);
+    }
+
     public static void Write<T>(string path, T data, JsonSerializerOptions options, ILogger logger)
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(data, options));
-            File.Move(tmp, path, true);
+            WriteWhole(path, JsonSerializer.SerializeToUtf8Bytes(data, options));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
