@@ -222,7 +222,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     {
         ArgumentNullException.ThrowIfNull(configuration);
         var settings = (PluginConfiguration)configuration;
-        settings.UnreadSince = null; // the page sends back what it was given
+        settings.UnreadSince = null; // a caller can send back what it was given
         lock (_settingsLock)
         {
             // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
@@ -259,11 +259,6 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     private PluginConfiguration LoadSettings()
     {
         var path = ConfigurationFilePath;
-        if (!File.Exists(path))
-        {
-            return new PluginConfiguration();
-        }
-
         if (TryRead(path, out var settings, out var error))
         {
             return settings;
@@ -285,11 +280,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
                 return; // read or saved meanwhile, or tried just now
             }
 
-            if (!File.Exists(ConfigurationFilePath))
-            {
-                settings = new PluginConfiguration(); // deleted, to start afresh: as with no file at start-up
-            }
-            else if (!TryRead(ConfigurationFilePath, out settings, out _))
+            if (!TryRead(ConfigurationFilePath, out settings, out _))
             {
                 Volatile.Write(ref _unreadAt, Environment.TickCount64);
                 return;
@@ -303,8 +294,16 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
         ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement went by the switches it noted last (FixRetirement.OnStartup)
     }
 
+    // No file, or one deleted to start afresh: the defaults.
     private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)
     {
+        if (!File.Exists(path))
+        {
+            settings = new PluginConfiguration();
+            error = null;
+            return true;
+        }
+
         try
         {
             using var stream = File.OpenRead(path);
