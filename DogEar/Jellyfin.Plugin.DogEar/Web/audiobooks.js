@@ -2363,7 +2363,8 @@
     }
 
     // Nothing starts: the server refused it (error), or the request failed (none). changed: the book isn't as this page
-    // loaded it (the chapter picked is gone: combined or converted since, say). Told here, and on the device that asked.
+    // loaded it (the chapter picked is gone: combined or converted since, say). Told here, and on
+    // every device that controls this one.
     function startRefused(start, error, changed) {
         start.planned.at = 0; // nothing to wait for: where the player is counts again
         tickSoon();
@@ -2372,7 +2373,7 @@
             if (changed) {
                 unshowPicked(start.planned);
             }
-            tellRefused(start.planned, error, changed);
+            tellRefused(start.planned.book, error, changed);
         }
         if (changed) {
             bookChanged(start.planned.book);
@@ -5186,10 +5187,10 @@
 
     // A start here was refused: every remote is told why, where the book is, and whether it has changed since. Whoever
     // asked for it: a start can come long after the press that led to it (a Play after a long pause, the next book at the
-    // end of one), or from nobody's, and a remote's listener waits for what plays here.
-    function tellRefused(planned, error, changed) {
+    // end of one), or with no press at all, and a remote's listener waits for what plays here.
+    function tellRefused(bookId, error, changed) {
         Object.keys(watchers).forEach(function (id) {
-            tellRemote(id, { refused: { error: error, changed: changed, book: planned.book } });
+            tellRemote(id, { refused: { error: error, changed: changed, book: bookId } });
         });
     }
 
@@ -5412,9 +5413,9 @@
 
     // Each report in Jellyfin's session data, once settled after a report or an action here, puts the shown position and
     // pause right when they are off (a file of the book playing there tells where in the book it is). A book playing
-    // there that DogEar hasn't reported: hello again, once for each file (once in all to a device that has never
-    // answered: it has no DogEar). Nothing playing there for a while: it stopped (its page closed or reloaded before
-    // DogEar there could say).
+    // there that DogEar hasn't reported: hello again, once for each file (to a device that has never answered, and so
+    // most likely has no DogEar, only for another book than the last one asked about). Nothing playing there for a while:
+    // it stopped (its page closed or reloaded before DogEar there could say).
     function followSession(now) {
         var s = remoteSession(), key = s ? s.key : '';
         var changed = key !== remote.session, settled = waited(remote, 'got') > SESSION_SETTLE_MS;
@@ -5442,7 +5443,7 @@
                 to.checked = s.item;
                 resolveItem(s.item).then(function (book) {
                     var b = book && normId(book);
-                    if (b && remote === to && (to.last || to.helloFor !== b) && !(to.last && normId(to.last.book) === b)) {
+                    if (b && remote === to && (to.last ? normId(to.last.book) : to.helloFor) !== b) {
                         to.helloFor = b;
                         hello(to);
                     }
