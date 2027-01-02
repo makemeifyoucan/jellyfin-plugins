@@ -351,10 +351,11 @@ Check("store: a file that comes before the first save is kept", File.ReadAllText
 // A file kept from other accounts stays so, and Clear leaves files of another name.
 if (!OperatingSystem.IsWindows())
 {
-    File.SetUnixFileMode(late.FilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite);
+    var mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite;
+    File.SetUnixFileMode(late.FilePath, mode);
     late.Add(new JsonObject { ["new"] = 2 }, 1000);
     clock.Advance(TimeSpan.FromSeconds(2));
-    Check("store: a save keeps the file's permissions", File.ReadAllText(late.FilePath).Contains("2") && File.GetUnixFileMode(late.FilePath) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite));
+    Check("store: a save keeps the file's permissions", File.ReadAllText(late.FilePath).Contains("2") && File.GetUnixFileMode(late.FilePath) == mode);
 }
 
 File.WriteAllText(late.FilePath + ".mine.broken", string.Empty);

@@ -16,10 +16,9 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 
 /// <summary>
 /// The measurements, newest last, kept in samples.json in the plugin's data folder. Every save writes the whole file, to
-/// a temporary one that then replaces it. A sample is on disk 2 s after it came, unless
-/// the saves wrote much lately (<see cref="Allowance"/>). A stop saves what waits; a server that is killed loses it, and
-/// the Windows tray's Stop kills (jellyfin-server-windows v12.4-202610261649,
-/// Jellyfin.Windows.Tray/TrayApplicationContext.cs:329-331).
+/// a temporary one that then replaces it. A sample is on disk 2 s after it came, unless the saves wrote much lately
+/// (<see cref="Allowance"/>). A stop saves what waits; a server that is killed loses it, and the Windows tray's Stop kills
+/// (jellyfin-server-windows v12.4-202610261649, Jellyfin.Windows.Tray/TrayApplicationContext.cs:329-331).
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
@@ -184,8 +183,7 @@ public sealed class SampleStore : IDisposable
             }
 
             _keepAside = false;
-            _failures = 0;
-            _failing = null; // what fails now is logged for whoever pressed Clear
+            ForgetFailures(); // what fails now is logged for whoever pressed Clear
             Flush();
             return DeleteBroken() && _failures == 0;
         }
@@ -221,8 +219,7 @@ public sealed class SampleStore : IDisposable
 
                 WriteFile(samples);
                 _known = true;
-                _failures = 0;
-                _failing = null;
+                ForgetFailures();
             }
             catch (Exception ex)
             {
@@ -299,6 +296,12 @@ public sealed class SampleStore : IDisposable
             _failing = what;
             _logger.LogWarning(ex, "Home Load Probe: could not {What} {Path}", what, FilePath);
         }
+    }
+
+    private void ForgetFailures()
+    {
+        _failures = 0;
+        _failing = null;
     }
 
     private void TrimLocked(int max)
@@ -423,8 +426,7 @@ public sealed class SampleStore : IDisposable
             }
         }
 
-        _failures = 0;
-        _failing = null;
+        ForgetFailures();
     }
 
     private bool DeleteBroken()

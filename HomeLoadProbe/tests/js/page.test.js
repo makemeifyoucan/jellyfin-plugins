@@ -103,7 +103,7 @@ run(async () => {
         const { doc, shown } = await open([], { resultsFail: true });
         check('1.0.6: results that don\'t load leave the settings filled in, spinner gone', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0);
         check('results that don\'t load: says so, not that there are none', /could not be loaded/.test(doc.querySelector('#hlpLoadError').textContent) && !/No measurements/.test(doc.querySelector('#hlpSummary').textContent));
-        const opts = {}, kept = await open([good('Desktop', 900, true)], opts), refresh = async () => { kept.doc.querySelector('#hlpRefresh').click(); await new Promise(r => setTimeout(r, 20)); };
+        const opts = {}, kept = await open([good('Desktop', 900, true)], opts), refresh = async () => { kept.doc.querySelector('#hlpRefresh').click(); await wait(50); };
         opts.resultsFail = true;
         await refresh();
         check('a refresh that fails leaves the results there, and says so', /Desktop/.test(kept.doc.querySelector('#hlpRecent').textContent) && /could not be loaded/.test(kept.doc.querySelector('#hlpLoadError').textContent));
