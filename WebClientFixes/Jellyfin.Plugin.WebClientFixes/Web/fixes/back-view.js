@@ -76,7 +76,7 @@ function askWhereLeft(due, page, list, at, ask, latest) {
         if (lettered) {
             turned(due, LIST_TURNED);
         }
-        var by = attempt('a list\'s page of results', turnPages, [due, page, list, at.step, answer]);
+        var by = latest() && attempt('a list\'s page of results', turnPages, [due, page, list, at.step, answer]);
         return !by ? answer : ask.call(list).then(function (there) {
             turned(due, LIST_TURNED);
             return there;
@@ -163,37 +163,52 @@ function turned(due, what) {
 
 // ---- the older pages' tabs
 //
-// Home and the older libraries open on their first tab when they are built again, or on the one in their address.
-// Jellyfin tells its own opening in two events at the tabs, which start that tab loading (emby-tabs.js): with a restore
-// due for another tab both are stopped on their way, and that one is picked instead, as a click would. An older page is
-// told as it shows (Live TV twice), so its tab is picked at its pageshow; Home after it, in the same step of the script.
+// Home and the older libraries open on their first tab when they are built again, or on the one in their address or
+// settings. Jellyfin tells its own opening in two events at the tabs, which start that tab loading (emby-tabs.js): with a
+// restore due for another tab both are stopped on their way, and that one is picked instead, as a click would. An older
+// page is told as it shows (Live TV twice), so its tab is picked at its pageshow; Home after it, in the same step of the
+// script. Opening another than the first, the second event comes 120 ms after the first (emby-tabs.js 86-97, 261-265):
+// stopped too, the restore over by then or not. What someone picks says which tab was open; an opening doesn't.
 var TAB_TURNED = 'the tab it was left on';
+var placeHeld = null; // the tabs, and the tab, of an opening stopped: { tabs, tab }
+var placeLate = false; // the page being shown is not the address's (shownHere), nor are the tabs told before the next
 
 // The first tab too: an address can open another one (?tab=, a landing tab).
 function holdTab(e) {
-    var due = dueHere(), tabs = e.target, left = due && due.place.tab;
-    if (!due && e.type === 'beforetabchange' && e.detail.previousIndex !== e.detail.selectedTabIndex) {
-        placePicked = true; // a swipe to another tab clicks nothing (maintabsmanager.js 55-65); an opening has both the same
+    var due = dueHere(), tabs = e.target, left = due && due.place.tab, to = e.detail.selectedTabIndex, from = e.detail.previousIndex;
+    var opening = typeof from !== 'number' || from === to;
+    if (opening && placeHeld && placeHeld.tabs === tabs && placeHeld.tab === to) {
+        e.stopImmediatePropagation();
+        return;
     }
-    if (left === null || due.turned || String(e.detail.selectedTabIndex) === left ||
-        !tabs.classList.contains('tabs-viewmenubar') || !tabs.querySelector('.emby-tab-button[data-index="' + left + '"]') ||
-        !notOn(TAB_TURNED)) {
+    if (!due && !opening && e.type === 'beforetabchange') {
+        placePicked = true; // by a click or a swipe (maintabsmanager.js 55-65)
+    }
+    if (left === null || due.turned || placeLate || String(to) === left || !tabs.classList.contains('tabs-viewmenubar') ||
+        !tabs.querySelector('.emby-tab-button[data-index="' + left + '"]') || !notOn(TAB_TURNED)) {
         return;
     }
     e.stopImmediatePropagation();
-    if (!due.tabs && due.page) {
+    placeHeld = { tabs: tabs, tab: to };
+    due.tabs = tabs;
+    if (due.page) {
         Promise.resolve().then(function () {
             pickLeftTab(due);
         });
     }
-    due.tabs = tabs;
 }
 
-function pickLeftTab(due) {
-    if (due.tabs && !due.turned) {
+// The tab a page was left on, where its opening was stopped, or where Jellyfin kept it on another one and opens none
+// (tabbedview.js 78, 92-98).
+function pickLeftTab(due, kept) {
+    var left = due.place.tab, tabs = due.tabs;
+    if (kept && !tabs && left !== null && openTab(due.page) !== left && notOn(TAB_TURNED)) {
+        tabs = document.querySelector('.tabs-viewmenubar');
+    }
+    if (tabs && !due.turned) {
         turned(due, TAB_TURNED);
         attempt('the tab a page was left on', function () {
-            due.tabs.selectedIndex(Number(due.place.tab));
+            tabs.selectedIndex(Number(left));
         });
     }
 }

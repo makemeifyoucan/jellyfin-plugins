@@ -653,6 +653,14 @@ test('back-place', async check => {
             p.push(LIST); const el = filmList(p); await sleep(20); await p.scroll(694); await over(p, el, 'a');
             Object.assign(el, { slow: 1500, refused: true }); el.ask(); p.back(); el.again();
         }], r => r.p.y === 694],
+        ['back-place: a list asking twice at once as it is put back: the page it was left on', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, before: el => setTimeout(() => el.ask(), 10) });
+        }], r => r.p.drawn.pop() === 'E100' && r.p.y === 694],
+        ['back-place: a letter picked, a menu opened before its answer: that letter, after the menu is closed', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p); await sleep(20);
+            el.slow = 50; press(p, 'H'); p.push(LIST); await sleep(80); p.back(); await sleep(20);
+            p.back(); p.put('indexPage', 2000); p.asked = []; p.back(1); filmList(p);
+        }], r => r.p.asked.join() === '0H'],
         ['back-place: a film showing late over a list Jellyfin kept: not taken for the list', [async p => {
             p.push(LIST); const el = filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(694); await over(p, el, 'a');
             p.back(); el.again(694); await sleep(1200); tap(p);
@@ -700,7 +708,7 @@ test('back-place', async check => {
 });
 
 // Jellyfin's tabs in the header (emby-tabs.js 66-103, 235-265): picking the tab already open tells its two events at
-// once, another one as a click does, the second 120 ms later. p.loaded: the tabs that loaded.
+// once, another one as a click does, the second 120 ms later, with no previousIndex where it is an opening. p.loaded: the tabs that loaded.
 function headerTabs(p, panels) {
     const old = p.doc.querySelector('.tabs-viewmenubar');
     if (old) { old.remove(); }
@@ -708,13 +716,14 @@ function headerTabs(p, panels) {
     el.className = 'tabs-viewmenubar';
     el.innerHTML = '01'.replace(/\d/g, i => `<button class="emby-tab-button" data-index="${i}"></button>`);
     const tell = (type, to, from) => el.dispatchEvent(new p.w.CustomEvent(type, { detail: { selectedTabIndex: to, previousIndex: from } }));
-    let at = 0;
+    let at = 0, opened = false;
     p.loaded = [];
     el.addEventListener('beforetabchange', e => panels.forEach((t, i) => t.classList.toggle('is-active', i === e.detail.selectedTabIndex)));
     el.addEventListener('tabchange', e => p.loaded.push(e.detail.selectedTabIndex));
     el.addEventListener('click', e => el.selectedIndex(+e.target.dataset.index));
     el.selectedIndex = to => {
-        const from = at;
+        const from = opened || !to ? at : null; // opened on another than the first: before the tabs know which is open
+        opened = true;
         at = to;
         tell('beforetabchange', to, from);
         if (to === from) { tell('tabchange', to); } else { setTimeout(() => tell('tabchange', to, from), 120); }
@@ -746,7 +755,8 @@ test('back-place', async check => {
         ['back-place: ...left at that tab\'s top: the tab, told once', ['library', { y: 0 }], r => r.said === '1 | 1 | 0 | 1'],
         ['back-place: ...then the first tab picked: it opens', ['Home', { then: async t => { await sleep(300); t.selectedIndex(0); } }], r => r.p.loaded.join() === '1,0'],
         ['back-place: left on its first tab: as Jellyfin opens it', ['library', { left: 0 }], r => r.said === '0 | 0 | 694 | 1'],
-        ['back-place: left on its first tab, its address opening another: the first', ['library', { left: 0, opens: 1, y: 0 }], r => r.p.soon === '0' && /\| 0 \| 1$/.test(r.said) && r.p.doc.querySelector('.is-active').getAttribute('data-index') === '0'],
+        ['back-place: left on its first tab, its address opening another: the first', ['library', { left: 0, opens: 1, y: 0 }], r => r.said === '0 | 0 | 0 | 1'],
+        ['back-place: ...left 694 px down it: the other never loaded', ['library', { left: 0, opens: 1 }], r => r.said === '0 | 0 | 694 | 1'],
         ['back-place check: another tab: the bug, opened too', ['library', { y: 0 }, 'f=&c=back-place'], r => r.said === '1 | 1 | 0 | 1' && checksOf(r.p) === 'back-place:bug'],
         ['back-place watch: another tab: the bug, the fix back on, and opened', ['library', {}, 'f=&w=back-place'], r => r.said === '1 | 1 | 694 | 1' && checksOf(r.p) === 'back-place:bug']
     ], r => r.said + ' | ' + checksOf(r.p) + ' | ' + r.p.w.__webClientFixes.failed);
@@ -759,6 +769,7 @@ test('back-place', async check => {
     p.show(first.el, false);
     await p.scroll(300);
     await p.scroll(0);
+    first.t.selectedIndex(0);
     first.t.children[1].click();
     await sleep(200);
     p.back();
@@ -808,5 +819,42 @@ test('back-place', async check => {
     p.back(); p.put('homePage', 2000); await sleep(20);
     p.back(1); await built(false);
     check('back-place: a tap on the tab already open, then Back: how far down it was isn\'t forgotten', p.y === 500, p.y);
+    // Its opening on another tab than the first (its address, a landing tab) as the restore was ended by a tap: not a pick.
     tap(p);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1);
+    const landed = films(1);
+    tap(p); p.show(landed.el, false); landed.t.selectedIndex(1); await sleep(200);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1); await built(false);
+    check('back-place: a tap on Back before a page opens its landing tab: how far down it was isn\'t forgotten', p.y === 500, p.y);
+    // Kept by Jellyfin on the tab a later visit picked, and told nothing: the tab this visit was left on.
+    tap(p);
+    const q = await placePage(['back-place']);
+    const home = q.page('indexPage', 2000, tabs(0)), head = headerTabs(q, [...home.children]);
+    head.selectedIndex(0); q.show(home, false); await q.scroll(694);
+    const film = () => { const f = q.page('itemDetailPage', 900); home.classList.add('hide'); q.show(f, false); return f; };
+    const again2 = (y, f) => { f.remove(); home.classList.remove('hide'); q.show(home, true); q.y = y; };
+    q.push('#/details?id=a'); let f = film(); await sleep(5);
+    q.push('#/home'); again2(0, f); head.children[1].click(); await sleep(150);
+    q.push('#/details?id=b'); f = film(); await sleep(5);
+    q.back(-3); again2(0, f); await sleep(300);
+    check('back-place: a page with tabs kept for two visits: the tab and place of the one gone back to', q.y === 694 && q.loaded.pop() === 0, q.y + ' ' + q.loaded);
+    tap(q);
+    // Two quick Backs through two libraries: the one between builds late, its tabs its own.
+    const z = await placePage(['back-place']);
+    const older = z.page('itemDetailPage', 2000, tabs(0)); // any of the older pages, in their container
+    z.push('#/movies?id=m');
+    headerTabs(z, [...older.children]).selectedIndex(0); z.show(older, false); z.doc.querySelector('.tabs-viewmenubar').children[1].click(); await sleep(150); await z.scroll(694);
+    z.push('#/tv?id=t'); z.put('itemDetailPage', 2000); await sleep(5); z.push('#/details?id=a'); z.put('itemDetailPage', 900); await sleep(5);
+    z.back(); z.back();
+    const late = z.page('itemDetailPage', 2000, tabs(0)); z.swap(late);
+    late.dispatchEvent(z.told('viewbeforeshow', false, '#/tv?id=t'));
+    const lateTabs = headerTabs(z, [...late.children]); lateTabs.selectedIndex(0); z.show(late, false, '#/tv?id=t');
+    const lateOpen = late.querySelector('.is-active').dataset.index;
+    const right = z.page('itemDetailPage', 2000, tabs(1)); z.swap(right);
+    right.dispatchEvent(z.told('viewbeforeshow', false));
+    const loads = z.loaded; headerTabs(z, [...right.children]).selectedIndex(1); z.show(right, false); await sleep(1200);
+    check('back-place: two quick Backs, a library in between: its tabs are left alone', lateOpen === '0' && loads.join() === '0' && z.y === 694, [lateOpen, loads, z.y].join(' | '));
+    tap(z);
 });

@@ -192,8 +192,14 @@ function placeNavigate(e) {
         keepPlace();
     }
     placePicked = false;
+    placeHeld = null;
     endPlace(); // whatever was due: any navigation is past it
     var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
+    // A dialog closing (an entry of its own, dialogHelper.js 185): what was kept under it is the page's.
+    var over = to.url === window.location.href && places.get(window.navigation.currentEntry.key);
+    if (place && over) {
+        setPlace(to.key, over);
+    }
     if (place && (place.y > PLACE_NEAR || place.start !== undefined || place.tab !== null) && place.url === to.url &&
         to.url !== window.location.href && hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
         setPlace(to.key, place); // last again: nothing is kept as it is put back
@@ -280,7 +286,7 @@ function placePageShown(e) {
         return;
     }
     due.page = page;
-    pickLeftTab(due);
+    pickLeftTab(due, restored);
     if (restored) {
         listKept(due);
     }
@@ -430,6 +436,9 @@ FIXES['back-place'] = function () {
     window.addEventListener('scroll', placeScrolled, { passive: true });
     document.addEventListener('pageshow', placePageShown, true);
     document.addEventListener('pagebeforeshow', listBuilt, true);
+    document.addEventListener('viewbeforeshow', function (e) { // the first of a page's events: its tabs are told from here
+        placeLate = !shownHere(e);
+    }, true);
     document.addEventListener('beforetabchange', holdTab, true);
     document.addEventListener('tabchange', holdTab, true);
     document.addEventListener('click', placeClicked, true);
