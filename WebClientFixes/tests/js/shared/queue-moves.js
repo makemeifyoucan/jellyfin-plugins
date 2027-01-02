@@ -7,8 +7,9 @@ const { filmItem, jellyfinPlayback, liveChannels, songItem } = require('./playba
 // jellyfin-web 12.4's playbackManager and players (jellyfinPlayback) with a queue playing: songs(n) or films(n).
 // An item on its way waits for the server's answer: answer() lets the oldest go, as far as its start; settle()
 // answers every one, the ones that follow too. next(): the now-playing bar's Next (naming the current player).
-// ends(): the song playing ends by itself, as far as Jellyfin's own nextTrack (user()). reached: the nextTrack
-// calls that reached Jellyfin; loads(): the items handed to a player; place(): the queue's place, from 0.
+// previous(): its Previous. ends(): the song playing ends by itself, as far as Jellyfin's own nextTrack: finishes(),
+// then the user answered (goesOn()). reached: the nextTrack and previousTrack calls that reached Jellyfin; loads():
+// the items handed to a player; place(): the queue's place, from 0.
 // opts.other: Jellyfin's audio player is another plugin's; opts.syncPlay: in a SyncPlay group; opts.moves: a
 // Jellyfin that moves the queue's place as Next is pressed; opts.errorDelay: how long Jellyfin waits before it
 // handles a failed play (100 ms in 12.4), 0 if not given.
@@ -20,14 +21,17 @@ async function nextTwices(fixes, opts = {}) {
         players: opts.other ? p => [p.another('otherplayer'), p.video] : undefined,
         made: pm => {
             if (opts.made) { opts.made(pm); }
-            const nextTrack = pm.nextTrack;
-            pm.nextTrack = function () {
-                reached++;
-                const info = pm._playQueueManager.getNextItemInfo();
-                const answer = nextTrack.apply(this, arguments);
-                if (opts.moves && info) { pm._playQueueManager.setPlaylistState(info.item.PlaylistItemId); }
-                return answer;
-            };
+            for (const name of ['nextTrack', 'previousTrack']) {
+                const move = pm[name];
+                pm[name] = function () {
+                    reached++;
+                    const queue = pm._playQueueManager;
+                    const item = name === 'nextTrack' ? (queue.getNextItemInfo() || {}).item : queue.getPlaylist()[queue.getCurrentPlaylistIndex() - 1];
+                    const answer = move.apply(this, arguments);
+                    if (opts.moves && item) { queue.setPlaylistState(item.PlaylistItemId); }
+                    return answer;
+                };
+            }
         }
     });
     const pm = t.pm;
@@ -52,9 +56,11 @@ async function nextTwices(fixes, opts = {}) {
     return Object.assign(t, {
         starts, answer, settle, loads, place,
         songs: n => list(i => songItem('song' + i), n), films: n => list(i => filmItem('film' + i), n),
-        playing: async items => { pm.play({ items }); await answer(); },
-        next: () => pm.nextTrack(pm.getCurrentPlayer()),
-        ends: async () => { t.media.finish(t.audio._mediaElement); await until(() => pm.held('user'), 30000); pm.release('user'); await wait(50); },
+        playing: async (items, startIndex) => { pm.play({ items, startIndex }); await answer(); },
+        next: () => pm.nextTrack(pm.getCurrentPlayer()), previous: () => pm.previousTrack(pm.getCurrentPlayer()),
+        finishes: async () => { t.media.finish(t.audio._mediaElement); await until(() => pm.held('user'), 30000); },
+        goesOn: async () => { pm.release('user'); await wait(50); },
+        ends: async () => { await t.finishes(); await t.goesOn(); },
         reached: () => reached,
         detail: () => 'starts ' + starts.join() + '; loads ' + loads() + '; place ' + place() + '; reached ' + reached + '; applied ' + appliedCount(t.w, 'next-twice') + '; checks ' + checksOf(t) + '; failed ' + t.w.__webClientFixes.failed.join()
     });
