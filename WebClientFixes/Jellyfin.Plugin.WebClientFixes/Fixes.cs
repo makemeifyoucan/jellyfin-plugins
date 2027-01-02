@@ -29,7 +29,11 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// Its clean passes are the server's to record (its file in Web/fixes/ sends the bug alone, as parental-refusal's):
 /// a device's clean of it is refused, since any signed-in user can post one and enough of them switch the fix off.
 /// </param>
-public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false, bool CleanOnServer = false);
+/// <param name="ProtectsFiles">
+/// Keeps Jellyfin from deleting the user's files: it stays on while all fixes are off
+/// (<see cref="PluginConfiguration.UseFixes"/>), and only its own switch turns it off. On the server alone, so OnServer too.
+/// </param>
+public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false, bool CleanOnServer = false, bool ProtectsFiles = false);
 
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
@@ -91,9 +95,9 @@ public static class FixCatalog
         new FixInfo("book-reader", "Books not opening without the download permission", "had a book opened from the address for reading, where jellyfin-web asks for the one for downloads, refused to users who may not download (jellyfin #8187)", c => c.FixBookReader, None),
         new FixInfo("list-pick", "Another song playing than the one picked in a list", "started the item picked in a list, where jellyfin-web would have started another one or none (jellyfin-web #8419, #5374)", c => c.FixListPick, None),
         new FixInfo("deleted-rows", "Deleted episodes and songs staying in the list", "took a deleted item out of the list on the page, where jellyfin-web leaves it until the page is opened again (jellyfin #10700)", c => c.FixDeletedRows, None),
-        new FixInfo("delete-folder", "A deleted video taking its folder or similarly named files with it", "deleted an item with its own files alone, where Jellyfin would have deleted others too: its whole folder (jellyfin #18919), or files whose names only begin with the item's", c => c.FixDeleteFolder, None, OnServer: true),
-        new FixInfo("transcode-folder", "Media deleted from a folder picked for transcodes", "gave Jellyfin a folder of its own for transcodes, where it would have deleted all else in the one picked (jellyfin #19012)", c => c.FixTranscodeFolder, None, OnServer: true),
-        new FixInfo("cache-folder", "Media deleted from a folder picked for the cache", "gave Jellyfin a folder of its own for its cache, where it would have deleted the other old files in the one picked (jellyfin #9785)", c => c.FixCacheFolder, None, OnServer: true),
+        new FixInfo("delete-folder", "A deleted video taking its folder or similarly named files with it", "deleted an item with its own files alone, where Jellyfin would have deleted others too: its whole folder (jellyfin #18919), or files whose names only begin with the item's", c => c.FixDeleteFolder, None, OnServer: true, ProtectsFiles: true),
+        new FixInfo("transcode-folder", "Media deleted from a folder picked for transcodes", "gave Jellyfin a folder of its own for transcodes, where it would have deleted all else in the one picked (jellyfin #19012)", c => c.FixTranscodeFolder, None, OnServer: true, ProtectsFiles: true),
+        new FixInfo("cache-folder", "Media deleted from a folder picked for the cache", "gave Jellyfin a folder of its own for its cache, where it would have deleted the other old files in the one picked (jellyfin #9785)", c => c.FixCacheFolder, None, OnServer: true, ProtectsFiles: true),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("filtered-play", "Shuffle and Play All playing one show, no album, or one page, in filtered views", "played from all the filters leave, where jellyfin-web would have played the page shown, or of shows and albums the first one alone or nothing (jellyfin-web #8505, #8834, #6955)", c => c.FixFilteredPlay, None),
         new FixInfo("repeat-mode", "Repeat turned off by playing the queued album again", "put back the repeat mode that jellyfin-web turned off when the items already queued were played again (jellyfin-web #6908, #8595)", c => c.FixRepeatMode, Evidence),
@@ -134,5 +138,7 @@ public static class FixCatalog
         new FixInfo("keep-sign-in", "Signed out when the server can't answer for a moment", "kept the saved sign-in, which jellyfin-web forgets when the server can't answer its check at start-up for a moment (jellyfin-web #8905)", c => c.FixKeepSignIn, None)
     };
 
-    public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
+    private static readonly Dictionary<string, FixInfo> ById = All.ToDictionary(f => f.Id);
+
+    public static FixInfo? Find(string id) => ById.GetValueOrDefault(id);
 }

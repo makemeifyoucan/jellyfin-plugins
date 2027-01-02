@@ -57,4 +57,10 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
 
     /// <summary>Gets a value indicating whether automatic retirement is on.</summary>
     public bool AutoRetire { get; init; }
+
+    /// <summary>Gets since when all fixes are off; null while they are on.</summary>
+    public DateTime? AllOffSince { get; init; }
+
+    /// <summary>Gets a value indicating whether the fix stays on while all are off (<see cref="FixInfo.ProtectsFiles"/>).</summary>
+    public bool ProtectsFiles { get; init; }
 }

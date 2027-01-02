@@ -237,9 +237,10 @@ public sealed class FixesController : ControllerBase
         var states = retirement.Snapshot();
         var version = retirement.JellyfinVersion;
         var auto = Plugin.Config.AutoRetire;
+        var allOff = retirement.OffSince;
         return log.Select(f =>
         {
-            f = f with { JellyfinVersion = version, AutoRetire = auto };
+            f = f with { JellyfinVersion = version, AutoRetire = auto, AllOffSince = allOff };
             return states.TryGetValue(f.Id, out var s)
                 ? f with
                 {

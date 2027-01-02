@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Configuration;
 using Jellyfin.Plugin.WebClientFixes.Web;
@@ -21,9 +22,10 @@ namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 /// Where one look settles it, the device reports that Jellyfin fixed the bug and the fix retires at once.
 /// Any signed-in user can post a report, naming any device, so turning a fix off takes an administrator's word or that of
 /// two users (<see cref="FixState.Agreed"/>); the bug counts from anyone.
-/// Every check and watch ends by a set date, and a watch that ends quietly retires the fix for good.
+/// Every check and watch ends by a set date, and a watch that ends quietly retires the fix for good. While all fixes are
+/// off (<see cref="PluginConfiguration.UseFixes"/>) they wait, and end that much later.
 /// </summary>
-public sealed class FixRetirement
+public sealed partial class FixRetirement
 {
     public const int CleanNeeded = 5;
     public const int DaysNeeded = 2;
@@ -98,47 +100,25 @@ public sealed class FixRetirement
     }
 
     /// <summary>At start-up: an upgrade starts checks, a downgrade brings back fixes it no longer has, known fixes retire.</summary>
-    public void OnStartup(Version jellyfin, PluginConfiguration config)
+    /// <param name="jellyfin">The Jellyfin version running.</param>
+    /// <param name="config">The settings; null while their file can't be read: it goes by those it noted last. Once they are, <see cref="SwitchesChanged"/> tells it, and one changed in the file counts as changed then, as by an admin.</param>
+    public void OnStartup(Version jellyfin, PluginConfiguration? config)
     {
         lock (_lock)
         {
             jellyfin = Normalize(jellyfin);
             _jellyfin = jellyfin;
             var now = _now();
+            if (config is not null)
+            {
+                NoteAllOffLocked(config, now); // first: what follows starts checks and ends those that ran out
+                NoteSwitchesLocked(config, now);
+            }
+
+            var autoRetire = NotedOn(AutoRetireSwitch);
             var last = ParseVersion(_data.LastJellyfinVersion);
             var shown = Display(jellyfin);
-            if (last is not null && jellyfin > last)
-            {
-                foreach (var info in _catalog)
-                {
-                    var s = State(info.Id);
-                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && info.IsOn(config) && info.Checks != FixCatalog.None)
-                    {
-                        SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix, until {(now + CheckFor):yyyy-MM-dd} at the latest");
-                    }
-                    else if (s.Mode == FixMode.Watching)
-                    {
-                        SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin was upgraded to {shown}: off, and devices watch for the bug again until {(now + WatchFor):yyyy-MM-dd}");
-                    }
-                }
-            }
-            else if (last is not null && jellyfin < last)
-            {
-                foreach (var info in _catalog)
-                {
-                    var s = State(info.Id);
-                    var fixedOn = ParseVersion(s.FixedOn);
-                    if (s.Mode is FixMode.Watching or FixMode.Retired && (fixedOn is null || jellyfin < fixedOn))
-                    {
-                        s.FixedInApplied = null;
-                        SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}, older than {Display(fixedOn) ?? "the version"} that handled the bug: switched back on");
-                    }
-                    else if (s.Mode == FixMode.Checking)
-                    {
-                        SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}: checks stopped");
-                    }
-                }
-            }
+            NoteVersionLocked(jellyfin, last, autoRetire, now);
 
             // A fix no longer checked (FixCatalog.None since a plugin update) has nothing to settle a check or a watch it
             // was left in: back on.
@@ -156,8 +136,17 @@ public sealed class FixRetirement
             foreach (var info in _catalog)
             {
                 var s = State(info.Id);
+                if (info.FixedIn is null)
+                {
+                    continue;
+                }
+
                 var fixedIn = Display(info.FixedIn);
-                if (fixedIn is not null && config.AutoRetire && jellyfin >= Normalize(info.FixedIn!) && s.FixedInApplied != fixedIn)
+                if (jellyfin < Normalize(info.FixedIn))
+                {
+                    s.FixedInApplied = null;
+                }
+                else if (autoRetire && s.FixedInApplied != fixedIn)
                 {
                     s.FixedInApplied = fixedIn;
                     if (s.Mode != FixMode.Retired)
@@ -170,7 +159,6 @@ public sealed class FixRetirement
 
             _data.LastJellyfinVersion = shown;
             ExpireLocked(now);
-            NoteSwitchesLocked(config, now);
             Save();
         }
     }
@@ -187,7 +175,7 @@ public sealed class FixRetirement
         }
     }
 
-    /// <summary>A device's report; for a fix switched off, none is taken.</summary>
+    /// <summary>A device's report; for a fix switched off, or while all are, none is taken.</summary>
     /// <param name="fix">The fix id.</param>
     /// <param name="result">One of <see cref="CheckResult"/>'s results, or an older script's (<see cref="CheckResult.Read"/>).</param>
     /// <param name="deviceId">The device's id, as Jellyfin's claims give it for the request (its Authorization header's, else its sign-in's): one device counts once an hour at most.</param>
@@ -215,7 +203,7 @@ public sealed class FixRetirement
 
         lock (_lock)
         {
-            if (_data.Switches.TryGetValue(info.Id, out var on) && !on)
+            if (_data.OffSince is not null || !NotedOn(info.Id))
             {
                 return true; // switched off: a page loaded before still runs it, and still reports
             }
@@ -293,12 +281,13 @@ public sealed class FixRetirement
         }
     }
 
-    /// <summary>The settings were saved: a fix switched on comes back; retirement switched off sets every fix as its switch says.</summary>
+    /// <summary>The settings were saved: all fixes off or on again pauses or resumes the checks; a fix switched on comes back; retirement switched off sets every fix as its switch says.</summary>
     public void SwitchesChanged(PluginConfiguration config)
     {
         lock (_lock)
         {
-            if (NoteSwitchesLocked(config, _now()))
+            var now = _now();
+            if (NoteAllOffLocked(config, now) | NoteSwitchesLocked(config, now))
             {
                 Save();
             }
@@ -335,11 +324,11 @@ public sealed class FixRetirement
 
     /// <summary>
     /// What a fix runs now (Active, Checking or Watching), as the device script gets it from <see cref="Modes"/>; null when
-    /// it doesn't run: switched off, retired, or no such fix. Before retirement exists, a fix switched on is Active.
+    /// it doesn't run: switched off (by its own switch, or with all of them), retired, or no such fix. Before retirement exists, a fix switched on is Active.
     /// </summary>
     public static FixMode? ModeOf(string id, PluginConfiguration config, FixRetirement? retirement)
     {
-        if (FixCatalog.Find(id) is not { } info || !info.IsOn(config))
+        if (FixCatalog.Find(id) is not { } info || !info.IsOn(config) || !(config.UseFixes || info.ProtectsFiles))
         {
             return null;
         }
@@ -360,6 +349,18 @@ public sealed class FixRetirement
     /// <see cref="ModeOf"/> for a server-side fix as it runs: with the plugin's settings and the retirement in place.
     /// </summary>
     public static FixMode? ModeNow(string id) => ModeOf(id, Plugin.Config, Current);
+
+    /// <summary>Gets since when all fixes are off (UTC); null while they are on.</summary>
+    public DateTime? OffSince
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _data.OffSince;
+            }
+        }
+    }
 
     /// <summary>A copy of every fix's state, for the settings page.</summary>
     public IReadOnlyDictionary<string, FixState> Snapshot()
@@ -448,14 +449,84 @@ public sealed class FixRetirement
         if (s.Clean >= CleanNeeded && s.CleanDays.Count >= DaysNeeded && devices >= DevicesNeeded && s.Agreed)
         {
             s.FixedOn = version;
-            var until = now + WatchFor;
-            SetMode(info, s, FixMode.Watching, now, until, $"Jellyfin {version} handled it by itself {s.Clean} times on {s.CleanDays.Count} days, on {devices} devices: off, and devices watch for the bug until {until:yyyy-MM-dd}");
+            SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin {version} handled it by itself {s.Clean} times on {s.CleanDays.Count} days, on {devices} devices: off, and devices watch for the bug");
         }
         else
         {
             _logger.LogDebug("Web Client Fixes: {Fix} handled by Jellyfin {Version} by itself ({Clean} of {Needed}, on {Days} of {DaysNeeded} days, on {Devices} of {DevicesNeeded} devices{Agreement})", info.Name, version, s.Clean, CleanNeeded, s.CleanDays.Count, DaysNeeded, devices, DevicesNeeded, s.Agreed ? string.Empty : ", " + OneUser);
         }
     }
+
+    // Another Jellyfin than last time: an upgrade starts checks, and watches anew; a downgrade brings back the fixes it needs.
+    private void NoteVersionLocked(Version jellyfin, Version? last, bool autoRetire, DateTime now)
+    {
+        var shown = Display(jellyfin);
+        if (last is not null && jellyfin > last)
+        {
+            foreach (var info in _catalog)
+            {
+                var s = State(info.Id);
+                if (s.Mode is FixMode.Active or FixMode.Checking && autoRetire && NotedOn(info.Id) && info.Checks != FixCatalog.None)
+                {
+                    SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix");
+                }
+                else if (s.Mode == FixMode.Watching)
+                {
+                    SetMode(info, s, FixMode.Watching, now, now + WatchFor, $"Jellyfin was upgraded to {shown}: off, and devices watch for the bug again");
+                }
+            }
+        }
+        else if (last is not null && jellyfin < last)
+        {
+            foreach (var info in _catalog)
+            {
+                var s = State(info.Id);
+                var fixedOn = ParseVersion(s.FixedOn);
+                if (s.Mode is FixMode.Watching or FixMode.Retired && (fixedOn is null || jellyfin < fixedOn))
+                {
+                    s.FixedInApplied = null;
+                    SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}, older than {Display(fixedOn) ?? "the version"} that handled the bug: switched back on");
+                }
+                else if (s.Mode == FixMode.Checking)
+                {
+                    SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}: checks stopped");
+                }
+            }
+        }
+    }
+
+    // All fixes off: checks and watches wait, since nobody watches for the bugs. On again: each ends as much later as it
+    // waited, which for one begun meanwhile (a Jellyfin upgrade) is from when it began.
+    private bool NoteAllOffLocked(PluginConfiguration config, DateTime now)
+    {
+        if (config.UseFixes == (_data.OffSince is null))
+        {
+            return false;
+        }
+
+        if (!config.UseFixes)
+        {
+            _data.OffSince = now;
+            _logger.LogInformation("Web Client Fixes: all fixes are off, except those that keep Jellyfin from deleting files; checks wait until they are on again");
+            return true;
+        }
+
+        foreach (var s in _data.Fixes.Values)
+        {
+            var waited = now - (s.Since > _data.OffSince ? s.Since : _data.OffSince);
+            if (s.Until is { } until && waited > TimeSpan.Zero)
+            {
+                s.Until = until + waited;
+            }
+        }
+
+        _logger.LogInformation("Web Client Fixes: the fixes are on again, each as its own switch says, after being off since {Since:yyyy-MM-dd}", _data.OffSince);
+        _data.OffSince = null;
+        return true;
+    }
+
+    // A switch as the settings last had it; one never noted is on, as its default is.
+    private bool NotedOn(string id) => !_data.Switches.TryGetValue(id, out var on) || on;
 
     private bool NoteSwitchesLocked(PluginConfiguration config, DateTime now)
     {
@@ -505,6 +576,11 @@ public sealed class FixRetirement
 
     private bool ExpireLocked(DateTime now)
     {
+        if (_data.OffSince is not null)
+        {
+            return false;
+        }
+
         var changed = false;
         foreach (var info in _catalog)
         {
@@ -566,7 +642,18 @@ public sealed class FixRetirement
             s.Trusted = false;
         }
 
-        _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}: {Reason}", info.Name, mode, reason);
+        if (until is null)
+        {
+            _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}: {Reason}", info.Name, mode, reason);
+        }
+        else if (_data.OffSince is not null)
+        {
+            _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}, waiting until the fixes are on again: {Reason}", info.Name, mode, reason);
+        }
+        else
+        {
+            _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode} until {Until:yyyy-MM-dd} at the latest: {Reason}", info.Name, mode, until, reason);
+        }
     }
 
     // A fix switched on: as retirement has it, or Active while automatic retirement is off.
@@ -586,6 +673,10 @@ public sealed class FixRetirement
     private RetirementData Load() =>
         Sanitize(JsonFile.Read<RetirementData>(_path, JsonOptions, _logger, "every fix starts as its switch says") ?? new RetirementData());
 
+    // Up to 0.33 the reason of a check or a watch named its end, which moves while all fixes are off: Until has it.
+    [GeneratedRegex(@",? until \d{4}-\d\d-\d\d( at the latest)?$", RegexOptions.CultureInvariant)]
+    private static partial Regex EndInReason();
+
     // A hand-edited file can hold nulls that deserialize without an error: they read as empty.
     private static RetirementData Sanitize(RetirementData data)
     {
@@ -596,6 +687,10 @@ public sealed class FixRetirement
             s.CleanDays ??= new();
             s.LastCleanByDevice ??= new();
             s.Users ??= new();
+            if (s.Mode is FixMode.Checking or FixMode.Watching && s.Reason is not null)
+            {
+                s.Reason = EndInReason().Replace(s.Reason, string.Empty);
+            }
         }
 
         return data;

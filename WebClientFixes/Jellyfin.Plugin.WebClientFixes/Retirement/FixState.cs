@@ -88,6 +88,9 @@ public sealed class RetirementData
     /// <summary>Gets or sets the Jellyfin version the plugin last ran on; a newer one at start-up is an upgrade.</summary>
     public string? LastJellyfinVersion { get; set; }
 
+    /// <summary>Gets or sets since when all fixes are off (UTC; <see cref="Configuration.PluginConfiguration.UseFixes"/>): checks and watches wait meanwhile. Null while they are on.</summary>
+    public DateTime? OffSince { get; set; }
+
     public Dictionary<string, FixState> Fixes { get; set; } = new();
 
     /// <summary>Gets or sets the switches as last seen, to notice an admin switching a fix (or retirement) on or off.</summary>

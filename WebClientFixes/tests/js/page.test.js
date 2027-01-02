@@ -3,7 +3,7 @@
 // Dashboard stubbed).   npm ci (once, at the repository root), then: node tests/js/page.test.js
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
+const { JSDOM, VirtualConsole } = require('jsdom');
 const { checks } = require('../../../tools/checks');
 
 const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Configuration/configPage.html'), 'utf8');
@@ -24,14 +24,19 @@ const blank = r => r.querySelector('.wcfResult').innerHTML === '';
 
 // status / config: 'ok' or 'fail'
 async function open(status, config) {
-    const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
+    // jsdom can't load a page again, and says so: that is the page's reload, counted.
+    const virtualConsole = new VirtualConsole();
+    const dom = new JSDOM(HTML, { runScripts: 'outside-only', virtualConsole });
     const w = dom.window;
-    const s = { w, alerts: [], saved: [], restored: [] };
-    w.Dashboard = { showLoadingMsg() {}, hideLoadingMsg() {}, alert(m) { s.alerts.push(m); }, processPluginConfigurationUpdateResult() {} };
+    const s = { w, alerts: [], saved: [], restored: [], reloads: 0, sessions: [{}], asked: [], questions: [] };
+    virtualConsole.on('jsdomError', e => { /navigation/.test(e.message) ? s.reloads++ : console.error(e); });
+    w.Dashboard = { showLoadingMsg() {}, hideLoadingMsg() {}, alert(m) { s.alerts.push(m); }, confirm(o, title, answer) { s.questions.push({ ...o, answer }); }, processPluginConfigurationUpdateResult() {} };
     w.ApiClient = {
         getUrl: (p, q) => p + (q ? '?fix=' + q.fix : ''),
         getJSON: () => status === 'ok' ? Promise.resolve(STATUS) : Promise.reject(new Error('500')),
         getPluginConfiguration: () => config === 'ok' ? Promise.resolve({ FixStalePlayer: true, FixNowPlayingStop: false, Other: 'kept' }) : Promise.reject(new Error('500')),
+        deviceId: () => 'this-device',
+        getSessions: o => { s.asked.push(o.deviceId); return s.sessions ? Promise.resolve(s.sessions) : Promise.reject(new Error('500')); },
         updatePluginConfiguration: (id, c) => { s.saved.push(c); return Promise.resolve({}); },
         ajax: req => { s.restored.push(req.url); return Promise.resolve(); }
     };
@@ -52,7 +57,7 @@ async function open(status, config) {
     };
     s.change = id => s.q(id).dispatchEvent(new w.Event('change', { bubbles: true }));
     s.save = async () => {
-        s.q('WebClientFixesForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        s.q('WebClientFixesForm').querySelector('[type="submit"]').click();
         await wait(20);
     };
     s.show = () => w.document.querySelector('#WebClientFixesPage').dispatchEvent(new w.Event('pageshow'));
@@ -79,11 +84,11 @@ run(async () => {
         const rows = ['native-subtitles', 'pause-key', 'stale-player'].map(s.row);
         check('0.15 page: a fix being checked has the dot, a retired one doesn\'t', rows[0].querySelector('.wcfDot') && rows[1].querySelector('.wcfDot') && !rows[2].querySelector('.wcfDot'));
         check('0.15 page: when it last stepped in, then the device and app, then the detail', /<br><small[^>]*>Last [^<]+ · Living room · Jellyfin for webOS · keyCode 19<\/small>/.test(s.said('pause-key')), s.said('pause-key'));
-        // Every fix's switch (AutoRetire, which governs them all, is the page's one other checkbox).
+        // Every fix's switch (the page's two others, UseFixes and AutoRetire, govern them all).
         const SWITCHES = ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixMkvSound', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixSidebarLinks', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixNextUpList', 'FixLandingTab', 'FixBookReader', 'FixListPick', 'FixDeletedRows', 'FixDeleteFolder', 'FixTranscodeFolder', 'FixCacheFolder', 'FixShuffleOrder', 'FixFilteredPlay', 'FixRepeatMode', 'FixLibraryFlash', 'FixBackPlace', 'FixRandomSort', 'FixGenresRefresh', 'FixAppLinks', 'FixAppBack', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixVideoLandscape', 'FixDescriptionSelect', 'FixEdgeSwipe', 'FixLetterBar', 'FixCardOverlay', 'FixNarrowBar', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixLateStop', 'FixStopAnswered', 'FixRemoteSessions', 'FixAudioFade', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair', 'FixUiLanguage', 'FixAudioRoute', 'FixHomeEmpty', 'FixAppNotification', 'FixStillWatching', 'FixDashboardLive', 'FixStreamSpeed', 'FixStreamStop', 'FixStreamEarly', 'FixServerWait', 'FixNextStop', 'FixEarlyTracks', 'FixUnflaggedSound', 'FixEarlyPause', 'FixNextTwice', 'FixNextRepeat', 'FixPlaylistTwice', 'FixOldSegments', 'FixNextEpisodeBox', 'FixSkippedLoad', 'FixLoadingPlace', 'FixKeepSignIn', 'FixMoviePosters', 'FixEpisodePoster', 'FixEmptyImages', 'FixPluginScripts', 'FixQueueSpace', 'FixSessionsHardware', 'FixLibraryAddScan', 'FixLibraryOptions'];
         check('0.15 page: every switch the script loads is on the page once, under a heading', SWITCHES.every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h4')));
-        // AutoRetire governs every fix: at the top, not one of their rows.
-        check('0.18 page: Turn off fixes Jellyfin no longer needs is at the top, above the fixes, not among them', s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('AutoRetire') && !s.q('AutoRetire').closest('#wcfFixes'));
+        // UseFixes and AutoRetire govern every fix: at the top, not among their rows.
+        check('0.18 page: Turn off fixes Jellyfin no longer needs is at the top, above the fixes, not among them', s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')[1] === s.q('AutoRetire') && !s.q('AutoRetire').closest('#wcfFixes'));
         check('page: every row has its switch, what it did and what it is about, in a panel', [...s.w.document.querySelectorAll('.wcfFix')].every(r => r.children.length === 3 && ['checkboxContainer', 'wcfResult', 'wcfAbout'].every((c, i) => r.children[i].classList.contains(c)) && r.closest('.paperList')));
         check('page: each group says how many fixes it has', [...s.w.document.querySelectorAll('.wcfGroup')].every(g => g.querySelector('.wcfCount').textContent === g.querySelectorAll('.wcfFix').length + ' fixes'));
         // In the style and the script (the page's text has issue numbers such as #8900): any hex, rgb() or hsl() colour.
@@ -146,13 +151,235 @@ run(async () => {
         await s.save();
         check('0.18 page: saved, the switch no longer says it changes, before the status comes back', !/when you save/.test(s.status()), s.row('pause-key').innerHTML);
         s.w.ApiClient.getJSON = getJSON;
+        check('page: a save that works says nothing of its own', !s.alerts.length, s.alerts.join());
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixVideoLandscape', 'FixDescriptionSelect', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite', 'FixStillWatching', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair'].every(id => s.saved[0][id] === true));
         const boxes = [...s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')];
-        check('page: every checkbox on the page is saved, under its id', boxes.length === SWITCHES.length + 1 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
+        check('page: every checkbox on the page is saved, under its id', boxes.length === SWITCHES.length + 2 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
         check('0.18 page: Turn back on shows only in a retired or watching fix\'s row', s.q('wcfFixes').querySelectorAll('.wcfRestore').length === 1 && s.row('stale-player').querySelector('.wcfRestore'));
         s.q('wcfFixes').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());
+        s.w.close();
+    }
+    // ---------------- Settings that come late, or not at all
+    {
+        const s = await open('ok', 'ok');
+        let come;
+        s.w.ApiClient.getPluginConfiguration = () => new Promise(r => { come = r; });
+        s.q('FixPauseKey').focus();
+        s.show();
+        check('page: shown again, the switch keeps the focus Jellyfin gave it', s.w.document.activeElement === s.q('FixPauseKey') && !s.q('FixPauseKey').disabled);
+        s.q('FixPauseKey').checked = false;
+        s.change('FixPauseKey');
+        come({ FixPauseKey: true, FixHomeRows: false });
+        await wait(5);
+        check('page: a switch changed before the settings came stays changed, and says it isn\'t saved', !s.q('FixPauseKey').checked && /Turns off when you save/.test(s.said('pause-key')) && !s.q('FixHomeRows').checked, s.said('pause-key'));
+        s.show();
+        for (const on of [true, false]) {
+            s.q('FixPauseKey').checked = on;
+            s.change('FixPauseKey');
+        }
+        come({ FixPauseKey: true });
+        await wait(5);
+        check('page: a switch changed and put back before the settings came goes by them', s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), s.said('pause-key'));
+        const problem = () => s.q('wcfProblem') ? s.q('wcfProblem').textContent : '';
+        const fine = problem();
+        s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('503'));
+        s.show();
+        await wait(5);
+        check('page: the settings failed to load: it says so', fine === '' && /couldn't be loaded/.test(problem()), problem());
+        s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({ FixHomeRows: false });
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('page: Refresh asks for settings that didn\'t load again', problem() === '' && !s.q('FixHomeRows').checked, problem());
+        let first;
+        s.w.ApiClient.getPluginConfiguration = () => new Promise(r => { first = first || r; });
+        s.show();
+        s.q('wcfRefresh').click();
+        first({ FixPauseKey: false });
+        await wait(5);
+        check('page: Refresh while the settings load leaves their answer on its way', !s.q('FixPauseKey').checked);
+        s.w.close();
+    }
+    // ---------------- Use the fixes: every fix off at once
+    {
+        const s = await open('ok', 'ok');
+        // The server's settings, as it keeps them: another device can change them too.
+        let server = { FixStalePlayer: true, FixNowPlayingStop: false };
+        s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({ ...server });
+        s.w.ApiClient.updatePluginConfiguration = (id, c) => { server = { ...c }; s.saved.push(c); return Promise.resolve({}); };
+        const set = (id, on) => { s.q(id).checked = on; s.change(id); };
+        const use = on => set('UseFixes', on);
+        const last = () => s.saved[s.saved.length - 1];
+        const shows = id => !s.q(id).classList.contains('hide') && s.q(id).textContent !== '';
+        check('all off: Use the fixes is the first switch, on by default, with no notice while it is', s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('UseFixes') && s.q('UseFixes').checked && !shows('wcfAllOff'));
+        set('FixPauseKey', false);
+        await s.save();
+        check('all off: saving another switch reloads nothing, and asks the server nothing', s.saved.length === 1 && s.reloads === 0 && !s.asked.length, s.reloads);
+        use(false);
+        check('all off: turned off and not saved, it says so, and nothing reloads', /Turns off when you save/.test(s.q('wcfUseFixesNote').innerHTML) && s.reloads === 0 && !shows('wcfAllOff'), s.q('wcfUseFixesNote').innerHTML);
+        // The server's status once it is saved: since when, and the fixes that stay on.
+        const status = [...STATUS, { Id: 'delete-folder', Enabled: true, Mode: 'Active', Count: 0, VersionCount: 0, ProtectsFiles: true }, { Id: 'wake-audio', Enabled: true, Mode: 'Watching', Until: '2026-12-31T00:00:00Z', Reason: 'off, and devices watch for the bug', Count: 0, VersionCount: 0 }, { Id: 'bitrate-cap', Enabled: true, Mode: 'Active', Reason: 'stays on until the next upgrade', Count: 0, VersionCount: 0 }];
+        let off = status.map(f => ({ ...f, JellyfinVersion: '12.5.0', AllOffSince: '2026-12-20T12:00:00Z' }));
+        s.w.ApiClient.getJSON = () => Promise.resolve(off);
+        await s.save();
+        check('all off: saved, this page reloads once: the server has nothing playing on this device', last().UseFixes === false && s.reloads === 1 && s.asked.join() === 'this-device', s.reloads);
+        check('all off: the fixes\' own switches are saved as they were', last().FixStalePlayer === true && last().FixPauseKey === false && last().FixNowPlayingStop === false && last().AutoRetire === true);
+        const notice = s.q('wcfAllOff').textContent;
+        check('all off: a notice says so, since when, and what those that protect files do', shows('wcfAllOff') && notice.includes('off since ' + new Date('2026-12-20T12:00:00Z').toLocaleDateString() + '. Those that keep Jellyfin from deleting your files go by their own switches. To have the rest back as their own switches say, turn on Use the fixes and save.'), notice);
+        check('all off: the summary counts none as on but those that protect files', s.summary() === 'Jellyfin 12.5.0 · all off but 1. 1 stepped in on this version.', s.summary());
+        check('all off: a fix that protects files says it is on, another that it is off, without the reason it would stay on', /On: it protects your files/.test(s.said('delete-folder')) && /Off with all the fixes/.test(s.said('bitrate-cap')) && !/stays on/.test(s.said('bitrate-cap')), s.said('bitrate-cap'));
+        check('all off: a check and a watch say they wait, and give no end date', /Check waiting/.test(s.said('native-subtitles')) && /not watching/.test(s.said('wake-audio')) && !/until \d|devices watch/.test(s.said('wake-audio')), s.said('wake-audio'));
+        off = off.map(f => ({ ...f, Enabled: !f.ProtectsFiles }));
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('all off: with those that protect files switched off too, the summary counts none as on', /all off\. /.test(s.summary()), s.summary());
+        // The settings fail to load, the status doesn't: the status says it.
+        const load = s.w.ApiClient.getPluginConfiguration;
+        s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('500'));
+        s.show();
+        await wait(20);
+        check('all off: the settings not loaded, the status tells it', shows('wcfAllOff') && /all off/.test(s.summary()), s.summary());
+        s.w.ApiClient.getPluginConfiguration = load;
+        s.show();
+        await wait(20);
+        use(true);
+        await s.save();
+        check('all off: turned on again and saved, this page reloads, and the notice goes', last().UseFixes === true && s.reloads === 2 && !shows('wcfAllOff'), s.reloads);
+
+        // This browser plays something, as the server has it (the TV layout shows no playing bar): a reload would stop it.
+        s.sessions = [{}, { NowPlayingItem: { Name: 'a song' } }];
+        use(false);
+        await s.save();
+        check('all off: with something playing here, saved, it asks instead of reloading, in Jellyfin\'s dialog', last().UseFixes === false && s.reloads === 2 && s.questions.length === 1 && /playing in this browser/.test(s.questions[0].text) && s.questions[0].confirmText === 'Reload now' && s.questions[0].cancelText === 'Later', s.reloads);
+        s.questions[0].answer(false);
+        check('all off: Later reloads nothing', s.reloads === 2);
+        use(true);
+        await s.save();
+        s.questions[1].answer(true);
+        check('all off: Reload now reloads', s.reloads === 3, s.reloads);
+        use(false);
+        await s.save();
+        s.questions[2].answer(false);
+        // Another device's player shows its bar here too: this browser plays nothing.
+        s.sessions = [{}];
+        s.w.document.body.insertAdjacentHTML('beforeend', '<div class="nowPlayingBar"></div>');
+        use(true);
+        await s.save();
+        check('all off: only controlling another device, it reloads without asking', s.reloads === 4 && s.questions.length === 3, s.reloads);
+        s.sessions = null;
+        use(false);
+        await s.save();
+        check('all off: the server doesn\'t say what plays: it asks', s.reloads === 4 && s.questions.length === 4, s.reloads);
+        s.sessions = [{}];
+
+        // Changed on another device since this page loaded it.
+        server.UseFixes = true;
+        server.FixShuffleOrder = false;
+        set('FixPauseKey', true);
+        await s.save();
+        check('all off: another device changed it, and another switch: saving one here leaves both, shows them, and reloads nothing', last().UseFixes === true && last().FixShuffleOrder === false && last().FixPauseKey === true && s.q('UseFixes').checked && !s.q('FixShuffleOrder').checked && s.reloads === 4, s.reloads);
+
+        // Switched and put back before any save, then changed on another device: not this page's to write.
+        set('FixHomeRows', false);
+        set('FixHomeRows', true);
+        server.FixHomeRows = false;
+        await s.save();
+        check('page: a switch put back before a save isn\'t written over another device\'s change, and shows it', server.FixHomeRows === false && !s.q('FixHomeRows').checked, server.FixHomeRows);
+
+        // A save that never got to writing: a switch put back isn't written over another device's change either.
+        const settings = s.w.ApiClient.getPluginConfiguration;
+        s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('503'));
+        set('FixAudioFade', false);
+        await s.save();
+        s.w.ApiClient.getPluginConfiguration = settings;
+        set('FixAudioFade', true);
+        server.FixAudioFade = false;
+        await s.save();
+        check('page: a save that never reached the server leaves nothing to write again', server.FixAudioFade === false && s.alerts.pop() && !s.alerts.length, server.FixAudioFade);
+
+        // A save that fails, and one that ends after the page was left.
+        const update = s.w.ApiClient.updatePluginConfiguration;
+        s.w.ApiClient.updatePluginConfiguration = () => Promise.reject(new Error('500'));
+        use(false);
+        await s.save();
+        check('page: a save that fails says so, keeps the change unsaved, and reloads nothing', s.alerts.length === 1 && /couldn't be saved/.test(s.alerts[0]) && /Turns off when you save/.test(s.q('wcfUseFixesNote').innerHTML) && s.reloads === 4, s.alerts.join());
+        s.w.ApiClient.updatePluginConfiguration = update;
+        // The answer of a save that reached the server is lost: put back and saved, the switch is written.
+        await wait(5);
+        s.w.ApiClient.updatePluginConfiguration = (id, c) => { server = { ...c }; return Promise.reject(new Error('lost')); };
+        await s.save();
+        s.w.ApiClient.updatePluginConfiguration = update;
+        use(true);
+        await s.save();
+        check('page: a save whose answer was lost, its switch put back and saved: written', server.UseFixes === true && s.reloads === 4 && s.alerts.length === 2, `${server.UseFixes} ${s.reloads}`);
+
+        // A switch put back while a save is under way: one save at a time, and the switch is still to save.
+        const slow = (reaches = true) => { let go; const gate = new Promise(r => { go = r; }); s.w.ApiClient.updatePluginConfiguration = (id, c) => { const answer = reaches && update(id, c); return gate.then(() => answer || update(id, c)); }; return () => { s.w.ApiClient.updatePluginConfiguration = update; go(); }; };
+        let go = slow();
+        set('FixPauseKey', false);
+        await s.save();
+        set('FixPauseKey', true);
+        await s.save();
+        go();
+        await wait(20);
+        const between = [server.FixPauseKey, s.q('FixPauseKey').checked, /Turns on when you save/.test(s.said('pause-key'))].join();
+        await s.save();
+        check('page: a switch put back while its save is under way: one save at a time, and the next one writes it', between === 'false,true,true' && server.FixPauseKey === true && s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), `${between} ${server.FixPauseKey}`);
+        go = slow();
+        const button = s.q('WebClientFixesForm').querySelector('[type="submit"]');
+        button.focus();
+        await s.save();
+        check('page: Save keeps the focus while it saves: a remote or keyboard stays where it was', !button.disabled && button.getAttribute('aria-disabled') === 'true' && s.w.document.activeElement === button);
+        go();
+        await wait(20);
+        // Left and shown again before a save ends: what the server had before it isn't shown as a change.
+        go = slow(false);
+        set('FixPauseKey', false);
+        await s.save();
+        s.show();
+        await wait(20);
+        go();
+        await wait(20);
+        check('page: left and shown again while a save is under way: the switch shows what was saved', server.FixPauseKey === false && !s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), s.said('pause-key'));
+        // Save pressed twice: one question.
+        s.sessions = null;
+        go = slow();
+        use(false);
+        await s.save();
+        await s.save();
+        go();
+        await wait(20);
+        check('all off: Save pressed twice: it asks once, and doesn\'t claim that something plays', s.questions.length === 5 && !/is playing something/.test(s.questions[4].text), s.questions.length);
+        // Jellyfin's late Stop can leave the server without what plays: this page's own player tells.
+        s.sessions = [{}];
+        s.w.document.body.insertAdjacentHTML('beforeend', '<audio class="mediaPlayerAudio" src="blob:x"></audio>');
+        use(true);
+        await s.save();
+        check('all off: a song plays here and the server doesn\'t know: it asks', s.reloads === 4 && s.questions.length === 6, `${s.reloads} ${s.questions.length}`);
+        s.w.document.querySelector('.mediaPlayerAudio').remove();
+        // A switch changed while Use the fixes is saved: a reload would drop it.
+        go = slow();
+        use(false);
+        await s.save();
+        set('FixPauseKey', true);
+        go();
+        await wait(20);
+        check('all off: a switch changed meanwhile and not saved: it asks', s.reloads === 4 && s.questions.length === 7 && /drops changes/.test(s.questions[6].text), `${s.reloads} ${s.questions.length}`);
+        await s.save();
+        // The status fails while all are off: the notice doesn't need it.
+        const getStatus = s.w.ApiClient.getJSON;
+        s.w.ApiClient.getJSON = () => Promise.reject(new Error('500'));
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('all off: the status failed, the notice says the same', /go by their own switches/.test(s.q('wcfAllOff').textContent), s.q('wcfAllOff').textContent);
+        s.w.ApiClient.getJSON = getStatus;
+        const before = s.reloads;
+        use(true);
+        const left = s.save();
+        s.w.document.querySelector('#WebClientFixesPage').classList.add('hide');
+        await left;
+        check('all off: the page left before the save ended: saved, and nothing reloads', last().UseFixes === true && s.reloads === before, s.reloads);
         s.w.close();
     }
     {
@@ -205,7 +432,7 @@ run(async () => {
         await wait(5);
         s.show();
         await s.save();
-        check('page: shown again while a save is under way, Save waits', s.saved.length === 1 && s.alerts.length === 2, s.alerts.join());
+        check('page: shown again while a save is under way, Save waits', s.saved.length === 1 && s.alerts.length === 1, s.alerts.join());
         written({});
         await wait(5);
         answers[4]({ FixPauseKey: false });
