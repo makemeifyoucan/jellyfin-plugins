@@ -7481,6 +7481,24 @@ run(async () => {
         w.close();
     }
     {
+        // ... a Play of a book paused for minutes that went on elsewhere: its start, made once the server says so, is refused
+        const subs = [];
+        let fail = 0;
+        const t = fakeElsewhere(await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __play: plan => (fail ? Promise.reject({ status: fail }) : plan) }), () => ({ Moved: true }));
+        const a = await addAudio(t.w, A1, 12 * 60);
+        await wait(1000);
+        a.pause();
+        await wait(1000);
+        t.later(10 * 60000);
+        await wait(1000);
+        fail = 500;
+        castSend(subs, 'sessA', 'sessB', 'playpause', { book: 'book1', by: 'x1', paused: false });
+        await wait(3000);
+        const told = castSent(t.calls, 'sessA').filter(m => m.refused);
+        check('cast there: a Play that goes on from elsewhere, refused: told', t.asked.length === 1 && told.length === 1 && told[0].refused.by === 'x1', { asked: t.asked.length, told });
+        t.w.close();
+    }
+    {
         // ... and on the device that asked: said at once, without "didn't start" 15 s on, and the book loaded again
         const subs = [];
         const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
@@ -7537,6 +7555,7 @@ run(async () => {
         const title = () => doc.querySelector('.abp-player .abp-title').textContent, before = title(), n = hellosTo(calls, 'sessB');
         there(B1);
         await waitFor(() => hellosTo(calls, 'sessB') > n, 12000);
+        report('t1', 'book1'); // one still open there, and the first to answer, makes no difference
         report('t2', 'book2');
         await wait(500);
         check('cast: another book in a page loaded again there: shown, not the one of the page that is gone', hellosTo(calls, 'sessB') === n + 1 && title() !== before, [hellosTo(calls, 'sessB') - n, before, title()]);
@@ -7643,6 +7662,62 @@ run(async () => {
         await wait(300);
         const r = castSent(calls, 'sessA').slice(n);
         check('cast there: the connection back: what changed meanwhile is told', n === 1 && lost === 0 && r.length === 1 && r[0].paused === true, { n, lost, r });
+        w.close();
+    }
+
+    {
+        // ... a book told of only for a page that is gone: told too when it stops
+        const subs = [];
+        const { w, calls, pm } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        const a = await addAudio(w, A1, 5 * 60);
+        a.pause();
+        await wait(1000);
+        castSend(subs, 'sessA', 'sessB', 'hello', { tab: 'gone', picked: false });
+        await wait(1500);
+        const told = castSent(calls, 'sessA').slice();
+        pm.stop();
+        await wait(1500);
+        const last = castSent(calls, 'sessA').pop();
+        check('cast there: a book told of for a page that is gone: told as it stops too', told.length > 0 && told[0].gone === 'gone' && told[0].book === 'book1' && last.book === null, { told, last });
+        w.close();
+    }
+    {
+        // ... a remote back on a new connection, its hello ahead of the answer to an older report ("no such session")
+        const subs = [], net = {};
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB', net) });
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', {});
+        await wait(500);
+        const send = w.ApiClient.sendCommand;
+        w.ApiClient.sendCommand = () => new Promise((resolve, reject) => setTimeout(() => reject(Object.assign(new Error('no session'), { status: 404 })), 2000));
+        a.pause();
+        await wait(500);
+        w.ApiClient.sendCommand = send;
+        castSend(subs, 'sessA', 'sessB', 'hello', {});
+        await wait(3000);
+        const n = castSent(calls, 'sessA').length;
+        a.play();
+        await wait(1000);
+        check('cast there: an older report\'s "no such session" after a new hello: that remote is still told', castSent(calls, 'sessA').length > n, castSent(calls, 'sessA').length - n);
+        w.close();
+    }
+    {
+        // ... the connection back under another user, before DogEar has seen them sign in: no error
+        const net = sdk();
+        let user = 'user1';
+        const { w, doc, pm } = await setup('#/home', { __api: calls => Object.assign(castApi([], 'devA', 'sessA')(calls), net.api) });
+        w.ApiClient.getCurrentUserId = () => user;
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1500);
+        setHidden(doc, true);
+        const thrown = [];
+        w.addEventListener('error', e => { thrown.push(String(e.message)); e.preventDefault(); });
+        net.status('disconnected');
+        user = 'user2';
+        net.status(1);
+        await wait(500);
+        check('cast: the connection back under another user: no error', thrown.length === 0, thrown);
         w.close();
     }
 

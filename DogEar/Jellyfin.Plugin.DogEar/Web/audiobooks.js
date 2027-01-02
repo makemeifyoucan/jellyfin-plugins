@@ -3370,6 +3370,7 @@
         diag('went on elsewhere');
         toast('This book went on elsewhere, so it continues from there. Here it was at ' + fmt(bookPos()) + '.');
         playBook(play.book);
+        state.planned.askedBy = play.askedBy; // another device, when that one pressed Play (tellRefused)
     }
 
     // ---- a stream that broke off
@@ -4897,7 +4898,7 @@
     var TAB = Math.random().toString(36).slice(2, 10);
     var remote = null;   // here, controlling another device (see watchRemote)
     var remoteTimer = null; // watchRemote's next run while it controls one, on a shown page
-    var watchers = {};   // there, controlled from other devices: their session id -> what they call this one
+    var watchers = {};   // there, controlled from other devices: their session id -> {me: what they call this one}, new at each message
     var reported = { key: null, at: 0, owed: false }; // the report last sent to them, when, and one held back
     var observed = null; // the position at the last look, to see a jump
     var byeAt = {};      // devices told bye from here, or asked about, and when (see byeUnlessHeld)
@@ -5109,7 +5110,7 @@
             delete watchers[from];
             return 0;
         }
-        watchers[from] = me;
+        watchers[from] = { me: me };
         if (op === 'hello' && remote && remote.id === from) {
             if (d.picked !== false) { // an older DogEar doesn't say, and says hello mostly as it is picked
                 playHere();
@@ -5127,7 +5128,7 @@
         function act() {
             var gone = d.tab && !mine;
             if (gone) {
-                sendRemote(from, 'state', Object.assign(remoteReport(), { gone: d.tab }), me);
+                tellRemote(from, { gone: d.tab });
             }
             if (!gone || op === 'play') {
                 doForRemote(from, op, d);
@@ -5153,7 +5154,7 @@
     function doForRemote(from, op, d) {
         var n = Number(d.n), at = Date.now(), b = state.detail;
         var mine = op === 'play' || (op !== 'hello' && state.playing && b && playingHere() && normId(d.book) === normId(b.Book.Id));
-        var before = state.planned;
+        var before = state.planned, waitingBefore = waitingPlay;
         if (op === 'play') {
             playHere();
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
@@ -5178,6 +5179,9 @@
         if (op === 'play' || state.planned !== before) { // a Play can keep the start on its way (keepsStart)
             state.planned.askedBy = { id: from, by: d.by };
         }
+        if (waitingPlay && waitingPlay !== waitingBefore) {
+            waitingPlay.askedBy = { id: from, by: d.by }; // for the start it may end in (elsewhereAnswered)
+        }
         // An action once it has taken effect (a seek, a new book), unless a report has gone since (the player's own
         // events send one); a hello, or an action that doesn't apply, straight away.
         setTimeout(function () { reportToWatchers(!mine || reported.at < at); }, mine ? 400 : 0);
@@ -5191,10 +5195,19 @@
     // A start that a remote asked for (a book, or a chapter of the one playing) was refused: it is told why, where the book
     // is, and whether it has changed since the remote loaded it.
     function tellRefused(planned, error, changed) {
-        var to = planned.askedBy, me = to && watchers[to.id];
-        if (me) {
-            sendRemote(to.id, 'state', Object.assign(remoteReport(), { refused: { by: to.by, error: error, changed: changed, book: planned.book } }), me);
+        var to = planned.askedBy;
+        if (to && watchers[to.id]) {
+            tellRemote(to.id, { refused: { by: to.by, error: error, changed: changed, book: planned.book } });
         }
+    }
+
+    // A report to one remote alone, with more to say (extra).
+    function tellRemote(id, extra) {
+        var r = Object.assign(remoteReport(), extra);
+        if (r.book) {
+            reported.key = reported.key || 'told'; // so that it is told too when that book goes (reportToWatchers)
+        }
+        sendRemote(id, 'state', r, watchers[id].me);
     }
 
     // What the playing device tells its remotes: which page it is, the book, the position in it (where a seek goes, from
@@ -5232,8 +5245,9 @@
         }
         reported = { key: key, at: now, owed: false };
         ids.forEach(function (id) {
-            sendRemote(id, 'state', r, watchers[id]).then(function (s) {
-                if (s === 'gone') {
+            var w = watchers[id];
+            sendRemote(id, 'state', r, w.me).then(function (s) {
+                if (s === 'gone' && watchers[id] === w) { // it may have said hello again since, on a new connection
                     delete watchers[id];
                 }
             });
@@ -5310,6 +5324,9 @@
             remote.helloDue = remote.tries > 1 ? now + 3000 : 0;
             remote.tries--;
             hello(remote, remote.tab);
+        }
+        if (!remote) {
+            return; // another user signed in, seen as that hello went out (userChanged)
         }
         followSession(now);
         if (remote.last && remote.last.book && !remoteOn() && !remote.loading && elapsed(remote.failedAt) > 5000) {
@@ -5489,14 +5506,16 @@
                 bookChanged(r.refused.book); // as this page loaded it, the same tap would fail again
             }
         }
-        var shownThere = r.book && normId(r.book) === remote.helloFor; // Jellyfin shows it playing there (followSession)
+        var shownThere = r.book && normId(r.book) === remote.helloFor && remote.checked; // Jellyfin shows it playing there still (followSession)
         if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && !shownThere && activity(r) <= activity(remote.last)) {
             return;
         }
         remote.tab = r.tab || remote.tab;
         remote.last = r;
         remote.got = remote.sleepAt = Date.now(); // the time of its position, and of its sleep timer's time left
-        remote.helloFor = null;
+        if (!r.book || normId(r.book) === remote.helloFor) {
+            remote.helloFor = null; // not at another book's: the page followed can answer before the one that book plays in
+        }
         if (remoteOn()) {
             showRemote();
             return;
