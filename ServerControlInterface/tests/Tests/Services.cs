@@ -204,9 +204,11 @@ static class Services
         Directory.Delete(file);
         var tick = Private(maintenance, "Tick");
         tick(); // each try that fails is an error in the log: not again at once
+        await Saved(maintenance);
         var waits = maintenance.Line().Unsaved is not null;
         SaveTried(maintenance, TimeSpan.FromMinutes(2));
         tick();
+        await Saved(maintenance);
         check("maint: a change that couldn't be saved is saved a minute or so later, once it can be, with maintenance mode off too",
             waits && maintenance.Line().Unsaved is null && File.Exists(file) && !Maintenance(paths).IsOn, $"{waits} {maintenance.Line().Unsaved} {File.Exists(file)}");
         File.Delete(file);
@@ -220,15 +222,13 @@ static class Services
             $"{asSaved} / {changed.Unsaved} / {off.Unsaved} / {report.MaintenanceUnsaved} {alerted} / {on.Unsaved}");
     }
 
-    // A save that takes its time: here one that fails, held in the line it logs, which the save writes before it ends (a
-    // drive can't be held up from a test). Requests are checked and refused meanwhile, and the change isn't told as one
+    // A save that takes its time (HeldSave). Requests are checked and refused meanwhile, and the change isn't told as one
     // that couldn't be saved until the save has ended.
     private static async Task SlowSaveChecks(Action<string, bool, string?> check, string root)
     {
         var paths = TwoCopies.PathsIn(root);
         Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
-        using var ends = new ManualResetEventSlim();
-        using var writing = new SemaphoreSlim(0);
+        using var held = new HeldSave();
         var told = new List<string>();
         var viewers = new[] { Playing("one"), Playing("two") };
         Action? telling = null;
@@ -236,24 +236,18 @@ static class Services
         {
             if (m.Name == nameof(ISessionManager.SendMessageCommand))
             {
-                told.Add((string)args![1]!);
+                var reached = Reach(told, (string)args![1]!, (CancellationToken)args[3]!);
                 telling?.Invoke();
+                return reached;
             }
 
             return m.Name == "get_Sessions" ? viewers : null;
         });
-        var maintenance = Maintenance(paths, sessions, seen: line =>
-        {
-            if (line.Contains("couldn't save", StringComparison.Ordinal))
-            {
-                writing.Release();
-                ends.Wait();
-            }
-        });
+        var maintenance = Maintenance(paths, sessions, seen: held.Seen);
         var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
-        await writing.WaitAsync();
+        await held.Writing.WaitAsync();
         var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews"), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
-        var answered = await Task.WhenAny(asked, Task.Delay(5000)) == asked;
+        var answered = await Soon(asked);
         string? late = null;
         HealthReport? saving = null;
         if (answered)
@@ -265,7 +259,7 @@ static class Services
         }
 
         var toldMeanwhile = string.Join(",", told);
-        ends.Set();
+        held.Ends.Set();
         var line = await on;
         var seen = await asked;
         check("maint: while a save is under way, requests are still checked and refused", answered && seen is { IsOn: true, Let: false, Message: "Back soon" }, $"{answered} {seen}");
@@ -280,17 +274,26 @@ static class Services
             AlertKey(saving) is { } savingKey && failedKey is not null && savingKey != failedKey, $"{AlertKey(saving)} {failedKey}");
 
         // The try a minute later: one at a time, and the check goes on without waiting for one under way.
-        ends.Reset();
+        held.Ends.Reset();
         SaveTried(maintenance, TimeSpan.FromMinutes(2));
         var tick = Private(maintenance, "Tick");
         var first = Task.Run(tick);
-        await writing.WaitAsync();
+        await held.Writing.WaitAsync();
         SaveTried(maintenance, TimeSpan.FromMinutes(2));
         var second = Task.Run(tick);
-        var passed = await Task.WhenAny(second, Task.Delay(5000)) == second;
-        ends.Set();
-        await Task.WhenAll(first, second);
-        check("maint: the check every 5 seconds doesn't wait for a save under way (a thread each time)", passed && writing.CurrentCount == 0, $"{passed} {writing.CurrentCount}");
+        var passed = await Soon(second);
+        held.Ends.Set();
+        await Task.WhenAll(first, second, Saved(maintenance));
+        check("maint: the check every 5 seconds doesn't wait for a save under way (a thread each time)", passed && held.Writing.CurrentCount == 0, $"{passed} {held.Writing.CurrentCount}");
+
+        // Another change after a save that failed: it isn't told as failed before its own has ended.
+        held.Ends.Reset();
+        var changing = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Another", "now", null));
+        await held.Writing.WaitAsync();
+        var fresh = maintenance.Line();
+        held.Ends.Set();
+        var unsavedAgain = await changing;
+        check("maint: a change after a save that failed is told as failed only once its own save has", fresh is { Message: "Another", Unsaved: null } && unsavedAgain is { Unsaved: not null, Saving: false }, $"{fresh.Unsaved} / {unsavedAgain.Unsaved}");
 
         // Turned off while the viewers are being told.
         await maintenance.TurnOffAsync("admin", Guid.Empty);
@@ -318,42 +321,33 @@ static class Services
             Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), file));
         }
 
-        using var ends = new ManualResetEventSlim();
-        using var writing = new SemaphoreSlim(0);
-        void Hold(string line)
-        {
-            if (line.Contains("couldn't save", StringComparison.Ordinal))
-            {
-                writing.Release();
-                ends.Wait();
-            }
-        }
+        using var held = new HeldSave();
 
-        var history = new RestartHistory(Plugin.StateFolder(paths), new Lines<RestartHistory>([], Hold));
+        var history = new RestartHistory(Plugin.StateFolder(paths), new Lines<RestartHistory>([], held.Seen));
         var adding = Task.Run(() => history.Add(new RestartEntry { StartedUtc = DateTime.UtcNow, ReadyUtc = DateTime.UtcNow, Kind = "first" }));
-        await writing.WaitAsync();
+        await held.Writing.WaitAsync();
         var looked = Task.Run(() => history.Entries.Count);
-        var seen = await Task.WhenAny(looked, Task.Delay(5000)) == looked;
-        ends.Set();
+        var seen = await Soon(looked);
+        held.Ends.Set();
         await adding;
         check("history: while its file is being written, the history can be read", seen && await looked == 1, $"{seen}");
 
-        ends.Reset();
+        held.Ends.Reset();
         EventHandler<TaskCompletionEventArgs>? completed = null;
         var result = new TaskResult { Status = TaskCompletionStatus.Failed, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow };
         var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => result, _ => null });
-        var health = Health(paths, NoPlugins, NoStorage, seen: Hold, tasks: Fake<ITaskManager>.Of((m, args) =>
+        var health = Health(paths, NoPlugins, NoStorage, seen: held.Seen, tasks: Fake<ITaskManager>.Of((m, args) =>
         {
             completed = m.Name == "add_TaskCompleted" ? (EventHandler<TaskCompletionEventArgs>)args![0]! : completed;
             return m.Name == "get_ScheduledTasks" ? new[] { scan } : null;
         }));
         await health.StartAsync(CancellationToken.None);
         var ending = Task.Run(() => completed!(null, new TaskCompletionEventArgs(scan, result)));
-        await writing.WaitAsync();
+        await held.Writing.WaitAsync();
         var checking = Task.Run(() => health.CheckAsync(false));
         var both = Task.WhenAll(ending, checking);
-        var ended = await Task.WhenAny(both, Task.Delay(5000)) == both;
-        ends.Set();
+        var ended = await Soon(both);
+        held.Ends.Set();
         await both;
         await health.StopAsync(CancellationToken.None);
         health.Dispose();
@@ -1842,9 +1836,49 @@ static class Services
     private static Action Private(object service, string name) =>
         service.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action>(service);
 
-    // As if maintenance mode's last save had begun that long ago.
-    private static void SaveTried(MaintenanceService maintenance, TimeSpan ago) =>
-        typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(maintenance, DateTime.UtcNow - ago);
+    // As if maintenance mode's save under way had begun, or its last one failed, that long ago.
+    private static void SaveTried(MaintenanceService maintenance, TimeSpan ago)
+    {
+        var file = typeof(MaintenanceService).GetField("_file", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(maintenance)!;
+        foreach (var name in new[] { "_sinceUtc", "_failedUtc" })
+        {
+            var field = file.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+            field.SetValue(file, field.GetValue(file) is null ? null : DateTime.UtcNow - ago);
+        }
+    }
+
+    // Holds a save up, one that fails (a folder stands where its file goes), in the line it logs, which it writes before it ends:
+    // a drive can't be held up from a test.
+    private sealed class HeldSave : IDisposable
+    {
+        public SemaphoreSlim Writing { get; } = new(0);
+
+        public ManualResetEventSlim Ends { get; } = new();
+
+        public void Seen(string line)
+        {
+            if (line.Contains("couldn't save", StringComparison.Ordinal))
+            {
+                Writing.Release();
+                Ends.Wait();
+            }
+        }
+
+        public void Dispose()
+        {
+            Writing.Dispose();
+            Ends.Dispose();
+        }
+    }
+
+    // Once maintenance mode's save under way, if any, has ended.
+    private static Task Saved(MaintenanceService maintenance)
+    {
+        var file = typeof(MaintenanceService).GetField("_file", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(maintenance)!;
+        return (Task)file.GetType().GetField("_saving", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(file)!;
+    }
+
+    private static async Task<bool> Soon(Task task) => await Task.WhenAny(task, Task.Delay(5000)) == task;
 
     private static SessionInfo Converting(string id, TranscodingInfo info)
     {

@@ -187,6 +187,7 @@ static class MaintenanceGate
         var starts = services.GetServices<IEventConsumer<PlaybackStartEventArgs>>().OfType<PlayingSignIns>().Single();
         var request = services.GetRequiredService<IHttpContextAccessor>();
         Task<HttpResponseMessage> Send(string path, string token) => Request(http, HttpMethod.Get, baseUrl + path, token);
+        Task<HttpResponseMessage> CastReports(string token) => http.SendAsync(new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", token }, { "X-Cast", "1" } } });
 
         // The request a session's device reports with, with this token, its authentication done as Jellyfin does it
         // (12.4's CustomAuthenticationHandler.cs:60-71).
@@ -237,20 +238,19 @@ static class MaintenanceGate
         var stillRefused = await Send("/UserViews", "viewer");
         check("gate: \"finish\": a viewer who wasn't playing doesn't", Refused(stillRefused), Seen(stillRefused));
         var castStream = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/0.ts", "phone");
-        var castReport = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", "phone" }, { "X-Cast", "1" } } });
+        var castReport = await CastReports("phone");
         var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "phone");
         var phone = await Send("/UserViews", "phone");
+        check("gate: \"finish\": a Chromecast's stream, asked for with its phone's token alone, goes by, and its reports; another item's, or anything else of the phone's, doesn't",
+            LetBy(castStream) && LetBy(castReport) && Refused(castNew) && Refused(phone), $"{Seen(castStream)} {Seen(castReport)} {Seen(castNew)} {Seen(phone)}");
 
         // A browser that opens Jellyfin now speaks to the Chromecast, whose reports come with its token from then on.
-        var browserReport = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", "browser" }, { "X-Cast", "1" } } };
-        var browsers = await http.SendAsync(browserReport);
+        var browsers = await CastReports("browser");
         await Progress(cast, "browser", casting: true);
         var browser = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "browser");
         var castStill = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "phone");
         check("gate: \"finish\": a Chromecast's reports pass with the sign-in of a browser that spoke to it since, which gets nothing else by that; its stream goes on",
             LetBy(browsers) && Refused(browser) && LetBy(castStill), $"{Seen(browsers)} {Seen(browser)} {Seen(castStill)}");
-        check("gate: \"finish\": a Chromecast's stream, asked for with its phone's token alone, goes by, and its reports; another item's, or anything else of the phone's, doesn't",
-            LetBy(castStream) && LetBy(castReport) && Refused(castNew) && Refused(phone), $"{Seen(castStream)} {Seen(castReport)} {Seen(castNew)} {Seen(phone)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
         // Two sign-ins reported the same item (two phones on a Chromecast: its stream keeps the first's), then one the next.
@@ -258,9 +258,9 @@ static class MaintenanceGate
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
         var first = await Send("/UserViews", "finishing");
         var second = await Send("/UserViews", "copied");
-        await maintenance.TurnOffAsync("admin", Guid.Empty);
         playing.NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Next" };
         await Progress(playing, "finishing");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
         var next = await Send("/UserViews", "finishing");
         var gone = await Send("/UserViews", "copied");

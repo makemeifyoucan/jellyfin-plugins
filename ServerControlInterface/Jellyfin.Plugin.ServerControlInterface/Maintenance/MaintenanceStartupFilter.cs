@@ -106,20 +106,10 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
             return Answer.Pass;
         }
 
-        var auth = context.RequestServices.GetRequiredService<IAuthorizationContext>();
         AuthorizationInfo who;
         try
         {
-            try
-            {
-                who = await auth.GetAuthorizationInfo(context).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                // Asked once more, as Jellyfin's own lookup after this one would: the time of a device's last request is
-                // written once in 3 minutes, and not tried again when that fails (12.4's AuthorizationContext.cs:181-192).
-                who = await auth.GetAuthorizationInfo(context).ConfigureAwait(false);
-            }
+            who = await WhoAsync(context).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -130,6 +120,21 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         }
 
         return _maintenance.Passes(who, request.Method, path) ? Answer.Pass : Answer.Refuse;
+    }
+
+    private static async Task<AuthorizationInfo> WhoAsync(HttpContext context)
+    {
+        var auth = context.RequestServices.GetRequiredService<IAuthorizationContext>();
+        try
+        {
+            return await auth.GetAuthorizationInfo(context).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Asked once more, as Jellyfin's own lookup after this one would: the time of a device's last request is
+            // written once in 3 minutes, and not tried again when that fails (12.4's AuthorizationContext.cs:181-192).
+            return await auth.GetAuthorizationInfo(context).ConfigureAwait(false);
+        }
     }
 
     private Task RefuseAsync(HttpContext context)

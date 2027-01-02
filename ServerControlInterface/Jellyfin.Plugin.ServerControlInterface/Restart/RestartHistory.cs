@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Restart;
@@ -21,7 +22,7 @@ public sealed class RestartHistory
     public static readonly TimeSpan LongestRestart = TimeSpan.FromMinutes(15);
 
     private readonly object _lock = new();
-    private readonly object _writing = new(); // a write's turn: never taken under _lock, which every look at the history takes
+    private readonly StateFile<IReadOnlyList<RestartEntry>> _file; // history.json: not written under _lock, which every look takes
     private readonly ILogger _logger;
     private readonly List<RestartEntry> _entries;
 
@@ -38,6 +39,8 @@ public sealed class RestartHistory
         {
             e.FailedPlugins ??= new List<string>();
         }
+
+        _file = new StateFile<IReadOnlyList<RestartEntry>>(FilePath, null, () => Entries, logger);
     }
 
     public string FilePath { get; }
@@ -103,6 +106,7 @@ public sealed class RestartHistory
 
     public void Add(RestartEntry entry)
     {
+        Task saving;
         lock (_lock)
         {
             _entries.Add(entry);
@@ -110,11 +114,10 @@ public sealed class RestartHistory
             {
                 _entries.RemoveRange(0, _entries.Count - MaxEntries);
             }
+
+            saving = _file.SaveAsync();
         }
 
-        lock (_writing)
-        {
-            JsonStateFile.Write(FilePath, Entries, _logger); // as it is now: the last write is the newest
-        }
+        saving.GetAwaiter().GetResult();
     }
 }

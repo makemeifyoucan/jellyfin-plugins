@@ -685,8 +685,7 @@ Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any 
     && !MaintenanceRules.IsSignIn("GET", $"/Users/{someUser:N}/Authenticate") && !MaintenanceRules.IsSignIn("POST", "/Users/me/Authenticate") && !MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Password")
     && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
 var film = Guid.NewGuid();
-var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, ItemId = film.ToString("N"), LastSeenUtc = t0 } };
-finishing[0].Tokens = ["playing", "before"];
+var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, Tokens = ["playing", "before"], ItemId = film.ToString("N"), LastSeenUtc = t0 } };
 var anotherUser = Guid.NewGuid();
 bool LetsAs(bool signedIn, string? token, string? device, string method, string path, Guid? user = null, bool privileged = false)
 {
