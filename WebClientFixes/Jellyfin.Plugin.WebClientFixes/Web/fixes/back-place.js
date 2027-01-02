@@ -183,8 +183,10 @@ function nearPlace(a, b) {
 // ---- a restore, from the navigation to its end
 
 function placeNavigate(e) {
+    // A tap that ended a restore moved nothing. Not as Back or Forward leaves it: a tap on Back before the page is whole
+    // has ended its restore too, and would lose the place it was still to be put back at.
     if (e.navigationType === 'push') {
-        keepPlace(); // a tab opened, or a tap that ended a restore, moved nothing
+        keepPlace();
     }
     endPlace(); // whatever was due: any navigation is past it
     var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
@@ -239,7 +241,7 @@ function placeHidden() {
 
 // Each of Jellyfin's pages as it shows. With a restore due, the first at its address: watched for changes from here on.
 function placePageShown(e) {
-    var due = placeDue, page = e.target;
+    var due = placeDue, page = e.target, restored = !!(e.detail && e.detail.isRestored);
     if (!page.classList || !page.classList.contains('page')) {
         return;
     }
@@ -249,7 +251,7 @@ function placePageShown(e) {
     }
     due.page = page;
     pickLeftTab(due);
-    if (e.detail && e.detail.isRestored) {
+    if (restored) {
         listKept(due);
     }
     due.changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
@@ -257,7 +259,7 @@ function placePageShown(e) {
     hearParts(due);
     due.frame = window.requestAnimationFrame(function () {
         due.frame = 0;
-        attempt('a page\'s first frame', placeDrawn, [due, !!(e.detail && e.detail.isRestored)]);
+        attempt('a page\'s first frame', placeDrawn, [due, restored]);
     });
     placeChanged();
 }
@@ -400,6 +402,6 @@ FIXES['back-place'] = function () {
     document.addEventListener('pagebeforeshow', listBuilt, true);
     document.addEventListener('beforetabchange', holdTab, true);
     document.addEventListener('tabchange', holdTab, true);
-    document.addEventListener('tabchange', keepPlace, true); // another tab: the page may not have moved
+    document.addEventListener('tabchange', tabPicked, true);
     window.navigation.addEventListener('navigate', placeNavigate);
 };

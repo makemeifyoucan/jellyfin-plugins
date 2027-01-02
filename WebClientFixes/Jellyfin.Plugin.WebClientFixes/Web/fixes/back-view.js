@@ -23,14 +23,17 @@ function listBuilt(e) {
         return;
     }
     // What its Next moves by: list.js reads it as the page is built (userSettings.js 522-528; 0, no pages, has no Next).
-    var list = page.getElementsByClassName('itemsContainer')[0], step = parseInt(userSetting('-libraryPageSize'), 10) || 100;
+    var list = page.getElementsByClassName('itemsContainer')[0], step = parseInt(userSetting('-libraryPageSize'), 10) || 100, asked = false;
     placeStarts.set(page, 0);
     chainMethod(list, 'fetchData', function (ask) {
         return function () {
-            var due = dueHere();
+            var due = dueHere(), picked = asked && !due;
+            asked = true;
             return (due ? askWhereLeft(due, page, list, step, ask) : ask.call(list)).then(function (answer) {
                 placeStarts.set(page, answer && answer.StartIndex || 0);
-                keepPlace(); // another page of results or letter: the page may not have moved
+                if (picked) { // another page of results or letter: the page may not have moved
+                    keepPlace();
+                }
                 return answer;
             });
         };
@@ -51,8 +54,8 @@ function askWhereLeft(due, page, list, step, ask) {
         attempt('a list\'s letter', pressLetter, [due, page, list]);
         return ask.call(list);
     }).then(function (answer) {
-        var by = attempt('a list\'s page of results', pagesAway, [due, page, step, answer]);
-        if (!by || !attempt('a list\'s page of results', pressPages, [page, list, by])) {
+        var by = attempt('a list\'s page of results', turnPages, [due, page, list, step, answer]);
+        if (!by) {
             return answer;
         }
         return ask.call(list).then(function (there) {
@@ -68,7 +71,7 @@ function askWhereLeft(due, page, list, step, ask) {
 // Pressing the letter picked clears it (alphaPicker.js 155-156).
 function pressLetter(due, page, list) {
     var on = pickedLetter(page), left = due.place.letter;
-    if (on !== left && due === placeDue && bug('back-place', placeAt('not on ' + LIST_TURNED))) {
+    if (on !== left && due === placeDue && notOn(LIST_TURNED)) {
         pressList(list, page.querySelector('.alphaPickerButton[data-value="' + (left || on) + '"]'), 1);
         if (pickedLetter(page) === left) {
             turned(due, LIST_TURNED);
@@ -76,12 +79,12 @@ function pressLetter(due, page, list) {
     }
 }
 
-// How many pages of results on (or back, below 0) the list was left, or the last page there is when that one is gone.
-// None without its letter: those are other pages.
-function pagesAway(due, page, step, answer) {
+// Goes to the page of results the list was left on, or the last there is when that one is gone: how many pages on (or
+// back, below 0). None without its letter: those are other pages.
+function turnPages(due, page, list, step, answer) {
     var to = Math.max(0, Math.min(due.place.start, answer.TotalRecordCount - 1));
     var by = due === placeDue && pickedLetter(page) === due.place.letter ? Math.floor((to - answer.StartIndex) / step) : 0;
-    return by && bug('back-place', placeAt('not on ' + LIST_TURNED)) ? by : 0;
+    return by && notOn(LIST_TURNED) && pressPages(page, list, by) ? by : 0;
 }
 
 function pressPages(page, list, by) {
@@ -108,6 +111,11 @@ function pressList(list, button, times) {
     return true;
 }
 
+// Jellyfin didn't put this back: the bug. Whether to do it here.
+function notOn(what) {
+    return bug('back-place', placeAt('not on ' + what));
+}
+
 // Something other than the scroll put back: told once a restore, as it is done.
 function turned(due, what) {
     if (!due.turned) {
@@ -129,7 +137,7 @@ function holdTab(e) {
     var due = dueHere(), tabs = e.target, left = due && due.place.tab;
     if (left === null || due.turned || String(e.detail.selectedTabIndex) === left ||
         !tabs.classList.contains('tabs-viewmenubar') || !tabs.querySelector('.emby-tab-button[data-index="' + left + '"]') ||
-        !bug('back-place', placeAt('not on ' + TAB_TURNED))) {
+        !notOn(TAB_TURNED)) {
         return;
     }
     e.stopImmediatePropagation();
@@ -147,5 +155,13 @@ function pickLeftTab(due) {
         attempt('the tab a page was left on', function () {
             due.tabs.selectedIndex(Number(due.place.tab));
         });
+    }
+}
+
+// Another tab picked: the page may not have moved. Jellyfin's own opening has no previousIndex (emby-tabs.js 249-253):
+// a tap on Back may have ended the page's restore by then, and its place is still to be put back.
+function tabPicked(e) {
+    if (e.detail.previousIndex !== undefined) {
+        keepPlace();
     }
 }
