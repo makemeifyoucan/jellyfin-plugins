@@ -377,6 +377,20 @@ run(async () => {
         close();
     }
     {
+        // Followed with nothing found: says so too.
+        const server = makeServer();
+        const { doc, w, errors, close } = await open(server);
+        const said = () => doc.querySelector('#sciSummary').textContent;
+        doc.querySelector('#sciSearch').value = 'nothing like it';
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.read = () => Promise.reject({ status: 504 });
+        await until(() => /not answering/.test(said()), 500);
+        check('follow with no entries, a drive that doesn\'t answer: says so', said() === 'No entries: matching "nothing like it". Following: the log\'s drive or share may be slow, or not answering.' && errors.length === 0, said());
+        close();
+    }
+    {
         // The files couldn't be listed as the page opened: a level picked since lists them again, rather than say there are none.
         const server = makeServer();
         server.fails = true;
@@ -387,6 +401,22 @@ run(async () => {
         doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
         await until(() => rows().length === 2, 500);
         check('the files failed to be listed: a level picked lists them again', doc.querySelector('#sciFile').value === today && rows().length === 2 && errors.length === 0, doc.querySelector('#sciEntries').textContent + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // A level picked while the files are still being listed: one listing, and the file picked once it is there stays.
+        const server = makeServer();
+        server.delay = u => u.pathname.endsWith('/Log/Files') ? 60 : 0;
+        const { doc, w, errors, rows, close } = await open(server);
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        const meanwhile = doc.querySelector('#sciSummary').textContent;
+        await until(() => rows().length === 2, 500);
+        doc.querySelector('#sciFile').value = yesterday;
+        doc.querySelector('#sciFile').dispatchEvent(new w.Event('change'));
+        await wait(150);
+        check('a level picked while the files are listed: not "No log files.", listed once, with it; the file picked then stays', meanwhile === '' && server.asked.filter(u => u.pathname.endsWith('/Log/Files')).length === 1 &&
+            asked(server, 'level').every(l => l === 'Error') && doc.querySelector('#sciFile').value === yesterday && errors.length === 0, meanwhile + ' / ' + doc.querySelector('#sciFile').value);
         close();
     }
     {

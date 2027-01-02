@@ -33,7 +33,7 @@ public sealed class HealthService : IHostedService, IDisposable
     public static readonly TimeSpan StorageWait = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// How long the storage check may hear nothing. Jellyfin measures every folder in one call (SystemManager.cs:86-110), and
+    /// How long the storage check may hear nothing. Jellyfin measures every folder in one call (12.4's SystemManager.cs:86-110), and
     /// a disk that sleeps can take ten seconds to wake, one after the other.
     /// </summary>
     private static readonly TimeSpan StorageSilence = TimeSpan.FromMinutes(1);
@@ -624,7 +624,7 @@ public sealed class HealthService : IHostedService, IDisposable
         var files = new List<LogFileLine>();
         try
         {
-            files.AddRange(LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server", heard)); // those listed before a failure stay
+            files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server", heard).ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -20,6 +20,7 @@ public sealed class DriveReads
 {
     private readonly object _lock = new();
     private readonly Dictionary<string, (long Since, long Asked)> _silent = new(); // by thing: since when, and when last asked
+    private readonly Dictionary<string, long> _ended = new(); // by thing: when a read of it last ended
 
     /// <summary>Gets how long a drive may say nothing before it is taken as not answering. Set by tests alone.</summary>
     public TimeSpan Silence { get; init; } = TimeSpan.FromSeconds(15);
@@ -61,7 +62,11 @@ public sealed class DriveReads
             {
                 lock (_lock)
                 {
-                    _silent.TryAdd(what, (last, began));
+                    // Not when one ended since this began (this one just now, perhaps): the drive answers.
+                    if (_ended.GetValueOrDefault(what) < began)
+                    {
+                        _silent.TryAdd(what, (last, began));
+                    }
                 }
 
                 throw new DriveSilentException();
@@ -84,6 +89,7 @@ public sealed class DriveReads
             lock (_lock)
             {
                 _silent.Remove(what); // done or failed, the drive answered
+                _ended[what] = Stopwatch.GetTimestamp();
             }
         }
     }

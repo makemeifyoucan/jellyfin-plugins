@@ -42,10 +42,11 @@ public static partial class LogReader
     /// <summary>
     /// The files in the log folder whose names pass <paramref name="keep"/>, each one's size and write time read only then:
     /// from names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed
-    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing. A folder that isn't there has none; one
-    /// that can't be read throws. <paramref name="heard"/> is called with each answer of the drive's (<see cref="DriveReads"/>).
+    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing, and so is one that can't be asked about
+    /// while another can. A folder that isn't there has none; one that can't be read throws. <paramref name="heard"/> is called
+    /// with each answer of the drive's (<see cref="DriveReads"/>); <paramref name="lineOf"/> is given by tests alone.
     /// </summary>
-    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard)
+    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard, Func<string, string, LogFileLine?>? lineOf = null)
     {
         IEnumerable<string> paths;
         try
@@ -57,6 +58,8 @@ public static partial class LogReader
             yield break;
         }
 
+        var any = false;
+        Exception? failed = null;
         foreach (var path in paths)
         {
             heard();
@@ -66,12 +69,27 @@ public static partial class LogReader
                 continue;
             }
 
-            var line = LineOf(path, name);
+            LogFileLine? line = null;
+            try
+            {
+                line = (lineOf ?? LineOf)(path, name);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failed ??= ex;
+            }
+
             heard();
             if (line is not null)
             {
+                any = true;
                 yield return line;
             }
+        }
+
+        if (failed is not null && !any)
+        {
+            throw new IOException("None of the log files could be read: " + failed.Message, failed);
         }
     }
 

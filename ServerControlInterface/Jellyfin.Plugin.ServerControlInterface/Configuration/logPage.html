@@ -183,6 +183,7 @@
             var asking = 0; // the latest request: answers to older ones are dropped
             var followAsked = 0, followTaken = 0; // follows numbered: an answer older than one taken is dropped
             var listing = 0, listed = 0; // the files listed, numbered: an answer older than a list already read is dropped
+            var starting = null; // start()'s listing and list, while they are out
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             // A failed request's words for a 504: LogController's, or a proxy's that waited for the answer in vain.
             var SILENT = ': the log\'s drive or share may be slow, or not answering.';
@@ -307,14 +308,15 @@
             function summary() {
                 var what = [readFilters.level, readFilters.words].filter(Boolean).join(', ');
                 var end = cut ? ' The file is very large: only its last 64 MB are read.' : '';
+                var following = q('sciFollow').checked;
                 if (!entries.length) {
-                    return (what ? 'No entries: ' + what + '.' : 'The file is empty.') + end;
+                    return (what ? 'No entries: ' + what + '.' : 'The file is empty.') + end + (following && stalled ? ' Following' + SILENT : '');
                 }
                 // The server sends them whatever level is asked for (LogReader.AtLeast): said, so they aren't taken for it.
                 var plain = readFilters.level && entries.some(function (e) { return !e.Level; });
                 return (more ? 'The newest ' + plural(entries.length, 'entry', 'entries') : plural(entries.length, 'entry', 'entries')) + (what ? ': ' + what : '') + '.' +
                     (plain ? ' Lines that name no level are shown too.' : '') + end +
-                    (q('sciFollow').checked ? ' Following' + (stalled ? SILENT : ': new entries come in at the top.') : '');
+                    (following ? ' Following' + (stalled ? SILENT : ': new entries come in at the top.') : '');
             }
 
             // Following only the newest server log: back on the page after a new day's file began, the one shown isn't.
@@ -560,29 +562,31 @@
 
             // Shown, left and shown again while it is out: an answer older than a list read since is dropped (a new day's
             // file may have begun between them), and so is its failure.
-            function start(keep) {
+            function start() {
                 var n = ++listing;
-                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
+                var mine = starting = ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
                     if (n < listed) { return; }
                     listed = n;
                     files = list(f);
-                    drawFiles(keep);
+                    drawFiles(q('sciFile').value);
                     return load();
                 }, function (r) {
                     if (n < listed) { return; }
                     nothing('<p class="sciError">Couldn\'t list the log files' + why(r) + '</p>', '');
-                });
+                }).then(function () { if (starting === mine) { starting = null; } });
+                return mine;
             }
 
-            // The list read again with what the controls ask now, then followed if following is on.
+            // The list read again with what the controls ask now, then followed if following is on. With no files, they are
+            // still being listed (the list is then read with what the controls ask), or listing them failed.
             function reload() {
-                return (files.length ? load() : start()).then(follow); // no files: listing them failed, perhaps
+                return (files.length ? load() : starting || start()).then(follow);
             }
 
             page.addEventListener('pageshow', function () {
                 visible = true;
                 Dashboard.showLoadingMsg();
-                start(q('sciFile').value).then(function () { Dashboard.hideLoadingMsg(); follow(); });
+                start().then(function () { Dashboard.hideLoadingMsg(); follow(); });
             });
             page.addEventListener('pagehide', function () {
                 visible = false;

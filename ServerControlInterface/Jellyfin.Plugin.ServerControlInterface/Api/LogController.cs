@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -20,6 +21,9 @@ public sealed class LogController : ControllerBase
 {
     public const int MaxLimit = 1000;
 
+    // What couldn't be read when last asked for, and why: logged once, not at every follow (every 2 s), into that same log.
+    private static readonly ConcurrentDictionary<string, string> Failing = new();
+
     private readonly IApplicationPaths _paths;
     private readonly DriveReads _drives;
     private readonly ILogger<LogController> _logger;
@@ -37,7 +41,7 @@ public sealed class LogController : ControllerBase
     {
         Response.Headers.CacheControl = "no-store";
         var paths = _paths; // the read holds on to these alone: one on a silent drive would keep this request's controller
-        return Answer("log files", heard => LogReader.Ordered(LogReader.Files(paths.LogDirectoryPath, _ => true, heard)).ToArray());
+        return AnswerAsync("log files", heard => LogReader.Ordered(LogReader.Files(paths.LogDirectoryPath, _ => true, heard)).ToArray());
     }
 
     /// <summary>
@@ -60,7 +64,7 @@ public sealed class LogController : ControllerBase
         }
 
         var paths = _paths; // as in Files
-        LogPage? ReadFile(Action heard)
+        LogPage ReadFile(Action heard)
         {
             var name = string.IsNullOrEmpty(file) ? NewestServerLog(paths, heard) : file;
             if (name is null)
@@ -68,14 +72,7 @@ public sealed class LogController : ControllerBase
                 return new LogPage();
             }
 
-            var path = Path.Combine(paths.LogDirectoryPath, name);
-            if (!System.IO.File.Exists(path))
-            {
-                return null;
-            }
-
-            heard();
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = new FileStream(Path.Combine(paths.LogDirectoryPath, name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             heard();
             var read = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit), mark, heard);
             if (after is not null)
@@ -86,17 +83,22 @@ public sealed class LogController : ControllerBase
             return read;
         }
 
-        return await Answer("log " + file, ReadFile).ConfigureAwait(false);
+        return await AnswerAsync("log " + (string.IsNullOrEmpty(file) ? "(the newest)" : file), ReadFile).ConfigureAwait(false);
     }
 
-    // What a read of the log's drive gives; 404 for null. A silent drive is answered (504) as a proxy in front of Jellyfin
+    // What a read of the log's drive gives; 404 when the file isn't there. A silent drive is answered (504) as a proxy in front of Jellyfin
     // answers a request that takes too long: the page says the same of both.
-    private async Task<ActionResult<T>> Answer<T>(string what, Func<Action, T?> read)
-        where T : class
+    private async Task<ActionResult<T>> AnswerAsync<T>(string what, Func<Action, T> read)
     {
         try
         {
-            return await _drives.ReadAsync(what, read).ConfigureAwait(false) is { } found ? found : NotFound();
+            var found = await _drives.ReadAsync(what, read).ConfigureAwait(false);
+            Failing.TryRemove(what, out _);
+            return found;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return NotFound();
         }
         catch (DriveSilentException ex)
         {
@@ -104,7 +106,12 @@ public sealed class LogController : ControllerBase
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Server Control Interface: couldn't read the {What}", what);
+            if (!Failing.TryGetValue(what, out var told) || told != ex.Message)
+            {
+                Failing[what] = ex.Message;
+                _logger.LogWarning(ex, "Server Control Interface: couldn't read the {What}", what);
+            }
+
             return Problem("The log couldn't be read.", statusCode: 500);
         }
     }
