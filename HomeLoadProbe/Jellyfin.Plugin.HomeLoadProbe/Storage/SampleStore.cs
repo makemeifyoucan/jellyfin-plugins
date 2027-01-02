@@ -410,15 +410,21 @@ public sealed class SampleStore : IDisposable
             {
                 TryDelete(aside); // a copy of what is still in its place, or each try would leave one more
             }
+            else if (aside is not null && File.Exists(aside))
+            {
+                LogKept(aside); // Windows can stop half way: the next try finds no old file
+            }
 
             throw;
         }
 
         if (aside is not null)
         {
-            _logger.LogWarning("Home Load Probe: kept as {Aside}: a {Path} that couldn't be read in full, or that was put there since the last save", aside, FilePath);
+            LogKept(aside);
         }
     }
+
+    private void LogKept(string aside) => _logger.LogWarning("Home Load Probe: kept as {Aside}: a {Path} that couldn't be read in full, or that was put there since the last save", aside, FilePath);
 
     // With the permissions the old file has, from the start: it may be kept from other accounts. Its group and access list
     // can't be given to it here: in a folder of another group's, they are the folder's.
@@ -486,6 +492,10 @@ public sealed class SampleStore : IDisposable
         {
             files = new DirectoryInfo(_directory).GetFiles(Path.GetFileName(FilePath) + ".*.broken")
                 .Where(f => f.Name.Split('.') is [_, _, var number, _] && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out _)).ToArray();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true; // deleted while the server runs, and they with it
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

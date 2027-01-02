@@ -172,6 +172,8 @@ Directory.Delete(paced.FilePath + ".tmp");
 Check("store: after hours of failed saves, the next is within ten minutes", Saved(600));
 paced.Clear();
 Directory.Delete(pacedFolder, true);
+Check("store: clear works with its folder deleted while the server runs", paced.Clear() && OnDisk() == 0);
+Directory.Delete(pacedFolder, true);
 AddOne();
 clock.Advance(TimeSpan.FromSeconds(2));
 Check("store: its folder deleted while the server runs is made again", File.Exists(paced.FilePath) && OnDisk() == 1);

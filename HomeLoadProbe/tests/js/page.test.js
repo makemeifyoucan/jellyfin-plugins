@@ -112,6 +112,10 @@ run(async () => {
         check('the next one that works takes the message away', kept.doc.querySelector('#hlpLoadError').textContent === '');
         doc.querySelector('#hlpDownload').click();
         check('a download before any results says so, and hands over nothing', shown.alerts.length === 1 && /nothing was downloaded/.test(shown.alerts[0]) && !doc.querySelector('a[download]'));
+        kept.doc.addEventListener('click', e => { if (e.target.download) { e.preventDefault(); } }); // jsdom can't follow it
+        Object.assign(kept.w.URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} });
+        kept.doc.querySelector('#hlpDownload').click();
+        check('and with results it hands over the file', kept.doc.querySelector('a[download="home-load-probe.json"]') && kept.shown.alerts.length === 0);
         opts.resultsFail = true;
         kept.w.confirm = () => true;
         kept.doc.querySelector('#hlpClear').click();
