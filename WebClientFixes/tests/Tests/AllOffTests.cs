@@ -29,6 +29,7 @@ static class AllOffTests
         Waits();
         Edges();
         Unread();
+        OnInTheFile();
     }
 
     private static void Pass(int days) => now = now.AddDays(days);
@@ -126,6 +127,17 @@ static class AllOffTests
         // A check from 0.33, whose reason named its end.
         r = old("reason", "{\"LastJellyfinVersion\": \"12.5.0\", \"Fixes\": {\"wake-audio\": {\"Mode\": \"Checking\", \"Until\": \"2027-09-20T10:00:00Z\", \"Reason\": \"Jellyfin was upgraded from 12.4.0 to 12.5.0: checking whether it still needs this fix, until 2027-09-20 at the latest\"}}}");
         check("all off: a reason from before this version no longer names an end, which can move", Of(r, "wake-audio").Reason!.EndsWith("still needs this fix", StringComparison.Ordinal), Of(r, "wake-audio").Reason);
+    }
+
+    // Jellyfin upgraded, and a fix switched on in the settings file, while it was stopped: checked as any other.
+    private static void OnInTheFile()
+    {
+        var config = new PluginConfiguration { WakeAudio = false };
+        var r = open("onfile");
+        r.OnStartup(Before, config);
+        config.WakeAudio = true;
+        r.OnStartup(After, config);
+        check("a fix switched on in the file as Jellyfin was upgraded is checked", Of(r, "wake-audio").Mode == FixMode.Checking, $"{Of(r, "wake-audio").Mode}");
     }
 
     // The settings file can't be read as Jellyfin starts: the version is known all the same, and the switches are as noted last.

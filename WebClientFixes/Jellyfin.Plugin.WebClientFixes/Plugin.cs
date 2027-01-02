@@ -195,19 +195,25 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         }
     }
 
-    /// <summary>Takes new settings (the settings page's save), saved with this copy's own serializer.</summary>
+    /// <summary>
+    /// Takes new settings (the settings page's save). Saved first, with this copy's own serializer: when that fails, which the
+    /// page then says, nothing has changed (Jellyfin's own puts them in force before it writes them, and then tells no one).
+    /// </summary>
     /// <param name="configuration">The new settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
+        ArgumentNullException.ThrowIfNull(configuration);
+        var settings = (PluginConfiguration)configuration;
         lock (_settingsLock)
         {
             // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
             // place before SettingsRead says so.
-            Configuration = (PluginConfiguration)configuration;
+            SaveConfiguration(settings);
+            Configuration = settings;
             Volatile.Write(ref _unreadAt, 0);
         }
 
-        base.UpdateConfiguration(configuration);
+        ConfigurationChanged?.Invoke(this, configuration);
     }
 
     /// <summary>Saves the settings with this copy's own serializer, never Jellyfin's (see the remarks).</summary>

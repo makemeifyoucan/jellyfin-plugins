@@ -57,7 +57,7 @@ async function open(status, config) {
     };
     s.change = id => s.q(id).dispatchEvent(new w.Event('change', { bubbles: true }));
     s.save = async () => {
-        s.q('WebClientFixesForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        s.q('WebClientFixesForm').querySelector('[type="submit"]').click();
         await wait(20);
     };
     s.show = () => w.document.querySelector('#WebClientFixesPage').dispatchEvent(new w.Event('pageshow'));
@@ -186,7 +186,7 @@ run(async () => {
         check('all off: saved, this page reloads once: the server has nothing playing on this device', last().UseFixes === false && s.reloads === 1 && s.asked.join() === 'this-device', s.reloads);
         check('all off: the fixes\' own switches are saved as they were', last().FixStalePlayer === true && last().FixPauseKey === false && last().FixNowPlayingStop === false && last().AutoRetire === true);
         const notice = s.q('wcfAllOff').textContent;
-        check('all off: a notice says so, since when, and that one stays on', shows('wcfAllOff') && notice.includes('off since ' + new Date('2026-12-20T12:00:00Z').toLocaleDateString() + ', except one that keeps Jellyfin from deleting your files.'), notice);
+        check('all off: a notice says so, since when, and that one stays on', shows('wcfAllOff') && notice.includes('off since ' + new Date('2026-12-20T12:00:00Z').toLocaleDateString() + ', except those that keep Jellyfin from deleting your files.'), notice);
         check('all off: the summary counts none as on but those that protect files', s.summary() === 'Jellyfin 12.5.0 · all off but 1. 1 stepped in on this version.', s.summary());
         check('all off: a fix that protects files says it is on, another that it is off, without the reason it would stay on', /On: it protects your files/.test(s.said('delete-folder')) && /Off with all the fixes/.test(s.said('bitrate-cap')) && !/stays on/.test(s.said('bitrate-cap')), s.said('bitrate-cap'));
         check('all off: a check and a watch say they wait, and give no end date', /Check waiting/.test(s.said('native-subtitles')) && /not watching/.test(s.said('wake-audio')) && !/until \d|devices watch/.test(s.said('wake-audio')), s.said('wake-audio'));
@@ -256,7 +256,7 @@ run(async () => {
         await s.save();
         check('page: a save whose answer was lost, its switch put back and saved: written', server.UseFixes === true && s.reloads === 4 && s.alerts.length === 2, `${server.UseFixes} ${s.reloads}`);
 
-        // A save under way, a switch put back and Save pressed again: saved after it.
+        // A switch put back while a save is under way: Save is off until that ends, and the switch is still to save.
         const slow = (reaches = true) => { let go; const gate = new Promise(r => { go = r; }); s.w.ApiClient.updatePluginConfiguration = (id, c) => { const answer = reaches && update(id, c); return gate.then(() => answer || update(id, c)); }; return () => { s.w.ApiClient.updatePluginConfiguration = update; go(); }; };
         let go = slow();
         set('FixPauseKey', false);
@@ -265,7 +265,9 @@ run(async () => {
         await s.save();
         go();
         await wait(20);
-        check('page: a switch put back while its save is under way, and saved: both saves are made, in turn', server.FixPauseKey === true && s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), `${server.FixPauseKey} ${s.q('FixPauseKey').checked}`);
+        const between = [server.FixPauseKey, s.q('FixPauseKey').checked, /Turns on when you save/.test(s.said('pause-key'))].join();
+        await s.save();
+        check('page: a switch put back while its save is under way: one save at a time, and the next one writes it', between === 'false,true,true' && server.FixPauseKey === true && s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), `${between} ${server.FixPauseKey}`);
         // Left and shown again before a save ends: what the server had before it isn't shown as a change.
         go = slow(false);
         set('FixPauseKey', false);
@@ -291,7 +293,14 @@ run(async () => {
         await s.save();
         check('all off: a song plays here and the server doesn\'t know: it asks', s.reloads === 4 && s.questions.length === 6, `${s.reloads} ${s.questions.length}`);
         s.w.document.querySelector('.mediaPlayerAudio').remove();
+        // A switch changed while Use the fixes is saved: a reload would drop it.
+        go = slow();
         use(false);
+        await s.save();
+        set('FixPauseKey', true);
+        go();
+        await wait(20);
+        check('all off: a switch changed meanwhile and not saved: it asks', s.reloads === 4 && s.questions.length === 7 && /drops changes/.test(s.questions[6].text), `${s.reloads} ${s.questions.length}`);
         await s.save();
         // The status fails while all are off: how many stay on isn't known, that some do is.
         const getStatus = s.w.ApiClient.getJSON;
@@ -358,14 +367,12 @@ run(async () => {
         await wait(5);
         s.show();
         await s.save();
-        check('page: shown again while a save is under way, Save waits', s.saved.length === 1 && s.alerts.length === 2, s.alerts.join());
+        check('page: shown again while a save is under way, Save waits', s.saved.length === 1 && s.alerts.length === 1, s.alerts.join());
         written({});
         await wait(5);
         answers[4]({ FixPauseKey: false });
         await wait(5);
-        answers[5]({ ...s.saved[0] }); // asked for again once it was
-        await wait(5);
-        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 6 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.said('audio-fade'));
+        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 5 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.said('audio-fade'));
         s.w.close();
     }
     {

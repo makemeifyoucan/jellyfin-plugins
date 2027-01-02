@@ -4037,7 +4037,7 @@ Check("all off: settings that can't be read at start-up: retirement goes by thos
 var staleC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
 ((EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>)pluginC.GetType().GetProperty("ConfigurationChanged")!.GetValue(pluginC)!)(pluginC, staleC);
 Check("all off: a change told after a newer one: retirement goes by the settings in force", OffSinceC() == offSince, $"{OffSinceC()}");
-// A save whose write fails is in force all the same, told to no one: the hourly look notes it.
+// A save whose write fails changes nothing, as the page then says: retirement and the fixes go by the same settings.
 var writtenC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
 File.Delete(unreadableFile);
 Directory.CreateDirectory(unreadableFile);
@@ -4052,8 +4052,7 @@ catch (Exception)
 }
 
 Directory.Delete(unreadableFile);
-serviceTypeC.GetMethod("Expire", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(serviceC, null);
-Check("all off: settings in force whose write failed: retirement has them within the hour", threwC && OffSinceC() is null, $"{threwC} {OffSinceC()}");
+Check("copies: a save whose write fails says so, and changes nothing", threwC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
 await serviceC.StopAsync(default);
 ((IDisposable)serviceC).Dispose();
 

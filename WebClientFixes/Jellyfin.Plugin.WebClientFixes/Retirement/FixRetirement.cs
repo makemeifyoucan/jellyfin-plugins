@@ -112,9 +112,10 @@ public sealed partial class FixRetirement
             if (config is not null)
             {
                 NoteAllOffLocked(config, now); // first: what follows starts checks and ends those that ran out
+                NoteSwitchesLocked(config, now);
             }
 
-            var autoRetire = config?.AutoRetire ?? NotedOn(AutoRetireSwitch);
+            var autoRetire = NotedOn(AutoRetireSwitch);
             var last = ParseVersion(_data.LastJellyfinVersion);
             var shown = Display(jellyfin);
             if (last is not null && jellyfin > last)
@@ -122,7 +123,7 @@ public sealed partial class FixRetirement
                 foreach (var info in _catalog)
                 {
                     var s = State(info.Id);
-                    if (s.Mode is FixMode.Active or FixMode.Checking && autoRetire && (config is null ? NotedOn(info.Id) : info.IsOn(config)) && info.Checks != FixCatalog.None)
+                    if (s.Mode is FixMode.Active or FixMode.Checking && autoRetire && NotedOn(info.Id) && info.Checks != FixCatalog.None)
                     {
                         SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix");
                     }
@@ -180,11 +181,6 @@ public sealed partial class FixRetirement
 
             _data.LastJellyfinVersion = shown;
             ExpireLocked(now);
-            if (config is not null)
-            {
-                NoteSwitchesLocked(config, now);
-            }
-
             Save();
         }
     }

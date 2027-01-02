@@ -86,10 +86,7 @@ public sealed class RetirementService : IHostedService, IDisposable
     private void Start() => Try(() =>
     {
         // While their file can't be read, Plugin.Config gives the defaults, which would turn on what the user turned off.
-        // Asked first: the settings then got are at least that new.
-        var read = Plugin.SettingsRead;
-        var config = Plugin.Config;
-        _retirement.OnStartup(_host.ApplicationVersion, read ? config : null);
+        _retirement.OnStartup(_host.ApplicationVersion, Plugin.SettingsRead ? Plugin.Config : null);
     });
 
     private void Settle() => Try(() =>
@@ -130,7 +127,6 @@ public sealed class RetirementService : IHostedService, IDisposable
 
     private void Expire()
     {
-        Settle(); // settings whose write failed are in force, and nothing told of them
         try
         {
             _retirement.Expire();

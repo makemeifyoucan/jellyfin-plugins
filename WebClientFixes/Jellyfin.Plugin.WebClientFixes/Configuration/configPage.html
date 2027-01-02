@@ -1055,7 +1055,7 @@
                 <div class="fieldDescription">Changes apply to the next page load on each device: reload the browser tab, or close the Android app
                     from the recent apps screen and open it again. With every fix off, nothing is added to the page.</div>
                 <div class="wcfSave">
-                    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+                    <button is="emby-button" type="submit" id="wcfSave" class="raised button-submit block"><span>Save</span></button>
                 </div>
             </form>
 
@@ -1192,13 +1192,12 @@
             // The line above the list, and while all fixes are off, the notice at the top.
             function renderTop() {
                 var list = Object.keys(status).map(function (id) { return status[id]; });
-                // No status: how many stay on isn't known.
                 var since = offSince(), kept = list.filter(function (f) { return kind(f) === 'on' && !waits(f); }).length;
                 if (list.length) {
                     q('wcfSummary').innerHTML = summary(list, kept);
                 }
                 q('wcfAllOff').textContent = !allOff() ? '' : (since ? 'The fixes have been off since ' + day(since) : 'The fixes are off') +
-                    (kept || !list.length ? ', except ' + (!list.length ? 'those that keep' : kept === 1 ? 'one that keeps' : kept + ' that keep') + ' Jellyfin from deleting your files' : '') +
+                    (kept || !list.length ? ', except those that keep Jellyfin from deleting your files' : '') +
                     '. Turn on Use the fixes and save to have them back.';
             }
 
@@ -1258,22 +1257,18 @@
                 renderAll();
             }
 
-            function load() {
-                var visit = ++visits;
-                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    if (visit !== visits) { return; }
-                    fill(c);
-                    Dashboard.hideLoadingMsg();
-                }, function () { Dashboard.hideLoadingMsg(); });
-            }
-
             page.addEventListener('pageshow', function () {
+                var visit = ++visits;
                 touched = {};
                 stored = null; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 renderAll();
                 Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
-                load();
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    if (visit !== visits) { return; }
+                    fill(c);
+                    Dashboard.hideLoadingMsg();
+                }, function () { Dashboard.hideLoadingMsg(); });
             });
 
             // Use the fixes was changed and saved here: this page, and no other, loads again to be with or without them. What
@@ -1291,59 +1286,41 @@
                     if (!page.isConnected || page.classList.contains('hide')) {
                         return;
                     }
-                    if (!playing && !document.querySelector('audio[src], video[src]')) {
+                    if (!playing && !document.querySelector('audio[src], video[src]') && !Object.keys(touched).length) {
                         location.reload();
                         return;
                     }
                     Dashboard.confirm({
                         title: 'Reload now?',
-                        text: 'Saved. This page stays as it was until it is reloaded, and reloading can stop what is playing in this browser.',
+                        text: 'Saved. This page stays as it was until it is reloaded. Reloading can stop what is playing in this browser, and drops changes you haven\'t saved.',
                         confirmText: 'Reload now',
                         cancelText: 'Later'
                     }, '', function (yes) { if (yes) { location.reload(); } });
                 });
             }
 
-            var saving = false, again = false; // one save at a time: Save pressed meanwhile saves once more after it
-            var turned = false;                // Use the fixes saved here as other than this page had it
-
             // Writes the switches changed here over the settings the server has now, so one changed on another device meanwhile
-            // stays; the page then shows it.
+            // stays; the page then shows it. One save at a time: Save is off while one runs.
             function save() {
-                if (saving) {
-                    again = true;
-                    return;
-                }
-                saving = true;
-                again = false;
+                q('wcfSave').disabled = true;
                 Dashboard.showLoadingMsg();
-                var visit = visits, was = on(stored, 'UseFixes'), sent = {};
+                var was = on(stored, 'UseFixes'), sent = {};
                 Object.keys(touched).forEach(function (id) { sent[id] = q(id).checked; });
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     SWITCHES.forEach(function (id) { c[id] = id in sent ? sent[id] : on(c, id); });
-                    return ApiClient.updatePluginConfiguration(pluginId, c).then(function (result) { return { c: c, result: result }; });
-                }).then(function (saved) {
-                    saving = false;
-                    if ('UseFixes' in sent && sent.UseFixes !== was) {
-                        turned = !turned;
-                    }
-                    if (visit === visits) {
-                        visits++;
-                        Object.keys(sent).forEach(function (id) { if (q(id).checked === sent[id]) { delete touched[id]; } });
-                        fill(saved.c); // saved: the rows stop saying they change, before the status comes back
-                    } else {
-                        load(); // left and shown again meanwhile: what it then loaded can be from before the save
-                    }
-                    Dashboard.processPluginConfigurationUpdateResult(saved.result);
+                    return ApiClient.updatePluginConfiguration(pluginId, c).then(function () { return c; });
+                }).then(function (c) {
+                    q('wcfSave').disabled = false;
+                    visits++;
+                    Object.keys(sent).forEach(function (id) { if (q(id).checked === sent[id]) { delete touched[id]; } });
+                    fill(c); // saved: the rows stop saying they change, before the status comes back
+                    Dashboard.processPluginConfigurationUpdateResult();
                     loadStatus();
-                    if (again && Object.keys(touched).length) {
-                        save();
-                    } else if (turned) {
-                        turned = false;
+                    if ('UseFixes' in sent && sent.UseFixes !== was) {
                         reload();
                     }
                 }, function () {
-                    saving = again = false;
+                    q('wcfSave').disabled = false;
                     Dashboard.hideLoadingMsg();
                     Dashboard.alert('The settings couldn\'t be saved. Check that Jellyfin is running, then save again.');
                 });
