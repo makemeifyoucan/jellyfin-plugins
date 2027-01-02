@@ -433,7 +433,7 @@
                     return Promise.resolve();
                 }
                 // Following, with the entry it began at: another file in the place of that one has nothing new since.
-                return ApiClient.getJSON(asked + (began ? '&last=' + began.Last + markOf(began.LastMark) : '')).then(function (r) {
+                return ApiClient.getJSON(asked + (began ? known('last', began.Last, began.LastMark) : '')).then(function (r) {
                     if (mine !== asking) { return; }
                     if (r && r.Gone) {
                         nothing('<p class="sciError">' + GONE + '</p>', '');
@@ -463,7 +463,7 @@
                 var mine = asking;
                 var done = busy(q('sciOlder'));
                 q('sciOlderFailed').textContent = '';
-                return ApiClient.getJSON(readWith + '&before=' + last.Offset + markOf(last.Mark)).then(function (r) {
+                return ApiClient.getJSON(readWith + known('before', last.Offset, last.Mark)).then(function (r) {
                     // Only onto the list it was asked for: a filter changed meanwhile loads another (asked before or since).
                     if (mine !== asking || entries[entries.length - 1] !== last) { return; }
                     if (r && r.Gone) { q('sciOlderFailed').textContent = GONE; return; }
@@ -479,7 +479,7 @@
 
             // Asked with an entry's offset, so the server can tell (Replaced) that it is gone: the file was cut back, or another
             // put in its place. The list is then read again, and followed anew, as in a new day's file.
-            function markOf(mark) { return mark ? '&mark=' + encodeURIComponent(mark) : ''; }
+            function known(as, offset, mark) { return '&' + as + '=' + offset + (mark ? '&mark=' + encodeURIComponent(mark) : ''); }
             function again() {
                 began = null;
                 return load();
@@ -503,7 +503,7 @@
                     // read before, would put back what the newer read. Nor once Follow is off: its marks are gone, and nothing
                     // more comes in.
                     var late = function () { return !q('sciFollow').checked || mine !== asking || !at || from !== at.Last || n < followTaken; };
-                    ApiClient.getJSON(readWith + '&after=' + from + markOf(at.LastMark)).then(function (r) {
+                    ApiClient.getJSON(readWith + known('after', from, at.LastMark)).then(function (r) {
                         if (!r || late()) { return; }
                         followTaken = n;
                         say(r.Gone ? UNREAD : '');
@@ -557,7 +557,7 @@
             // show it, then it is read. A listing that failed or was dropped is tried again at the next follow, which names
             // it again. Dropped once a list was asked for since: it may be older. Dropped too once Follow is off: the file shown stays.
             function newDay(mine, newest) {
-                if (!newest || newest === q('sciFile').value) { return; }
+                if (!newest || newest === q('sciFile').value || !q('sciFollow').checked) { return; }
                 var n = ++listing;
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
                     if (!q('sciFollow').checked || mine !== asking || n < listed) { return; }
