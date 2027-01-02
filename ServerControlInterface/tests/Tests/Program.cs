@@ -744,6 +744,15 @@ Check("log: following from the last entry read: it again (finished now), and the
     && followed.Entries[2].Offset == all.Last && followed.Entries[2].Level == "Fatal", string.Join(" | ", followed.Entries.Select(e => e.Message)));
 var quiet = ReadLog(grown, "Fatal", after: all.Last);
 Check("log: a quiet filter still moves on to the last entry read", quiet.Entries.Single().Level == "Fatal" && quiet.Last == grown.IndexOf("[2026-12-07 08:05", StringComparison.Ordinal));
+// The entry asked from is told by its mark: there still, also once it has grown, or another (or none) in its place.
+var errorNow = all.Entries.Single(e => e.Level == "Error");
+LogPage Asked(string text, string? mark, long? before = null, long? after = null)
+    => LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)), "log_20261207.log", "Fatal", null, before, after, 100, mark);
+var otherFile = LogText.Replace("Database is locked", "Database is closed", StringComparison.Ordinal) + "and a good deal longer\n";
+Check("log: an entry asked from with its mark: still there, grown or hidden by a filter; replaced by another at the same place, in a larger file, cut off, or asked without a mark",
+    all.LastMark == all.Entries[0].Mark && !Asked(grown, all.LastMark, after: all.Last).Replaced && !Asked(LogText, errorNow.Mark, before: errorNow.Offset).Replaced
+    && Asked(otherFile, all.LastMark, after: all.Last).Replaced && Asked("short\n" + LogText, all.LastMark, after: all.Last).Replaced && Asked(LogText[..100], all.LastMark, after: all.Last).Replaced
+    && Asked("short\n" + LogText, errorNow.Mark, before: errorNow.Offset).Replaced && !Asked(otherFile, null, after: all.Last).Replaced && Asked(string.Empty, all.LastMark, after: all.Last).Replaced);
 var followedFew = ReadLog(grown, after: all.Last, limit: 1);
 Check("log: following keeps the newest entries up to the limit, saying some were left out; it still moves on to the last entry read",
     followedFew.Entries.Count == 1 && followedFew.Entries[0].Message == "New error" && followedFew.More && followedFew.Last == followed.Last && !followed.More,
@@ -764,9 +773,10 @@ for (var i = 0; i <= LogReader.MaxRead / fillerBytes.Length; i++)
 hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(newEntry));
 var newAt = hugeLog.Length - System.Text.Encoding.UTF8.GetByteCount(newEntry);
 var acrossTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100);
+var beforeTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", 10, null, 100, "unread");
 hugeLog.Dispose();
 Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out",
-    acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
+    !beforeTheGap.Replaced && acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
     string.Join(" | ", acrossTheGap.Entries.Select(e => e.Message)) + $" more={acrossTheGap.More} last={acrossTheGap.Last}/{newAt}");
 Check("log: size for following on", all.Size == System.Text.Encoding.UTF8.GetByteCount(LogText));
 var ffmpegLog = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ffmpeg version 7.1\n\nStream #0:0: Video: h264\n")), "FFmpeg.Transcode-x.log", "Error", null, null, null, 100);

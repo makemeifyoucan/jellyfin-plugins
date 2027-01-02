@@ -24,7 +24,8 @@ function entry(offset, level, message, more) {
 // A fake server: a log of entries at offsets, answering like LogReader.Read. A follow (after=) answers the newest `limit`
 // entries from the offset on, with More when it left some out. delay(url) holds an answer back (ms), hold(url) too but
 // reads it as the request comes in (an answer older than what was asked after it), onAsk(url) runs as a request comes
-// in, failLoads fails every read of the log but a follow. A follow names the newest server log, as LogController does
+// in, failLoads fails every read of the log but a follow. Each entry has its mark (LogEntry.Mark), and an offset asked
+// with a mark is answered with Replaced when no such entry is there. A follow names the newest server log, as LogController does
 // (the first of files, which are kept newest first).
 function makeServer() {
     const log = [entry(0, 'Information', 'Jellyfin version: 12.4.0'), entry(100, 'Debug', 'quiet'), entry(200, 'Error', 'Error downloading image', { Detail: 'System.Net.Http.HttpRequestException: refused\n   at X()' }),
@@ -57,7 +58,9 @@ function makeServer() {
             const level = u.searchParams.get('level'), q = (u.searchParams.get('q') || '').toLowerCase();
             const before = u.searchParams.get('before'), after = u.searchParams.get('after'), limit = this.limit;
             if (this.failLoads && after === null) { return Promise.reject(new Error('500')); }
-            let found = this.log.filter(e => (!level || rank.indexOf(e.Level) >= rank.indexOf(level)) && (!q || (e.Message + e.Source + (e.Detail || '')).toLowerCase().includes(q)));
+            const log = this.log.map(e => Object.assign({ Mark: 'm' + e.Time + e.Message }, e)), mark = u.searchParams.get('mark');
+            const replaced = mark !== null && !log.some(e => e.Offset === +(before || after) && e.Mark === mark);
+            let found = log.filter(e => (!level || rank.indexOf(e.Level) >= rank.indexOf(level)) && (!q || (e.Message + e.Source + (e.Detail || '')).toLowerCase().includes(q)));
             if (after !== null) { found = found.filter(e => e.Offset >= +after); }
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
             const page = found.slice(-limit).reverse();
@@ -67,7 +70,7 @@ function makeServer() {
             const servers = listed.filter(f => f.Kind === 'server'), followed = servers.find(f => f.Name === u.searchParams.get('file'));
             const first = servers.find(f => f.Day) || (followed && new Date(servers[0].ModifiedUtc) - new Date(followed.ModifiedUtc) < 60000 ? followed : servers[0]);
             const newest = after === null || !first ? null : first.Name;
-            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last,
+            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last, LastMark: log.length ? log[log.length - 1].Mark : null, Replaced: replaced,
                 Size: this.log.length ? last + 50 + (this.log[this.log.length - 1].Detail || '').length : 0, Cut: after === null && !!this.cut, Newest: newest });
         }
     };
@@ -268,7 +271,7 @@ run(async () => {
     }
     {
         // A file of one entry emptied while followed: the answer from its only entry's offset says nothing new (no entry,
-        // the same Last), but the file is smaller than it was, so the list is read again.
+        // the same Last), but that its entry is gone, so the list is read again.
         const server = makeServer();
         server.log = [entry(0, 'Information', 'Only line')];
         const { w, doc, errors, rows, close } = await open(server);
@@ -279,6 +282,74 @@ run(async () => {
         await wait(120);
         check('follow, a file of one entry emptied: read again, says so', rows().length === 0 && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
             errors.length === 0, rows().length + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // The followed file replaced by a larger one, and a page's older part asked of a file replaced since: nothing of the
+        // new file is put onto the old one's entries, and following begins again in it.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        const texts = () => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
+        const other = what => [0, 90, 210, 330, 450, 570].map((o, i) => entry(o, 'Information', what + ' ' + i));
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(60);
+        server.log = other('Second');
+        await until(() => /Second 5/.test(texts()), 500);
+        check('follow, a larger file put in its place: read again, nothing of the first left, nothing marked', texts() === 'Second 5|Second 4' && doc.querySelector('#sciFollow').checked, texts());
+        server.log.push(entry(690, 'Error', 'Written since'));
+        await until(() => /Written since/.test(texts()), 500);
+        check('follow, a larger file put in its place: what is written in it since is marked', texts() === 'Written since*|Second 5|Second 4', texts());
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        server.log = other('Third');
+        doc.querySelector('#sciOlder').click();
+        await wait(20);
+        check('Show older, another file put in its place since: read again rather than added below the first', texts() === 'Third 5|Third 4' && !doc.querySelector('#sciOlder').disabled && errors.length === 0, texts());
+        close();
+    }
+    {
+        // The summary in the search box's pause, or while a level's list is out: what is shown is still the list before, so
+        // it is told by that one's filters, also as Show older and following add to it.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        const said = () => rows().length + ' ' + doc.querySelector('#sciSummary').textContent;
+        doc.querySelector('#sciSearch').value = 'image';
+        doc.querySelector('#sciSearch').dispatchEvent(new w.Event('input'));
+        doc.querySelector('#sciOlder').click();
+        await wait(20);
+        const pause = said();
+        await wait(450);
+        const then = said();
+        server.delay = () => 60;
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        check('summary: by the filters of the list shown, not by words typed or a level picked since', pause === '4 The newest 4 entries.' && then === '1 1 entry: matching "image".' && said() === then &&
+            errors.length === 0, [pause, then, said()].join(' / '));
+        close();
+    }
+    {
+        // The log's drive doesn't answer (LogController's 504), or a proxy gave up on it: says so, and following reads it
+        // once it answers again.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        const read = server.read;
+        server.read = () => Promise.reject({ status: 504 });
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const said = doc.querySelector('#sciEntries').textContent;
+        server.read = read;
+        await until(() => rows().length === 2, 500);
+        check('a drive that doesn\'t answer: says so; read once it does, following', said === 'Couldn\'t read the log: the drive or share it is on may be slow, or not answering.' && rows().length === 2, said);
+        server.read = () => Promise.reject({ status: 504 });
+        doc.querySelector('#SciLogPage').dispatchEvent(new w.Event('pageshow'));
+        await wait(20);
+        check('a drive that doesn\'t answer: says so of the files too', doc.querySelector('#sciEntries').textContent === 'Couldn\'t list the log files: the drive or share it is on may be slow, or not answering.' &&
+            errors.length === 0, doc.querySelector('#sciEntries').textContent);
         close();
     }
     {
@@ -725,6 +796,29 @@ run(async () => {
         check('back after a new day\'s file: Follow off and unchecked, not said, the old file not followed', doc.querySelector('#sciFile').value === today &&
             doc.querySelector('#sciFollow').disabled && !doc.querySelector('#sciFollow').checked && !/Following/.test(doc.querySelector('#sciSummary').textContent) &&
             follows(server).length === n, doc.querySelector('#sciSummary').textContent + ' / ' + (follows(server).length - n));
+        close();
+    }
+    {
+        // A follow still out as the page is left and shown again, answering before the files are listed afresh: it is of the
+        // showing before, so it adds nothing and lists no files of its own.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        const pageEl = doc.querySelector('#SciLogPage');
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        server.delay = u => u.searchParams.has('after') ? 40 : 100;
+        await until(() => follows(server).length > 0, 500);
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        server.log.push(entry(510, 'Error', 'Written meanwhile'));
+        server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
+        const n = server.asked.length;
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        await wait(70);
+        const early = rows().length;
+        await wait(200);
+        const listings = server.asked.slice(n).filter(u => u.pathname.endsWith('/Log/Files')).length;
+        check('back on the page with a follow still out: its answer isn\'t taken, the files listed once and the list read afresh', early === 2 && listings === 1 && rows().length === 2 &&
+            /Written meanwhile/.test(rows()[0].textContent) && errors.length === 0, early + ' / ' + listings + ' / ' + rows().length);
         close();
     }
     {

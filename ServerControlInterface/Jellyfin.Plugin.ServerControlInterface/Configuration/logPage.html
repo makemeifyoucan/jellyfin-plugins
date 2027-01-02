@@ -168,12 +168,13 @@
             var more = false;
             var cut = false;
             var followFrom = null;
-            // The list's url (its file and filters): Show older and following ask with it, not with words typed since.
+            // The list's url (its file and filters), and its filters in words: Show older, following and the summary go by
+            // these, not by what was typed or picked since.
             var readWith = null;
+            var readFilters = null;
             var readDay = null; // the file's Day, or null
-            // The file's size when the list was read or last followed: smaller, it was cut back or replaced (a larger file
-            // put in its place isn't told from one grown).
-            var fileSize = null;
+            var fileSize = null; // the file's size when the list was read or last followed
+            var followMark = null; // the mark of the entry at followFrom: the server says when it is no longer there
             var began = null; // following: the last entry's offset when it began; what is past it was written since
             var answered = 0; // the latest list asked for (asking) that was read, or failed
             var timer = null;
@@ -295,17 +296,19 @@
                     }).join('') + '</tbody></table></div>';
             }
 
+            function filters() {
+                var level = q('sciLevel'), words = q('sciSearch').value.trim();
+                return { level: level.value ? level.options[level.selectedIndex].text.toLowerCase() : null, words: words ? 'matching "' + words + '"' : null };
+            }
+
             function summary() {
-                var level = q('sciLevel');
-                var words = q('sciSearch').value.trim();
-                var filtered = !!level.value || !!words;
-                var what = filtered ? [level.value ? level.options[level.selectedIndex].text.toLowerCase() : null, words ? 'matching "' + words + '"' : null].filter(Boolean).join(', ') : null;
+                var what = [readFilters.level, readFilters.words].filter(Boolean).join(', ');
                 var end = cut ? ' The file is very large: only its last 64 MB are read.' : '';
                 if (!entries.length) {
-                    return (filtered ? 'No entries: ' + what + '.' : 'The file is empty.') + end;
+                    return (what ? 'No entries: ' + what + '.' : 'The file is empty.') + end;
                 }
                 // The server sends them whatever level is asked for (LogReader.AtLeast): said, so they aren't taken for it.
-                var plain = level.value && entries.some(function (e) { return !e.Level; });
+                var plain = readFilters.level && entries.some(function (e) { return !e.Level; });
                 return (more ? 'The newest ' + plural(entries.length, 'entry', 'entries') : plural(entries.length, 'entry', 'entries')) + (what ? ': ' + what : '') + '.' +
                     (plain ? ' Lines that name no level are shown too.' : '') + end +
                     (q('sciFollow').checked ? ' Following: new entries come in at the top.' : '');
@@ -400,6 +403,7 @@
                 more = false;
                 cut = false;
                 followFrom = null;
+                answered = asking; // the list asked for, if one was, isn't coming: following can ask again
                 q('sciEntries').innerHTML = html;
                 q('sciSummary').textContent = words;
                 q('sciOlderFailed').textContent = '';
@@ -414,10 +418,13 @@
                 return ApiClient.getUrl('ServerControlInterface/Log') + '?' + p.join('&');
             }
 
+            // What a failed request says: a drive or share that doesn't answer (LogController's 504), or a proxy that waited for
+            // the answer in vain.
+            function why(r) { return r && r.status === 504 ? ': the drive or share it is on may be slow, or not answering.' : '.'; }
+
             function load() {
-                var mine = ++asking, asked = url();
+                var mine = ++asking, asked = url(), filtered = filters();
                 if (!q('sciFile').value) {
-                    answered = mine;
                     nothing('', 'No log files.');
                     return Promise.resolve();
                 }
@@ -429,14 +436,15 @@
                     cut = !!(r && r.Cut);
                     followFrom = r ? r.Last : null;
                     fileSize = r ? r.Size : null;
+                    followMark = r ? r.LastMark : null;
                     readWith = asked;
+                    readFilters = filtered;
                     readDay = (shownFile() || {}).Day || null;
                     q('sciOlderFailed').textContent = '';
                     draw();
-                }, function () {
+                }, function (r) {
                     if (mine !== asking) { return; }
-                    answered = mine;
-                    nothing('<p class="sciError">Couldn\'t read the log.</p>', '');
+                    nothing('<p class="sciError">Couldn\'t read the log' + why(r) + '</p>', '');
                 });
             }
 
@@ -446,9 +454,10 @@
                 var mine = asking;
                 var done = busy(q('sciOlder'));
                 q('sciOlderFailed').textContent = '';
-                return ApiClient.getJSON(readWith + '&before=' + last.Offset).then(function (r) {
+                return ApiClient.getJSON(readWith + '&before=' + last.Offset + markOf(last.Mark)).then(function (r) {
                     // Only onto the list it was asked for: a filter changed meanwhile loads another (asked before or since).
                     if (mine !== asking || entries[entries.length - 1] !== last) { return; }
+                    if (r && r.Replaced) { return again(); }
                     var added = mark(list(r && r.Entries)), shown = entries.length;
                     entries = entries.concat(added);
                     more = !!(r && r.More);
@@ -456,6 +465,14 @@
                 }, function () {
                     if (mine === asking) { q('sciOlderFailed').textContent = 'Couldn\'t read older entries. Try again.'; }
                 }).then(done);
+            }
+            // With an entry's offset, its mark: the server says (Replaced) when that entry is no longer there, the file cut
+            // back or another put in its place. What is shown of it may be gone: read again, following beginning again in it, as
+            // in a new day's file.
+            function markOf(mark) { return mark ? '&mark=' + encodeURIComponent(mark) : ''; }
+            function again() {
+                began = null;
+                return load();
             }
 
             // Following: what was written since, the last entry read again (it may have grown). A new day's file takes over.
@@ -471,22 +488,16 @@
                     if (followFrom == null) { load().then(follow, follow); return; }
                     if (began == null) { began = followFrom; }
                     var mine = asking, from = followFrom, asked = readWith, n = ++followAsked;
-                    ApiClient.getJSON(asked + '&after=' + from).then(function (r) {
+                    ApiClient.getJSON(asked + '&after=' + from + markOf(followMark)).then(function (r) {
                         // Only onto the list it was asked from, as it was read (a filter set since is read first), and not
                         // after a newer one's answer: two can be out (one slower than EVERY, a dropped answer scheduling the
-                        // next), and the older, read before, would put back what the newer read (or its file, smaller than
-                        // the newer's, would be taken for a cut). Nor once Follow is off: its marks are gone, and nothing
+                        // next), and the older, read before, would put back what the newer read. Nor once Follow is off: its marks are gone, and nothing
                         // more comes in.
                         if (!visible || !q('sciFollow').checked || mine !== asking || from !== followFrom || asked !== readWith || n < followTaken || !r) {
                             return;
                         }
                         followTaken = n;
-                        // Smaller than it was: the file was cut back or replaced, and what is shown of it may be gone. Read
-                        // again, following beginning again in it, as in a new day's file.
-                        if (r.Size < fileSize) {
-                            began = null;
-                            return load();
-                        }
+                        if (r.Replaced) { return again(); }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
                         // reaches the rest.
                         if (r.More) { return load(); }
@@ -497,14 +508,14 @@
                         var fresh = list(r.Entries);
                         // Only the entries at from and past it were read again: the newest first, so they lead the list,
                         // and the walk stops at the first older one rather than going through all of them (up to 2,000).
-                        var again = 0;
-                        while (again < entries.length && entries[again].Offset >= from) { again++; }
+                        var reread = 0;
+                        while (reread < entries.length && entries[reread].Offset >= from) { reread++; }
                         var knew = {};
-                        for (var i = 0; i < again; i++) { knew[entries[i].Offset] = entries[i]; }
+                        for (var i = 0; i < reread; i++) { knew[entries[i].Offset] = entries[i]; }
                         // New since following began stays marked, also when it is read again (it may have grown).
                         fresh.forEach(function (e) { e.fresh = !knew[e.Offset] || !!knew[e.Offset].fresh; });
                         var old = entries;
-                        var kept = fresh.concat(entries.slice(again));
+                        var kept = fresh.concat(entries.slice(reread));
                         // The newest KEEP, or as many as Show older brought past them.
                         var room = Math.max(KEEP, entries.length);
                         var dropped = kept.length > room; // the oldest: Show older reaches them again
@@ -512,7 +523,8 @@
                         entries = kept.slice(0, room);
                         followFrom = r.Last;
                         fileSize = r.Size;
-                        if (fresh.length || dropped) { draw(followRows(old, fresh, again)); }
+                        followMark = r.LastMark;
+                        if (fresh.length || dropped) { draw(followRows(old, fresh, reread)); }
                         return newDay(mine, r.Newest);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
                 }, EVERY);
@@ -548,9 +560,9 @@
                     files = list(f);
                     drawFiles(keep);
                     return load();
-                }, function () {
+                }, function (r) {
                     if (n < listed) { return; }
-                    nothing('<p class="sciError">Couldn\'t list the log files.</p>', '');
+                    nothing('<p class="sciError">Couldn\'t list the log files' + why(r) + '</p>', '');
                 });
             }
 
@@ -564,7 +576,13 @@
                 Dashboard.showLoadingMsg();
                 start(q('sciFile').value).then(function () { Dashboard.hideLoadingMsg(); follow(); });
             });
-            page.addEventListener('pagehide', function () { visible = false; began = null; clearTimeout(timer); clearTimeout(searchTimer); });
+            page.addEventListener('pagehide', function () {
+                visible = false;
+                began = null;
+                asking++; // what is still out is of this showing: back on the page, the files and the list are read afresh
+                clearTimeout(timer);
+                clearTimeout(searchTimer);
+            });
 
             q('sciFile').addEventListener('change', function () {
                 began = null; // another file: following begins again in it

@@ -69,6 +69,7 @@ static class Services
             await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
+            await DriveChecks(check, Path.Combine(root, "drive"));
             await ControllerChecks(check, Path.Combine(root, "api"));
             await StreamChecks(check, Path.Combine(root, "streams"));
             await MessageChecks(check, Path.Combine(root, "messages"));
@@ -86,7 +87,7 @@ static class Services
                 && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(8),
                 $"timed out={timedOut.StorageTimedOut} disks={timedOut.Disks.Count} error={timedOut.StorageError} waited={waited.TotalSeconds:0.0} s");
             check("health: a log that doesn't answer in that time either: the same look says it wasn't read, with no other word on it",
-                timedOut.LogTimedOut && timedOut.LogErrors.Count == 0 && timedOut.LogNewestUtc is null
+                timedOut.LogTimedOut && !timedOut.LogSlow && timedOut.LogErrors.Count == 0 && timedOut.LogNewestUtc is null
                 && timedOut.Findings.Single(f => f.Area == "Log") is { Level: Level.Warning, Key: null } said && said.Text.StartsWith("The server's log wasn't read", StringComparison.Ordinal),
                 string.Join(" | ", timedOut.Findings.Select(f => f.Text)));
         }
@@ -297,8 +298,7 @@ static class Services
             answer.Wait(TimeSpan.FromSeconds(60));
             return Storage();
         });
-        var health = Health(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), NoPlugins, hung);
-        health.LogWait = HealthService.StorageWait;
+        var health = Health(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), NoPlugins, hung, drives: new DriveReads { Silence = HealthService.StorageWait });
         var started = Stopwatch.StartNew();
         try
         {
@@ -309,6 +309,161 @@ static class Services
         {
             answer.Set();
         }
+    }
+
+    // Reads of a drive that doesn't answer (DriveReads), and the Server log page's on one.
+    private static async Task DriveChecks(Action<string, bool, string?> check, string root)
+    {
+        using var answer = new ManualResetEventSlim();
+        var silence = TimeSpan.FromMilliseconds(200);
+        var drives = new DriveReads { Silence = silence };
+        var begun = 0;
+        int Hang(Action heard)
+        {
+            Interlocked.Increment(ref begun);
+            answer.Wait(TimeSpan.FromSeconds(60));
+            return 1;
+        }
+
+        async Task<bool> SilentAsync(string what, Func<Action, int> work)
+        {
+            try
+            {
+                await drives.ReadAsync(what, work);
+                return false;
+            }
+            catch (DriveSilentException)
+            {
+                return true;
+            }
+        }
+
+        // Asked again and again for 16 times the silence: begun at 0, then at about 1, 2, 4 and 8 times, or later.
+        var started = Stopwatch.StartNew();
+        var first = await SilentAsync("a", Hang);
+        var gaveUpAfter = started.Elapsed;
+        var asks = 1;
+        var all = first;
+        while (started.Elapsed < silence * 16)
+        {
+            all &= await SilentAsync("a", Hang);
+            asks++;
+            await Task.Delay(5);
+        }
+
+        check("drive: a read of one that says nothing is given up on once it has been silent long enough", first && gaveUpAfter >= silence - TimeSpan.FromMilliseconds(20), $"{first} after {gaveUpAfter.TotalMilliseconds:0} ms");
+        check("drive: asked again and again while it is silent, few reads are begun, each after as long again", all && begun is >= 2 and <= 6 && asks > begun * 3, $"{begun} begun of {asks}");
+        var other = await drives.ReadAsync("b", _ => 2);
+        check("drive: another thing is read meanwhile", other == 2, null);
+
+        // The share mounted anew: the reads from before never return, but one begun since does, and then each is read at once.
+        var again = false;
+        for (var i = 0; i < 2000 && !again; i++)
+        {
+            again = !await SilentAsync("a", _ => 1);
+            await Task.Delay(5);
+        }
+
+        var atOnce = !await SilentAsync("a", _ => 1) && !await SilentAsync("a", _ => 1);
+        check("drive: one that answers again while the old reads still wait is read again, then each time asked", again && atOnce && !answer.IsSet, $"{again} {atOnce}");
+
+        var slow = await drives.ReadAsync("c", heard =>
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                Thread.Sleep(50);
+                heard();
+            }
+
+            return 3;
+        });
+        check("drive: one that is slow but goes on answering is read to the end", slow == 3, null);
+        string? failure = null;
+        try
+        {
+            await drives.ReadAsync<int>("d", _ => throw new IOException("unreadable"));
+        }
+        catch (IOException ex)
+        {
+            failure = ex.Message;
+        }
+
+        check("drive: a read that fails says why, not that the drive is silent", failure == "unreadable", failure);
+
+        // Shared: two that ask at once get one read; one done too late for the first is the next one's, unless too old.
+        var shared = 0;
+        int Late(Action heard)
+        {
+            Thread.Sleep(100);
+            return Interlocked.Increment(ref shared);
+        }
+
+        var wait = TimeSpan.FromMilliseconds(30);
+        var both = await Task.WhenAll(drives.ShareAsync("e", Late, TimeSpan.FromSeconds(30), wait), drives.ShareAsync("e", Late, TimeSpan.FromSeconds(30), wait));
+        var early = await drives.ShareAsync("e", Late, wait, TimeSpan.FromMinutes(1));
+        await Task.Delay(300);
+        var kept = await drives.ShareAsync("e", Late, wait, TimeSpan.FromMinutes(1));
+        var tooEarly = await drives.ShareAsync("e", Late, wait, TimeSpan.Zero);
+        await Task.Delay(300);
+        var dropped = await drives.ShareAsync("e", Late, TimeSpan.FromSeconds(30), TimeSpan.Zero);
+        check("drive: a shared read is done once for those who ask together; done too late, it is the next one's, or read anew when it isn't kept",
+            await both[0].Done! == 1 && await both[1].Done! == 1 && early is { Done: null, Silent: false } && kept.Done is { } k && await k == 2 && tooEarly.Done is null && dropped.Done is { } d && await d == 4,
+            $"{shared} reads; {early.Done is null} {kept.Done is null} {tooEarly.Done is null} {dropped.Done is null}");
+
+        // Done too late, and failed, or the drive silent meanwhile: read anew, whatever it has.
+        var late = 0;
+        int Fails(Action heard)
+        {
+            if (Interlocked.Increment(ref late) == 1)
+            {
+                Thread.Sleep(100);
+                throw new IOException("the share went away");
+            }
+
+            return late;
+        }
+
+        var stopped = 0;
+        int Stops(Action heard)
+        {
+            if (Interlocked.Increment(ref stopped) == 1)
+            {
+                Thread.Sleep(silence * 2);
+            }
+
+            return stopped;
+        }
+
+        var minute = TimeSpan.FromMinutes(1);
+        await drives.ShareAsync("f", Fails, wait, minute);
+        await drives.ShareAsync("g", Stops, wait, minute);
+        await Task.Delay(silence * 4);
+        var afterFailure = await drives.ShareAsync("f", Fails, minute, minute);
+        var afterSilence = await drives.ShareAsync("g", Stops, minute, minute);
+        check("drive: a shared read done too late is not the next one's when it failed, or when the drive was silent meanwhile", await afterFailure.Done! == 2 && await afterSilence.Done! == 2, $"{late} {stopped}");
+
+        // The Server log page's requests: 504 when the drive is silent, for the files and for a file.
+        LogController Api(IApplicationPaths paths, DriveReads reads) => new(paths, reads, NullLogger<LogController>.Instance) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var silent = Api(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), new DriveReads { Silence = silence });
+        var files = (await silent.Files()).Result as ObjectResult;
+        var file = (await silent.Read("log_20261207.log", null, null, null, null, null, null)).Result as ObjectResult;
+        check("log: a drive that doesn't answer: 504 for the files and for a file", files?.StatusCode == 504 && file?.StatusCode == 504, $"{files?.StatusCode} {file?.StatusCode}");
+        answer.Set();
+
+        // Over the API too: the file put in its place answers Replaced to the mark of an entry of the one before.
+        var folder = Directory.CreateDirectory(TwoCopies.PathsIn(root).LogDirectoryPath).FullName;
+        var path = Path.Combine(folder, "log_20261207.log");
+        var at = new DateTime(2026, 12, 7, 8, 0, 0, DateTimeKind.Utc);
+        File.WriteAllText(path, Error(at, "INF", "one") + Error(at, "INF", "two"));
+        var api = Api(TwoCopies.PathsIn(root), new DriveReads());
+        var page = (await api.Read("log_20261207.log", null, null, null, null, null, null)).Value!;
+        var same = (await api.Read("log_20261207.log", null, null, null, page.Last, null, page.LastMark)).Value!;
+        File.WriteAllText(path, string.Concat(Enumerable.Range(0, 9).Select(i => Error(at, "INF", "new" + i))));
+        var replaced = (await api.Read("log_20261207.log", null, null, null, page.Last, null, page.LastMark)).Value!;
+        var missing = (await api.Read("log_20261208.log", null, null, null, null, null, null)).Result;
+        var path2 = (await api.Read("../config/system.xml", null, null, null, null, null, null)).Result;
+        check("log: following says when another file was put in its place, a larger one too", !same.Replaced && same.Newest == "log_20261207.log" && replaced.Replaced && replaced.Size > page.Size, $"{same.Replaced} {replaced.Replaced}");
+        check("log: a file that isn't there, and a path, are refused", missing is NotFoundResult && path2 is BadRequestObjectResult, $"{missing} {path2}");
     }
 
     private static async Task HealthChecks(Action<string, bool, string?> check, string root)
@@ -336,7 +491,8 @@ static class Services
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
 
-        // Not the log: a read that hangs may do so for good (its share mounted anew meanwhile), so each look reads it itself.
+        // A read of the log that hangs may do so for good (its share mounted anew meanwhile), so once its drive has been silent
+        // for long enough, a look reads it itself.
         var reads = 0;
         using var logAnswer = new ManualResetEventSlim();
         using var logHangs = new ManualResetEventSlim();
@@ -347,13 +503,35 @@ static class Services
                 logHangs.Set();
                 logAnswer.Wait(TimeSpan.FromSeconds(30));
             }
-        }), NoPlugins, NoStorage);
-        var hanging = remounted.CheckAsync();
-        logHangs.Wait(TimeSpan.FromSeconds(30));
+        }), NoPlugins, NoStorage, drives: new DriveReads { Silence = TimeSpan.FromMilliseconds(200) });
+        var gaveUp = await remounted.CheckAsync();
         var afterwards = await remounted.CheckAsync();
-        check("health: a look while an earlier read of the log hangs reads the log itself", !afterwards.LogTimedOut && !hanging.IsCompleted, $"timed out={afterwards.LogTimedOut} the first look done={hanging.IsCompleted}");
+        check("health: a look after one whose read of the log hangs for good reads the log itself", gaveUp.LogTimedOut && !gaveUp.LogSlow && !afterwards.LogTimedOut && logHangs.IsSet && !logAnswer.IsSet,
+            $"first timed out={gaveUp.LogTimedOut} slow={gaveUp.LogSlow}, then timed out={afterwards.LogTimedOut}");
         logAnswer.Set();
-        await hanging;
+
+        // A log on a drive that is only slow: the look says it is still being read, and the next one has it, from the same read.
+        var slowReads = 0;
+        var slowRoot = Path.Combine(root, "slow-log");
+        var slowLogs = Directory.CreateDirectory(TwoCopies.PathsIn(slowRoot).LogDirectoryPath).FullName;
+        var written = DateTime.UtcNow.AddMinutes(-5);
+        File.WriteAllText(Path.Combine(slowLogs, $"log_{DateTime.Now:yyyyMMdd}.log"), Error(written, "ERR", "on a slow drive"));
+        var slow = Health(LogAsked(slowRoot, () =>
+        {
+            if (Interlocked.Increment(ref slowReads) == 1)
+            {
+                Thread.Sleep(400);
+            }
+        }), NoPlugins, NoStorage);
+        slow.LogWait = TimeSpan.FromMilliseconds(100);
+        var stillReading = await slow.CheckAsync();
+        await Task.Delay(1000);
+        var asksBefore = slowReads;
+        var readMeanwhile = await slow.CheckAsync();
+        check("health: a log on a slow drive: the look says it is still being read, and the next one has it, without reading it again",
+            stillReading.LogTimedOut && stillReading.LogSlow && stillReading.Findings.Single(f => f.Area == "Log").Text.StartsWith("The server's log is still being read", StringComparison.Ordinal)
+            && !readMeanwhile.LogTimedOut && readMeanwhile.LogErrors.Single().Message == "on a slow drive" && slowReads == asksBefore,
+            $"first timed out={stillReading.LogTimedOut} slow={stillReading.LogSlow}; then timed out={readMeanwhile.LogTimedOut} errors={readMeanwhile.LogErrors.Count} reads={asksBefore}/{slowReads}");
 
         // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
         // here for the other to have begun, so in either order, one after the other, the
@@ -767,8 +945,8 @@ static class Services
             File.SetLastWriteTimeUtc(file, now);
         }
 
-        var logApi = new LogController(TwoCopies.PathsIn(sameTime), NullLogger<LogController>.Instance) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
-        var listed = logApi.Files().Value ?? Array.Empty<LogFileLine>();
+        var logApi = new LogController(TwoCopies.PathsIn(sameTime), new DriveReads(), NullLogger<LogController>.Instance) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var listed = (await logApi.Files()).Value ?? Array.Empty<LogFileLine>();
         var listedNames = string.Join(",", listed.Select(f => f.Name));
         check("log: files with one write time listed by name, newest part first: the page's newest is the server's",
             listedNames == $"log_{day}_002.log,log_{day}_001.log,log_{day}.log" && listed[0].Name == LogReader.Newest(listed), listedNames);
@@ -787,9 +965,9 @@ static class Services
             File.SetLastWriteTimeUtc(file, now.AddMinutes(2));
         }
 
-        var followed = logApi.Read($"log_{day}.log", null, null, null, 0, null).Value;
-        var read = logApi.Read($"log_{day}.log", null, null, null, null, null).Value;
-        var newest = logApi.Read(null, null, null, null, null, null).Value;
+        var followed = (await logApi.Read($"log_{day}.log", null, null, null, 0, null, null)).Value;
+        var read = (await logApi.Read($"log_{day}.log", null, null, null, null, null, null)).Value;
+        var newest = (await logApi.Read(null, null, null, null, null, null, null)).Value;
         check("log: a follow names the newest server log, a conversion's, a recording's or an app's newer log not counted; a plain read names none; no file reads the newest",
             followed?.Newest == $"log_{day}_002.log" && read is { Newest: null } && newest?.File == $"log_{day}_002.log",
             $"{followed?.Newest} / {read?.Newest} / {newest?.File}");
@@ -1535,7 +1713,7 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, DriveReads? drives = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
@@ -1545,6 +1723,7 @@ static class Services
         paths,
         Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
+        drives ?? new DriveReads(),
         NullLogger<HealthService>.Instance);
 
     // The paths in root; `asked` runs each time the log's folder is asked for (only reading the log does).

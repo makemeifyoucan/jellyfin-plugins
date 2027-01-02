@@ -168,11 +168,14 @@ run(async () => {
         close();
     }
     {
-        // The log's drive or share didn't answer: not read is not "none found".
-        const { doc, errors, close } = await open(Object.assign({}, fine, { LogTimedOut: true, LogNewestUtc: null }));
-        const log = doc.querySelector('#sciLog').textContent;
-        check('log: not read in time: says so, not that none was found', log === 'The log wasn\'t read in time: the drive or share it is on may be slow, or not answering.' && errors.length === 0, log);
-        close();
+        // The log's drive or share didn't answer, or is slow: not read is not "none found".
+        for (const [LogSlow, words] of [[false, 'The log wasn\'t read: the drive or share it is on isn\'t answering.'],
+            [true, 'The log is still being read: the drive or share it is on is slow. Check again in a minute.']]) {
+            const { doc, errors, close } = await open(Object.assign({}, fine, { LogTimedOut: true, LogSlow, LogNewestUtc: null }));
+            const log = doc.querySelector('#sciLog').textContent;
+            check('log: not read in time, ' + (LogSlow ? 'its drive slow' : 'its drive silent') + ': says so, not that none was found', log === words && errors.length === 0, log);
+            close();
+        }
     }
     {
         const odd = { Findings: 'x', Disks: [{ FreeBytes: 'lots', Folders: null, Level: 'Weird' }, null].filter(Boolean), Missing: [{ Label: '<b>x</b>', Path: '<i>p</i>' }],

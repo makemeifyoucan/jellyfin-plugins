@@ -42,14 +42,34 @@ public static partial class LogReader
     /// <summary>
     /// The files in the log folder whose names pass <paramref name="keep"/>, each one's size and write time read only then:
     /// from names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed
-    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing.
+    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing. <paramref name="heard"/> is called
+    /// with each answer of the drive's (<see cref="DriveReads"/>).
     /// </summary>
-    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep)
-        => Directory.Exists(dir)
-            ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)).Where(n => SafeName(n) && keep(n))
-                .Select(n => new FileInfo(Path.Combine(dir, n))).Where(f => f.Exists) // one read: Exists, Length and the time
-                .Select(f => FileLine(f.Name, f.Length, f.LastWriteTimeUtc))
-            : Array.Empty<LogFileLine>();
+    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action? heard = null)
+    {
+        if (!Directory.Exists(dir))
+        {
+            yield break;
+        }
+
+        foreach (var path in Directory.EnumerateFiles(dir))
+        {
+            heard?.Invoke();
+            var name = Path.GetFileName(path);
+            if (!SafeName(name) || !keep(name))
+            {
+                continue;
+            }
+
+            var file = new FileInfo(path);
+            if (file.Exists) // one read: Exists, Length and the time
+            {
+                yield return FileLine(name, file.Length, file.LastWriteTimeUtc);
+            }
+
+            heard?.Invoke();
+        }
+    }
 
     /// <summary>When the entry a line starts was written, in UTC, or null for a line that starts none.</summary>
     internal static DateTime? TimeOf(string line) => TimeOf(EntryLine().Match(line));
@@ -111,9 +131,10 @@ public static partial class LogReader
 
     /// <summary>
     /// The lines of a stream from its position, each with the byte offset it starts at. A last line without its end
-    /// is left out (still being written), but for a file that is <paramref name="complete"/>.
+    /// is left out (still being written), but for a file that is <paramref name="complete"/>. <paramref name="heard"/> is
+    /// called with each part read.
     /// </summary>
-    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream, bool complete = false)
+    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream, bool complete = false, Action? heard = null)
     {
         var start = stream.Position;
         var buffer = new byte[64 * 1024];
@@ -123,6 +144,7 @@ public static partial class LogReader
         int read;
         while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
+            heard?.Invoke();
             var from = 0;
             for (var i = 0; i < read; i++)
             {
@@ -175,6 +197,7 @@ public static partial class LogReader
                 current = new LogEntry
                 {
                     Offset = offset,
+                    Line = text,
                     Time = m.Groups["at"].Value,
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
@@ -200,7 +223,7 @@ public static partial class LogReader
                     yield return Finish(current, detail);
                 }
 
-                current = text.Length == 0 ? null : new LogEntry { Offset = offset, Message = Cut(text, MaxMessage), Found = Has(text) };
+                current = text.Length == 0 ? null : new LogEntry { Offset = offset, Line = text, Message = Cut(text, MaxMessage), Found = Has(text) };
                 detail = null;
             }
         }
@@ -218,9 +241,11 @@ public static partial class LogReader
     /// A page of a file, newest first: up to <paramref name="limit"/> matching entries before the offset
     /// <paramref name="before"/> (from the end when null), or the newest <paramref name="limit"/> from
     /// <paramref name="after"/> on (following; the entry at that offset again, as it may have grown). Either way no more
-    /// than <see cref="MaxRead"/> bytes from the end are read.
+    /// than <see cref="MaxRead"/> bytes from the end are read. <paramref name="mark"/> is the <see cref="LogEntry.Mark"/> of
+    /// the entry at that offset as it was read before: another there now, or none, and the page says
+    /// <see cref="LogPage.Replaced"/>. <paramref name="heard"/> is called with each part read.
     /// </summary>
-    public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit)
+    public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit, string? mark = null, Action? heard = null)
     {
         var size = stream.Length;
         var page = new LogPage { File = name, Size = size };
@@ -242,7 +267,7 @@ public static partial class LogReader
         }
 
         stream.Position = start;
-        var lines = Lines(stream, KindOf(name) == "other"); // an app's uploaded log, as it was sent
+        var lines = Lines(stream, KindOf(name) == "other", heard); // an app's uploaded log, as it was sent
         if (start > 0 && (after is null || skipped))
         {
             lines = lines.Skip(1); // the first line read is most likely cut
@@ -251,14 +276,22 @@ public static partial class LogReader
         var found = new Queue<LogEntry>();
         var older = skipped;
         var last = start;
+        LogEntry? end = null; // the last entry read
+        LogEntry? known = null; // the one at the offset asked with
         foreach (var e in Entries(lines, query))
         {
+            if (e.Offset == (before ?? after))
+            {
+                known = e;
+            }
+
             if (before is { } b && e.Offset >= b)
             {
                 break;
             }
 
             last = e.Offset;
+            end = e;
 
             if (!e.Found || !AtLeast(e, minLevel))
             {
@@ -276,6 +309,9 @@ public static partial class LogReader
         page.Entries = found.Reverse().ToList();
         page.More = older;
         page.Last = last;
+        page.LastMark = end?.Mark;
+        // Not told of an offset before what is read of a very large file.
+        page.Replaced = mark is not null && !skipped && !(page.Cut && before <= start) && known?.Mark != mark;
         return page;
     }
 

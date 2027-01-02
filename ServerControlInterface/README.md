@@ -200,8 +200,9 @@ worst first, each with what to do about it; then the detail:
   can't open is named too; the server's log says why.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
-  of long logs only, and says how much, and when the newest entry it read was written. When that takes over 30
-  seconds, on a drive or share that is slow or doesn't answer, it says that the log wasn't read.
+  of long logs only, and says how much, and when the newest entry it read was written. On a slow drive or share it can
+  take over 30 seconds: the page then says that the log is still being read, and has it when you check again. When the
+  drive or share says nothing for 15 seconds, the page says that it isn't answering.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
@@ -363,6 +364,9 @@ kept together under **Details** rather than spread over many lines.
   limit); with logs named your own way, once another was written a minute later than the one followed. It asks only while
   the page is open and the tab is in front.
 - A file over 64 MB is read from its end. *Dashboard › Logs* (the link in the intro) has the file as it is.
+- When the drive or share the log is on says nothing for 15 seconds, the page says so instead of loading for good. While it
+  is silent it is asked again only now and then, less often the longer it lasts, and at once again when it answers.
+- A file that was cut back, or replaced by another, is read afresh as soon as following or **Show older** meets it.
 
 ## Maintenance mode
 
