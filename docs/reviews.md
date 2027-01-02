@@ -61,6 +61,23 @@ For code, tests, tools and docs alike:
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
   range, and the round's level as its effort.
 
+## A release's security review
+
+Once per release, when the plugin's C# changed since the last one: `/security-review`, after `/simplify` and before
+round 1, so that every round and the live checks see its fixes, and none comes after the final build.
+- The command reads what the branch has and `origin/HEAD` doesn't, and most of what a release ships is on `main`
+  already. So run `tools/security-diff.sh <Folder> <from>` first: the command then reads the plugin's C# since `<from>`.
+  Exit code 3 says none changed: no security review. The script's header has the rest. Run `tools/security-diff.sh
+  --done` afterwards, before you commit anything.
+- `<from>` is the commit the last release's security review read, so that what that release's rounds changed after it is
+  read now: `git log -1 --format=%B --grep='^Security-Reviewed: <Folder> '` names it. With none yet, the last release's
+  tag, or `none` before a first release. This release's goes in its manifest commit's message: `Security-Reviewed:
+  <Folder> <full SHA>`.
+- It starts agents of its own, which is fine here. Class, confirm and fix its findings as a round's. It isn't run again
+  on the fixes: round 1 reads them.
+- It leaves out what it isn't sure of, a server made to hang, and faults older than the range: a clean report says no
+  more than that.
+
 ## The question at the end
 
 When a batch's or a whole plugin's review has ended (or the user said to go on after the stop) and the build passes, one

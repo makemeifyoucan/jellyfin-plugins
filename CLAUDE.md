@@ -275,7 +275,8 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
   instead.
 - Every release, before `./build.sh --manifest --release`: a review of its own, by the same rounds, of all it ships
   (the plugin's changes since its last release's tag), whatever its batches' reviews read. Its live checks, with every
-  plugin installed, come before the final round. For a first release, the whole plugin's review is this one.
+  plugin installed, come before the final round. When its server code changed, `/security-review` comes first
+  (`docs/reviews.md` *A release's security review*). For a first release, the whole plugin's review is this one.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.
