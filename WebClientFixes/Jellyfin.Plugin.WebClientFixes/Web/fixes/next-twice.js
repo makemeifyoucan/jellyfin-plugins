@@ -41,8 +41,8 @@
 //    (5 s into it, or first in the queue), or count a second click twice (nothing in the player). So a third click, and
 //    any while a pressed one's song loads, is one Previous here, whatever the buttons make of it.
 // 7. Once what loads waits for the server to come back (server-wait), a press counts as any, and the server is asked at
-//    once. But the one that Jellyfin takes to the very entry that waits only asks again (asksAgain): a Previous goes on to
-//    Jellyfin, a Next to server-wait.
+//    once. But one that Jellyfin takes to the very entry that waits only asks again (asksAgain), unless that entry was
+//    picked or presses are owed already: a Previous goes on to Jellyfin, a Next to server-wait.
 // A play of the load's player that fails forgets what is owed too: Jellyfin announces it as a start all the same (2774
 // to 2777) and handles the failure 100 ms later (2778 to 2783), and a press carried out meanwhile would run into that.
 // Two are owed at most (NEXTS_OWED_AT_MOST), either way: a further one during the load is dropped. A key held down

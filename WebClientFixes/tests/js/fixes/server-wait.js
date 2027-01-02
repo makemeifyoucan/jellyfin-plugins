@@ -1291,19 +1291,17 @@ test('server-wait', async check => {
         await t.back(5000);
         check('queue: ' + name + ': ' + (expected === 'song1,song2' ? 'what waits still plays' : 'the next one, if any, plays'), t.starts.join() === expected && !t.said(), t.detail());
     }
-    // While a Previous waits (back from the Next before it, to song2): the current player is what playbackManager.queue goes by (3274).
+    // While a Previous waits: the current player is what playbackManager.queue goes by (3274).
     const t = await queue(songs(), { fixes: SCRIPT_FIXES });
     t.next();
     await wait(100);
     t.server.status = 0;
-    t.next();
-    await wait(3000);
     t.previous();
     await wait(3000);
     t.pm.queue({ items: [songItem('later')] });
     await wait(1000);
     await t.back();
-    check('queue: one added while a Previous waits: it is added, and the wait goes on', t.starts.join() === 'song1,song2,song3,song2' && t.pm._playQueueManager.getPlaylist().length === 4, t.detail());
+    check('queue: one added while a Previous waits: it is added, and the wait goes on', t.starts.join() === 'song1,song2,song1' && t.pm._playQueueManager.getPlaylist().length === 4, t.detail());
 });
 test('server-wait', async check => {
     const t = await waiting(songs(), { fixes: SCRIPT_FIXES });
@@ -1374,18 +1372,11 @@ test('server-wait', async check => {
 test('server-wait', async check => {
     // What was asked for in the queue waits for the server, then Next or Previous: counted from it, a minute on too, and
     // carried out as it starts (next-twice).
-    for (const [i, press, ms, want] of [[3, 'next', 5000, 'song5'], [1, 'next', 5000, 'song3'], [3, 'previous', 60000, 'song3']]) {
-        const t = await five();
-        t.server.status = 0;
-        t.tap(i);
-        await wait(ms);
-        t[press]();
-        await wait(1000);
-        await t.back(5000);
-        check('queue: entry ' + (i + 1) + ' picked, waiting, then ' + press + ': ' + want + ' is what plays', t.starts[t.starts.length - 1] === want, t.detail());
-    }
-    const pickOf = i => t => t.tap(i - 1), next = t => t.next(), previous = t => t.previous();
+    const pickOf = i => t => t.tap(i - 1), minute = () => wait(55000), next = t => t.next(), previous = t => t.previous();
     for (const [name, moves, want] of [
+        ['entry 4 picked, then Next', [pickOf(4), next], 'song5'],
+        ['entry 2 picked, then Next', [pickOf(2), next], 'song3'],
+        ['entry 4 picked, a minute, then Previous', [pickOf(4), minute, previous], 'song3'],
         ['entry 4 picked while Next\'s waits, then Next', [next, pickOf(4), next], 'song5'],
         ['entry 3 picked, Next, then Previous', [pickOf(3), next, previous], 'song3'],
         ['entry 2 picked, then Next twice', [pickOf(2), next, next], 'song4'],
@@ -1398,7 +1389,7 @@ test('server-wait', async check => {
     ]) {
         const t = await five();
         t.server.status = 0;
-        for (const move of moves) { move(t); await wait(5000); }
+        for (const move of moves) { await move(t); await wait(5000); }
         await t.back(5000);
         check('queue: ' + name + ', each as what came before waits: ' + want + ' is what plays', t.starts[t.starts.length - 1] === want && !t.said(), t.detail());
     }

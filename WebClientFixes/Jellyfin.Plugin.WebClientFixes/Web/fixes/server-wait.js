@@ -584,8 +584,8 @@ function lookAt(w) {
 //    it waits, an answer that comes while a pick is on its way (its intros, a bitrate test) is left, for PLAY_SETTLES at
 //    most: its item would load under the pick, and that throw then lose it.
 //    A web trailer, no item of the server's, isn't asked about there (getPlayer, 3059-3065): it ends the wait at once.
-// 2. Next once it waits, for the same entry, only asks at once. After an entry picked in the queue it is for the one after
-//    that, and counted (next-twice).
+// 2. Next once it waits, for the same entry, only asks at once. After an entry picked in the queue, or with presses owed
+//    already, it is counted from what waits (next-twice).
 // 3. A theme song leaves what is held alone, as it does what plays (themeMediaPlayer.js v12.4 22-26).
 // 4. A Stop ends the wait, and so does leaving the video page during an episode's: Jellyfin's own stop there fails, the
 //    player holding nothing (video/index.js v12.4 1591, on to playbackmanager.js 1004). Before the request has failed
