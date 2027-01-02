@@ -391,7 +391,8 @@ using (var held = new ManualResetEventSlim())
 }
 
 // A file put in the saved one's place meanwhile (a disk mounted over the folder, a copy put back) is kept beside the new one.
-var swapped = StoreIn(TempFolder());
+var swappedFolder = TempFolder();
+var swapped = StoreIn(swappedFolder);
 swapped.Add(new JsonObject { ["mine"] = 1 }, 1000);
 swapped.Flush();
 File.WriteAllText(swapped.FilePath, "[{\"other\":1},{\"other\":2}]");
@@ -400,7 +401,7 @@ swapped.Flush();
 swapped.Add(new JsonObject { ["mine"] = 3 }, 1000);
 swapped.Flush();
 Check("store: a file that isn't the one it saved is kept, not written over", File.ReadAllText(swapped.FilePath) == "[{\"mine\":1},{\"mine\":2},{\"mine\":3}]"
-    && Directory.GetFiles(Path.GetDirectoryName(swapped.FilePath) ?? "", "*.broken").Select(File.ReadAllText).SequenceEqual(["[{\"other\":1},{\"other\":2}]"]));
+    && Directory.GetFiles(swappedFolder, "*.broken").Select(File.ReadAllText).SequenceEqual(["[{\"other\":1},{\"other\":2}]"]));
 swapped.Dispose();
 
 // A samples.json that is a link is left alone, whether or not its file is there, until it isn't a link any more.

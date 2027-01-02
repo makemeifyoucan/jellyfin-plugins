@@ -184,6 +184,7 @@ public sealed class SampleStore : IDisposable
             }
 
             _keepAside = false;
+            _length = null; // it goes, whichever file it is
             ForgetFailures(); // what fails now is logged for whoever pressed Clear
             Flush();
             return DeleteBroken() && _failures == 0;
@@ -354,12 +355,8 @@ public sealed class SampleStore : IDisposable
         Directory.CreateDirectory(_directory); // deleted while the server runs, maybe
         var tmp = FilePath + ".tmp";
         var old = new FileInfo(FilePath);
-        if (_length is { } length && old.Exists && old.Length != length)
-        {
-            _keepAside = true; // not the one read or written here: a disk mounted over the folder since, or a copy put back
-        }
-
-        var aside = _keepAside && File.Exists(FilePath) ? FreeAside() : null;
+        // Another length: not the one read or written here, but of a disk mounted over the folder since, or a copy put back.
+        var aside = old.Exists && (_keepAside || (_length is { } length && old.Length != length)) ? FreeAside() : null;
         try
         {
             File.Delete(tmp);
@@ -429,13 +426,14 @@ public sealed class SampleStore : IDisposable
         }
 
         Directory.CreateDirectory(_directory);
-        if (Load() is not { } kept)
+        var kept = Load();
+        if (_failing == "read")
         {
-            if (_failing == "read")
-            {
-                ForgetFailures(); // the file that couldn't be read is gone: another that can't be is logged
-            }
+            ForgetFailures(); // read, or gone: another that can't be is logged
+        }
 
+        if (kept is null)
+        {
             return;
         }
 
@@ -450,8 +448,6 @@ public sealed class SampleStore : IDisposable
                 SaveSoonLocked();
             }
         }
-
-        ForgetFailures();
     }
 
     private bool DeleteBroken()

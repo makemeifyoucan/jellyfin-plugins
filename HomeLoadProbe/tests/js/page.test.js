@@ -31,7 +31,7 @@ async function open(samples, opts = {}) {
     };
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
-        getJSON: () => opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples))),
+        getJSON: () => opts.results || (opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples)))),
         getPluginConfiguration: () => (opts.firstSettings && !shown.asked++) ? opts.firstSettings : Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
         updatePluginConfiguration: () => opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}),
         ajax: () => opts.clearFails ? Promise.reject(new Error('500')) : Promise.resolve()
@@ -118,10 +118,9 @@ run(async () => {
         check('what Clear deleted is gone from the page, though the next load fails', !/Desktop/.test(kept.doc.querySelector('#hlpRecent').textContent) && /could not be loaded/.test(kept.doc.querySelector('#hlpLoadError').textContent));
         opts.resultsFail = false;
         let late;
-        const now = kept.w.ApiClient.getJSON;
-        kept.w.ApiClient.getJSON = () => new Promise((_, no) => { late = no; });
+        opts.results = new Promise((_, no) => { late = no; });
         kept.doc.querySelector('#hlpRefresh').click();
-        kept.w.ApiClient.getJSON = now;
+        delete opts.results;
         await refresh();
         late(new Error('timeout'));
         await wait(50);
