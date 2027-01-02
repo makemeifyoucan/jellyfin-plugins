@@ -366,7 +366,7 @@
                     q('sciMaint').innerHTML = '';
                     return;
                 }
-                var unsaved = m.Unsaved ? '<p class="sciError">' + esc(m.Unsaved) + '</p>' : '';
+                var unsaved = m.Unsaved ? '<p' + (m.Saving ? '' : ' class="sciError"') + '>' + esc(m.Unsaved) + '</p>' : '';
                 if (!on) {
                     q('sciMaint').innerHTML = '<p class="sciNothing">Off.</p>' + unsaved;
                     if (!q('sciMaintMessage').value) {

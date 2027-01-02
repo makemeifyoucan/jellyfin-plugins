@@ -117,22 +117,12 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 return;
             }
 
-            var f = _state.Finishing.Find(f => f.Session == session && f.ItemId == item.Id.ToString("N"));
-            if (f is { Tokens.Count: > 0 })
-            {
-                return; // let finish, and its reports pass with any sign-in of its user's: this one may be another's
-            }
-
             if (!_signIns.TryGetValue(session, out var signIns) || signIns.ItemId != item.Id)
             {
                 _signIns.AddOrUpdate(session, signIns = new SignIns(item.Id, []));
             }
 
             signIns.Tokens.Add(token);
-            if (f is not null)
-            {
-                f.Tokens = [token]; // it was starting as maintenance mode came on
-            }
         }
     }
 
@@ -140,7 +130,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     {
         lock (_lock)
         {
-            var unsaved = Unsaved();
+            var (unsaved, saving) = Unsaved();
             return new MaintenanceLine
             {
                 On = _state.On,
@@ -151,7 +141,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 UntilUtc = _state.On ? _state.UntilUtc : null,
                 Finishing = _state.Finishing.Select(f => f.Name).ToList(),
                 Unsaved = unsaved,
-                Saving = unsaved is not null && _file.FailedUtc is null,
+                Saving = saving,
                 Refused = Interlocked.Read(ref _refused)
             };
         }
@@ -196,6 +186,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         lock (_lock)
         {
             wasOn = _state.On;
+            var finishing = finish && !wasOn ? Finishing(viewers, now) : []; // first: nothing has changed should it throw
             _state.On = true;
             _state.Message = text;
             _state.UntilUtc = untilUtc;
@@ -204,18 +195,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 _state.Mode = finish ? "finish" : "now";
                 _state.SinceUtc = now;
                 _state.By = by;
-                _state.Finishing = finish
-                    ? viewers.Where(s => s.NowPlayingItem is not null && !string.IsNullOrEmpty(s.DeviceId)).Select(s => new FinishingDevice
-                    {
-                        DeviceId = s.DeviceId,
-                        UserId = s.UserId,
-                        Session = s,
-                        Tokens = _signIns.TryGetValue(s, out var signIns) && signIns.ItemId == s.NowPlayingItem.Id ? signIns.Tokens.ToList() : [],
-                        ItemId = s.NowPlayingItem.Id.ToString("N"),
-                        Name = $"{s.UserName} on {s.DeviceName}: {s.NowPlayingItem.Name}",
-                        LastSeenUtc = now
-                    }).ToList()
-                    : new List<FinishingDevice>();
+                _state.Finishing = finishing;
             }
 
             _on = true;
@@ -237,7 +217,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 }
 
                 await SessionMessages.SendAsync(_sessions, s, "Maintenance", finish && s.NowPlayingItem is not null ? text + " You can finish what you're watching." : text, 20000, _logger).ConfigureAwait(false);
-                if (!finish && s.NowPlayingItem is not null)
+                if (!finish && s.NowPlayingItem is not null && IsOnSince(now)) // asked again: the message can take its time
                 {
                     try
                     {
@@ -253,6 +233,30 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
         await saving.ConfigureAwait(false);
         return Line();
+    }
+
+    // What each viewer's device plays. Under the lock. A session's item can go at any moment (its playback ends), so it is read
+    // once.
+    private List<FinishingDevice> Finishing(List<SessionInfo> viewers, DateTime now)
+    {
+        var finishing = new List<FinishingDevice>();
+        foreach (var s in viewers)
+        {
+            if (s.NowPlayingItem is { } item && !string.IsNullOrEmpty(s.DeviceId))
+            {
+                finishing.Add(new FinishingDevice
+                {
+                    DeviceId = s.DeviceId,
+                    UserId = s.UserId,
+                    Tokens = _signIns.TryGetValue(s, out var signIns) && signIns.ItemId == item.Id ? signIns.Tokens.ToList() : [],
+                    ItemId = item.Id.ToString("N"),
+                    Name = $"{s.UserName} on {s.DeviceName}: {item.Name}",
+                    LastSeenUtc = now
+                });
+            }
+        }
+
+        return finishing;
     }
 
     private bool IsOnSince(DateTime sinceUtc)
@@ -276,8 +280,8 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             saving = SwitchOffAsync();
         }
 
+        await NoteOffAsync(by, byUserId).ConfigureAwait(false); // before the save: "on" again meanwhile is noted after it
         await saving.ConfigureAwait(false);
-        await NoteOffAsync(by, byUserId).ConfigureAwait(false);
         return Line();
     }
 
@@ -327,7 +331,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 }
                 else if (_state.Finishing.Count > 0)
                 {
-                    var playing = _sessions.Sessions.Where(s => s.NowPlayingItem is not null).Select(s => (s.DeviceId, s.UserId, s.NowPlayingItem.Id.ToString("N"))).ToList();
+                    var playing = _sessions.Sessions.Select(s => (s.DeviceId, s.UserId, Item: s.NowPlayingItem)).Where(s => s.Item is not null).Select(s => (s.DeviceId, s.UserId, s.Item.Id.ToString("N"))).ToList();
                     foreach (var d in MaintenanceRules.Prune(_state.Finishing, playing, DateTime.UtcNow))
                     {
                         _logger.LogInformation("Server Control Interface: {Device} finished; maintenance mode keeps it out now", d.Name);
@@ -363,20 +367,21 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     // Under the lock. What a restart would undo, in words, or null. While off, the message changes nothing. A write still
     // under way is told only once it takes long: most end at once.
-    private string? Unsaved()
+    private (string? Text, bool Saving) Unsaved()
     {
-        var saved = Kept(_file.Written!); // as read, at first
-        var failed = _file.FailedUtc is not null;
-        if (saved == Kept(_state) || (!saved.On && !_state.On) || !(failed || DateTime.UtcNow - _file.SavingSinceUtc >= SavingLong))
+        var now = _file.Now;
+        var saved = Kept(now.Written!); // as read, at first
+        var failed = now.FailedUtc is not null;
+        if (saved == Kept(_state) || (!saved.On && !_state.On) || !(failed || DateTime.UtcNow - now.SavingSinceUtc >= SavingLong))
         {
-            return null;
+            return (null, false);
         }
 
         var undone = !_state.On ? "turns it on again" : !saved.On ? "turns it off" : "brings back its message and end from before";
         var change = $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change ";
         return failed
-            ? change + $"couldn't be saved: a restart {undone}. The server's log says why."
-            : change + $"is still being saved: until it is, a restart {undone}.";
+            ? (change + $"couldn't be saved: a restart {undone}. The server's log says why.", false)
+            : (change + $"is still being saved: until it is, a restart {undone}.", true);
     }
 
     private MaintenanceState Copied()

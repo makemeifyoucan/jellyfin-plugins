@@ -36,45 +36,24 @@ public sealed class StateFile<T>
         _logger = logger;
     }
 
-    /// <summary>Gets what the file holds, or null when nothing was read or written.</summary>
-    public T? Written
+    /// <summary>
+    /// Gets how the save stands, all at one moment: what the file holds (null when nothing was read or written), since when a
+    /// save is under way, and when the save of the last change failed, which stays while that is tried again.
+    /// </summary>
+    public (T? Written, DateTime? SavingSinceUtc, DateTime? FailedUtc) Now
     {
         get
         {
             lock (_lock)
             {
-                return _written;
-            }
-        }
-    }
-
-    /// <summary>Gets since when a save is under way, or null.</summary>
-    public DateTime? SavingSinceUtc
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _sinceUtc;
-            }
-        }
-    }
-
-    /// <summary>Gets when the save of the last change failed, or null. It stays while that is tried again.</summary>
-    public DateTime? FailedUtc
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _failedUtc;
+                return (_written, _sinceUtc, _failedUtc);
             }
         }
     }
 
     /// <summary>
     /// Saves the state, which has changed; under the owner's lock or not. The task ends once the state as it is now, or a
-    /// newer one, has been written or couldn't be (logged, and told by <see cref="FailedUtc"/>: the task never fails).
+    /// newer one, has been written or couldn't be (logged, and told by <see cref="Now"/>: the task never fails).
     /// </summary>
     public Task SaveAsync()
     {

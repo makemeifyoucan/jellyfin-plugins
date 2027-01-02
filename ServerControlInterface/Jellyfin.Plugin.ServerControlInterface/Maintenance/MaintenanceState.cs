@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
-using MediaBrowser.Controller.Session;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
@@ -38,13 +37,11 @@ public sealed class FinishingDevice
 
     public Guid UserId { get; set; }
 
-    /// <summary>Gets or sets its session in Jellyfin.</summary>
-    public SessionInfo? Session { get; set; }
-
     /// <summary>
     /// Gets or sets the tokens it reported this item with before maintenance mode came on, for <see cref="MaintenanceRules.Passes"/>.
     /// More than one on a Chromecast that several phones or browsers spoke to: its stream keeps the token it began with.
-    /// Empty until its first report is through Jellyfin, a moment after the item shows as playing.
+    /// Empty when its first report wasn't through Jellyfin yet, a moment after the item shows as playing. It stays so: which
+    /// sign-in its stream goes by isn't known then, as the report can come with another's.
     /// </summary>
     public IReadOnlyCollection<string> Tokens { get; set; } = [];
 

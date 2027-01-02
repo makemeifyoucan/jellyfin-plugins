@@ -100,7 +100,12 @@ static class MaintenanceGate
         var cast = Services.Playing("cast");
         (playing.UserId, playing.Client) = (viewer.Id, "App");
         (cast.UserId, cast.Client, cast.DeviceId) = (viewer.Id, "Chromecast", "cast");
-        var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { playing, cast } : null);
+        var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
+        {
+            "get_Sessions" => new[] { playing, cast },
+            nameof(ISessionManager.AuthenticateDirect) => signIns.Direct((AuthenticationRequest)args![0]!),
+            _ => null
+        });
         var events = Fake<IEventManager>.Of((m, args) =>
         {
             if (m.Name == nameof(IEventManager.PublishAsync) && args![0] is AuthenticationRequestEventArgs failed)
@@ -183,43 +188,18 @@ static class MaintenanceGate
     private static async Task FinishChecks(Action<string, bool, string?> check, IServiceProvider services, HttpClient http, string baseUrl, SessionInfo playing, SessionInfo cast)
     {
         var maintenance = services.GetRequiredService<MaintenanceService>();
-        var reports = services.GetServices<IEventConsumer<PlaybackProgressEventArgs>>().OfType<PlayingSignIns>().Single();
-        var starts = services.GetServices<IEventConsumer<PlaybackStartEventArgs>>().OfType<PlayingSignIns>().Single();
-        var request = services.GetRequiredService<IHttpContextAccessor>();
         Task<HttpResponseMessage> Send(string path, string token) => Request(http, HttpMethod.Get, baseUrl + path, token);
-        Task<HttpResponseMessage> CastReports(string token) => http.SendAsync(new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", token }, { "X-Cast", "1" } } });
-
-        // The request a session's device reports with, with this token, its authentication done as Jellyfin does it
-        // (12.4's CustomAuthenticationHandler.cs:60-71).
-        async Task<HttpContext> Report(string token, bool casting = false)
-        {
-            var context = new DefaultHttpContext { Request = { Headers = { ["X-Emby-Token"] = token } } };
-            if (casting)
-            {
-                context.Request.Headers["X-Cast"] = "1";
-            }
-
-            var who = await services.GetRequiredService<IAuthorizationContext>().GetAuthorizationInfo(context);
-            context.User = new ClaimsPrincipal(new ClaimsIdentity([new("Jellyfin-UserId", who.UserId.ToString("N")), new("Jellyfin-DeviceId", who.DeviceId!), new("Jellyfin-Client", who.Client!), new("Jellyfin-Token", who.Token!)], "test"));
-            return context;
-        }
-
-        async Task Progress(SessionInfo session, string? token, bool casting = false, bool automated = false)
-        {
-            request.HttpContext = token is null ? null : await Report(token, casting);
-            await reports.OnEvent(new PlaybackProgressEventArgs { Session = session, IsAutomated = automated });
-            request.HttpContext = null;
-        }
+        Task Progress(SessionInfo session, string? token, bool casting = false, bool automated = false) => Reported(services, new PlaybackProgressEventArgs { Session = session, IsAutomated = automated }, token, casting);
 
         // Starting as maintenance mode comes on: the item shows, the start's report isn't through yet.
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
         var early = await Send("/UserViews", "finishing");
-        request.HttpContext = await Report("finishing");
-        await starts.OnEvent(new PlaybackStartEventArgs { Session = playing });
-        request.HttpContext = null;
+        await Reported(services, new PlaybackStartEventArgs { Session = playing }, "finishing");
         var through = await Send("/UserViews", "finishing");
         var others = await Send("/UserViews", "copied");
-        check("gate: \"finish\": a device that was starting passes at once, and by the sign-in of its start's report once that is through", LetBy(early) && LetBy(through) && Refused(others), $"{Seen(early)} {Seen(through)} {Seen(others)}");
+        var elses = await Send("/UserViews", "borrowed");
+        check("gate: \"finish\": a device that was starting passes at once, and with any sign-in of its user's to its item's end (its stream's may not be the one it reports with)",
+            LetBy(early) && LetBy(through) && LetBy(others) && Refused(elses), $"{Seen(early)} {Seen(through)} {Seen(others)} {Seen(elses)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
         // Reports that tell nothing of a session's own sign-in: Jellyfin's own between two, one made in another's request.
@@ -237,20 +217,7 @@ static class MaintenanceGate
             LetBy(finishing) && Refused(copied) && Refused(copiedStream) && Refused(borrowed), $"{Seen(finishing)} {Seen(copied)} {Seen(copiedStream)} {Seen(borrowed)}");
         var stillRefused = await Send("/UserViews", "viewer");
         check("gate: \"finish\": a viewer who wasn't playing doesn't", Refused(stillRefused), Seen(stillRefused));
-        var castStream = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/0.ts", "phone");
-        var castReport = await CastReports("phone");
-        var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "phone");
-        var phone = await Send("/UserViews", "phone");
-        check("gate: \"finish\": a Chromecast's stream, asked for with its phone's token alone, goes by, and its reports; another item's, or anything else of the phone's, doesn't",
-            LetBy(castStream) && LetBy(castReport) && Refused(castNew) && Refused(phone), $"{Seen(castStream)} {Seen(castReport)} {Seen(castNew)} {Seen(phone)}");
-
-        // A browser that opens Jellyfin now speaks to the Chromecast, whose reports come with its token from then on.
-        var browsers = await CastReports("browser");
-        await Progress(cast, "browser", casting: true);
-        var browser = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "browser");
-        var castStill = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "phone");
-        check("gate: \"finish\": a Chromecast's reports pass with the sign-in of a browser that spoke to it since, which gets nothing else by that; its stream goes on",
-            LetBy(browsers) && Refused(browser) && LetBy(castStill), $"{Seen(browsers)} {Seen(browser)} {Seen(castStill)}");
+        await CastChecks(check, services, http, baseUrl, cast);
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
         // Two sign-ins reported the same item (two phones on a Chromecast: its stream keeps the first's), then one the next.
@@ -266,6 +233,50 @@ static class MaintenanceGate
         var gone = await Send("/UserViews", "copied");
         check("gate: \"finish\": every sign-in that reported the item counts, none from the item before", LetBy(first) && LetBy(second) && LetBy(next) && Refused(gone), $"{Seen(first)} {Seen(second)} {Seen(next)} {Seen(gone)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
+    }
+
+    // "finish", on: a Chromecast, with the sign-in of the phone that started it, then another's.
+    private static async Task CastChecks(Action<string, bool, string?> check, IServiceProvider services, HttpClient http, string baseUrl, SessionInfo cast)
+    {
+        Task<HttpResponseMessage> Send(string path, string token) => Request(http, HttpMethod.Get, baseUrl + path, token);
+        Task<HttpResponseMessage> CastReports(string token) => http.SendAsync(new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", token }, { "X-Cast", "1" } } });
+        var castStream = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/0.ts", "phone");
+        var castReport = await CastReports("phone");
+        var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "phone");
+        var phone = await Send("/UserViews", "phone");
+        check("gate: \"finish\": a Chromecast's stream, asked for with its phone's token alone, goes by, and its reports; another item's, or anything else of the phone's, doesn't",
+            LetBy(castStream) && LetBy(castReport) && Refused(castNew) && Refused(phone), $"{Seen(castStream)} {Seen(castReport)} {Seen(castNew)} {Seen(phone)}");
+
+        // A browser that opens Jellyfin now speaks to the Chromecast, whose reports come with its token from then on.
+        var browsers = await CastReports("browser");
+        await Reported(services, new PlaybackProgressEventArgs { Session = cast }, "browser", casting: true);
+        var browser = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "browser");
+        var castStill = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "phone");
+        check("gate: \"finish\": a Chromecast's reports pass with the sign-in of a browser that spoke to it since, which gets nothing else by that; its stream goes on",
+            LetBy(browsers) && Refused(browser) && LetBy(castStill), $"{Seen(browsers)} {Seen(browser)} {Seen(castStill)}");
+    }
+
+    // What Jellyfin raises as it handles the report a session's device sends with this token (none: no request), its
+    // authentication done (12.4's CustomAuthenticationHandler.cs:60-71).
+    private static async Task Reported<T>(IServiceProvider services, T report, string? token, bool casting = false)
+        where T : PlaybackProgressEventArgs
+    {
+        var request = services.GetRequiredService<IHttpContextAccessor>();
+        if (token is not null)
+        {
+            var context = new DefaultHttpContext { Request = { Headers = { ["X-Emby-Token"] = token } } };
+            if (casting)
+            {
+                context.Request.Headers["X-Cast"] = "1";
+            }
+
+            var who = await services.GetRequiredService<IAuthorizationContext>().GetAuthorizationInfo(context);
+            context.User = new ClaimsPrincipal(new ClaimsIdentity([new("Jellyfin-UserId", who.UserId.ToString("N")), new("Jellyfin-DeviceId", who.DeviceId!), new("Jellyfin-Client", who.Client!), new("Jellyfin-Token", who.Token!)], "test"));
+            request.HttpContext = context;
+        }
+
+        await services.GetServices<IEventConsumer<T>>().Single(c => c is PlayingSignIns).OnEvent(report);
+        request.HttpContext = null;
     }
 
     // On ("now"): a lookup that fails, the gate beside the rest of the pipeline, and its refusal's CORS headers.
@@ -353,9 +364,12 @@ static class MaintenanceGate
         var newcomer = await ByName("newcomer");
         var mail = await ByName("viewer@mail");
         check("sign-in: with a name only a sign-in plugin knows (a new user's, or a viewer's e-mail), a viewer's is refused before Jellyfin gives it a token", SignInRefused(newcomer) && SignInRefused(mail) && signIns.Said() == "newcomer/check viewer@mail/check", $"{Seen(newcomer)} {Seen(mail)} {signIns.Said()}");
+        signIns.Clear();
         var promoted = await ByName("promoted");
+        var once = signIns.Said();
         var demoted = await ByName("demoted");
-        check("sign-in: whom a sign-in plugin makes an administrator as they sign in goes by; whom it no longer makes one is refused", In(promoted) && SignInRefused(demoted), $"{Seen(promoted)} {Seen(demoted)}");
+        check("sign-in: whom a sign-in plugin makes an administrator as they sign in gets their token from one password check (a one-time code works once); whom it no longer makes one is refused",
+            In(promoted) && (await promoted.Content.ReadAsStringAsync()).Contains("\"new\"", StringComparison.Ordinal) && once == "promoted/check promoted/direct" && SignInRefused(demoted), $"{Seen(promoted)} {once} {Seen(demoted)}");
     }
 
     // A sign-in whose device leaves before its body is whole: Jellyfin's to answer, not the gate's check failing.
@@ -509,6 +523,13 @@ public sealed class SignIns
     }
 
     public string Said() => string.Join(" ", _checked);
+
+    // As Jellyfin's SessionManager.AuthenticateDirect: a token without a password check.
+    public Task<AuthenticationResult> Direct(AuthenticationRequest request)
+    {
+        _checked.Add(request.Username + "/direct");
+        return Task.FromResult(new AuthenticationResult { User = new UserDto { Id = request.UserId, Name = request.Username }, AccessToken = "new" });
+    }
 
     // As Jellyfin's UserManager.AuthenticateUser (12.4's UserManager.cs:536): no such name throws, a wrong password is null;
     // what a sign-in plugin knows and changes counts ("newcomer", "viewer@mail", "promoted", "demoted").

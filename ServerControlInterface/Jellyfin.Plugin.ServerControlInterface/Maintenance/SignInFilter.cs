@@ -28,13 +28,15 @@ public sealed class SignInFilter : IAsyncActionFilter
     private readonly IUserManager _users;
     private readonly IAuthorizationContext _auth;
     private readonly IEventManager _events;
+    private readonly ISessionManager _sessions;
 
-    public SignInFilter(MaintenanceService maintenance, IUserManager users, IAuthorizationContext auth, IEventManager events)
+    public SignInFilter(MaintenanceService maintenance, IUserManager users, IAuthorizationContext auth, IEventManager events, ISessionManager sessions)
     {
         _maintenance = maintenance;
         _users = users;
         _auth = auth;
         _events = events;
+        _sessions = sessions;
     }
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
@@ -45,9 +47,9 @@ public sealed class SignInFilter : IAsyncActionFilter
             return;
         }
 
-        if (await IsViewersAsync(context).ConfigureAwait(false))
+        context.Result = await AnswerAsync(context).ConfigureAwait(false);
+        if (context.Result is not null)
         {
-            context.Result = Refusal(context.HttpContext);
             return;
         }
 
@@ -59,42 +61,52 @@ public sealed class SignInFilter : IAsyncActionFilter
         }
     }
 
-    // Whether a sign-in with a password is a viewer's, asked of Jellyfin's own password check: the name alone doesn't tell (a
-    // sign-in plugin can know a user by another name, or make one an administrator as they sign in). It is refused before
-    // Jellyfin gives it a new token, which would end the one the device has (12.4's SessionManager.cs:1786-1807) and leave it
-    // signed out. With a wrong password it gets the answer Jellyfin gives, and is counted and recorded as a failed sign-in,
-    // as with maintenance off.
-    private async Task<bool> IsViewersAsync(ActionExecutingContext context)
+    // The answer to a sign-in with a password, or null for Jellyfin's own. Whose it is, Jellyfin's password check says: the
+    // name alone doesn't tell, unless it is an administrator's (a sign-in plugin can know a user by another name, or make one
+    // an administrator as they sign in).
+    // - A viewer's is refused before Jellyfin gives it a new token, which would end the one the device has (12.4's
+    //   SessionManager.cs:1786-1807) and leave it signed out.
+    // - An administrator's gets its token from Jellyfin here, without a second check: a one-time code works once.
+    // - With a wrong password it gets the answer Jellyfin gives, and is counted and recorded as a failed sign-in, as with
+    //   maintenance off.
+    private async Task<IActionResult?> AnswerAsync(ActionExecutingContext context)
     {
         var (name, password) = Asked(context.ActionArguments);
         if (string.IsNullOrWhiteSpace(name) || MaintenanceService.IsAdministrator(_users.GetUserByName(name)))
         {
-            return false; // (Jellyfin's lookup throws on a blank name: 12.4's UserManager.cs:156)
+            return null; // (Jellyfin's lookup throws on a blank name: 12.4's UserManager.cs:156)
         }
 
         var app = await _auth.GetAuthorizationInfo(context.HttpContext.Request).ConfigureAwait(false);
         if (string.IsNullOrEmpty(app.Client) || string.IsNullOrEmpty(app.DeviceId) || string.IsNullOrEmpty(app.Device) || string.IsNullOrEmpty(app.Version))
         {
-            return false; // Jellyfin refuses it before it looks at who it is (SessionManager.cs:1720-1723)
+            return null; // Jellyfin refuses it before it looks at who it is (SessionManager.cs:1720-1723)
         }
 
-        // The password null too, as Jellyfin passes it. A name nobody has throws, as it would from Jellyfin's sign-in.
-        var address = context.HttpContext.GetNormalizedRemoteIP().ToString();
-        if (await _users.AuthenticateUser(name, password!, address, false).ConfigureAwait(false) is { } user)
-        {
-            return !MaintenanceService.IsAdministrator(user);
-        }
-
-        await _events.PublishAsync(new AuthenticationRequestEventArgs(new AuthenticationRequest
+        var request = new AuthenticationRequest
         {
             Username = name,
             App = app.Client,
             AppVersion = app.Version,
             DeviceId = app.DeviceId,
             DeviceName = app.Device,
-            RemoteEndPoint = address
-        })).ConfigureAwait(false);
-        throw new AuthenticationException("Invalid username or password entered."); // Jellyfin's own (SessionManager.cs:1745)
+            RemoteEndPoint = context.HttpContext.GetNormalizedRemoteIP().ToString()
+        };
+
+        // The password null too, as Jellyfin passes it. A name nobody has throws, as it would from Jellyfin's sign-in.
+        if (await _users.AuthenticateUser(name, password!, request.RemoteEndPoint, false).ConfigureAwait(false) is not { } user)
+        {
+            await _events.PublishAsync(new AuthenticationRequestEventArgs(request)).ConfigureAwait(false);
+            throw new AuthenticationException("Invalid username or password entered."); // Jellyfin's own (SessionManager.cs:1745)
+        }
+
+        if (!MaintenanceService.IsAdministrator(user))
+        {
+            return Refusal(context.HttpContext);
+        }
+
+        request.UserId = user.Id;
+        return new ObjectResult(await _sessions.AuthenticateDirect(request).ConfigureAwait(false));
     }
 
     // The name and password a sign-in is asked with: by the user's id (UserController's AuthenticateUser, which goes on with
