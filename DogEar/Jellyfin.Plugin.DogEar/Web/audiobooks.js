@@ -5260,10 +5260,15 @@
         }
         if (!remote) {
             remote = { id: p.id, name: p.name, since: now, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
-                session: null, sessionAt: now, tries: 0, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
+                session: null, sessionAt: now, tries: 0, dialedAt: 0, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
             hookSessionPlayer(currentPlayer(localPlayer()));
         }
         remote.name = p.name || remote.name;
+        // Nothing of that device comes without this one's connection, and the SDK waits longer before each try, up to 5 min.
+        if (!connectionOpen() && elapsed(remote.dialedAt) > 10000) {
+            remote.dialedAt = now;
+            ensureConnection();
+        }
         if (remote.helloDue && now >= remote.helloDue) {
             hello(remote, remote.tab);
         }

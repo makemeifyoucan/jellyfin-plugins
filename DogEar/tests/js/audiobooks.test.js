@@ -7394,6 +7394,33 @@ run(async () => {
         w.close();
     }
     {
+        // ... while it is down, it is tried again every 10 s on a shown page, and at once as the page shows again: the SDK
+        // waits longer after each try (1 s, then half as long again each time, up to 5 min)
+        const net = sdk();
+        const { w, doc, pm } = await setup('#/home', { __api: calls => Object.assign(castApi([], 'devA', 'sessA')(calls), net.api) });
+        let tries = 0;
+        w.ApiClient._sdk.webSocket.socket = { readyState: 3 };
+        w.ApiClient._sdk.update = () => tries++;
+        net.status('disconnected');
+        await wait(15000);
+        const alone = tries;
+        net.status(1);
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(5000);
+        const open = tries;
+        net.status('disconnected');
+        await wait(25000);
+        const shown = tries;
+        setHidden(doc, true);
+        await wait(30000);
+        const hidden = tries - shown;
+        setHidden(doc, false);
+        const back = tries - shown - hidden;
+        check('cast: a device controlled, the connection down: tried again every 10 s, not on a hidden page, at once as it shows', alone === 0 && open === 0 && shown === 3 && hidden === 0 && back === 1,
+            { alone, open, shown, hidden, back });
+        w.close();
+    }
+    {
         // ... on the playing device: what changed while its connection was down is told once it is back
         const subs = [], net = sdk(), refuse = {};
         const { w, calls } = await setup('#/home', { __api: calls => Object.assign(castApi(subs, 'devB', 'sessB', refuse)(calls), net.api) });
