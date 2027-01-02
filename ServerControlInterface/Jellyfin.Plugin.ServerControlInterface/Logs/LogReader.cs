@@ -117,7 +117,7 @@ public static partial class LogReader
 
     /// <summary>A file name the page may ask for: a bare name of a log in the folder, never a path.</summary>
     public static bool SafeName(string? name)
-        => !string.IsNullOrEmpty(name) && name.Length <= 255 && name == Path.GetFileName(name) && name.IndexOfAny(InvalidChars) < 0 && !name.StartsWith('.')
+        => !string.IsNullOrEmpty(name) && name == Path.GetFileName(name) && name.IndexOfAny(InvalidChars) < 0 && !name.StartsWith('.')
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
@@ -369,12 +369,16 @@ public static partial class LogReader
     private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 
     /// <summary>
-    /// Log files newest first: the days' logs by their day and part, which the name has (a write time can be missing, or a
-    /// copy's), then the others by write time, then by name (files with one write time in one order, however the folder
-    /// lists them).
+    /// Log files newest first: by write time, then by name (files with one write time, a copy or a restore, in one order
+    /// whatever the folder lists them in; a day's later part, log_yyyyMMdd_001.log, first). A day's log whose write time isn't
+    /// known comes just before the days' logs its name puts it after.
     /// </summary>
     public static IOrderedEnumerable<LogFileLine> Ordered(IEnumerable<LogFileLine> files)
-        => files.OrderByDescending(f => f.Day, StringComparer.Ordinal).ThenByDescending(f => f.Part).ThenByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
+    {
+        var all = files.ToList();
+        DateTime? Written(LogFileLine f) => f.ModifiedUtc ?? (f.Day is null ? null : all.Where(o => o.Day is not null && string.CompareOrdinal(o.Name, f.Name) < 0).Max(o => o.ModifiedUtc));
+        return all.OrderByDescending(Written).ThenByDescending(f => f.Name, StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// The file a page shows first and follows: the newest of Jellyfin's own logs, a day's log (<see cref="DayLog"/>)
@@ -386,12 +390,12 @@ public static partial class LogReader
     public static string? Newest(IEnumerable<LogFileLine> files, string? followed = null)
     {
         var server = Ordered(files.Where(f => f.Kind == "server")).ToList();
-        var newest = server.FirstOrDefault();
-        if (newest?.Day is not null)
+        if (server.Find(f => f.Day is not null) is { } day)
         {
-            return newest.Name;
+            return day.Name;
         }
 
+        var newest = server.FirstOrDefault();
         var still = server.FirstOrDefault(f => f.Name == followed);
         return still is { ModifiedUtc: null } || newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
     }

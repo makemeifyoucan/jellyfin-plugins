@@ -387,10 +387,18 @@ run(async () => {
         server.read = () => Promise.reject({ status: 500 });
         await until(() => /can't be read/.test(said()), 500);
         check('follow, the log can\'t be read: says so', said() === 'The newest 2 entries. Following: the log can\'t be read now.' && rows().length === 2, said());
+        // A proxy's own 404 (Jellyfin restarting behind it), then the folder away with its share: the rows stay.
+        server.read = () => Promise.reject({ status: 404 });
+        const before = follows(server).length;
+        await until(() => follows(server).length >= before + 3, 500);
+        server.read = u => Promise.resolve(u.searchParams.get('after') ? { Gone: true, Newest: null, Entries: [] } : []);
+        const away = follows(server).length;
+        await until(() => follows(server).length >= away + 3, 500);
+        check('follow, its folder away, or a proxy\'s 404: the rows stay, still following', rows().length === 2 && doc.querySelector('#sciFollow').checked && / can't be read now\.$/.test(said()), said());
         server.files = [{ Name: tomorrow, Size: 300, ModifiedUtc: nowUtc(), Kind: 'server' }];
-        server.read = function (u) { return u.searchParams.get('file') === today ? Promise.reject({ status: 404 }) : read.call(this, u); };
+        server.read = function (u) { return u.searchParams.get('file') === today ? Promise.resolve({ Gone: true, Newest: tomorrow, Entries: [] }) : read.call(this, u); };
         await until(() => doc.querySelector('#sciFile').value === tomorrow && rows().length === 2, 500);
-        check('follow, its file deleted: on to the newest, still following', doc.querySelector('#sciFile').value === tomorrow && doc.querySelector('#sciFollow').checked && /Following: new entries/.test(said()) && errors.length === 0, said());
+        check('follow, its file deleted: on to the newest, still following', doc.querySelector('#sciFile').value === tomorrow && doc.querySelector('#sciFollow').checked && !/\*/.test(marked(rows)) && /Following: new entries/.test(said()) && errors.length === 0, said());
         close();
     }
     {

@@ -841,6 +841,23 @@ LogFileLine[] logFiles =
 var orderedLogs = string.Join(",", LogReader.Ordered(logFiles).Select(f => f.Name));
 Check("log: files newest first by write time, then by name (one write time, a copy or a restore: a day's later part first), the newest picked the same way",
     orderedLogs == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261206.log" && LogReader.Newest(logFiles.Where(f => f.ModifiedUtc == t0)) == "log_20261207_002.log", orderedLogs);
+// The server's clock put back (its time zone changed, say): the day's log still written is the newest, whatever its name. And one
+// whose write time can't be read comes where its name puts it: yesterday's not before today's, nor part 0 before part 1.
+string OrderOf(params (string Name, DateTime? At)[] those)
+{
+    var lines = those.Select(f => LogReader.FileLine(f.Name, 1, f.At)).ToArray();
+    return string.Join(",", LogReader.Ordered(lines).Select(f => f.Name["log_2026".Length..^4])) + " " + LogReader.Newest(lines);
+}
+
+string[] orders =
+[
+    OrderOf(("log_20261208.log", t0.AddHours(-3)), ("log_20261207.log", t0)),
+    OrderOf(("log_20261206.log", t0.AddDays(-1)), ("log_20261207.log", null)),
+    OrderOf(("log_20261206.log", null), ("log_20261205.log", t0.AddDays(-2)), ("log_20261207.log", t0)),
+    OrderOf(("log_20261207.log", null), ("log_20261206.log", t0.AddDays(-1)), ("log_20261207_001.log", t0))
+];
+Check("log: the newest day's log is the one written last, and one whose write time isn't known goes by its name",
+    orders.SequenceEqual(["1207,1208 log_20261207.log", "1207,1206 log_20261207.log", "1207,1206,1205 log_20261207.log", "1207_001,1207,1206 log_20261207_001.log"]), string.Join(" | ", orders));
 
 // ---------------- AtomicFile
 var atomicDir = Directory.CreateTempSubdirectory("sci-atomic-").FullName;

@@ -187,6 +187,7 @@
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             // A failed request's words for a 504: LogController's, or a proxy's that waited for the answer in vain.
             var SILENT = ': the log\'s drive or share may be slow, or not answering.';
+            var UNREAD = ': the log can\'t be read now.';
             var HEADS = ['Time', 'Level', 'Where', 'Message'];
             var LEVELS = {
                 Fatal: '<span class="sciError">Fatal</span>',
@@ -497,7 +498,10 @@
                     ApiClient.getJSON(readWith + '&after=' + from + markOf(at.LastMark)).then(function (r) {
                         if (!r || late()) { return; }
                         followTaken = n;
-                        say('');
+                        say(r.Gone ? UNREAD : '');
+                        // The file is gone (Jellyfin keeps a few days'): on to the newest. With none (its share is away, say), the
+                        // list stays, and the file is asked for again.
+                        if (r.Gone) { return newDay(mine, r.Newest); }
                         if (r.Replaced) { return again(); }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
                         // reaches the rest.
@@ -528,9 +532,8 @@
                     }, function (r) {
                         // Asked again each time; without a word when it isn't the log's failure: the server may be restarting.
                         if (!r || late()) { return; }
-                        if (r.status === 404) { return start(); } // the file is gone (Jellyfin keeps a few days'): on to the newest
                         if (r.status === 504) { say(SILENT); }
-                        if (r.status === 500) { say(': the log can\'t be read now.'); }
+                        if (r.status === 500) { say(UNREAD); }
                     }).then(follow, follow);
                 }, EVERY);
             }

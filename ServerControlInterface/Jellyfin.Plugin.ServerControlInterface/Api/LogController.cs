@@ -47,7 +47,7 @@ public sealed class LogController : ControllerBase
     /// <summary>
     /// A file's entries, newest first, at least the level asked and with the words asked: the newest ones, those
     /// before an entry (paging back), or those from an entry on (following); with that entry's mark, whether it is still
-    /// there. No file: the newest of Jellyfin's logs. 504 when the drive or share they are on doesn't answer.
+    /// there, or the file gone. No file: the newest of Jellyfin's logs. 504 when the drive or share they are on doesn't answer.
     /// </summary>
     [HttpGet("Log")]
     public async Task<ActionResult<LogPage>> Read([FromQuery] string? file, [FromQuery] string? level, [FromQuery] string? q, [FromQuery] long? before, [FromQuery] long? after, [FromQuery] int? limit, [FromQuery] string? mark)
@@ -65,7 +65,7 @@ public sealed class LogController : ControllerBase
         }
 
         var paths = _paths; // as in Files
-        LogPage ReadFile(Action heard)
+        LogPage? ReadFile(Action heard) // null when the file isn't there
         {
             var name = file ?? NewestServerLog(paths, heard);
             if (name is null)
@@ -73,7 +73,12 @@ public sealed class LogController : ControllerBase
                 return new LogPage();
             }
 
-            using var stream = new FileStream(Path.Combine(paths.LogDirectoryPath, name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = Open(Path.Combine(paths.LogDirectoryPath, name));
+            if (stream is null)
+            {
+                return after is null ? null : new LogPage { Gone = true, Newest = NewestServerLog(paths, heard) };
+            }
+
             heard();
             var read = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit), mark, heard);
             if (after is not null)
@@ -87,20 +92,16 @@ public sealed class LogController : ControllerBase
         return await AnswerAsync("log " + (file ?? "(the newest)"), ReadFile).ConfigureAwait(false);
     }
 
-    // What a read of the log's drive gives; 404 when the file isn't there. A silent drive is answered (504) as a proxy in front of Jellyfin
+    // What a read of the log's drive gives; 404 for null. A silent drive is answered (504) as a proxy in front of Jellyfin
     // answers a request that takes too long: the page says the same of both.
-    private async Task<ActionResult<T>> AnswerAsync<T>(string what, Func<Action, T> read)
+    private async Task<ActionResult<T>> AnswerAsync<T>(string what, Func<Action, T?> read)
+        where T : class
     {
         try
         {
             var found = await _drives.ReadAsync(what, read).ConfigureAwait(false);
             Failing.TryRemove(what, out _);
-            return found;
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            Failing.TryRemove(what, out _);
-            return NotFound();
+            return found is null ? NotFound() : found;
         }
         catch (DriveSilentException ex)
         {
@@ -115,6 +116,19 @@ public sealed class LogController : ControllerBase
             }
 
             return Problem("The log couldn't be read.", statusCode: 500);
+        }
+    }
+
+    // Null when the file isn't there. (File.Exists would say so of one that couldn't be asked about, too.)
+    private static FileStream? Open(string path)
+    {
+        try
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or PathTooLongException)
+        {
+            return null;
         }
     }
 

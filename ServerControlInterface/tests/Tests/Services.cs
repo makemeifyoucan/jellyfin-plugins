@@ -317,11 +317,11 @@ static class Services
         }
 
         // What the read gives, or null when the drive is silent.
-        async Task<int?> AskAsync(DriveReads asked, string what, Func<Action, int> work)
+        async Task<int?> AskAsync(DriveReads asked, string what, Func<Action, int> work, TimeSpan? limit = null)
         {
             try
             {
-                return await asked.ReadAsync(what, work);
+                return await asked.ReadAsync(what, work, limit);
             }
             catch (DriveSilentException)
             {
@@ -401,15 +401,19 @@ static class Services
 
         // Unless the earlier one heard from the drive after that, and then no more.
         using var go = new ManualResetEventSlim();
-        early = SilentAsync("h", heard =>
-        {
-            go.Wait(TimeSpan.FromSeconds(60));
-            heard();
-            return Hang(heard);
-        });
+        var heardLast = AskAsync(
+            drives,
+            "h",
+            heard =>
+            {
+                go.Wait(TimeSpan.FromSeconds(60));
+                heard();
+                return Hang(heard);
+            },
+            TimeSpan.FromSeconds(2)); // enough on a busy machine
         await drives.ReadAsync("h", _ => 1, TimeSpan.FromSeconds(10));
         go.Set();
-        lost = await early;
+        lost = await heardLast is null;
         using var still = new ManualResetEventSlim();
         longer = drives.ReadAsync("h", _ => still.Wait(TimeSpan.FromSeconds(60)), TimeSpan.FromMinutes(2));
         beside = await AskAsync(drives, "h", _ => 2);
@@ -473,8 +477,8 @@ static class Services
         check("log: a file whose size can't be read is listed without it, and is still the newest, or the one followed",
             string.Join(",", today.Select(f => f.Name + "=" + f.Size).Order()) == "log_20261206.log=2,log_20261207.log=" && newest == "log_20261207.log" && stays == "own.log", $"{string.Join(",", today.Select(f => f.Name + f.Size))} {newest} {stays}");
         var odd = (await denied.Read("a\0.log", null, null, null, null, null, null)).Result as BadRequestObjectResult;
-        var longName = (await denied.Read(new string('a', 300) + ".log", null, null, null, null, null, null)).Result as BadRequestObjectResult;
-        check("log: a name no file can have is refused", odd is not null && longName is not null, null);
+        var longName = (await LogApi(TwoCopies.PathsIn(root)).Read(new string('é', 200) + ".log", null, null, null, null, null, null)).Result;
+        check("log: a name no file can have is refused, or not there", odd is not null && longName is NotFoundResult, $"{odd} {longName}");
 
         // Over the API too: the file put in its place answers Replaced to the mark of an entry of the one before.
         var folder = Directory.CreateDirectory(TwoCopies.PathsIn(root).LogDirectoryPath).FullName;
@@ -486,6 +490,8 @@ static class Services
         var same = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark)).Value;
         File.WriteAllText(path, string.Concat(Enumerable.Range(0, 9).Select(i => Error(at, "INF", "new" + i))));
         var replaced = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark)).Value;
+        var gone = (await api.Read("log_20261206.log", null, null, null, 0, null, "m")).Value;
+        check("log: following a file that is gone names the newest", gone is { Gone: true, Newest: "log_20261207.log" }, gone?.Newest);
         var missing = (await api.Read("log_20261208.log", null, null, null, null, null, null)).Result;
         var path2 = (await api.Read("../config/system.xml", null, null, null, null, null, null)).Result;
         check("log: following says when another file was put in its place, a larger one too", same is { Replaced: false, Newest: "log_20261207.log" } && replaced is { Replaced: true } && replaced.Size > page?.Size, $"{same?.Replaced} {replaced?.Replaced}");

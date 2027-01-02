@@ -38,6 +38,9 @@ public sealed class LogPage
     /// </summary>
     public bool Replaced { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether the file followed is no longer there: only <see cref="Newest"/> is told then.</summary>
+    public bool Gone { get; set; }
+
     /// <summary>Gets or sets a value indicating whether only the end of a very large file was read.</summary>
     public bool Cut { get; set; }
 
