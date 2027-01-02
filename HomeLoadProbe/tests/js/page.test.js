@@ -110,6 +110,22 @@ run(async () => {
         opts.resultsFail = false;
         await refresh();
         check('the next one that works takes the message away', kept.doc.querySelector('#hlpLoadError').textContent === '');
+        check('the download waits for results', doc.querySelector('#hlpDownload').disabled && !kept.doc.querySelector('#hlpDownload').disabled);
+        opts.resultsFail = true;
+        kept.w.confirm = () => true;
+        kept.doc.querySelector('#hlpClear').click();
+        await wait(50);
+        check('what Clear deleted is gone from the page, though the next load fails', !/Desktop/.test(kept.doc.querySelector('#hlpRecent').textContent) && /could not be loaded/.test(kept.doc.querySelector('#hlpLoadError').textContent));
+        opts.resultsFail = false;
+        let late;
+        const now = kept.w.ApiClient.getJSON;
+        kept.w.ApiClient.getJSON = () => new Promise((_, no) => { late = no; });
+        kept.doc.querySelector('#hlpRefresh').click();
+        kept.w.ApiClient.getJSON = now;
+        await refresh();
+        late(new Error('timeout'));
+        await wait(50);
+        check('an older load that fails after a newer one says nothing', /Desktop/.test(kept.doc.querySelector('#hlpRecent').textContent) && kept.doc.querySelector('#hlpLoadError').textContent === '');
     }
     {
         const { doc, shown, errors } = await open([]);

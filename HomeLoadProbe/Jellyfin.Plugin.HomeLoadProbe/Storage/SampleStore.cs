@@ -51,6 +51,7 @@ public sealed class SampleStore : IDisposable
     private bool _dirty; // a save waits, on the timer
     private volatile bool _known; // what the file holds is in _samples or was: until it has been read, or made here, it isn't written over
     private bool _keepAside; // the file holds something that isn't in _samples: the next save keeps it beside the new one
+    private long? _length; // the file's, as it was last read or written here; null before that
     private int _failures; // tries in a row that failed
     private string? _failing; // what they failed at, once the log has it
     private TimeSpan _paidUntil; // the time the saves so far have used up, on Now's clock
@@ -337,18 +338,36 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    // A link gives way to a file of its own, as in 1.0.7.0 and older: the file it led to is left as it was.
+    // A link is left alone: whether the file it leads to is gone or only away (a disk not there yet) can't be told, and a
+    // save would put a file in the link's place. The log says what to link instead.
+    private void ThrowIfLink()
+    {
+        if (new FileInfo(FilePath).LinkTarget is { } target)
+        {
+            throw new IOException($"samples.json is a link, to {target}. Link its folder instead: nothing is read or saved through this one");
+        }
+    }
+
     private void WriteFile(byte[][] samples)
     {
+        ThrowIfLink();
         Directory.CreateDirectory(_directory); // deleted while the server runs, maybe
         var tmp = FilePath + ".tmp";
+        var old = new FileInfo(FilePath);
+        if (_length is { } length && old.Exists && old.Length != length)
+        {
+            _keepAside = true; // not the one read or written here: a disk mounted over the folder since, or a copy put back
+        }
+
         var aside = _keepAside && File.Exists(FilePath) ? FreeAside() : null;
         try
         {
             File.Delete(tmp);
+            long written;
             using (var file = CreateLikeTheOld(tmp))
             {
                 Write(file, samples);
+                written = file.Length;
                 file.Flush(true); // on the disk before it replaces the old one, or a power cut could leave neither
             }
 
@@ -361,6 +380,7 @@ public sealed class SampleStore : IDisposable
                 File.Move(tmp, FilePath, true);
             }
 
+            _length = written;
             _keepAside = false;
         }
         catch
@@ -375,7 +395,7 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    // Open to the accounts the old file was open to, and to no others for a moment either.
+    // With the permissions the old file has, from the start: it may be kept from other accounts.
     private FileStream CreateLikeTheOld(string path)
     {
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
@@ -384,7 +404,7 @@ public sealed class SampleStore : IDisposable
             return new FileStream(path, options);
         }
 
-        var mode = File.GetUnixFileMode(FilePath);
+        var mode = File.GetUnixFileMode(FilePath) | UnixFileMode.UserRead | UnixFileMode.UserWrite; // or the next start can't read it
         options.UnixCreateMode = mode;
         var file = new FileStream(path, options);
         try
@@ -411,6 +431,11 @@ public sealed class SampleStore : IDisposable
         Directory.CreateDirectory(_directory);
         if (Load() is not { } kept)
         {
+            if (_failing == "read")
+            {
+                ForgetFailures(); // the file that couldn't be read is gone: another that can't be is logged
+            }
+
             return;
         }
 
@@ -468,7 +493,9 @@ public sealed class SampleStore : IDisposable
         byte[] file;
         try
         {
+            ThrowIfLink();
             file = File.ReadAllBytes(FilePath);
+            _length = file.Length;
             if (file is [0xEF or 0xFE or 0xFF, ..])
             {
                 file = Encoding.UTF8.GetBytes(File.ReadAllText(FilePath)); // a byte order mark: saved elsewhere

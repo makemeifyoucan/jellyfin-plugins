@@ -356,6 +356,9 @@ if (!OperatingSystem.IsWindows())
     late.Add(new JsonObject { ["new"] = 2 }, 1000);
     clock.Advance(TimeSpan.FromSeconds(2));
     Check("store: a save keeps the file's permissions", File.ReadAllText(late.FilePath).Contains("2") && File.GetUnixFileMode(late.FilePath) == mode);
+    File.SetUnixFileMode(late.FilePath, UnixFileMode.None);
+    late.Clear();
+    Check("store: but for its owner's own", File.GetUnixFileMode(late.FilePath) == (UnixFileMode.UserRead | UnixFileMode.UserWrite));
 }
 
 File.WriteAllText(late.FilePath + ".mine.broken", string.Empty);
@@ -371,15 +374,56 @@ lifetime.StopApplication();
 Check("store: what waits is saved as soon as the server starts to stop", SpinWait.SpinUntil(() => File.Exists(stopping.FilePath), TimeSpan.FromSeconds(20)));
 stopping.Dispose();
 
-// A samples.json linked to a file elsewhere: what that file holds is taken in, and the link gives way to a file.
+// The rest of the stop doesn't wait for that save, however long it takes: here, as long as its failure takes to log.
+using (var held = new ManualResetEventSlim())
+{
+    var slowStop = new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance);
+    var slow = new SampleStore(PathsIn(TempFolder()), Fake<ILogger<SampleStore>>.Of((m, _) =>
+    {
+        held.Wait();
+        return m.ReturnType == typeof(bool) ? false : null;
+    }), slowStop);
+    Directory.CreateDirectory(slow.FilePath);
+    slow.Add(new JsonObject { ["x"] = 1 }, 1000);
+    Check("store: that save doesn't hold up the stop", Task.Run(slowStop.StopApplication).Wait(TimeSpan.FromSeconds(10)));
+    held.Set();
+    slow.Dispose();
+}
+
+// A file put in the saved one's place meanwhile (a disk mounted over the folder, a copy put back) is kept beside the new one.
+var swapped = StoreIn(TempFolder());
+swapped.Add(new JsonObject { ["mine"] = 1 }, 1000);
+swapped.Flush();
+File.WriteAllText(swapped.FilePath, "[{\"other\":1},{\"other\":2}]");
+swapped.Add(new JsonObject { ["mine"] = 2 }, 1000);
+swapped.Flush();
+swapped.Add(new JsonObject { ["mine"] = 3 }, 1000);
+swapped.Flush();
+Check("store: a file that isn't the one it saved is kept, not written over", File.ReadAllText(swapped.FilePath) == "[{\"mine\":1},{\"mine\":2},{\"mine\":3}]"
+    && Directory.GetFiles(Path.GetDirectoryName(swapped.FilePath) ?? "", "*.broken").Select(File.ReadAllText).SequenceEqual(["[{\"other\":1},{\"other\":2}]"]));
+swapped.Dispose();
+
+// A samples.json that is a link is left alone, whether or not its file is there, until it isn't a link any more.
 var elsewhere = Path.Combine(TempFolder(), "elsewhere.json");
 File.WriteAllText(elsewhere, "[{\"old\":1}]");
 var linkFolder = TempFolder();
 File.CreateSymbolicLink(Path.Combine(linkFolder, "samples.json"), elsewhere);
-var linked = StoreIn(linkFolder);
+var linkLog = new List<string>();
+var linked = new SampleStore(linkFolder, new Lines<SampleStore>(linkLog), clock);
 linked.Add(new JsonObject { ["new"] = 1 }, 1000);
+linked.Flush();
+Check("store: a link is neither read nor written, and the log says so", linked.ToJson() is null && !linked.Clear() && File.ReadAllText(elsewhere) == "[{\"old\":1}]"
+    && new FileInfo(linked.FilePath).LinkTarget == elsewhere && linkLog[0].Contains("could not read"), string.Join(" | ", linkLog));
 linked.Dispose();
-Check("store: a linked file is taken in, and left as it was", File.ReadAllText(linked.FilePath) == "[{\"old\":1},{\"new\":1}]" && File.ReadAllText(elsewhere) == "[{\"old\":1}]");
+File.Delete(elsewhere);
+linked = StoreIn(linkFolder);
+linked.Add(new JsonObject { ["new"] = 1 }, 1000);
+linked.Flush();
+Check("store: nor is one whose file is away", linked.ToJson() is null && new FileInfo(linked.FilePath).LinkTarget == elsewhere);
+File.Delete(linked.FilePath);
+linked.Flush();
+Check("store: what came meanwhile is saved once the link is gone", File.ReadAllText(linked.FilePath) == "[{\"new\":1}]");
+linked.Dispose();
 
 // A file that can't be opened: the results say so, and the log once, though nothing waits to be saved.
 var shutLog = new List<string>();
@@ -387,6 +431,9 @@ var shut = new SampleStore(TempFolder(), new Lines<SampleStore>(shutLog), clock)
 Directory.CreateDirectory(shut.FilePath);
 Check("store: while the file can't be opened, there are no results to show", shut.ToJson() is null && shut.ToJson() is null
     && Controller(shut, null).GetSamples() is StatusCodeResult { StatusCode: 503 } && shutLog.Count(l => l.Contains("could not read")) == 1, string.Join(" | ", shutLog));
+Directory.Delete(shut.FilePath);
+Check("store: once it is gone, another that can't be is logged too", shut.ToJson() == "[]" && Directory.CreateDirectory(shut.FilePath).Exists && shut.ToJson() is null
+    && shutLog.Count(l => l.Contains("could not read")) == 2, string.Join(" | ", shutLog));
 Check("store: a clear that fails says why, each time", !shut.Clear() && !shut.Clear() && shutLog.Count(l => l.Contains("could not save")) == 2, string.Join(" | ", shutLog));
 shut.Dispose();
 

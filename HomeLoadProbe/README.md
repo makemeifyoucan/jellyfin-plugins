@@ -62,9 +62,10 @@ hour does a save wait, for up to about a minute, or longer with a file over 1 MB
 rewrite a large file each time. The results page shows them at once all the same, and stopping Jellyfin saves what waits
 (not from its Windows tray icon, which ends it on the spot). A save that fails is tried again until it works, at least
 every 10 minutes, and the server log says why. While `samples.json` can't be opened, nothing is saved over it and the
-results page says so. When it can't be read in full, the next save keeps it as `samples.json.<number>.broken`, until
-**Clear**, beside a new one with the measurements that could be read. To keep the file elsewhere, link or mount its
-folder, not the file alone: a linked file is replaced by one in this folder, and a mounted one can't be replaced.
+results page says so. When it can't be read in full, or another was put in its place while Jellyfin runs, the next save
+keeps it as `samples.json.<number>.broken`, until **Clear**, beside a new one with the measurements the plugin has. To
+keep the file elsewhere, link or mount its folder, not the file alone: a linked file is neither read nor written, and a
+mounted one can't be replaced.
 
 ## Cost
 

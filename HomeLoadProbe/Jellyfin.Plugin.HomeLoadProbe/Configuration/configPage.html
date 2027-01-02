@@ -131,7 +131,7 @@
                     <div class="sectionTitleContainer flex align-items-center hlpHead">
                         <h3 class="sectionTitle">Results</h3>
                         <button is="emby-button" type="button" class="button-flat" id="hlpClear"><span>Clear</span></button>
-                        <button is="emby-button" type="button" class="button-flat" id="hlpDownload"><span>Download</span></button>
+                        <button is="emby-button" type="button" class="button-flat" id="hlpDownload" disabled><span>Download</span></button>
                         <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
                     </div>
                     <div id="hlpLoadError" class="hlpError" role="alert"></div>
@@ -170,6 +170,7 @@
             var page = document.querySelector('#HomeLoadProbePage');
             var samples = [];
             var loaded = false; // the settings are in the fields: Save writes what those hold, the probe off until then
+            var loads = 0; // only the last one's answer counts: an older one can come after it
             var visits = 0; // an answer to an earlier visit fills nothing in: the settings may have changed since
 
             function q(id) { return page.querySelector('#' + id); }
@@ -281,7 +282,9 @@
             }
 
             function load() {
+                var mine = ++loads;
                 return ApiClient.getJSON(ApiClient.getUrl('HomeLoadProbe/Samples')).then(function (list) {
+                    if (mine !== loads) { return; }
                     // Any device's sign-in can send a report, and the server checks little of its shape: missing parts read as
                     // empty, and an object where a text or number belongs is left out, since it can throw as it becomes one.
                     samples = (list || []).filter(function (s) { return s && typeof s === 'object'; }).map(function (s) {
@@ -297,8 +300,10 @@
                         return r;
                     });
                     render();
+                    q('hlpDownload').disabled = false; // until then it would hand over an empty list as if there were none
                     q('hlpLoadError').textContent = '';
                 }, function () {
+                    if (mine !== loads) { return; }
                     q('hlpLoadError').textContent = 'The measurements could not be loaded. Press Refresh to try again; the server log may say why.';
                 });
             }
@@ -347,7 +352,10 @@
             });
             q('hlpClear').addEventListener('click', function () {
                 if (!window.confirm('Delete all measurements?')) { return; }
-                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('HomeLoadProbe/Samples') }).then(null, function () {
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('HomeLoadProbe/Samples') }).then(function () {
+                    samples = []; // gone, whether or not they load again
+                    render();
+                }, function () {
                     Dashboard.alert('Not everything could be deleted. Try again later; the server log may say why.');
                 }).then(load);
             });
