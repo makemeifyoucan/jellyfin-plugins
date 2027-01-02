@@ -83,7 +83,7 @@ public sealed class StateFile<T>
     {
         lock (_lock)
         {
-            return _sinceUtc is not null ? _saving : _failedUtc is not null ? StartAsync() : Task.CompletedTask;
+            return _failedUtc is not null && _sinceUtc is null ? StartAsync() : _saving;
         }
     }
 

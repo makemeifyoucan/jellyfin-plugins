@@ -104,6 +104,9 @@ public sealed class RestartHistory
         return record;
     }
 
+    /// <summary>For the end of the service: <see cref="StateFile{T}.FinishAsync"/>.</summary>
+    public Task FinishAsync() => _file.FinishAsync();
+
     public void Add(RestartEntry entry)
     {
         Task saving;

@@ -124,7 +124,7 @@ public sealed class RestartService : IHostedService, IDisposable
     public Task StopAsync(CancellationToken cancellationToken)
     {
         Timers.Stop(_timer);
-        return Task.CompletedTask;
+        return History.FinishAsync(); // not cut short: see OnStopping
     }
 
     public void Dispose()

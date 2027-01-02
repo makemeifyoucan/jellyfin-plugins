@@ -399,9 +399,11 @@ static class Services
         await held.Writing.WaitAsync();
         var looked = Task.Run(() => history.Entries.Count);
         var seen = await Soon(looked);
+        var finishing = history.FinishAsync();
+        var waits = !finishing.IsCompleted;
         held.Ends.Set();
-        await adding;
-        check("history: while its file is being written, the history can be read", seen && await looked == 1, $"{seen}");
+        await Task.WhenAll(adding, finishing);
+        check("history: while its file is being written, the history can be read, and Jellyfin's stop waits for it", seen && await looked == 1 && waits, $"{seen} {waits}");
 
         held.Ends.Reset();
         EventHandler<TaskCompletionEventArgs>? completed = null;
@@ -420,8 +422,24 @@ static class Services
         var ended = await Soon(both);
         held.Ends.Set();
         await both;
-        await health.StopAsync(CancellationToken.None);
+        await Saved(health, "_failingFile");
+
+        // The task succeeds, and Jellyfin stops before that is saved.
+        held.Ends.Reset();
+        while (held.Writing.Wait(0))
+        {
+            // the saves before
+        }
+
+        result = new TaskResult { Status = TaskCompletionStatus.Completed, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow };
+        completed!(null, new TaskCompletionEventArgs(scan, result));
+        await held.Writing.WaitAsync();
+        var stopping = health.StopAsync(CancellationToken.None);
+        var stopWaits = !stopping.IsCompleted;
+        held.Ends.Set();
+        await stopping;
         health.Dispose();
+        check("health: Jellyfin's stop waits for the save of a task that fails no more", stopWaits, null);
         check("health: while the failing tasks' file is being written, a task ends and the health check goes on", ended && (await checking).FailedTasks.Count == 1, $"{ended}");
     }
 

@@ -148,9 +148,10 @@ public sealed class HealthService : IHostedService, IDisposable
             failing = _failingSince.Count > 0;
         }
 
-        if (failing && !Plugin.StandsAside)
+        if (!Plugin.StandsAside)
         {
-            await _failingFile.SaveAsync().ConfigureAwait(false); // not cut short: see RestartService.OnStopping
+            // With tasks failing, saved once more for the time they were followed until. Not cut short: see RestartService.OnStopping.
+            await (failing ? _failingFile.SaveAsync() : _failingFile.FinishAsync()).ConfigureAwait(false);
         }
     }
 
