@@ -201,7 +201,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         lock (_settingsLock)
         {
-            // They are the file's now: a read of the file under way has ended, and none starts again to replace them.
+            // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
+            // place before SettingsRead says so.
+            Configuration = (PluginConfiguration)configuration;
             Volatile.Write(ref _unreadAt, 0);
         }
 

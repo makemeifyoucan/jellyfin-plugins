@@ -25,7 +25,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 /// Every check and watch ends by a set date, and a watch that ends quietly retires the fix for good. While all fixes are
 /// off (<see cref="PluginConfiguration.UseFixes"/>) they wait, and end that much later.
 /// </summary>
-public sealed class FixRetirement
+public sealed partial class FixRetirement
 {
     public const int CleanNeeded = 5;
     public const int DaysNeeded = 2;
@@ -47,9 +47,6 @@ public sealed class FixRetirement
     private const string OneUser = "without an administrator's report or a second user's";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
-
-    // Up to 0.33 the reason of a check or a watch named its end, which moves while all fixes are off: Until has it.
-    private static readonly Regex EndInReason = new(@",? until \d{4}-\d\d-\d\d( at the latest)?$", RegexOptions.CultureInvariant);
 
     private readonly object _lock = new();
     private readonly string _path;
@@ -650,6 +647,10 @@ public sealed class FixRetirement
     private RetirementData Load() =>
         Sanitize(JsonFile.Read<RetirementData>(_path, JsonOptions, _logger, "every fix starts as its switch says") ?? new RetirementData());
 
+    // Up to 0.33 the reason of a check or a watch named its end, which moves while all fixes are off: Until has it.
+    [GeneratedRegex(@",? until \d{4}-\d\d-\d\d( at the latest)?$", RegexOptions.CultureInvariant)]
+    private static partial Regex EndInReason();
+
     // A hand-edited file can hold nulls that deserialize without an error: they read as empty.
     private static RetirementData Sanitize(RetirementData data)
     {
@@ -662,7 +663,7 @@ public sealed class FixRetirement
             s.Users ??= new();
             if (s.Mode is FixMode.Checking or FixMode.Watching && s.Reason is not null)
             {
-                s.Reason = EndInReason.Replace(s.Reason, string.Empty);
+                s.Reason = EndInReason().Replace(s.Reason, string.Empty);
             }
         }
 

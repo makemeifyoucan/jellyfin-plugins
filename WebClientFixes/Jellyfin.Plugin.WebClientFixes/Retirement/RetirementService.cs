@@ -92,12 +92,13 @@ public sealed class RetirementService : IHostedService, IDisposable
         {
             lock (_settling)
             {
+                var read = Plugin.SettingsRead; // asked first: the settings then got are at least that new
                 var config = Plugin.Config;
                 if (_started)
                 {
                     _retirement.SwitchesChanged(config);
                 }
-                else if (Plugin.SettingsRead)
+                else if (read)
                 {
                     _started = true;
                     _retirement.OnStartup(_host.ApplicationVersion, config);

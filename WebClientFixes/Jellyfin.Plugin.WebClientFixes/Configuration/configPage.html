@@ -43,15 +43,11 @@
         /* A form longer than the screen: Save stays in view, above the now-playing bar (4.2em high: nowPlayingBar.scss line 32,
            v12.4) while one shows. From 50em wide Jellyfin hides what overflows the page (dashboard.scss lines 48 to 56, v12.4),
            which would keep Save at the page's end. What the keyboard's focus reaches scrolls clear of both. */
-        html:has(#WebClientFixesPage:not(.hide)) { scroll-padding-bottom: calc(6.5em + var(--wcfAsk, 0em) + var(--wcfBar, 0em) + env(safe-area-inset-bottom, 0px)); }
+        html:has(#WebClientFixesPage:not(.hide)) { scroll-padding-bottom: calc(6.5em + var(--wcfBar, 0em) + env(safe-area-inset-bottom, 0px)); }
         html:has(.nowPlayingBar:not(.nowPlayingBar-hidden)) { --wcfBar: 4.2em; }
-        html:has(#wcfReload:not(.hide)) { --wcfAsk: 9em; }
         #WebClientFixesPage > div[data-role=content] { overflow: visible; }
         #WebClientFixesPage .wcfSave { position: sticky; bottom: calc(var(--wcfBar, 0em) + env(safe-area-inset-bottom, 0px)); z-index: 1; margin: 0 0 1.5em; padding: .75em 0; background: var(--jf-palette-background-default, #101010); }
         #WebClientFixesPage .wcfSave .button-submit { margin: 0; }
-        #WebClientFixesPage .wcfReload { margin: 0 0 .75em; }
-        #WebClientFixesPage .wcfReload p { margin: 0 0 .75em; }
-        #WebClientFixesPage .wcfReload .raised { margin: 0 .5em 0 0; padding: .6em 1em; }
         /* Finding a fix. */
         #WebClientFixesPage .wcfFixesHead { margin-bottom: .25em; }
         #WebClientFixesPage .wcfSummary { margin: 0 0 1.25em; }
@@ -1059,12 +1055,6 @@
                 <div class="fieldDescription">Changes apply to the next page load on each device: reload the browser tab, or close the Android app
                     from the recent apps screen and open it again. With every fix off, nothing is added to the page.</div>
                 <div class="wcfSave">
-                    <div class="wcfReload hide" id="wcfReload" role="group" aria-labelledby="wcfReloadText">
-                        <p id="wcfReloadText">Saved. This browser is playing something, and reloading this page can stop it. Until the
-                            page is reloaded, it stays as it was.</p>
-                        <button is="emby-button" type="button" class="raised" id="wcfReloadNow"><span>Reload now</span></button>
-                        <button is="emby-button" type="button" class="raised" id="wcfReloadLater"><span>Later</span></button>
-                    </div>
                     <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
                 </div>
             </form>
@@ -1093,29 +1083,30 @@
             // All fixes off, in the settings as last loaded or saved; while those haven't loaded, as the status has it.
             function allOff() { return stored ? !on(stored, 'UseFixes') : !!offSince(); }
             function offSince() { var id = Object.keys(status)[0]; return id && status[id].AllOffSince; }
-            function stays(f) { return f.ProtectsFiles && kind(f) === 'on'; }
+            // Switched on and not running, or its check or watch waiting, only because all fixes are off.
+            function waits(f) { return allOff() && !f.ProtectsFiles && f.Enabled && f.Mode !== 'Retired'; }
 
             // Words always carry the state; the dot marks a fix being checked or watched. A fix that is simply on says nothing:
             // its switch does. While all fixes are off, a check and a watch wait.
             function state(f) {
                 switch (kind(f)) {
                     case 'off': return muted('Off');
-                    case 'checking': return allOff() ? muted('Check waiting until the fixes are on') : lines([DOT + 'On, checking until ' + esc(day(f.Until)), small(f.Waiting
+                    case 'checking': return waits(f) ? muted('Check waiting until the fixes are on') : lines([DOT + 'On, checking until ' + esc(day(f.Until)), small(f.Waiting
                         ? 'Waiting for ' + esc(f.Waiting)
                         : 'Jellyfin handled it ' + f.Clean + ' of ' + f.CleanNeeded + ' times, on ' + f.CleanDays + ' of ' + f.DaysNeeded +
                             ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices'),
                         f.NeedsAgreement && small('Still needs a report from an administrator or a second user')]);
-                    case 'watching': return allOff() ? muted('Off, and not watching for the bug until the fixes are on') : DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
+                    case 'watching': return waits(f) ? muted('Off, and not watching for the bug until the fixes are on') : DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
                     case 'retired': return muted('Retired');
-                    default: return !allOff() ? '' : f.ProtectsFiles ? 'On: it protects your files' : muted('Off with all the fixes');
+                    default: return waits(f) ? muted('Off with all the fixes') : allOff() ? 'On: it protects your files' : '';
                 }
             }
 
             // "Jellyfin 12.5.0 · 8 on, 1 checking, 1 retired. 2 stepped in on this version...": the fixes at a glance.
-            function summary(list) {
+            // kept: how many stay on while all fixes are off.
+            function summary(list, kept) {
                 var n = { on: 0, checking: 0, watching: 0, retired: 0, off: 0 };
                 list.forEach(function (f) { n[kind(f)]++; });
-                var kept = list.filter(stays).length;
                 var parts = allOff() ? ['all off' + (kept ? ' but ' + kept : '')] : Object.keys(n).filter(function (k) { return n[k] || k === 'on'; }).map(function (k) {
                     return n[k] + ' ' + (k === 'watching' ? 'watching for the bug' : k);
                 });
@@ -1150,8 +1141,9 @@
             var visits = 0;     // showing the page and a finished save each count: an answer asked for before them is old, and fills nothing in
 
             // A switch changed since the settings were loaded or saved says so.
+            function differs(box) { return !!stored && box.checked !== on(stored, box.id); }
             function unsaved(box) {
-                return stored && box.checked !== on(stored, box.id) ? small(DOT + (box.checked ? 'Turns on when you save' : 'Turns off when you save')) : '';
+                return differs(box) ? small(DOT + (box.checked ? 'Turns on when you save' : 'Turns off when you save')) : '';
             }
 
             // What a fix's row says beside its switch: its state, whether its switch is unsaved, and how often it stepped in.
@@ -1162,7 +1154,7 @@
                     ? '<button is="emby-button" type="button" class="raised wcfRestore"><span>Turn back on</span></button>' : '';
                 row.querySelector('.wcfResult').innerHTML = lines([
                     f ? state(f) : '',
-                    f && f.Reason && f.Enabled && (!allOff() || f.ProtectsFiles) ? small(esc(f.Reason)) : '',
+                    f && f.Reason && f.Enabled && !waits(f) ? small(esc(f.Reason)) : '',
                     unsaved(row.querySelector('input[type="checkbox"]')),
                     f ? stepped(f) : '',
                     back]);
@@ -1199,10 +1191,10 @@
             // The line above the list, and while all fixes are off, the notice at the top.
             function renderTop() {
                 var list = Object.keys(status).map(function (id) { return status[id]; });
+                var since = offSince(), kept = list.filter(function (f) { return kind(f) === 'on' && !waits(f); }).length;
                 if (list.length) {
-                    q('wcfSummary').innerHTML = summary(list);
+                    q('wcfSummary').innerHTML = summary(list, kept);
                 }
-                var since = offSince(), kept = list.filter(stays).length;
                 q('wcfAllOff').textContent = !allOff() ? '' : (since ? 'The fixes have been off since ' + day(since) : 'The fixes are off') +
                     (kept ? ', except ' + (kept === 1 ? 'one that keeps' : kept + ' that keep') + ' Jellyfin from deleting your files' : '') +
                     '. Turn on Use the fixes and save to have them back.';
@@ -1256,7 +1248,6 @@
 
             page.addEventListener('pageshow', function () {
                 var visit = ++visits;
-                q('wcfReload').classList.add('hide'); // asked at an earlier visit: it may not hold any more
                 stored = null; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 renderAll();
                 Dashboard.showLoadingMsg();
@@ -1274,7 +1265,8 @@
             // plays here would stop, so then it asks; a page left meanwhile stays as it is, until its next load. The server
             // knows what this browser plays, whatever player plays it (jellyfin-web's playerstats.js lines 103 to 107, v12.4,
             // asks the same); its playing bar isn't there in the TV layout, and shows for another device's player too. No
-            // answer asks as well: a question too many is the lesser harm.
+            // answer asks as well: a question too many is the lesser harm. Jellyfin's own dialog asks: its confirm takes
+            // the buttons' names too (confirm.ts lines 20 to 42, v12.4).
             function reload() {
                 ApiClient.getSessions({ deviceId: ApiClient.deviceId() }).then(function (sessions) {
                     return sessions.some(function (s) { return s.NowPlayingItem; });
@@ -1282,35 +1274,26 @@
                     if (!page.isConnected || page.classList.contains('hide')) {
                         return;
                     }
-                    if (playing) {
-                        q('wcfReload').classList.remove('hide');
-                        q('wcfReloadNow').focus();
-                    } else {
+                    if (!playing) {
                         location.reload();
+                        return;
                     }
+                    Dashboard.confirm({
+                        title: 'Reload now?',
+                        text: 'Saved. This browser is playing something, and reloading this page can stop it. Until the page is reloaded, it stays as it was.',
+                        confirmText: 'Reload now',
+                        cancelText: 'Later'
+                    }, '', function (yes) { if (yes) { location.reload(); } });
                 });
             }
-            // Switches changed since are saved first: the reload would lose them.
-            q('wcfReloadNow').addEventListener('click', function () {
-                if (changed().length) {
-                    save(function () { location.reload(); });
-                } else {
-                    location.reload();
-                }
-            });
-            q('wcfReloadLater').addEventListener('click', function () { q('wcfReload').classList.add('hide'); });
-
-            // The switches changed here since the settings were loaded or saved.
-            function changed() { return SWITCHES.filter(function (id) { return q(id).checked !== on(stored, id); }); }
 
             // Writes the switches changed here over the settings the server has now, so one changed on another device meanwhile
-            // stays; the page then shows it. then: what to do once saved.
-            function save(then) {
+            // stays; the page then shows it.
+            function save() {
                 Dashboard.showLoadingMsg();
-                var shown = stored, ids = changed(), to = ids.map(function (id) { return q(id).checked; });
+                var shown = stored, ids = SWITCHES.filter(function (id) { return differs(q(id)); });
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    SWITCHES.forEach(function (id) { c[id] = on(c, id); });
-                    ids.forEach(function (id, i) { c[id] = to[i]; });
+                    SWITCHES.forEach(function (id) { c[id] = ids.indexOf(id) < 0 ? on(c, id) : !on(shown, id); });
                     return ApiClient.updatePluginConfiguration(pluginId, c).then(function (result) {
                         visits++;
                         SWITCHES.forEach(function (id) {
@@ -1323,9 +1306,7 @@
                 }).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
                     loadStatus();
-                    if (then) {
-                        then();
-                    } else if (ids.indexOf('UseFixes') >= 0) {
+                    if (ids.indexOf('UseFixes') >= 0) {
                         reload();
                     }
                 }, function () {

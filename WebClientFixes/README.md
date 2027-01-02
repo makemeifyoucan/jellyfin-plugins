@@ -557,8 +557,8 @@ they are on again.
 
 - **Who changes, and when.** What the server does stops or starts at once. The page where the change is saved reloads by
   itself, off and on; every other device, browser and tab is left alone, whoever is signed in there, and changes at its
-  next page load. When the server has this browser playing something (or doesn't answer), the page asks first (*Reload
-  now*, *Later*), since a reload stops what plays; *Reload now* saves the switches changed since. A page left before the save ended isn't reloaded.
+  next page load. When the server has this browser playing something (or doesn't answer), the page asks first, in Jellyfin's
+  dialog (*Reload now*, *Later*), since a reload stops what plays. A page left before the save ended isn't reloaded.
 - **What stays on:** the fixes that keep Jellyfin from deleting the user's files (`delete-folder`, `transcode-folder` and
   `cache-folder`; `ProtectsFiles` in `Fixes.cs`). They act on the server alone, and their own switches turn them off.
 - **Checks and watches wait**, since no device watches for the bugs: reports from pages loaded before aren't counted, none
