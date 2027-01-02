@@ -48,6 +48,7 @@
         #WebClientFixesPage > div[data-role=content] { overflow: visible; }
         #WebClientFixesPage .wcfSave { position: sticky; bottom: calc(var(--wcfBar, 0em) + env(safe-area-inset-bottom, 0px)); z-index: 1; margin: 0 0 1.5em; padding: .75em 0; background: var(--jf-palette-background-default, #101010); }
         #WebClientFixesPage .wcfSave .button-submit { margin: 0; }
+        #WebClientFixesPage .wcfSave .button-submit[aria-disabled=true] { opacity: .5; }
         /* Finding a fix. */
         #WebClientFixesPage .wcfFixesHead { margin-bottom: .25em; }
         #WebClientFixesPage .wcfSummary { margin: 0 0 1.25em; }
@@ -1139,8 +1140,7 @@
             var status = {};    // the fixes' status as the server last gave it, by fix id
             var stored = null;  // the settings as last loaded or saved
             var visits = 0;     // showing the page and a finished save each count: an answer asked for before them is old, and fills nothing in
-            var unsure = {};    // the switches of a save that failed, by id: it can have reached the server, so the next one writes them too
-            var saving = false; // one save at a time
+            var unsure = {};    // the switches sent to the server, by id, until it says they are saved: a save that failed can have reached it, so the next one writes them too
 
             // A switch changed since the settings were loaded or saved says so.
             function differs(box) { return !!stored && box.checked !== on(stored, box.id); }
@@ -1198,7 +1198,7 @@
                 }
                 var since = offSince();
                 q('wcfAllOff').textContent = !allOff() ? '' : (since ? 'The fixes have been off since ' + day(since) : 'The fixes are off') +
-                    '. Those that keep Jellyfin from deleting your files go by their own switches. Turn on Use the fixes and save to have all of them back.';
+                    '. Those that keep Jellyfin from deleting your files go by their own switches. To have the rest back as their own switches say, turn on Use the fixes and save.';
             }
 
             // Every row, and the notes of the two switches that govern them all: saving either changes every fix's state.
@@ -1250,9 +1250,18 @@
             // The switches to save: those that differ from the settings last loaded or saved, and those of a save that failed.
             function changed() { return SWITCHES.filter(function (id) { return unsure[id] || differs(q(id)); }); }
 
+            // The switches wait for the settings: one changed before they arrive would be put back.
+            function wait(yes) { SWITCHES.forEach(function (id) { q(id).disabled = yes; }); }
+
+            // Save while it saves: one save at a time. Not disabled, which would take the focus from it.
+            var saveButton = q('WebClientFixesForm').querySelector('[type="submit"]');
+            function saving() { return saveButton.getAttribute('aria-disabled') === 'true'; }
+            function setSaving(yes) { saveButton.setAttribute('aria-disabled', yes ? 'true' : 'false'); }
+
             // The settings as the server has them; a switch changed here and not saved stays. sent: what a save just wrote,
             // each switch then as saved or changed since.
             function fill(c, sent) {
+                wait(false);
                 SWITCHES.forEach(function (id) {
                     if (!(id in sent) && !differs(q(id))) { q(id).checked = on(c, id); }
                 });
@@ -1264,6 +1273,7 @@
             page.addEventListener('pageshow', function () {
                 var visit = ++visits;
                 unsure = {};
+                wait(true);
                 stored = null; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 renderAll();
                 Dashboard.showLoadingMsg();
@@ -1306,15 +1316,18 @@
             // Writes the switches changed here over the settings the server has now, so one changed on another device meanwhile
             // stays; the page then shows it.
             function save() {
-                saving = true;
+                setSaving(true);
                 Dashboard.showLoadingMsg();
                 var visit = visits, was = on(stored, 'UseFixes'), sent = {};
                 changed().forEach(function (id) { sent[id] = q(id).checked; });
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     SWITCHES.forEach(function (id) { c[id] = id in sent ? sent[id] : on(c, id); });
+                    if (visit === visits) {
+                        Object.keys(sent).forEach(function (id) { unsure[id] = true; });
+                    }
                     return ApiClient.updatePluginConfiguration(pluginId, c).then(function () { return c; });
                 }).then(function (c) {
-                    saving = false;
+                    setSaving(false);
                     fill(c, visit === visits ? sent : {}); // saved: the rows stop saying they change, before the status comes back
                     visits++;
                     Dashboard.processPluginConfigurationUpdateResult();
@@ -1323,10 +1336,7 @@
                         reload();
                     }
                 }, function () {
-                    saving = false;
-                    if (visit === visits) {
-                        Object.keys(sent).forEach(function (id) { unsure[id] = true; });
-                    }
+                    setSaving(false);
                     Dashboard.hideLoadingMsg();
                     Dashboard.alert('The settings couldn\'t be saved. Check that Jellyfin is running, then save again.');
                 });
@@ -1335,8 +1345,8 @@
             // Save waits until the switches show the stored settings: unloaded, they'd all read as off.
             q('WebClientFixesForm').addEventListener('submit', function (e) {
                 e.preventDefault();
-                if (saving) {
-                    return false; // ignored, and Save not disabled: that would take the focus from it
+                if (saving()) {
+                    return false;
                 }
                 if (stored) {
                     save();

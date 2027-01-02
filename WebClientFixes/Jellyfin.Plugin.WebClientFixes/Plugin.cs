@@ -231,7 +231,19 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         lock (_settingsLock)
         {
-            JsonFile.WriteWhole(ConfigurationFilePath, buffer.ToArray());
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            // First beside it: a full disk then fails there, and the file stays as it was. Not moved over it, which would
+            // replace a link to a file kept elsewhere, and fails for a file mounted on its own (Docker).
+            var trial = ConfigurationFilePath + ".tmp";
+            try
+            {
+                File.WriteAllBytes(trial, buffer.ToArray());
+                File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
+            }
+            finally
+            {
+                File.Delete(trial);
+            }
         }
     }
 

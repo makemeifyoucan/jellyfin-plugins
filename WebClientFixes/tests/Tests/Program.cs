@@ -462,6 +462,11 @@ pagesBackup.OnStartup(new Version(12, 9, 0), pconf);
 pagesBackup.OnStartup(new Version(12, 8, 0), new PluginConfiguration { AutoRetire = false });
 pagesBackup.OnStartup(new Version(12, 9, 1), pconf);
 Check("0.34 retire: ...also when older settings, with AutoRetire off, were put back with the older Jellyfin", S(pagesBackup, "dashboard-pages").Mode == FixMode.Retired, S(pagesBackup, "dashboard-pages").Reason);
+Directory.CreateDirectory(Path.Combine(dir, "pages4"));
+File.WriteAllText(Path.Combine(dir, "pages4", "retirement.json"), "{\"LastJellyfinVersion\": \"12.10.0\", \"Fixes\": {\"dashboard-pages\": {\"Mode\": \"Retired\", \"FixedOn\": \"12.10.0\", \"FixedInApplied\": \"12.9.0\"}}}");
+var pagesSeen = Retirement("pages4", knownPages);
+pagesSeen.OnStartup(new Version(12, 9, 0), pconf);
+Check("0.34 retire: seen fixed on a later Jellyfin than the list names, back on the one it names: retired", S(pagesSeen, "dashboard-pages").Mode == FixMode.Retired, S(pagesSeen, "dashboard-pages").Reason);
 var pagesOff = Retirement("pagesoff", knownPages);
 pagesOff.OnStartup(new Version(12, 9, 0), new PluginConfiguration { AutoRetire = false });
 Check("0.15 retire: with AutoRetire off a FixedIn retires nothing", S(pagesOff, "dashboard-pages").Mode == FixMode.Active);
@@ -4058,6 +4063,18 @@ catch (Exception)
 }
 
 Directory.Delete(unreadableFile + ".tmp");
+if (!OperatingSystem.IsWindows())
+{
+    // A settings file that is a link to one kept elsewhere stays one (a file mounted on its own can't be replaced either).
+    var keptC = Path.Combine(unreadableDir, "kept.xml");
+    File.Move(unreadableFile, keptC);
+    File.CreateSymbolicLink(unreadableFile, keptC);
+    ((IHasPluginConfiguration)pluginC).UpdateConfiguration(((IHasPluginConfiguration)pluginC).Configuration);
+    Check("copies: saved through a link, the file it leads to is written, and nothing is left beside it", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC).Contains("<UseFixes>false<", StringComparison.Ordinal) && !File.Exists(unreadableFile + ".tmp"), new FileInfo(unreadableFile).LinkTarget);
+    File.Delete(unreadableFile);
+    File.Move(keptC, unreadableFile);
+}
+
 Check("copies: a save whose write fails says so and changes nothing: the file whole, the settings and retirement as they were", threwC && File.ReadAllText(unreadableFile) == wholeC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
 await serviceC.StopAsync(default);
 ((IDisposable)serviceC).Dispose();

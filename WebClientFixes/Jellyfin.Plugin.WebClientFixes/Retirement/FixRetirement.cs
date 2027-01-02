@@ -141,6 +141,7 @@ public sealed partial class FixRetirement
                     var fixedOn = ParseVersion(s.FixedOn);
                     if (s.Mode is FixMode.Watching or FixMode.Retired && (fixedOn is null || jellyfin < fixedOn))
                     {
+                        s.FixedInApplied = null;
                         SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}, older than {Display(fixedOn) ?? "the version"} that handled the bug: switched back on");
                     }
                     else if (s.Mode == FixMode.Checking)
