@@ -2,7 +2,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Api;
-using Jellyfin.Plugin.WebClientFixes.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Model.Plugins;
 using Microsoft.Extensions.Hosting;
@@ -22,6 +21,9 @@ public sealed class RetirementService : IHostedService, IDisposable
     private readonly FixLog _log;
     private readonly IServerApplicationHost _host;
     private readonly ILogger<RetirementService> _logger;
+
+    // Telling retirement the settings takes turns, so the last one goes by the newest.
+    private readonly object _settling = new();
     private Timer? _timer;
     private Plugin? _plugin;
 
@@ -41,22 +43,13 @@ public sealed class RetirementService : IHostedService, IDisposable
             return Task.CompletedTask;
         }
 
-        try
-        {
-            _retirement.OnStartup(_host.ApplicationVersion, Plugin.Config);
-        }
-        catch (Exception ex)
-        {
-            // Retirement is a convenience: every fix then simply runs as its switch says.
-            _logger.LogError(ex, "Web Client Fixes: could not check the fixes against the Jellyfin version");
-        }
-
         _plugin = Plugin.Instance;
         if (_plugin is not null)
         {
             _plugin.ConfigurationChanged += OnConfigurationChanged;
         }
 
+        Start();
         _timer = new Timer(_ => Expire(), null, Every, Every);
         _ = Task.Run(PrepareScript);
         return Task.CompletedTask;
@@ -87,15 +80,36 @@ public sealed class RetirementService : IHostedService, IDisposable
         _timer?.Dispose();
     }
 
-    private void OnConfigurationChanged(object? sender, BasePluginConfiguration configuration)
+    // By the settings in force, not the event's: two changes at once can tell of theirs in either order.
+    private void OnConfigurationChanged(object? sender, BasePluginConfiguration configuration) => Settle();
+
+    private void Start() => Try(() =>
+    {
+        // While their file can't be read, Plugin.Config gives the defaults, which would turn on what the user turned off.
+        _retirement.OnStartup(_host.ApplicationVersion, Plugin.SettingsRead ? Plugin.Config : null);
+    });
+
+    private void Settle() => Try(() =>
+    {
+        if (Plugin.SettingsRead)
+        {
+            _retirement.SwitchesChanged(Plugin.Config);
+        }
+    });
+
+    private void Try(Action tell)
     {
         try
         {
-            _retirement.SwitchesChanged(configuration as PluginConfiguration ?? Plugin.Config);
+            lock (_settling)
+            {
+                tell();
+            }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Web Client Fixes: could not note the new settings");
+            // Retirement is a convenience: every fix then simply runs as its switch says.
+            _logger.LogError(ex, "Web Client Fixes: could not check the fixes against the Jellyfin version and the settings");
         }
     }
 

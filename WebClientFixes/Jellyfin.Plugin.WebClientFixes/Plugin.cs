@@ -91,6 +91,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// </summary>
     public static PluginConfiguration Config => Instance?.Settings ?? Defaults;
 
+    /// <summary>Gets a value indicating whether <see cref="Config"/> gives the real settings, not the defaults for a file that can't be read yet.</summary>
+    public static bool SettingsRead => Instance is not { } plugin || Volatile.Read(ref plugin._unreadAt) == 0;
+
     /// <summary>Gets a value indicating whether this copy of the plugin stands aside for another that Jellyfin runs (see the remarks on <see cref="Plugin"/>).</summary>
     public static bool StandsAside => Instance is { } plugin && !plugin.IsCurrent;
 
@@ -192,17 +195,25 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         }
     }
 
-    /// <summary>Takes new settings (the settings page's save), saved with this copy's own serializer.</summary>
+    /// <summary>
+    /// Takes new settings (the settings page's save). Saved first, with this copy's own serializer: when that fails, which the
+    /// page then says, the settings in force stay as they were (Jellyfin's own puts them in force before it writes them, and then tells no one).
+    /// </summary>
     /// <param name="configuration">The new settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
+        ArgumentNullException.ThrowIfNull(configuration);
+        var settings = (PluginConfiguration)configuration;
         lock (_settingsLock)
         {
-            // They are the file's now: a read of the file under way has ended, and none starts again to replace them.
+            // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
+            // place before SettingsRead says so.
+            SaveConfiguration(settings);
+            Configuration = settings;
             Volatile.Write(ref _unreadAt, 0);
         }
 
-        base.UpdateConfiguration(configuration);
+        ConfigurationChanged?.Invoke(this, configuration);
     }
 
     /// <summary>Saves the settings with this copy's own serializer, never Jellyfin's (see the remarks).</summary>
@@ -220,7 +231,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         lock (_settingsLock)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!); // a file's folder, never a root
             File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
         }
     }
@@ -247,6 +258,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     private void ReadAgain()
     {
+        PluginConfiguration? settings;
         lock (_settingsLock)
         {
             if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < ReadAgainAfterMs)
@@ -254,17 +266,18 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 return; // read or saved meanwhile, or tried just now
             }
 
-            if (TryRead(ConfigurationFilePath, out var settings, out _))
-            {
-                Configuration = settings;
-                Volatile.Write(ref _unreadAt, 0);
-                _logger.LogInformation("Web Client Fixes read its settings file at last: its settings are in use now");
-            }
-            else
+            if (!TryRead(ConfigurationFilePath, out settings, out _))
             {
                 Volatile.Write(ref _unreadAt, Environment.TickCount64);
+                return;
             }
+
+            Configuration = settings;
+            Volatile.Write(ref _unreadAt, 0);
+            _logger.LogInformation("Web Client Fixes read its settings file at last: its settings are in use now");
         }
+
+        ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement went by the switches it noted last (FixRetirement.OnStartup)
     }
 
     private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)

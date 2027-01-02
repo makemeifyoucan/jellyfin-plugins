@@ -65,7 +65,7 @@ Check("config: all on by default, in catalogue order", Enabled() == AllIds && st
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
 var fixesSwitched = new List<string>();
 var switchOf = new Dictionary<string, string>();
-foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.PropertyType == typeof(bool) && p.Name != nameof(PluginConfiguration.AutoRetire)))
+foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.PropertyType == typeof(bool) && p.Name is not (nameof(PluginConfiguration.AutoRetire) or nameof(PluginConfiguration.UseFixes))))
 {
     p.SetValue(cfg, false);
     var off = AllIds.Split(',').Except(cfg.EnabledFixes()).ToList();
@@ -457,6 +457,16 @@ pagesDown.OnStartup(new Version(12, 8, 0), pconf);
 Check("0.15 retire: going back below the Jellyfin that fixed it switches it back on", S(pagesDown, "dashboard-pages").Mode == FixMode.Active);
 pagesDown.OnStartup(new Version(12, 9, 1), pconf);
 Check("0.15 retire: ...and up past it again retires it again", S(pagesDown, "dashboard-pages").Mode == FixMode.Retired, S(pagesDown, "dashboard-pages").Reason);
+var pagesBackup = Retirement("pages3", knownPages);
+pagesBackup.OnStartup(new Version(12, 9, 0), pconf);
+pagesBackup.OnStartup(new Version(12, 8, 0), new PluginConfiguration { AutoRetire = false });
+pagesBackup.OnStartup(new Version(12, 9, 1), pconf);
+Check("0.34 retire: ...also when older settings, with AutoRetire off, were put back with the older Jellyfin", S(pagesBackup, "dashboard-pages").Mode == FixMode.Retired, S(pagesBackup, "dashboard-pages").Reason);
+Directory.CreateDirectory(Path.Combine(dir, "pages4"));
+File.WriteAllText(Path.Combine(dir, "pages4", "retirement.json"), "{\"LastJellyfinVersion\": \"12.10.0\", \"Fixes\": {\"dashboard-pages\": {\"Mode\": \"Retired\", \"FixedOn\": \"12.10.0\", \"FixedInApplied\": \"12.9.0\"}}}");
+var pagesSeen = Retirement("pages4", knownPages);
+pagesSeen.OnStartup(new Version(12, 9, 0), pconf);
+Check("0.34 retire: seen fixed on a later Jellyfin than the list names, back on the one it names: retired", S(pagesSeen, "dashboard-pages").Mode == FixMode.Retired, S(pagesSeen, "dashboard-pages").Reason);
 var pagesOff = Retirement("pagesoff", knownPages);
 pagesOff.OnStartup(new Version(12, 9, 0), new PluginConfiguration { AutoRetire = false });
 Check("0.15 retire: with AutoRetire off a FixedIn retires nothing", S(pagesOff, "dashboard-pages").Mode == FixMode.Active);
@@ -771,7 +781,7 @@ Check($"size guard: fixes.js under {ScriptBudgetKb} KB with Brotli", scriptBytes
 var oneLookInScript = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"\bfixed\('([a-z-]+)'").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal));
 Check("0.17.1 catalogue: the fixes fixes.js settles by one look (fixed) are exactly those with a Waiting", oneLookInScript.Length > 0 && oneLookInScript == string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id).Order(StringComparer.Ordinal)), oneLookInScript);
 var pageSwitches = string.Join(",", System.Text.RegularExpressions.Regex.Matches(configPage, "type=\"checkbox\" id=\"(\\w+)\"").Select(m => m.Groups[1].Value));
-Check("catalogue: the settings page has AutoRetire, then every fix's switch once, in catalogue order", pageSwitches == string.Join(",", FixCatalog.All.Select(f => switchOf.GetValueOrDefault(f.Id, "?")).Prepend("AutoRetire")), pageSwitches);
+Check("catalogue: the settings page has UseFixes and AutoRetire, then every fix's switch once, in catalogue order", pageSwitches == string.Join(",", FixCatalog.All.Select(f => switchOf.GetValueOrDefault(f.Id, "?")).Prepend("AutoRetire").Prepend("UseFixes")), pageSwitches);
 // 0.18: each fix's row on the page carries the fix's id, which its status is found by, beside its own switch.
 var pageRows = string.Join(",", System.Text.RegularExpressions.Regex.Matches(configPage, "<div class=\"wcfFix\" data-fix=\"([a-z-]+)\">(?:(?!class=\"wcfFix\").)*?type=\"checkbox\" id=\"(\\w+)\"", System.Text.RegularExpressions.RegexOptions.Singleline).Select(m => m.Groups[1].Value + "=" + m.Groups[2].Value));
 Check("0.18 catalogue: the settings page has a row for every fix, in catalogue order, its id beside its own switch", pageRows == string.Join(",", FixCatalog.All.Select(f => f.Id + "=" + switchOf.GetValueOrDefault(f.Id, "?"))), pageRows);
@@ -1069,6 +1079,10 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     cfg.FixPauseKey = true;
     var restored = await Load("br", TagOf(fewer.Resp));
     Check("0.15 page: ...and back: the page's first ETag again, and the other one no longer answers 304", stale.Resp.StatusCode == HttpStatusCode.NotModified && restored.Resp.StatusCode == HttpStatusCode.OK && TagOf(restored.Resp) == etag && Unbrotli(restored.Raw) == edited && hasTag, $"{stale.Resp.StatusCode} {restored.Resp.StatusCode}");
+    cfg.UseFixes = false;
+    var without = await Load(string.Empty, etag);
+    cfg.UseFixes = true;
+    Check("page: all fixes off: Jellyfin's own page, in full to a device that has the edited one", without.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(without.Raw) == bigPage, $"{without.Resp.StatusCode}");
     var reload = await Load("gzip, deflate, br, zstd", etag);
     Check("0.15 page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control", reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp) && reload.Resp.Headers.CacheControl?.NoCache == true && hasTag, $"{reload.Resp.StatusCode} {reload.Raw.Length} B {reload.Resp.Headers.CacheControl}");
     var listed = await Load("br", "\"older\", " + etag);
@@ -1238,6 +1252,11 @@ using (var parentalHttp = new HttpClient())
     cfg.FixParentalRefusal = true;
     var switchedOn = await Ask(kid);
     Check("0.17 parental: switched off: a bare 403, nobody looked up; back on, no restart: ParentalControl", switchedOff == bare && world.Lookups == lookups + 1 && switchedOn == refused && Stepped() == 4, $"{switchedOff} {switchedOn}");
+    cfg.UseFixes = false;
+    lookups = world.Lookups;
+    var allOff = await Ask(kid);
+    cfg.UseFixes = true;
+    Check("parental: all fixes off: a bare 403, nobody looked up", allOff == bare && world.Lookups == lookups && Stepped() == 4, $"{allOff}");
     var marked = await Ask(kid, code: "ParentalControl");
     var otherCode = await Ask(kid, code: "SomethingElse");
     Check("0.17 parental: a code Jellyfin gave is kept as it is (ParentalControl once, another code untouched), not counted", marked == refused && otherCode == (HttpStatusCode.Forbidden, "SomethingElse") && Stepped() == 4, $"{marked} {otherCode}");
@@ -2282,8 +2301,10 @@ using (var dfHttp = new HttpClient())
     var dfBug = await DfTry("bug", home);
     Check("delete-folder: switched off, the bug: the folder goes, other videos and photos with it", dfBug == "gone" && DfStepped() == 0, dfBug);
     cfg.FixDeleteFolder = true;
-    var dfHome = await DfTry("home", home);
-    Check("delete-folder: other videos and photos in the folders below stay; the video and its subtitles go; counted", dfHome == "Photos/Beach/1.jpg,Videos/Holiday.mp4" && DfStepped() == 1, $"{dfHome} stepped {DfStepped()}");
+    cfg.UseFixes = false;
+    var dfHome = await DfTry("home", home); // it stays on with all fixes off: the same below, with them on
+    cfg.UseFixes = true;
+    Check("delete-folder: other videos and photos in the folders below stay, with all fixes off too (it protects files); the video and its subtitles go; counted", dfHome == "Photos/Beach/1.jpg,Videos/Holiday.mp4" && DfStepped() == 1, $"{dfHome} stepped {DfStepped()}");
     var dfPhoto = await DfTry("photo", "Clip.mp4", "beach.jpg");
     var dfPaper = await DfTry("paper", "Clip.mp4", "Letters/a.pdf");
     var dfHidden = await DfTry("hidden", "Clip.mp4", ".private/a.mp4");
@@ -3015,6 +3036,10 @@ await using (var rsProvider = rsServices.BuildServiceProvider())
     cfg.FixRemoteSessions = false;
     var rsOff = await Next(may);
     cfg.FixRemoteSessions = true;
+    cfg.UseFixes = false;
+    var rsAllOff = await Next(may);
+    cfg.UseFixes = true;
+    Check("remote-sessions: all fixes off: the bug", rsAllOff == "of-may", rsAllOff);
     var rsOn = await Next(may);
     Check("remote-sessions: switched off, the bug; back on, no restart: added", rsOff == "of-may" && rsOn.Contains("phone", StringComparison.Ordinal), $"{rsOff} {rsOn}");
 
@@ -3124,6 +3149,7 @@ await PluginScriptsTests.Run((name, ok, detail) => Check(name, ok, detail), id =
 
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
+AllOffTests.Run((name, ok, detail) => Check(name, ok, detail), (name, clock) => Retirement("alloff-" + name, clock: clock), dir);
 LongIdTests.Run((name, ok, detail) => Check(name, ok, detail), Retirement("late-stop"));
 
 // ---------------- app-script-cache on the server: the Android app's main script request with a new URL at every start
@@ -3499,6 +3525,21 @@ var notTheirs = favService.Remembered == 0;
 play5.Stop();
 favSessions.Remove(tablet);
 Check("0.17.1 favorite: a favourite set for a song another user plays: not remembered, nothing done", notTheirs && fav.IsFavorite(listener, song5) && FavStepped() == 2);
+
+// All fixes off: the bug, and what was remembered is forgotten.
+var song5a = Guid.NewGuid();
+var play5a = new Playback(fav, listener, phone, song5a);
+fav.MarkFavorite(listener, song5a, true);
+var remembered = favService.Remembered;
+cfg.UseFixes = false;
+play5a.Stop();
+var song5b = Guid.NewGuid();
+var play5b = new Playback(fav, listener, phone, song5b);
+fav.MarkFavorite(listener, song5b, true);
+play5b.Progress(10);
+Check("favorite: all fixes off: left alone, and what was remembered forgotten", remembered == 1 && !fav.IsFavorite(listener, song5b) && favService.Remembered == 0 && FavStepped() == 2);
+cfg.UseFixes = true;
+Saves();
 
 // Switched off: the bug (the world reproduces it); back on, no restart: put back.
 cfg.FixPlayingFavorite = false;
@@ -3980,10 +4021,51 @@ Check("copies: a settings file that can't be read: the defaults, logged once, th
 File.Copy(readableFile, unreadableFile, true);
 var beforeMinute = OffIn(copyC);
 var unreadAt = In(copyC, typeof(Plugin)).GetField("_unreadAt", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+var toldC = new List<MediaBrowser.Model.Plugins.BasePluginConfiguration>();
+pluginC.GetType().GetProperty("ConfigurationChanged")!.SetValue(pluginC, new EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>((_, c) => toldC.Add(c)));
+// Retirement, in a server whose fixes were all off before it stopped: the defaults don't turn them on.
+var offSince = new DateTime(2027, 1, 5, 9, 0, 0, DateTimeKind.Utc);
+var retireFileC = Path.Combine(unreadableDir, "retirement.json");
+File.WriteAllText(retireFileC, "{\"LastJellyfinVersion\": \"12.4.0\", \"OffSince\": \"2027-01-05T09:00:00Z\", \"Switches\": {\"pause-key\": false}}");
+File.WriteAllText(unreadableFile, File.ReadAllText(readableFile).Replace("<UseFixes>true<", "<UseFixes>false<", StringComparison.Ordinal));
+var (retireTypeC, serviceTypeC, logTypeC) = (In(copyC, typeof(FixRetirement)), In(copyC, typeof(RetirementService)), In(copyC, typeof(FixLog)));
+var retireC = Activator.CreateInstance(retireTypeC, retireFileC, NullLogger.Instance, (Func<DateTime>)(() => now), null)!;
+var serviceC = (Microsoft.Extensions.Hosting.IHostedService)Activator.CreateInstance(serviceTypeC, retireC, Activator.CreateInstance(logTypeC, NullLogger.Instance, null, (Func<string?>)(() => null)),
+    Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersion" ? new Version(12, 5, 0) : null), LoggerFor(serviceTypeC, new List<string>()))!;
+DateTime? OffSinceC() => (DateTime?)retireTypeC.GetProperty(nameof(FixRetirement.OffSince))!.GetValue(retireC);
+string VersionC() => (string)retireTypeC.GetProperty(nameof(FixRetirement.JellyfinVersion))!.GetValue(retireC)!;
+await serviceC.StartAsync(default);
+var waitedC = OffSinceC() == offSince && VersionC() == "12.5.0";
 unreadAt.SetValue(pluginC, (long)unreadAt.GetValue(pluginC)! - 61_000); // a minute later
 Check("copies: ...read again a minute later, once it can be: its settings, and said so",
-    beforeMinute.Length == 0 && OffIn(copyC) == "FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
+    beforeMinute.Length == 0 && OffIn(copyC) == "UseFixes,FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
     beforeMinute + " " + string.Join(" | ", linesC));
+Check("copies: ...and told as a save is, once: retirement went by the switches it noted last", toldC.Count == 1 && ReferenceEquals(toldC[0], ((IHasPluginConfiguration)pluginC).Configuration), $"{toldC.Count}");
+
+Check("all off: settings that can't be read at start-up: retirement goes by those it noted last, the fixes still off since then", waitedC && OffSinceC() == offSince && VersionC() == "12.5.0", $"{waitedC} {OffSinceC()} {VersionC()}");
+// A change told late, after a newer one: it goes by the settings in force.
+var staleC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
+((EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>)pluginC.GetType().GetProperty("ConfigurationChanged")!.GetValue(pluginC)!)(pluginC, staleC);
+Check("all off: a change told after a newer one: retirement goes by the settings in force", OffSinceC() == offSince, $"{OffSinceC()}");
+// A save whose write fails changes nothing in force, as the page then says.
+var writtenC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
+File.Move(unreadableFile, unreadableFile + ".aside");
+Directory.CreateDirectory(unreadableFile);
+var threwC = false;
+try
+{
+    ((IHasPluginConfiguration)pluginC).UpdateConfiguration(writtenC);
+}
+catch (Exception)
+{
+    threwC = true;
+}
+
+Directory.Delete(unreadableFile);
+File.Move(unreadableFile + ".aside", unreadableFile);
+Check("copies: a save whose write fails says so and changes nothing: the settings and retirement as they were", threwC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
+await serviceC.StopAsync(default);
+((IDisposable)serviceC).Dispose();
 
 File.WriteAllText(unreadableFile, "garbage");
 linesC.Clear();
@@ -3999,6 +4081,8 @@ linesC.Clear();
 NewC(noFileDir);
 Check("copies: no settings file yet: the defaults, nothing logged or written", OffIn(copyC).Length == 0 && linesC.Count == 0 && Directory.GetFileSystemEntries(noFileDir, "*", SearchOption.AllDirectories).Length == 0,
     OffIn(copyC) + " " + string.Join(" | ", linesC));
+((IHasPluginConfiguration)runningC!).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)savedC);
+Check("copies: ...and the first save makes it, and its folder", OffIn(copyC) == "FixStalePlayer" && File.ReadAllText(Path.Combine(noFileDir, "plugins", "configurations", "Jellyfin.Plugin.WebClientFixes.xml")).Contains("<FixStalePlayer>false<", StringComparison.Ordinal), OffIn(copyC));
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
