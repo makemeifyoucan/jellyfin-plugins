@@ -65,6 +65,11 @@ test('next-repeat', async check => {
     const two = await repeating('f=next-twice,next-repeat');
     two.next(); await wait(20); two.next(); await two.settle();
     check('next-repeat: with next-twice on, two quick Nexts end two songs on', two.place() === 2 && two.loads() === 'song1,song2,song3' && two.pm.getRepeatMode() === 'RepeatOne' && appliedCount(two.w, 'next-twice') === 1 && quiet(two), two.detail());
+    for (const [keys, at, place] of [['N', 1, 2], ['NN', 1, 3], ['n', 1, 2], ['PP', 2, 0], ['NP', 1, 1]]) { // the song ends, and is on its way again
+        const again = await repeating('f=next-stop,skipped-load,next-twice,next-repeat', { at });
+        await again.ends(); await again.press(keys); await again.settle();
+        check('next-repeat: with next-twice on, ' + keys + ' as the song that ended loads again: each press counts', again.place() === place && quiet(again), again.detail());
+    }
     const together = 'f=next-stop,early-pause,stale-player,skipped-load,next-twice,next-repeat';
     const stop = await repeating(together);
     stop.next(); await wait(20); stop.pm.stop(); await stop.settle();

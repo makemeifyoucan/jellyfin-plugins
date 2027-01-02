@@ -1,3 +1,10 @@
+/*
+ * A number for each play, in the order they were asked for:
+ *   shared: a number for each play: what it is for, which play is the newest
+ *   a number for each play: its three steps
+ *   a number for each play: a press's, and Jellyfin's own next item
+ *   a number for each play: the hooks
+ */
 // ================================================================== shared: a number for each play
 //
 // jellyfin-web ties no stream to the playbackManager.play that asked for it: of two picks made one after the other, a
@@ -376,12 +383,19 @@ function pressOptions(n, options, begun) {
     });
 }
 
-// A call of one of those three (name; args: its arguments), run by run. Jellyfin's own names no player.
-function numberPress(pm, name, args, run) {
-    var end = name === 'nextTrack' && !args[0] ? ownNext : null;
+// At a call of playbackManager's name, naming player or none: the item's end it is Jellyfin's own Next for, which names
+// no player, or null. That end is over once the call has run: the fixes that step into nextTrack all ask.
+function ownNextAsked(name, player) {
+    var end = name === 'nextTrack' && !player ? ownNext : null;
     if (end) {
-        ownNext = null;
+        Promise.resolve().then(function () { ownNext = null; });
     }
+    return end;
+}
+
+// A call of one of those three (name; args: its arguments), run by run.
+function numberPress(pm, name, args, run) {
+    var end = ownNextAsked(name, args[0]);
     var item = playsHere(pm) && attempt(name, queueItemAsked, [pm, name, args[0]]), options = item && item.playOptions;
     if (!item || (options && options.aspectRatio === 'cover')) {
         return run();
@@ -469,6 +483,21 @@ if (on['skipped-load'] || on['next-stop']) {
         }
         onPlaybackEvent(pm, 'playbackcancelled', noteCancelled);
     });
+}
+
+// Jellyfin's own next item told from a press of Next, for those, next-twice and early-pause.
+if (on['skipped-load'] || on['next-stop'] || on['next-twice'] || on['early-pause']) {
+    withPlaybackManager(function (pm) {
+        onPlaybackEvent(pm, 'playbackstop', function (e, info) {
+            // Only an item's end names what comes next in its state too (3463, 3574); a pick's or Next's own stop names
+            // the item about to play. The next one's in another player, a second playbackstop follows its nextTrack,
+            // with the same state (3602-3608).
+            if (info && info.state && info.state.NextItem && !info.state.__wcfEnded) {
+                info.state.__wcfEnded = true;
+                ownNextComes();
+            }
+        });
+    });
     whenSet('ApiClient', function (client) { // on its class: each server has an API client of its own
         afterMethod(Object.getPrototypeOf(client), 'getCurrentUser', null, userAsked);
     });
@@ -478,15 +507,10 @@ if (on['skipped-load'] || on['next-stop']) {
 if (on['skipped-load'] || on['next-stop'] || on['server-wait']) {
     withPlaybackManager(function (pm) {
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
-            // Only an item's end names what comes next in its state too (3463, 3574); a pick's or Next's own stop names
-            // the item about to play, asked about already (3643).
+            // An item's end alone names what comes next in its state too (above); a pick's or Next's own stop names the
+            // item about to play, asked about already (3643).
             var next = info && info.state && info.state.NextItem;
             askedAhead = (next && next.playOptions) || null;
-            // The next one's in another player, a second playbackstop follows its nextTrack, with the same state (3602-3608).
-            if (next && !info.state.__wcfEnded && (on['skipped-load'] || on['next-stop'])) {
-                info.state.__wcfEnded = true;
-                attempt('playbackstop', ownNextComes, []);
-            }
             Promise.resolve().then(function () { askedAhead = null; });
             reported(info);
         });

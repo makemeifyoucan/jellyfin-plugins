@@ -32,13 +32,19 @@ public sealed class HealthReport
     /// <summary>Gets or sets the scheduled tasks whose last result couldn't be read: failed or not isn't known.</summary>
     public List<UnreadTask> UnreadTasks { get; set; } = new();
 
-    /// <summary>Gets or sets a value indicating whether the log wasn't read in time (its drive or share is slow, or doesn't answer).</summary>
+    /// <summary>Gets or sets a value indicating whether the log wasn't read in time: its drive or share is slow (LogSlow), or doesn't answer.</summary>
     public bool LogTimedOut { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether that read goes on, as its drive or share does answer: a later look has it.</summary>
+    public bool LogSlow { get; set; }
 
     public List<LogGroup> LogErrors { get; set; } = new();
 
     /// <summary>Gets or sets the fatal entries read of the log's last 24 hours, counted before LogErrors is cut to the latest groups.</summary>
     public int LogFatal { get; set; }
+
+    /// <summary>Gets or sets when the earlier look began whose read of the log this one has, or null when it has its own.</summary>
+    public DateTime? LogReadUtc { get; set; }
 
     /// <summary>Gets or sets when the newest log entry read was written, or null when none was.</summary>
     public DateTime? LogNewestUtc { get; set; }

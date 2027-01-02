@@ -219,11 +219,12 @@ test('early-pause', async check => {
 test('early-pause', async check => {
     // Rule 2: a Pause between an item's end and the next one, which Jellyfin's own nextTrack doesn't drop, nor the
     // second playbackstop when the next item plays in another player.
-    const gap = async (fixes, items) => {
+    const gap = async (fixes, items, then = () => {}) => {
         const r = await earlyPauses(fixes), list = items(r), [from, to] = list.map(r.playerFor);
         await r.playing(list);
         await r.ends(from);
         r.pm.pause();
+        then(r, from);
         await r.user();
         await r.arrive();
         return Object.assign(r, { to });
@@ -232,6 +233,10 @@ test('early-pause', async check => {
     const [song, film, off] = await Promise.all([gap(['early-pause'], songs), gap(['early-pause'], mixed), gap('f=', songs)]);
     check('early-pause: a Pause between a song\'s end and the next song, or the next video: it comes paused, counted once', song.pm.starts[1] === 'song2 paused' && film.pm.starts[1] === 'film2 paused' && [song, film].every(r => r.to.quiet && r.count() === 1),
         song.pm.starts.join() + ' | ' + film.pm.starts.join());
+    for (const fixes of ['early-pause', 'early-pause,next-stop,skipped-load,next-twice']) {
+        const next = await gap(fixes.split(','), songs, (r, from) => r.pm.nextTrack(from));
+        check('early-pause: ' + fixes + ': ...the user\'s Next after that Pause: the next song plays', next.pm.starts[1] === 'song2 playing' && !next.to.quiet, next.pm.starts.join());
+    }
     check('early-pause: ...off: the next song plays', off.pm.starts[1] === 'song2 playing' && !off.to.quiet, off.pm.starts.join());
 });
 test('early-pause', async check => {
