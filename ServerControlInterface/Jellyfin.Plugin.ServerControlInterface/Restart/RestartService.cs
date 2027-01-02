@@ -124,7 +124,7 @@ public sealed class RestartService : IHostedService, IDisposable
     public Task StopAsync(CancellationToken cancellationToken)
     {
         Timers.Stop(_timer);
-        return Task.CompletedTask;
+        return History.FinishAsync(); // not cut short: see OnStopping
     }
 
     public void Dispose()
@@ -445,6 +445,9 @@ public sealed class RestartService : IHostedService, IDisposable
 
             record.AtUtc = DateTime.UtcNow;
             record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
+
+            // Waited for, however long the drive takes, as each service's last save is: Jellyfin restarts in this process,
+            // and one that landed later would be read as the record of the next stop.
             History.WriteStopping(record);
         }
         catch (Exception ex)

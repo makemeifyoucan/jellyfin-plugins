@@ -220,7 +220,7 @@ does a task that goes on failing, through a restart of Jellyfin too (unless Jell
 whether it succeeded meanwhile isn't known, so its next failure is told). While a drive or share doesn't answer, the card
 keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin waiting for a
 restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own, but a change to it
-that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the settings: no check
+that couldn't be saved, or whose save takes long, is a finding here) and the log's errors (only on the page). Turned off in the settings: no check
 in the background, and no card. Each check asks every library folder whether it is there and how much room is left, as
 Jellyfin's dashboard does when it opens: if disks or a NAS set to sleep stop sleeping once the alerts are on, turn them
 off.
@@ -375,12 +375,21 @@ Dashboard › Server Control Interface, under *Maintenance mode*: a message for 
 and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Turn on maintenance mode**.
 
 - **What's playing** either stops at once, with the message on the viewer's screen, or **can finish**: each device
-  playing keeps going until that item ends (a pause is fine), told it can finish; the next item is refused. A Chromecast
-  finishes too: its streams come with the sign-in of the phone that started it, so the item being finished can be
-  streamed on any device with that viewer's sign-in.
+  playing keeps going until that item ends (a pause is fine, but a Chromecast's only for 7 to 12 minutes: it says
+  nothing while it is paused, and Jellyfin then takes the item as ended), told it can finish; the next item is refused.
+  Only the sign-in that is playing gets through: the same viewer's other devices are refused (but not for what was only
+  just starting then: which sign-in plays isn't known yet, so any of that viewer's can stream that item to its end). A
+  Chromecast finishes too. It plays with the sign-ins of the phones and browsers that speak to it, and nothing tells
+  which its stream goes by, so that viewer's other devices can stream the same item until it ends, and nothing else.
+  (Changing its audio or subtitles, or seeking in a converted stream, from a phone or browser that wasn't on it before
+  maintenance is refused.)
 - **While it's on**, only administrators can use Jellyfin. Everyone else's apps get Jellyfin's own "access is
   restricted" answer (the one a parental access schedule gives), and signing in says "You are not authorized to access
-  the server at this time". Nobody is signed out.
+  the server at this time" (Quick Connect is refused too). Nobody is signed out, except an app where a viewer signs in
+  with a Quick Connect code that was allowed before maintenance, or through another plugin's sign-in page: Jellyfin has
+  then replaced the sign-in it had before it can be refused. A wrong password gets Jellyfin's usual answer, and counts
+  as a failed sign-in. An app that asks for a stream without a sign-in, as Android's external players do, still gets it,
+  as Jellyfin gives it to anyone: nothing tells an administrator's from a viewer's.
 - **In the web client and the Android app**, viewers see a maintenance screen with your message (and until when). It
   asks every 10 seconds whether it's over (not while it's in the background: it asks once it's shown again), then
   returns to the page they were on, still signed in. The sign-in page says maintenance is on before anyone tries, until
@@ -390,6 +399,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
   Dashboard › Activity records when it went on and off, and who did it. When a change to it couldn't be saved (a full
   disk, say), the settings page and the health alerts say what a restart would undo, and it is tried again every minute.
+  They say so too while a save takes long (a slow drive): Jellyfin waits for it as it stops, but a crash doesn't,
+  nor a container that is given too little time to stop.
 
 ## How it works
 
@@ -408,12 +419,19 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   script, wait for Jellyfin's start to be complete, for 30 seconds at most. A page sent before that asks for the script
   by an address without the version, which no device keeps, so that a device that has the script already waits as well.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
-  on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
-  `X-Sci-Maintenance`, with when maintenance began) unless it is an administrator's, an API key's, from a device
-  finishing its item, or for that item's stream (`/Videos/{id}/`, `/Audio/{id}/`), either with the sign-in of the viewer
-  finishing it. Always let through: the web client's files, the plugin's own endpoints, the public server info and
-  branding, signing out, and `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it loads,
-  and would forget the sign-in if refused). The state is kept in `plugins/configurations/ServerControlInterface/maintenance.json`.
+  on, who asks is looked up in Jellyfin for each request, and one with a sign-in is refused (403,
+  `X-Application-Error-Code: ParentalControl`, marked `X-Sci-Maintenance`, with when maintenance began) unless it is an
+  administrator's, an API key's, or one a finishing device plays with: from that device, or for its item's stream
+  (`/Videos/{id}/`, `/Audio/{id}/`; a Chromecast's with any sign-in of its user's). Jellyfin's sessions don't hold their
+  sign-in, so the plugin notes it from each playback report, with maintenance mode off too (in memory only). Until an
+  item's first report, that is any of its viewer's, and stays so for an item that was starting as maintenance came on.
+  That device's progress reports pass with any sign-in of its user's: a Chromecast reports with that of the phone or
+  browser that spoke to it last. When Jellyfin can't look a sign-in up, the answer is 503. Always let through: the web
+  client's files, the plugin's own endpoints, the public server info and branding, asking for a Quick Connect code,
+  signing out, and `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it loads, and would
+  forget the sign-in if refused). Signing in is checked by a filter on every action declared to answer with a sign-in,
+  once Jellyfin has read the request: Jellyfin's own before they give one, another plugin's by its answer. The state is
+  kept in `plugins/configurations/ServerControlInterface/maintenance.json`.
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
   file cache the kernel can take back, as Docker counts it). Health uses Jellyfin's own storage report, its scheduled
@@ -561,5 +579,5 @@ two of the shared films (which marks them played for that viewer alone, a user o
 viewer's playing device got the message and the stop command, that the server refuses the viewer's sign-in, requests and
 streams but not the web client or the administrator, that the viewer's open page shows the maintenance screen and the
 sign-in page the notice, that it stays on through a restart, and that turning it off from the corner card returns the
-viewer's page, still signed in. Then it checks *Can finish* (the playing device gets in until it plays another item) and
-the activity log.
+viewer's page, still signed in. Then it checks *Can finish* (the playing device, and one that reports as a
+Chromecast does, get in until they play another item, and the viewer's other sign-ins don't) and the activity log.

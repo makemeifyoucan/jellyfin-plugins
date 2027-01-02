@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
@@ -11,6 +12,7 @@ using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Session;
@@ -26,15 +28,22 @@ namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 /// </summary>
 public sealed class MaintenanceService : IHostedService, IDisposable
 {
+    /// <summary>A write that takes this long is told as still under way.</summary>
+    private static readonly TimeSpan SavingLong = TimeSpan.FromSeconds(15);
+
     private readonly ISessionManager _sessions;
     private readonly IUserManager _users;
     private readonly IActivityManager _activity;
     private readonly ILogger<MaintenanceService> _logger;
     private readonly object _lock = new();
-    private readonly string _path;
+
+    // maintenance.json. Every refusal and every check of a request takes _lock, so nothing is written under it.
+    private readonly StateFile<MaintenanceState> _file;
+
+    // The token each session last reported the item it plays with. Jellyfin keeps the sessions: these go with their session.
+    private readonly ConditionalWeakTable<SessionInfo, SignIn> _signIns = new();
+
     private MaintenanceState _state;
-    private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept() as maintenance.json holds it
-    private DateTime _saveTriedUtc;
     private volatile bool _on;
     private long _refused;
     private Timer? _timer;
@@ -45,16 +54,15 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _users = users;
         _activity = activity;
         _logger = logger;
-        _path = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
-        _state = JsonStateFile.Read<MaintenanceState>(_path, logger, "maintenance mode starts off") ?? new MaintenanceState();
+        var path = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
+        _state = JsonStateFile.Read<MaintenanceState>(path, logger, "maintenance mode starts off") ?? new MaintenanceState();
 
         // A file edited by hand can hold null where the rest of the code expects a value (and Jellyfin wouldn't start
         // with this service throwing: both startup filters need it).
-        _state.Finishing = new List<FinishingDevice>(); // a restart ended their playback
         _state.Message = MaintenanceRules.CleanMessage(_state.Message); // null or empty: the default, as TurnOnAsync stores it
         _state.Mode = _state.Mode == "finish" ? "finish" : "now";
         _on = _state.On;
-        _saved = Kept();
+        _file = new StateFile<MaintenanceState>(path, _state.Copy(), Copied, logger);
     }
 
     /// <summary>Gets a value indicating whether maintenance mode is on: read on every request, so without a lock.</summary>
@@ -79,7 +87,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     public Task StopAsync(CancellationToken cancellationToken)
     {
         Timers.Stop(_timer);
-        return Task.CompletedTask;
+        return _file.FinishAsync(); // not cut short: see RestartService.OnStopping
     }
 
     public void Dispose() => _timer?.Dispose();
@@ -87,11 +95,31 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     public void CountRefused() => Interlocked.Increment(ref _refused);
 
     /// <summary>Whether a request passes while maintenance mode is on: <see cref="MaintenanceRules.Passes"/>, with the devices finishing now.</summary>
-    public bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem)
+    /// <param name="who">Who asks, as Jellyfin says.</param>
+    /// <param name="method">The request's method.</param>
+    /// <param name="relativePath">Its path (<see cref="MaintenanceRules.Relative(string, string?)"/>).</param>
+    public bool Passes(AuthorizationInfo who, string method, string relativePath)
+    {
+        var privileged = who.IsApiKey || IsAdministrator(who.User);
+        lock (_lock)
+        {
+            // Over, when it ended while Jellyfin was asked who this is.
+            return !_state.On || MaintenanceRules.Passes(who, privileged, method, relativePath, _state.Finishing);
+        }
+    }
+
+    /// <summary>Whether a sign-in of this user's is refused. Asked once it is known whose it is: that can take seconds.</summary>
+    public bool Refuses(User? user) => IsOn && !IsAdministrator(user);
+
+    /// <summary>A session reported its playback with this token: the sign-in it plays with (<see cref="PlayingSignIns"/>).</summary>
+    public void NoteSignIn(SessionInfo session, string token)
     {
         lock (_lock)
         {
-            return MaintenanceRules.Passes(signedIn, privileged, deviceId, userId, streamItem, _state.Finishing);
+            if (session.NowPlayingItem is { } item)
+            {
+                _signIns.AddOrUpdate(session, new SignIn(item.Id, token));
+            }
         }
     }
 
@@ -99,6 +127,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     {
         lock (_lock)
         {
+            var (unsaved, saving, unsavedSinceUtc) = Unsaved();
             return new MaintenanceLine
             {
                 On = _state.On,
@@ -108,7 +137,9 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 By = _state.On ? _state.By : null,
                 UntilUtc = _state.On ? _state.UntilUtc : null,
                 Finishing = _state.Finishing.Select(f => f.Name).ToList(),
-                Unsaved = Unsaved(),
+                Unsaved = unsaved,
+                Saving = saving,
+                UnsavedSinceUtc = unsavedSinceUtc,
                 Refused = Interlocked.Read(ref _refused)
             };
         }
@@ -149,31 +180,23 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         var finish = mode == "finish";
         var viewers = SessionMessages.Active(_sessions).Where(s => !IsAdministrator(s.UserId == Guid.Empty ? null : _users.GetUserById(s.UserId))).ToList();
         bool wasOn;
+        Task saving;
         lock (_lock)
         {
             wasOn = _state.On;
-            _state.On = true;
-            _state.Message = text;
-            _state.UntilUtc = untilUtc;
             if (!wasOn)
             {
+                _state.Finishing = finish ? Finishing(viewers, now) : []; // first: nothing has changed should it throw
                 _state.Mode = finish ? "finish" : "now";
                 _state.SinceUtc = now;
                 _state.By = by;
-                _state.Finishing = finish
-                    ? viewers.Where(s => s.NowPlayingItem is not null && !string.IsNullOrEmpty(s.DeviceId)).Select(s => new FinishingDevice
-                    {
-                        DeviceId = s.DeviceId,
-                        UserId = s.UserId,
-                        ItemId = s.NowPlayingItem.Id.ToString("N"),
-                        Name = $"{s.UserName} on {s.DeviceName}: {s.NowPlayingItem.Name}",
-                        LastSeenUtc = now
-                    }).ToList()
-                    : new List<FinishingDevice>();
             }
 
+            _state.On = true;
+            _state.Message = text;
+            _state.UntilUtc = untilUtc;
             _on = true;
-            Save();
+            saving = _file.SaveAsync(); // awaited at the end: the viewers are refused from now on, so each is told, and stopped, now
         }
 
         if (!wasOn)
@@ -185,8 +208,13 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             // would be skipped (telling and stopping each go on past a failure, failing at once).
             foreach (var s in viewers)
             {
+                if (!IsOnSince(now))
+                {
+                    break; // turned off meanwhile
+                }
+
                 await SessionMessages.SendAsync(_sessions, s, "Maintenance", finish && s.NowPlayingItem is not null ? text + " You can finish what you're watching." : text, 20000, _logger).ConfigureAwait(false);
-                if (!finish && s.NowPlayingItem is not null)
+                if (!finish && s.NowPlayingItem is not null && IsOnSince(now)) // asked again: the message can take its time
                 {
                     try
                     {
@@ -200,11 +228,46 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             }
         }
 
+        await saving.ConfigureAwait(false);
         return Line();
+    }
+
+    // What each viewer's device plays. Under the lock. A session's item can go at any moment (its playback ends), so it is read
+    // once.
+    private List<FinishingDevice> Finishing(List<SessionInfo> viewers, DateTime now)
+    {
+        var finishing = new List<FinishingDevice>();
+        foreach (var s in viewers)
+        {
+            if (s.NowPlayingItem is { } item && !string.IsNullOrEmpty(s.DeviceId))
+            {
+                finishing.Add(new FinishingDevice
+                {
+                    DeviceId = s.DeviceId,
+                    UserId = s.UserId,
+                    Token = _signIns.TryGetValue(s, out var signIn) && signIn.ItemId == item.Id ? signIn.Token : null,
+                    Shared = MaintenanceRules.IsShared(s.Client),
+                    ItemId = item.Id.ToString("N"),
+                    Name = $"{s.UserName} on {s.DeviceName}: {item.Name}",
+                    LastSeenUtc = now
+                });
+            }
+        }
+
+        return finishing;
+    }
+
+    private bool IsOnSince(DateTime sinceUtc)
+    {
+        lock (_lock)
+        {
+            return _state.On && _state.SinceUtc == sinceUtc;
+        }
     }
 
     public async Task<MaintenanceLine> TurnOffAsync(string? by, Guid byUserId)
     {
+        Task saving;
         lock (_lock)
         {
             if (!_state.On)
@@ -212,21 +275,22 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 return Line();
             }
 
-            SwitchOff();
+            saving = SwitchOffAsync();
         }
 
-        await NoteOffAsync(by, byUserId).ConfigureAwait(false);
+        await NoteOffAsync(by, byUserId).ConfigureAwait(false); // before the save: "on" again meanwhile is noted after it
+        await saving.ConfigureAwait(false);
         return Line();
     }
 
-    // Under the lock.
-    private void SwitchOff()
+    // Under the lock. The task is its save.
+    private Task SwitchOffAsync()
     {
         _state.On = false;
         _state.Finishing.Clear();
         _state.UntilUtc = null;
         _on = false;
-        Save();
+        return _file.SaveAsync();
     }
 
     private async Task NoteOffAsync(string? by, Guid byUserId)
@@ -246,15 +310,8 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 return;
             }
 
-            lock (_lock)
-            {
-                // A change that couldn't be saved (a full disk, say), once it can be: each try that fails is an error in the log.
-                if (Unsaved() is not null && DateTime.UtcNow - _saveTriedUtc >= TimeSpan.FromMinutes(1))
-                {
-                    Save();
-                }
-            }
-
+            // A change that couldn't be saved (a full disk, say), once it can be: each try that fails is an error in the log.
+            _file.Retry(TimeSpan.FromMinutes(1));
             if (!_on)
             {
                 return;
@@ -268,19 +325,22 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 expired = MaintenanceRules.Expired(_state, DateTime.UtcNow);
                 if (expired)
                 {
-                    SwitchOff();
+                    _ = SwitchOffAsync();
                 }
                 else if (_state.Finishing.Count > 0)
                 {
-                    var playing = _sessions.Sessions.Where(s => s.NowPlayingItem is not null).Select(s => (s.DeviceId, s.UserId, s.NowPlayingItem.Id.ToString("N"))).ToList();
-                    var done = MaintenanceRules.Prune(_state.Finishing, playing, DateTime.UtcNow);
-                    if (done.Count > 0)
+                    var playing = new List<(string DeviceId, Guid UserId, string ItemId)>();
+                    foreach (var s in _sessions.Sessions)
                     {
-                        Save();
-                        foreach (var d in done)
+                        if (s.NowPlayingItem is { } item) // read once, as in Finishing
                         {
-                            _logger.LogInformation("Server Control Interface: {Device} finished; maintenance mode keeps it out now", d.Name);
+                            playing.Add((s.DeviceId, s.UserId, item.Id.ToString("N")));
                         }
+                    }
+
+                    foreach (var d in MaintenanceRules.Prune(_state.Finishing, playing, DateTime.UtcNow))
+                    {
+                        _logger.LogInformation("Server Control Interface: {Device} finished; maintenance mode keeps it out now", d.Name);
                     }
                 }
             }
@@ -309,26 +369,34 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     }
 
     // What a restart brings back of the state.
-    private (bool On, string Message, DateTime? UntilUtc) Kept() => (_state.On, _state.Message, _state.UntilUtc);
+    private static (bool On, string Message, DateTime? UntilUtc) Kept(MaintenanceState state) => (state.On, state.Message, state.UntilUtc);
 
-    // Under the lock, as Save is. What a restart would undo, in words, or null. While off, the message changes nothing.
-    private string? Unsaved()
+    // Under the lock. What a restart would undo, in words, or null. While off, the message changes nothing. A write still
+    // under way is told only once it takes long: most end at once.
+    private (string? Text, bool Saving, DateTime? SinceUtc) Unsaved()
     {
-        if (_saved == Kept() || (!_saved.On && !_state.On))
+        var now = _file.Now;
+        var saved = Kept(now.Written!); // as read, at first
+        var failed = now.FailedUtc is not null;
+        if (saved == Kept(_state) || (!saved.On && !_state.On) || !(failed || DateTime.UtcNow - now.SavingSinceUtc >= SavingLong))
         {
-            return null;
+            return (null, false, null);
         }
 
-        var undone = !_state.On ? "turns it on again" : !_saved.On ? "turns it off" : "brings back its message and end from before";
-        return $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change couldn't be saved: a restart {undone}. The server's log says why.";
+        var undone = !_state.On ? "turns it on again" : !saved.On ? "turns it off" : "brings back its message and end from before";
+        var change = $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change ";
+        return failed
+            ? (change + $"couldn't be saved: a restart {undone}. The server's log says why.", false, now.ChangedUtc)
+            : (change + $"is still being saved. Jellyfin waits for that as it stops, but a crash before then, or a container stopped with too little time, {undone}.", true, now.ChangedUtc);
     }
 
-    private void Save()
+    private MaintenanceState Copied()
     {
-        _saveTriedUtc = DateTime.UtcNow;
-        if (JsonStateFile.Write(_path, _state, _logger))
+        lock (_lock)
         {
-            _saved = Kept();
+            return _state.Copy();
         }
     }
+
+    private sealed record SignIn(Guid ItemId, string Token);
 }

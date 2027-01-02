@@ -1,13 +1,14 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Logs;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Primitives;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.Tasks;
@@ -673,23 +674,47 @@ Check("maint: the named routes that stay open take a slash at the end too, as Je
     MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped/") && MaintenanceRules.AlwaysOpen("DELETE", "/Videos/ActiveEncodings/") && MaintenanceRules.AlwaysOpen("POST", "/Sessions/Logout/")
     && MaintenanceRules.AlwaysOpen("GET", "/System/Info/") && MaintenanceRules.AlwaysOpen("GET", "/Users/Me/") && MaintenanceRules.AlwaysOpen("GET", "/System/Info/Public/")
     && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped//") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Playing/Stopped/"));
-Check("maint: sign-in found", MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName") && MaintenanceRules.IsSignIn("post", "/users/authenticatebyname") && !MaintenanceRules.IsSignIn("GET", "/Users/AuthenticateByName"));
+Check("maint: sign-in found", MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName") && MaintenanceRules.IsSignIn("post", "/users/authenticatebyname") && !MaintenanceRules.IsSignIn("GET", "/Users/AuthenticateByName")
+    && MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateWithQuickConnect"));
+Check("maint: asking for a Quick Connect code is open (an administrator can want one where a viewer is signed in); authorizing one isn't",
+    MaintenanceRules.AlwaysOpen("GET", "/QuickConnect/Enabled") && MaintenanceRules.AlwaysOpen("POST", "/QuickConnect/Initiate") && MaintenanceRules.AlwaysOpen("GET", "/QuickConnect/Connect")
+    && !MaintenanceRules.AlwaysOpen("POST", "/QuickConnect/Authorize") && !MaintenanceRules.AlwaysOpen("GET", "/QuickConnect/Initiate"));
 var someUser = Guid.NewGuid();
 Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any form of id) and with a slash at the end found; not another path",
     MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Authenticate") && MaintenanceRules.IsSignIn("POST", $"/users/{someUser:B}/authenticate/") && MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName/")
     && !MaintenanceRules.IsSignIn("GET", $"/Users/{someUser:N}/Authenticate") && !MaintenanceRules.IsSignIn("POST", "/Users/me/Authenticate") && !MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Password")
     && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
-Check("maint: the user a sign-in by id names", MaintenanceRules.SignInUserId($"/Users/{someUser}/Authenticate") == someUser && MaintenanceRules.SignInUserId("/Users/AuthenticateByName") is null);
-var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, ItemId = "pilot", LastSeenUtc = t0 } };
-bool Lets(bool signedIn, bool privileged, string? device) => MaintenanceRules.Passes(signedIn, privileged, device, someUser, null, finishing);
-Check("maint: anonymous, administrators and finishing devices pass", Lets(false, false, null) && Lets(true, true, "x") && Lets(true, false, "tv"));
-Check("maint: other viewers don't", !Lets(true, false, "phone") && !Lets(true, false, null) && !Lets(true, false, ""));
-Check("maint: nor another viewer naming the finishing device", !MaintenanceRules.Passes(true, false, "tv", Guid.NewGuid(), null, finishing) && !MaintenanceRules.Passes(true, false, "tv", Guid.Empty, null, finishing));
+var film = Guid.NewGuid();
+var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, Token = "playing", ItemId = film.ToString("N"), LastSeenUtc = t0 } };
+var anotherUser = Guid.NewGuid();
+bool LetsAs(bool signedIn, string? token, string? device, string method, string path, Guid? user = null, bool privileged = false)
+{
+    var account = new User("someone", "provider", "reset") { Id = user ?? someUser };
+    return MaintenanceRules.Passes(new AuthorizationInfo { IsAuthenticated = signedIn, Token = token, DeviceId = device, User = account }, privileged, method, path, finishing);
+}
+
+bool Lets(string? token, string? device, Guid? stream = null, Guid? user = null) => LetsAs(true, token, device, "GET", stream is null ? "/UserViews" : $"/Videos/{stream}/stream", user);
+Check("maint: anonymous, administrators and the sign-in a finishing device plays with pass",
+    LetsAs(false, null, null, "GET", "/UserViews") && LetsAs(true, "x", "x", "GET", "/UserViews", anotherUser, true) && Lets("playing", "tv"));
+Check("maint: another sign-in doesn't, whatever device it names or stream it asks for", !Lets("other", "phone") && !Lets("other", "tv") && !Lets("other", "phone", film) && !Lets("", "tv") && !Lets(null, "tv"));
+Check("maint: that sign-in from elsewhere (a stream that names no device) passes for the item's stream alone",
+    Lets("playing", "phone", film) && !Lets("playing", "phone") && !Lets("playing", "phone", Guid.NewGuid()) && !Lets("playing", null));
+bool Reports(string path, string method = "POST", string? device = "tv", Guid? user = null) => LetsAs(true, "other", device, method, path, user);
+Check("maint: the finishing device's progress reports pass with any sign-in of its user's (a Chromecast takes the last phone's): not a start, nor from another device or another user",
+    Reports("/Sessions/Playing/Progress") && Reports("/sessions/playing/ping/") && !Reports("/Sessions/Playing") && !Reports("/Sessions/Playing/Progress", "GET")
+    && !Reports("/Sessions/Playing/Progress", device: "phone") && !Reports("/Sessions/Playing/Progress", user: anotherUser));
+finishing[0].Shared = MaintenanceRules.IsShared("Chromecast");
+Check("maint: a finishing Chromecast's stream passes with any sign-in of its user's (nothing tells which it began with), nothing else of theirs does",
+    Lets("other", "phone", film) && !Lets("other", "phone", Guid.NewGuid()) && !Lets("other", "phone", film, anotherUser) && !Lets("other", "tv") && !Lets("other", "phone") && !MaintenanceRules.IsShared("Jellyfin Web") && !MaintenanceRules.IsShared(null));
+finishing[0].Shared = false;
+finishing[0].Token = null;
+Check("maint: while a finishing device's sign-in isn't known yet, its user's pass so, nobody else's",
+    Lets("any", "tv") && Lets("any", "phone", film) && !Lets("any", "phone") && !Lets("any", "tv", user: anotherUser) && !Lets("any", "phone", film, anotherUser));
 Check("maint: the item of a stream: a read under /Videos/{id}/ or /Audio/{id}/, any form of id, nothing else",
     MaintenanceRules.StreamItem("GET", $"/videos/{someUser}/hls1/main/0.ts") == someUser && MaintenanceRules.StreamItem("HEAD", $"/Audio/{someUser:N}/universal") == someUser
     && MaintenanceRules.StreamItem("POST", $"/Videos/{someUser}/AlternateSources") is null && MaintenanceRules.StreamItem("GET", $"/Items/{someUser}/PlaybackInfo") is null && MaintenanceRules.StreamItem("GET", "/Videos") is null
     && MaintenanceRules.StreamItem("GET", "/Videos/x/stream") is null);
-(string, Guid, string)[] playing = [("tv", someUser, "pilot")];
+(string, Guid, string)[] playing = [("tv", someUser, film.ToString("N"))];
 Check("maint: still on its item, kept and seen", MaintenanceRules.Prune(finishing, playing, t0.AddMinutes(30)).Count == 0 && finishing[0].LastSeenUtc == t0.AddMinutes(30));
 Check("maint: paused or between, kept within the grace", MaintenanceRules.Prune(finishing, [], t0.AddMinutes(31)).Count == 0 && finishing.Count == 1);
 Check("maint: nothing for 2 minutes, done", MaintenanceRules.Prune(finishing, [], t0.AddMinutes(32)).Count == 1 && finishing.Count == 0);
@@ -699,17 +724,14 @@ Check("maint: turns off at its time", MaintenanceRules.Expired(new MaintenanceSt
     && !MaintenanceRules.Expired(new MaintenanceState { On = true }, t0.AddYears(1)) && !MaintenanceRules.Expired(new MaintenanceState { On = false, UntilUtc = t0 }, t0));
 Check("maint: message trimmed, cut, or the default", MaintenanceRules.CleanMessage("  Back at 9  ") == "Back at 9" && MaintenanceRules.CleanMessage(" ") == MaintenanceRules.DefaultMessage
     && MaintenanceRules.CleanMessage(new string('x', 900)).Length == MaintenanceRules.MaxMessage);
-var noToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection());
-var headerToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary { ["Authorization"] = "MediaBrowser Token=\"abc\"" }, new QueryCollection());
-var queryToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection(new Dictionary<string, StringValues> { ["ApiKey"] = "abc" }));
-Check("maint: the token from a header or the query, none without", noToken is null && headerToken is not null && queryToken is not null && headerToken != queryToken);
 Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("alerts=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
 Check("maint: the script is wanted while on, even with every part off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }, true));
 var maintReport = new HealthReport { FfmpegPath = "/ffmpeg", CheckedUtc = t0, MaintenanceSinceUtc = t0.AddHours(-30) };
 var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, string, PluginStatus)>(), false).Single();
 Check("health: maintenance mode on is a thing to look at, with how long when long", maintFinding.Level == Level.Warning && maintFinding.Text.StartsWith("Maintenance mode is on for 30 hours", StringComparison.Ordinal), maintFinding.Text);
-var stateJson = JsonSerializer.Serialize(new MaintenanceState { On = true, Finishing = { new FinishingDevice { DeviceId = "tv" } } });
-Check("maint: the state round-trips", JsonSerializer.Deserialize<MaintenanceState>(stateJson)!.Finishing.Single().DeviceId == "tv");
+var stateJson = JsonSerializer.Serialize(new MaintenanceState { On = true, Mode = "finish", Message = "Back soon", By = "admin", SinceUtc = t0, UntilUtc = t0.AddHours(1), Finishing = { new FinishingDevice { DeviceId = "tv" } } });
+Check("maint: the state round-trips, without the devices finishing (a restart ends their playback)", JsonSerializer.Deserialize<MaintenanceState>(stateJson) is { On: true, Mode: "finish", Message: "Back soon", By: "admin", Finishing.Count: 0 } read
+    && read.SinceUtc == t0 && read.UntilUtc == t0.AddHours(1) && !stateJson.Contains("tv", StringComparison.Ordinal), stateJson);
 
 // ---------------- The log reader (pure)
 const string LogText =

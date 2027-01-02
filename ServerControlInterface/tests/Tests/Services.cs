@@ -121,6 +121,10 @@ static class Services
         check("maint: an unreadable maintenance.json starts off; turned on, it is saved and read back", unreadable is null, unreadable);
 
         await UnsavedChecks(check, Path.Combine(root, "unsaved"));
+        await SlowSaveChecks(check, Path.Combine(root, "slow-save"));
+        await SlowFilesChecks(check, Path.Combine(root, "slow-files"));
+        await OffWhileTellingCheck(check, Path.Combine(root, "off-while-telling"));
+        await EndingCheck(check, Path.Combine(root, "ending"));
 
         TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
         MaintenanceService? maintenance = null;
@@ -195,16 +199,21 @@ static class Services
         File.Delete(file);
         Directory.CreateDirectory(file);
         var changed = await maintenance.TurnOnAsync("admin", Guid.Empty, "New", "now", null);
+        bool LetsViewer() => maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews");
+        var refused = !LetsViewer();
         var off = await maintenance.TurnOffAsync("admin", Guid.Empty);
+        check("maint: a viewer's request that Jellyfin was still looking up as it ended goes by", refused && LetsViewer(), null);
         var health = Health(paths, NoPlugins, NoStorage, maintenance: maintenance);
         var report = await health.CheckAsync(false);
         var alerted = health.Alerts?.Any(a => a.Problem && a.Text == off.Unsaved) == true;
         Directory.Delete(file);
         var tick = Private(maintenance, "Tick");
         tick(); // each try that fails is an error in the log: not again at once
+        await Saved(maintenance);
         var waits = maintenance.Line().Unsaved is not null;
-        typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(maintenance, DateTime.UtcNow.AddMinutes(-2));
+        SaveTried(maintenance, TimeSpan.FromMinutes(2));
         tick();
+        await Saved(maintenance);
         check("maint: a change that couldn't be saved is saved a minute or so later, once it can be, with maintenance mode off too",
             waits && maintenance.Line().Unsaved is null && File.Exists(file) && !Maintenance(paths).IsOn, $"{waits} {maintenance.Line().Unsaved} {File.Exists(file)}");
         File.Delete(file);
@@ -216,6 +225,229 @@ static class Services
             asSaved is null && changed.Unsaved?.Contains("brings back its message", StringComparison.Ordinal) == true && off is { On: false } && off.Unsaved?.Contains("a restart turns it on again", StringComparison.Ordinal) == true
             && report.MaintenanceUnsaved == off.Unsaved && alerted && on is { On: true, Unsaved: null },
             $"{asSaved} / {changed.Unsaved} / {off.Unsaved} / {report.MaintenanceUnsaved} {alerted} / {on.Unsaved}");
+    }
+
+    // A save that takes its time (HeldSave). Requests are checked and refused meanwhile, and the change isn't told as one
+    // that couldn't be saved until the save has ended.
+    private static async Task SlowSaveChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        var file = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
+        Directory.CreateDirectory(file);
+        using var held = new HeldSave();
+        var told = new List<string>();
+        var viewers = new[] { Playing("one"), Playing("two") };
+        var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
+        {
+            nameof(ISessionManager.SendMessageCommand) => Reach(told, (string)args![1]!, (CancellationToken)args[3]!),
+            "get_Sessions" => viewers,
+            _ => null
+        });
+        var maintenance = Maintenance(paths, sessions, seen: held.Seen);
+        var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
+        await held.Writing.WaitAsync();
+        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews"), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
+        var answered = await Soon(asked);
+        string? late = null;
+        HealthReport? saving = null;
+        if (answered)
+        {
+            SaveTried(maintenance, TimeSpan.FromSeconds(20));
+            late = maintenance.Line().Unsaved;
+            saving = await Health(paths, NoPlugins, NoStorage, maintenance: maintenance).CheckAsync(false);
+            await TwoCopies.Until(() => told.Count == 2);
+        }
+
+        var toldMeanwhile = string.Join(",", told);
+        held.Ends.Set();
+        var line = await on;
+        var seen = await asked;
+        check("maint: while a save is under way, requests are still checked and refused", answered && seen is { IsOn: true, Let: false, Message: "Back soon" }, $"{answered} {seen}");
+        check("maint: a save under way isn't told as one that failed, and is told as under way once it takes long",
+            seen.Unsaved is null && late?.Contains("is still being saved. Jellyfin waits for that as it stops, but a crash before then, or a container stopped with too little time, turns it off", StringComparison.Ordinal) == true && line.Unsaved?.Contains("couldn't be saved: a restart turns it off", StringComparison.Ordinal) == true,
+            $"{seen.Unsaved} / {late} / {line.Unsaved}");
+
+        check("maint: ...and the viewers, refused from then on, are told at once", toldMeanwhile == "one,two", toldMeanwhile);
+        var failedKey = AlertKey(await Health(paths, NoPlugins, NoStorage, maintenance: maintenance).CheckAsync(false));
+        check("maint: an alert of a save under way and one of a save that failed are two (the first dismissed, the second still shows)",
+            AlertKey(saving) is { } savingKey && failedKey is not null && savingKey != failedKey, $"{AlertKey(saving)} {failedKey}");
+
+        await LateSaveChecks(check, paths, maintenance, held, failedKey);
+
+        // Changed while a save is under way: the state last asked for is the one the file ends with.
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(() => i % 2 == 0 ? maintenance.TurnOnAsync("admin", Guid.Empty, "Number " + i, "now", null) : maintenance.TurnOffAsync("admin", Guid.Empty))));
+        var now = maintenance.Line();
+        var again = Maintenance(paths).Line();
+        check("maint: changed from several pages at once, the file holds the state it ended in", now.Unsaved is null && again.On == now.On && again.Message == now.Message, $"{now.On} {now.Message} / {again.On} {again.Message} / {now.Unsaved}");
+    }
+
+    private static string? AlertKey(HealthReport? report) => report?.Findings.SingleOrDefault(f => f.Key?.StartsWith("maintenance:", StringComparison.Ordinal) == true)?.Key;
+
+    // The same, a save that has failed before.
+    private static async Task LateSaveChecks(Action<string, bool, string?> check, IApplicationPaths paths, MaintenanceService maintenance, HeldSave held, string? failedKey)
+    {
+        var file = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
+        // The try a minute later: one at a time, and the check goes on without waiting for one under way.
+        held.Ends.Reset();
+        SaveTried(maintenance, TimeSpan.FromMinutes(2));
+        var tick = Private(maintenance, "Tick");
+        var first = Task.Run(tick);
+        await held.Writing.WaitAsync();
+        SaveTried(maintenance, TimeSpan.FromMinutes(2));
+        var second = Task.Run(tick);
+        var passed = await Soon(second);
+        held.Ends.Set();
+        await Task.WhenAll(first, second, Saved(maintenance));
+        check("maint: the check every 5 seconds doesn't wait for a save under way (a thread each time)", passed && held.Writing.CurrentCount == 0, $"{passed} {held.Writing.CurrentCount}");
+
+        // Another change after a save that failed: it isn't told as failed before its own has ended.
+        held.Ends.Reset();
+        var changing = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Another", "now", null));
+        await held.Writing.WaitAsync();
+        var fresh = maintenance.Line();
+        held.Ends.Set();
+        var unsavedAgain = await changing;
+        var changedKey = AlertKey(await Health(paths, NoPlugins, NoStorage, maintenance: maintenance).CheckAsync(false));
+        check("maint: each change that couldn't be saved has an alert of its own", changedKey is not null && changedKey != failedKey, $"{failedKey} {changedKey}");
+        check("maint: a change after a save that failed is told as failed only once its own save has", fresh is { Message: "Another", Unsaved: null } && unsavedAgain is { Unsaved: not null, Saving: false }, $"{fresh.Unsaved} / {unsavedAgain.Unsaved}");
+
+        // Jellyfin stops while a save is under way, then after one that failed: the file ends with the state.
+        held.Ends.Reset();
+        var last = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Last", "now", null));
+        await held.Writing.WaitAsync();
+        var stopping = maintenance.StopAsync(CancellationToken.None);
+        var waits = !stopping.IsCompleted;
+        held.Ends.Set();
+        await Task.WhenAll(last, stopping);
+        Directory.Delete(file);
+        await maintenance.StopAsync(CancellationToken.None);
+        check("maint: Jellyfin's stop waits for a save under way, and tries one that failed once more", waits && File.Exists(file) && File.ReadAllText(file).Contains("\"Last\"", StringComparison.Ordinal), $"{waits} {File.Exists(file)}");
+    }
+
+    // Turned off while the viewers are being told that it came on.
+    private static async Task OffWhileTellingCheck(Action<string, bool, string?> check, string root)
+    {
+        var told = new List<string>();
+        var stopped = new List<string>();
+        var viewers = new[] { Playing("one"), Playing("two") };
+        MaintenanceService? maintenance = null;
+        maintenance = Maintenance(TwoCopies.PathsIn(root), Fake<ISessionManager>.Of((m, args) =>
+        {
+            switch (m.Name)
+            {
+                case "get_Sessions": return viewers;
+                case nameof(ISessionManager.SendPlaystateCommand): return Reach(stopped, (string)args![1]!, CancellationToken.None);
+                case nameof(ISessionManager.SendMessageCommand):
+                    maintenance!.TurnOffAsync("admin", Guid.Empty).GetAwaiter().GetResult();
+                    return Reach(told, (string)args![1]!, CancellationToken.None);
+                default: return null;
+            }
+        }));
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+        check("maint: turned off while it is coming on, no more viewers are told, and none is stopped", !maintenance.IsOn && told.Count == 1 && stopped.Count == 0, $"{maintenance.IsOn} {string.Join(",", told)} / {string.Join(",", stopped)}");
+    }
+
+    // A viewer's playback that ends just as maintenance mode comes on: its item is there at the first look, then gone.
+    private static async Task EndingCheck(Action<string, bool, string?> check, string root)
+    {
+        var ending = Playing("one", connected: false);
+        var viewers = Enumerable.Repeat(ending, 20000).ToArray(); // as many looks as that each time it comes on
+        var maintenance = Maintenance(TwoCopies.PathsIn(root), Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? viewers : null));
+        using var begun = new ManualResetEventSlim();
+        using var stop = new CancellationTokenSource();
+        var flicker = Task.Run(() =>
+        {
+            var item = ending.NowPlayingItem;
+            begun.Set();
+            while (!stop.IsCancellationRequested)
+            {
+                ending.NowPlayingItem = null;
+                ending.NowPlayingItem = item;
+            }
+        });
+        begun.Wait();
+        string? threw = null;
+        var looks = 0;
+        try
+        {
+            for (; looks < 3; looks++)
+            {
+                await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
+                await maintenance.TurnOffAsync("admin", Guid.Empty);
+            }
+        }
+        catch (NullReferenceException ex)
+        {
+            threw = ex.Message;
+        }
+        finally
+        {
+            stop.Cancel();
+            await flicker;
+        }
+
+        check("maint: a playback that ends as maintenance mode comes on doesn't stop it halfway", threw is null, $"{looks} {threw}");
+    }
+
+    // The restarts' history and the tasks' failures, their files held up as in SlowSaveChecks: neither is waited for by
+    // what only looks at them, or by the task that ends.
+    private static async Task SlowFilesChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        foreach (var file in new[] { "history.json", "failing-tasks.json" })
+        {
+            Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), file));
+        }
+
+        using var held = new HeldSave();
+
+        var history = new RestartHistory(Plugin.StateFolder(paths), new Lines<RestartHistory>([], held.Seen));
+        var adding = Task.Run(() => history.Add(new RestartEntry { StartedUtc = DateTime.UtcNow, ReadyUtc = DateTime.UtcNow, Kind = "first" }));
+        await held.Writing.WaitAsync();
+        var looked = Task.Run(() => history.Entries.Count);
+        var seen = await Soon(looked);
+        var finishing = history.FinishAsync();
+        var waits = !finishing.IsCompleted;
+        held.Ends.Set();
+        await Task.WhenAll(adding, finishing);
+        check("history: while its file is being written, the history can be read, and Jellyfin's stop waits for it", seen && await looked == 1 && waits, $"{seen} {waits}");
+
+        held.Ends.Reset();
+        EventHandler<TaskCompletionEventArgs>? completed = null;
+        var result = new TaskResult { Status = TaskCompletionStatus.Failed, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow };
+        var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => result, _ => null });
+        var health = Health(paths, NoPlugins, NoStorage, seen: held.Seen, tasks: Fake<ITaskManager>.Of((m, args) =>
+        {
+            completed = m.Name == "add_TaskCompleted" ? (EventHandler<TaskCompletionEventArgs>)args![0]! : completed;
+            return m.Name == "get_ScheduledTasks" ? new[] { scan } : null;
+        }));
+        await health.StartAsync(CancellationToken.None);
+        var ending = Task.Run(() => completed!(null, new TaskCompletionEventArgs(scan, result)));
+        await held.Writing.WaitAsync();
+        var checking = Task.Run(() => health.CheckAsync(false));
+        var both = Task.WhenAll(ending, checking);
+        var ended = await Soon(both);
+        held.Ends.Set();
+        await both;
+        await Saved(health, "_failingFile");
+
+        // The task succeeds, and Jellyfin stops before that is saved.
+        held.Ends.Reset();
+        while (held.Writing.Wait(0))
+        {
+            // the saves before
+        }
+
+        result = new TaskResult { Status = TaskCompletionStatus.Completed, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow };
+        completed!(null, new TaskCompletionEventArgs(scan, result));
+        await held.Writing.WaitAsync();
+        var stopping = health.StopAsync(CancellationToken.None);
+        var stopWaits = !stopping.IsCompleted;
+        held.Ends.Set();
+        await stopping;
+        health.Dispose();
+        check("health: Jellyfin's stop waits for the save of a task that fails no more", stopWaits, null);
+        check("health: while the failing tasks' file is being written, a task ends and the health check goes on", ended && (await checking).FailedTasks.Count == 1, $"{ended}");
     }
 
     // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
@@ -805,6 +1037,18 @@ static class Services
             return null;
         }));
         var following = Follow();
+        async Task GoneAsync() // stopped or not: what it was saving is saved
+        {
+            await Saved(following, "_failingFile");
+            following.Dispose();
+        }
+
+        async Task StopAsync()
+        {
+            await following.StopAsync(CancellationToken.None);
+            await GoneAsync();
+        }
+
         void Run(TaskCompletionStatus status, DateTime? startedUtc = null)
         {
             executing?.Invoke(null, new GenericEventArgs<IScheduledTaskWorker>(scan)); // as Jellyfin does: with the last run's result still there
@@ -827,8 +1071,7 @@ static class Services
         Run(TaskCompletionStatus.Failed);
         var afterSuccess = await TaskAlertAsync();
         var startedBefore = DateTime.UtcNow;
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         check("alerts: a task that succeeds and fails again between two checks is told again, one that goes on failing isn't",
             firstAlert is not null && goingOn == firstAlert && afterSuccess is not null && afterSuccess != firstAlert, $"{firstAlert} {goingOn} {afterSuccess}");
         check("alerts: the tasks' runs aren't followed once Jellyfin stops", completed is null && executing is null, null);
@@ -838,12 +1081,11 @@ static class Services
         var afterRestart = await TaskAlertAsync();
         await following.StartAsync(CancellationToken.None);
         Run(TaskCompletionStatus.Completed);
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         var failedSince = await TaskAlertAsync();
-        following.Dispose();
+        await GoneAsync();
         check("alerts: a task that goes on failing through a restart of Jellyfin isn't told again, one that succeeded before it is",
             afterRestart == afterSuccess && failedSince is not null && failedSince != afterSuccess, $"{afterSuccess} {afterRestart} {failedSince}");
         // The plugin off for a while (its services gone, Jellyfin going on). No run meanwhile: the same failures. A run
@@ -851,44 +1093,38 @@ static class Services
         // when the task runs again before the first check.
         following = Follow();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         following = Follow();
         await following.StartAsync(CancellationToken.None);
         var noRun = await TaskAlertAsync();
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         var afterOff = await TaskAlertAsync();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         await following.StartAsync(CancellationToken.None);
         Run(TaskCompletionStatus.Failed);
         var ranFirst = await TaskAlertAsync();
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         check("alerts: a task that failed while the plugin was off is told, one that didn't run meanwhile isn't told again",
             noRun == failedSince && afterOff is not null && afterOff != noRun && ranFirst is not null && ranFirst != afterOff, $"{failedSince} {noRun} {afterOff} {ranFirst}");
         // On for a moment only, no check run: the times are kept for the next start to compare.
         following = Follow();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         Run(TaskCompletionStatus.Completed);
         Run(TaskCompletionStatus.Failed);
         following = Follow();
         await following.StartAsync(CancellationToken.None);
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         following = Follow();
         var afterMoment = await TaskAlertAsync();
-        following.Dispose();
+        await GoneAsync();
         check("alerts: ...also when the plugin came back for a moment only, without a check", afterMoment is not null && afterMoment != ranFirst, $"{ranFirst} {afterMoment}");
         // Jellyfin can't read a task's last result (its getter throws all but a JsonException): the task it is about to run does.
         following = Follow();
@@ -904,8 +1140,7 @@ static class Services
             stoppedBy = ex.Message;
         }
 
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         check("alerts: following the tasks' runs never stops one", stoppedBy is null, stoppedBy);
         var others = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, tasks: Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? new[] { unreadable, scan } : null));
         string checkedOthers;
@@ -925,11 +1160,11 @@ static class Services
         // Jellyfin restarts, and a failing task's last result can't be read any more: its alert is the same one.
         following = Follow();
         var readable = await TaskAlertAsync();
-        following.Dispose();
+        await GoneAsync();
         denied = true;
         following = Follow();
         var notReadable = await TaskAlertAsync();
-        following.Dispose();
+        await GoneAsync();
         denied = false;
         check("alerts: a failing task whose last result can't be read after a restart keeps its alert", readable is not null && notReadable == readable, $"{readable} {notReadable}");
         // ...nor can it later (Jellyfin takes a history file cut short for no last run), and it fails again: whether it
@@ -940,8 +1175,7 @@ static class Services
         await TaskAlertAsync();
         Run(TaskCompletionStatus.Failed);
         var again = await TaskAlertAsync();
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         check("alerts: ...and is told once more when it fails again", again is not null && again != readable, $"{readable} {again}");
         // The state file can't be written as a task begins to fail (a full disk, here a folder in its place): the next check does.
         var failingFile = Path.Combine(Plugin.StateFolder(TwoCopies.PathsIn(root)), "failing-tasks.json");
@@ -952,12 +1186,11 @@ static class Services
         Directory.Delete(failingFile);
         await TaskAlertAsync();
         startedBefore = DateTime.UtcNow;
-        await following.StopAsync(CancellationToken.None);
-        following.Dispose();
+        await StopAsync();
         Run(TaskCompletionStatus.Failed, startedBefore);
         following = Follow();
         var savedLater = await TaskAlertAsync();
-        following.Dispose();
+        await GoneAsync();
         check("alerts: when a task's failures couldn't be saved, the next check saves them", unsaved is not null && savedLater == unsaved, $"{unsaved} {savedLater}");
         // The storage asked for once a check: counted, whether the check every few minutes ran shows.
         var storageLooks = 0;
@@ -1700,6 +1933,50 @@ static class Services
     private static Action Private(object service, string name) =>
         service.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action>(service);
 
+    // As if maintenance mode's save under way had begun, or its last one failed, that long ago.
+    private static void SaveTried(MaintenanceService maintenance, TimeSpan ago)
+    {
+        var file = typeof(MaintenanceService).GetField("_file", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(maintenance)!;
+        foreach (var name in new[] { "_sinceUtc", "_failedUtc" })
+        {
+            var field = file.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+            field.SetValue(file, field.GetValue(file) is null ? null : DateTime.UtcNow - ago);
+        }
+    }
+
+    // Holds a save up, one that fails (a folder stands where its file goes), in the line it logs, which it writes before it ends:
+    // a drive can't be held up from a test.
+    private sealed class HeldSave : IDisposable
+    {
+        public SemaphoreSlim Writing { get; } = new(0);
+
+        public ManualResetEventSlim Ends { get; } = new();
+
+        public void Seen(string line)
+        {
+            if (line.Contains("couldn't save", StringComparison.Ordinal))
+            {
+                Writing.Release();
+                Ends.Wait();
+            }
+        }
+
+        public void Dispose()
+        {
+            Writing.Dispose();
+            Ends.Dispose();
+        }
+    }
+
+    // Once the save under way of a service's state file, if any, has ended.
+    private static Task Saved(object service, string field = "_file")
+    {
+        var file = service.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
+        return (Task)file.GetType().GetField("_saving", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(file)!;
+    }
+
+    private static async Task<bool> Soon(Task task) => await Task.WhenAny(task, Task.Delay(5000)) == task;
+
     private static SessionInfo Converting(string id, TranscodingInfo info)
     {
         var session = Playing(id);
@@ -1738,10 +2015,10 @@ static class Services
     private static SessionsService Sessions(ISessionManager sessions) =>
         new(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
 
-    // Its log lines go to `logged` when given.
-    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null, List<string>? logged = null) =>
+    // Its log lines go to `logged`, and each to `seen` as it is logged, when given.
+    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null, List<string>? logged = null, Action<string>? seen = null) =>
         new(sessions ?? NoSessions, Fake<IUserManager>.Of((_, _) => null), activity ?? Fake<IActivityManager>.Of((_, _) => null), paths,
-            logged is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged));
+            logged is null && seen is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged ?? [], seen));
 
     // A server that has started, or is still starting, as `started` says.
     internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null, ILiveTvService[]? liveTv = null, IRecordingsManager? recordings = null) =>
@@ -1760,7 +2037,7 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, DriveReads? drives = null) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, DriveReads? drives = null, Action<string>? seen = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
@@ -1771,7 +2048,7 @@ static class Services
         Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
         drives ?? new DriveReads(),
-        NullLogger<HealthService>.Instance);
+        seen is null ? NullLogger<HealthService>.Instance : new Lines<HealthService>([], seen));
 
     // Its log lines go to `logged` when given.
     private static LogController LogApi(IApplicationPaths paths, DriveReads? drives = null, List<string>? logged = null)

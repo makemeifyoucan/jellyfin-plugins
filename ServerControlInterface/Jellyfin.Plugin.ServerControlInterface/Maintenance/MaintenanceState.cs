@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
@@ -21,7 +22,12 @@ public sealed class MaintenanceState
     /// <summary>Gets or sets when it turns off by itself, or null.</summary>
     public DateTime? UntilUtc { get; set; }
 
+    /// <summary>Gets or sets the devices let finish: not in the file, as a restart ends their playback.</summary>
+    [JsonIgnore]
     public List<FinishingDevice> Finishing { get; set; } = new();
+
+    /// <summary>The state as it is now, for the file to be written from while this one goes on changing.</summary>
+    public MaintenanceState Copy() => (MaintenanceState)MemberwiseClone();
 }
 
 /// <summary>A device let finish what it was playing when maintenance mode came on.</summary>
@@ -29,8 +35,17 @@ public sealed class FinishingDevice
 {
     public string DeviceId { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets who is signed in on it: only their requests pass (<see cref="MaintenanceRules.Passes"/>).</summary>
     public Guid UserId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the token it last reported this item with before maintenance mode came on, for
+    /// <see cref="MaintenanceRules.Passes"/>; null when no report of it had come through Jellyfin yet, a moment after the item
+    /// shows as playing.
+    /// </summary>
+    public string? Token { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether it plays with other devices' sign-ins (<see cref="MaintenanceRules.IsShared"/>).</summary>
+    public bool Shared { get; set; }
 
     /// <summary>Gets or sets the item it may finish; another item ends its pass.</summary>
     public string ItemId { get; set; } = string.Empty;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Restart;
@@ -21,6 +22,7 @@ public sealed class RestartHistory
     public static readonly TimeSpan LongestRestart = TimeSpan.FromMinutes(15);
 
     private readonly object _lock = new();
+    private readonly StateFile<IReadOnlyList<RestartEntry>> _file; // history.json: not written under _lock, which every look takes
     private readonly ILogger _logger;
     private readonly List<RestartEntry> _entries;
 
@@ -37,6 +39,8 @@ public sealed class RestartHistory
         {
             e.FailedPlugins ??= new List<string>();
         }
+
+        _file = new StateFile<IReadOnlyList<RestartEntry>>(FilePath, null, () => Entries, logger);
     }
 
     public string FilePath { get; }
@@ -77,10 +81,7 @@ public sealed class RestartHistory
         }
     }
 
-    public void WriteStopping(StopRecord record)
-    {
-        Write(StopPath, record);
-    }
+    public void WriteStopping(StopRecord record) => JsonStateFile.Write(StopPath, record, _logger);
 
     /// <summary>Reads and removes the record of the last stop, or null when the server didn't stop cleanly.</summary>
     public StopRecord? TakeStopping()
@@ -103,9 +104,12 @@ public sealed class RestartHistory
         return record;
     }
 
+    /// <summary>For the end of the service: <see cref="StateFile{T}.FinishAsync"/>.</summary>
+    public Task FinishAsync() => _file.FinishAsync();
+
     public void Add(RestartEntry entry)
     {
-        List<RestartEntry> copy;
+        Task saving;
         lock (_lock)
         {
             _entries.Add(entry);
@@ -114,17 +118,9 @@ public sealed class RestartHistory
                 _entries.RemoveRange(0, _entries.Count - MaxEntries);
             }
 
-            copy = _entries.ToList();
+            saving = _file.SaveAsync();
         }
 
-        Write(FilePath, copy);
-    }
-
-    private void Write<T>(string path, T value)
-    {
-        lock (_lock)
-        {
-            JsonStateFile.Write(path, value, _logger);
-        }
+        saving.GetAwaiter().GetResult();
     }
 }

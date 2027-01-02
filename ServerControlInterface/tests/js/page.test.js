@@ -694,6 +694,8 @@ run(async () => {
             said.push([...doc.querySelectorAll('#sciMaint .sciError')].map(e => e.textContent).join());
         }
         check('maintenance: a change that couldn\'t be saved is said, on and off', said.join('|') === 'Couldn\'t be <saved>.|Couldn\'t be <saved>.', said.join('|'));
+        const { doc } = await open({ History: [], Maintenance: { On: true, Message: 'M', Unsaved: 'Still being saved.', Saving: true } });
+        check('maintenance: one still being saved is said, not as an error', /Still being saved\./.test(doc.querySelector('#sciMaint').textContent) && !doc.querySelector('#sciMaint .sciError'), doc.querySelector('#sciMaint').innerHTML);
     }
     {
         // Cancel restart answered 404 by a proxy: with the plan there still, or gone meanwhile (cancelled elsewhere), as wanted.
