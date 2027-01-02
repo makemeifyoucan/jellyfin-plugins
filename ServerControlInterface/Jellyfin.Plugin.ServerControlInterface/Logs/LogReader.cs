@@ -21,6 +21,8 @@ public static partial class LogReader
     /// <summary>How much later than the log followed another must be written to be followed in its place, where neither is a day's.</summary>
     public static readonly TimeSpan TakesOver = TimeSpan.FromMinutes(1);
 
+    private static readonly char[] InvalidChars = Path.GetInvalidFileNameChars();
+
     private static readonly string[] Levels = { "Verbose", "Debug", "Information", "Warning", "Error", "Fatal" };
 
     private static readonly Dictionary<string, string> Short = new(StringComparer.Ordinal)
@@ -115,7 +117,7 @@ public static partial class LogReader
 
     /// <summary>A file name the page may ask for: a bare name of a log in the folder, never a path.</summary>
     public static bool SafeName(string? name)
-        => !string.IsNullOrEmpty(name) && name.Length <= 255 && name == Path.GetFileName(name) && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !name.StartsWith('.')
+        => !string.IsNullOrEmpty(name) && name.Length <= 255 && name == Path.GetFileName(name) && name.IndexOfAny(InvalidChars) < 0 && !name.StartsWith('.')
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
@@ -367,29 +369,29 @@ public static partial class LogReader
     private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 
     /// <summary>
-    /// Log files newest first: by write time, then by name (files with one write time, a copy or a restore, in one order
-    /// whatever the folder lists them in; a day's later part, log_yyyyMMdd_001.log, first).
+    /// Log files newest first: the days' logs by their day and part, which the name has (a write time can be missing, or a
+    /// copy's), then the others by write time, then by name (files with one write time in one order, however the folder
+    /// lists them).
     /// </summary>
     public static IOrderedEnumerable<LogFileLine> Ordered(IEnumerable<LogFileLine> files)
-        => files.OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
+        => files.OrderByDescending(f => f.Day, StringComparer.Ordinal).ThenByDescending(f => f.Part).ThenByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
 
     /// <summary>
     /// The file a page shows first and follows: the newest of Jellyfin's own logs, a day's log (<see cref="DayLog"/>)
-    /// whenever there is one (by its day and part, which its name has), so another file written since (a tool's log, which <see cref="KindOf"/> can't tell from
+    /// whenever there is one, so another file written since (a tool's log, which <see cref="KindOf"/> can't tell from
     /// Jellyfin's) isn't taken for today's; the newest of the others on a server that names its log otherwise. Of those,
     /// the one <paramref name="followed"/> stays until another was written <see cref="TakesOver"/> later: two logs written
     /// side by side (all of it, and its errors) would take turns.
     /// </summary>
     public static string? Newest(IEnumerable<LogFileLine> files, string? followed = null)
     {
-        var server = files.Where(f => f.Kind == "server").ToList();
-        var days = server.Where(f => f.Day is not null).ToList();
-        if (days.Count > 0)
+        var server = Ordered(files.Where(f => f.Kind == "server")).ToList();
+        var newest = server.FirstOrDefault();
+        if (newest?.Day is not null)
         {
-            return days.OrderByDescending(f => f.Day, StringComparer.Ordinal).ThenByDescending(f => f.Part).First().Name;
+            return newest.Name;
         }
 
-        var newest = Ordered(server).FirstOrDefault();
         var still = server.FirstOrDefault(f => f.Name == followed);
         return still is { ModifiedUtc: null } || newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
     }

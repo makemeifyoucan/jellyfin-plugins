@@ -245,7 +245,7 @@
             // is one, as the server picks it (LogReader.Newest): another file written since isn't taken for today's.
             function newestServerFile() {
                 var server = files.filter(function (f) { return f.Kind === 'server'; });
-                return server.filter(function (f) { return f.Day; }).sort(function (a, b) { return b.Day - a.Day || b.Part - a.Part; })[0] || server[0] || null;
+                return server.filter(function (f) { return f.Day; })[0] || server[0] || null;
             }
             // The newest, or one of two logs of one's own written side by side: the server stays on the one followed until
             // another was written a minute later (LogReader.TakesOver).
@@ -489,14 +489,13 @@
                     if (!at) { load().then(follow, follow); return; }
                     if (began == null) { began = at.Last; }
                     var mine = asking, from = at.Last, n = ++followAsked;
+                    // Only onto the list it was asked from (no other asked for since, nor the page left), and not after a newer
+                    // one's answer: two can be out (one slower than EVERY, a dropped answer scheduling the next), and the older,
+                    // read before, would put back what the newer read. Nor once Follow is off: its marks are gone, and nothing
+                    // more comes in.
+                    var late = function () { return !q('sciFollow').checked || mine !== asking || !at || from !== at.Last || n < followTaken; };
                     ApiClient.getJSON(readWith + '&after=' + from + markOf(at.LastMark)).then(function (r) {
-                        // Only onto the list it was asked from (no other asked for since, nor the page left), and not after a
-                        // newer one's answer: two can be out (one slower than EVERY, a dropped answer scheduling the next), and
-                        // the older, read before, would put back what the newer read. Nor once Follow is off: its marks are
-                        // gone, and nothing more comes in.
-                        if (!q('sciFollow').checked || mine !== asking || !at || from !== at.Last || n < followTaken || !r) {
-                            return;
-                        }
+                        if (!r || late()) { return; }
                         followTaken = n;
                         say('');
                         if (r.Replaced) { return again(); }
@@ -528,7 +527,7 @@
                         return newDay(mine, r.Newest);
                     }, function (r) {
                         // Asked again each time; without a word when it isn't the log's failure: the server may be restarting.
-                        if (!r || mine !== asking || !at || n < followTaken || !q('sciFollow').checked) { return; }
+                        if (!r || late()) { return; }
                         if (r.status === 404) { return start(); } // the file is gone (Jellyfin keeps a few days'): on to the newest
                         if (r.status === 504) { say(SILENT); }
                         if (r.status === 500) { say(': the log can\'t be read now.'); }

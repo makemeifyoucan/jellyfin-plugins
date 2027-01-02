@@ -396,10 +396,10 @@ run(async () => {
     {
         // A file whose size can't be read: listed, and today's still.
         const server = makeServer();
-        server.files = [server.files[2], Object.assign({}, server.files[0], { Size: null, ModifiedUtc: null })];
+        server.files[0] = Object.assign({}, server.files[0], { Size: null, ModifiedUtc: null });
         const { doc, errors, close } = await open(server);
         const options = [...doc.querySelectorAll('#sciFile option')].map(o => o.textContent);
-        check('files: today\'s, its size not known: today still', options.join('|') === 'Yesterday (3.0 MB)|Today (can\'t be read now)' && doc.querySelector('#sciFile').value === today && !doc.querySelector('#sciFollow').disabled && errors.length === 0, options.join('|'));
+        check('files: today\'s, its size not known: today still', options.join('|') === 'Today (can\'t be read now)|Yesterday (3.0 MB)|FFmpeg.Transcode-abc.log (2 KB)' && doc.querySelector('#sciFile').value === today && !doc.querySelector('#sciFollow').disabled && errors.length === 0, options.join('|'));
         close();
     }
     {

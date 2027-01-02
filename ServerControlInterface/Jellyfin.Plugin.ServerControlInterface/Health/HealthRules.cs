@@ -178,8 +178,8 @@ public static partial class HealthRules
             days.Add(day.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
         }
 
-        return LogReader.Ordered(files.Where(f => f.Kind == "server" && ((f.Day is not null && days.Contains(f.Day)) || f.ModifiedUtc >= nowUtc.AddHours(-24) || (f.Day is null && f.ModifiedUtc is null))))
-            .OrderByDescending(f => f.Day).ThenByDescending(f => f.Part).ToList(); // no day: last, in Ordered's order
+        var since = nowUtc.AddHours(-24);
+        return LogReader.Ordered(files.Where(f => f.Kind == "server" && (f.Day is null ? !(f.ModifiedUtc < since) : days.Contains(f.Day) || f.ModifiedUtc >= since))).ToList();
     }
 
     internal static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
