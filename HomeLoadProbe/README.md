@@ -61,9 +61,10 @@ A measurement is saved to that file 2 seconds after it comes. Only after more th
 hour does a save wait, for a minute or longer, so that many measurements don't rewrite a large file each time. The
 results page shows them at once all the same, and stopping Jellyfin saves what waits (not from its Windows tray icon,
 which ends it on the spot). A save that fails is tried again until it works, at least every 10 minutes, and the server
-log says why. When `samples.json` can't be read in full, the next save keeps it as `samples.json.<number>.broken`, until
-**Clear**, beside a new one with the measurements that could be read. It may be a link to a file elsewhere, an empty
-list (`[]`) at first: while that file isn't there, nothing is saved.
+log says why. When `samples.json` can't be read in full, the next save keeps it as `samples.json.<number>.broken`,
+until **Clear**, beside a new one with the measurements that could be read. It may be a link to a file elsewhere, an
+empty list (`[]`) at first: such a copy is then kept beside that file, under its name, and while that file isn't there,
+nothing is saved. In a container, mount its folder, not the file alone: a file mounted alone can't be replaced.
 
 ## Cost
 

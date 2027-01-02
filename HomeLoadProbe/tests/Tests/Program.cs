@@ -322,18 +322,19 @@ clock.Advance(TimeSpan.FromHours(1));
 Check("store: a save that fails after a read that failed is logged too", bothLog.Count == 2 && bothLog[1].Contains("could not save"), string.Join(" | ", bothLog));
 both.Dispose();
 
-// A file put aside is kept once, however many saves fail (a folder that isn't empty has its name), and over no other.
+// A file put aside is kept once, however many saves fail, and over no other.
 var damagedFolder = TempFolder();
 var damagedPath = Path.Combine(damagedFolder, "samples.json");
 File.WriteAllText(damagedPath, "{not json");
 File.WriteAllText(damagedPath + ".1.broken", "an older one");
+Directory.CreateDirectory(damagedPath + ".tmp");
 var damaged = StoreIn(damagedFolder);
-Directory.CreateDirectory(Path.Combine(damagedPath + ".2.broken", "full"));
 clock.Advance(TimeSpan.FromHours(1));
-Directory.Delete(damagedPath + ".2.broken", true);
+Check("store: while the save fails, a damaged file stays where it is", File.ReadAllText(damagedPath) == "{not json" && Directory.GetFiles(damagedFolder).Length == 2);
+Directory.Delete(damagedPath + ".tmp");
 clock.Advance(TimeSpan.FromMinutes(10));
-Check("store: a damaged file is kept once, over no other", File.ReadAllText(damagedPath) == "[]" && Directory.GetFiles(damagedFolder).Length == 3
-    && File.ReadAllText(damagedPath + ".1.broken") == "an older one" && File.ReadAllText(damagedPath + ".2.broken") == "{not json", string.Join(" ", Directory.GetFiles(damagedFolder)));
+Check("store: then it is kept once, over no other", File.ReadAllText(damagedPath) == "[]" && Directory.GetFiles(damagedFolder).Length == 3
+    && File.ReadAllText(damagedPath + ".1.broken") == "an older one" && File.Exists(damagedPath + ".2.broken") && File.ReadAllText(damagedPath + ".2.broken") == "{not json", string.Join(" ", Directory.GetFiles(damagedFolder)));
 damaged.Dispose();
 
 // A samples.json linked to a file elsewhere stays a link, and that file must be there.
@@ -348,7 +349,8 @@ var linked = StoreIn(linkFolder);
 linked.Add(new JsonObject { ["new"] = 1 }, 1000);
 linked.Dispose();
 Away();
-linked = StoreIn(linkFolder);
+var linkedLog = new List<string>();
+linked = new SampleStore(linkFolder, new Lines<SampleStore>(linkedLog), clock);
 linked.Add(new JsonObject { ["newer"] = 1 }, 1000);
 clock.Advance(TimeSpan.FromMinutes(5));
 Check("store: while a link's file isn't there, nothing is saved in its place", !File.Exists(elsewhere) && StillLinked());
@@ -356,7 +358,8 @@ Back();
 clock.Advance(TimeSpan.FromMinutes(10));
 Check("store: a save goes through a link", StillLinked() && File.ReadAllText(elsewhere) == "[{\"old\":1},{\"new\":1},{\"newer\":1}]");
 Away();
-Check("store: a clear isn't done while a link's file isn't there, and says so", !linked.Clear() && !File.Exists(elsewhere));
+Check("store: a clear isn't done while a link's file isn't there, and says so", !linked.Clear() && !File.Exists(elsewhere)
+    && linkedLog.Count(l => l.Contains("could not save")) == 1 && linkedLog.Count(l => l.Contains("could not look for")) == 1, string.Join(" | ", linkedLog));
 Back();
 clock.Advance(TimeSpan.FromMinutes(1));
 Check("store: but it is once the file is back", File.ReadAllText(elsewhere) == "[]");

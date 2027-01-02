@@ -48,7 +48,7 @@ public sealed class SampleStore : IDisposable
     private long _bytes;
     private bool _dirty; // a save waits, on the timer
     private bool _read; // what the file held is in _samples: until then it is never written over
-    private string? _aside; // the file holds something that isn't in _samples: the next save keeps it here
+    private bool _keepAside; // the file holds something that isn't in _samples: the next save keeps it beside the new one
     private int _failures; // tries in a row that failed to read the file or, once it is read, to save it
     private TimeSpan _paidUntil; // the time the saves so far have used up, on Now's clock
 
@@ -156,7 +156,7 @@ public sealed class SampleStore : IDisposable
                 _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
             }
 
-            _aside = null;
+            _keepAside = false;
             _failures = 0;
             Flush();
             return DeleteBroken() && _failures == 0;
@@ -280,9 +280,34 @@ public sealed class SampleStore : IDisposable
             return FilePath; // no link, or nothing there yet
         }
 
-        var target = File.ResolveLinkTarget(FilePath, true)!.FullName; // null only when it is no link
+        var target = File.ResolveLinkTarget(FilePath, true)?.FullName ?? FilePath; // null: no link any more
         File.GetAttributes(target); // throws when it isn't there, or can't be reached
         return target;
+    }
+
+    // The first name beside the file that nothing has.
+    private static string FreeAside(string path)
+    {
+        for (var number = 1; ; number++)
+        {
+            var aside = string.Create(CultureInfo.InvariantCulture, $"{path}.{number}.broken");
+            if (!Path.Exists(aside))
+            {
+                return aside;
+            }
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // it stays until Clear, or until the next save writes over it
+        }
     }
 
     private void WriteFile(byte[][] samples)
@@ -290,6 +315,7 @@ public sealed class SampleStore : IDisposable
         Directory.CreateDirectory(_directory); // deleted while the server runs, maybe
         var path = RealPath();
         var tmp = path + ".tmp";
+        var aside = _keepAside && File.Exists(path) ? FreeAside(path) : null;
         try
         {
             using (var file = File.Create(tmp))
@@ -298,26 +324,23 @@ public sealed class SampleStore : IDisposable
                 file.Flush(true); // on the disk before it replaces the old one, or a power cut could leave neither
             }
 
-            if (_aside is not null && File.Exists(path))
+            if (aside is not null)
             {
-                File.Replace(tmp, path, _aside); // a try that failed may have left the file there too: it is replaced
+                File.Replace(tmp, path, aside);
             }
             else
             {
                 File.Move(tmp, path, true);
             }
 
-            _aside = null;
+            _keepAside = false;
         }
         catch
         {
-            try
+            TryDelete(tmp); // up to 64 MB, on a disk that may be full
+            if (aside is not null && File.Exists(path))
             {
-                File.Delete(tmp); // up to 64 MB, on a disk that may be full
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // the next save writes over it
+                TryDelete(aside); // a copy of what is still in its place, or each try would leave one more
             }
 
             throw;
@@ -341,7 +364,7 @@ public sealed class SampleStore : IDisposable
             _bytes = _samples.Sum(s => (long)s.Length);
             TrimLocked(int.MaxValue); // the next sample brings the number to keep
             _read = true;
-            if (_aside is not null)
+            if (_keepAside)
             {
                 SaveSoonLocked();
             }
@@ -437,14 +460,8 @@ public sealed class SampleStore : IDisposable
 
         if (odd is not null)
         {
-            var number = 1;
-            do
-            {
-                _aside = path + "." + number++.ToString(CultureInfo.InvariantCulture) + ".broken";
-            }
-            while (Path.Exists(_aside));
-
-            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file as {Aside}", samples.Count, path, _aside);
+            _keepAside = true;
+            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one, as .broken", samples.Count, path);
         }
 
         return samples;
