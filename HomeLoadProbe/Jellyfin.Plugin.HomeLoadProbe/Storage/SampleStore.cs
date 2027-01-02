@@ -155,7 +155,7 @@ public sealed class SampleStore : IDisposable
             _failures = 0;
 
             Flush();
-            return DeleteBroken() & _failures == 0;
+            return DeleteBroken() && _failures == 0;
         }
     }
 
@@ -311,17 +311,13 @@ public sealed class SampleStore : IDisposable
         }
 
         Directory.CreateDirectory(_directory);
-        var kept = Load(out var putAside);
+        var kept = Load();
         lock (_lock)
         {
             _samples = new Queue<byte[]>(kept.Concat(_samples));
             _bytes = _samples.Sum(s => (long)s.Length);
             TrimLocked(int.MaxValue);
             _read = true;
-            if (putAside)
-            {
-                SaveSoonLocked();
-            }
         }
 
         _failures = 0;
@@ -329,38 +325,39 @@ public sealed class SampleStore : IDisposable
 
     private bool DeleteBroken()
     {
-        var all = true;
+        FileInfo[] files;
         try
         {
             var path = new FileInfo(RealPath());
-            foreach (var file in path.Directory?.GetFiles(path.Name + ".*.broken") ?? [])
-            {
-                try
-                {
-                    file.Delete();
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    all = false;
-                    _logger.LogWarning(ex, "Home Load Probe: could not delete {File}", file.FullName);
-                }
-            }
+            files = path.Directory?.GetFiles(path.Name + ".*.broken") ?? [];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // The folder can't be read: the save failed there too, and the log says so.
-            return false;
+            return false; // the save failed there too, and the log says so
+        }
+
+        var all = true;
+        foreach (var file in files)
+        {
+            try
+            {
+                file.Delete();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                all = false;
+                _logger.LogWarning(ex, "Home Load Probe: could not delete {File}", file.FullName);
+            }
         }
 
         return all;
     }
 
     // The samples that can be read, up to where the file breaks off. A file that holds anything else is kept as it was,
-    // beside the new one (putAside). Each sample's bytes are cut out of it as they are: parsed into a document instead, a
+    // beside the new one. Each sample's bytes are cut out of it as they are: parsed into a document instead, a
     // sample full of small values took 29 times its size.
-    private List<byte[]> Load(out bool putAside)
+    private List<byte[]> Load()
     {
-        putAside = false;
         var samples = new List<byte[]>();
         var path = RealPath();
         byte[] file;
@@ -415,7 +412,11 @@ public sealed class SampleStore : IDisposable
         {
             var aside = path + _time.GetUtcNow().ToString("'.'yyyyMMdd'-'HHmmss'.broken'", CultureInfo.InvariantCulture);
             File.Move(path, aside);
-            putAside = true;
+            lock (_lock)
+            {
+                SaveSoonLocked();
+            }
+
             _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the file is kept as {Aside}", samples.Count, path, aside);
         }
 

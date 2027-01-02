@@ -222,19 +222,20 @@ string? RandomRun(int seed)
 {
     var random = new Random(seed);
     var folder = TempFolder();
-    var runClock = new ManualClock();
-    var s = new SampleStore(folder, NullLogger<SampleStore>.Instance, runClock);
-    var tmp = s.FilePath + ".tmp";
     var sent = new List<int>();
-    var steps = new StringBuilder();
-    string File0() => File.Exists(s.FilePath) ? File.ReadAllText(s.FilePath) : "[]";
-    string Sent() => "[" + string.Join(',', sent.Select(n => "{\"n\":" + n + "}")) + "]";
+    var steps = new StringBuilder("run " + seed + ": ");
+    ManualClock runClock;
+    SampleStore s;
     void Start()
     {
         runClock = new ManualClock(); // a killed server's timers never run again
         s = new SampleStore(folder, NullLogger<SampleStore>.Instance, runClock);
     }
 
+    Start();
+    var tmp = s.FilePath + ".tmp";
+    string Written() => File.Exists(s.FilePath) ? File.ReadAllText(s.FilePath) : "[]";
+    string Sent() => "[" + string.Join(',', sent.Select(n => "{\"n\":" + n + "}")) + "]";
     for (var i = 0; i < 40; i++)
     {
         var step = random.Next(12);
@@ -269,9 +270,9 @@ string? RandomRun(int seed)
                 break;
             case 11 when !refused:
                 runClock.Advance(TimeSpan.FromMinutes(10));
-                if (File0() != Sent())
+                if (Written() != Sent())
                 {
-                    return steps + "on disk " + File0() + ", sent " + Sent();
+                    return steps + "on disk " + Written() + ", sent " + Sent();
                 }
 
                 Start();
@@ -287,7 +288,7 @@ string? RandomRun(int seed)
     return null;
 }
 
-var wrong = Enumerable.Range(0, 200).Select(seed => RandomRun(seed) is { } what ? seed + ": " + what : null).FirstOrDefault(w => w is not null);
+var wrong = Enumerable.Range(0, 200).Select(RandomRun).FirstOrDefault(w => w is not null);
 Check("store: nothing is lost or comes back, whatever the order", wrong is null, wrong);
 
 // A store that can't be read or saved still answers, and says what was lost as the server stops.
@@ -300,10 +301,10 @@ lost.Dispose();
 Check("store: with a file where its folder should be, it starts, and logs what a stop loses", lost.Count == 1 && lostLog.Count == 2 && lostLog[0].Contains("could not read") && lostLog[1].Contains("is lost"), string.Join(" | ", lostLog));
 
 var gone = new List<string>();
-var goneStore = new SampleStore(TempFolder(), new Lines<SampleStore>(gone), clock);
-File.Delete(goneStore.FilePath);
-Directory.Delete(Path.GetDirectoryName(goneStore.FilePath)!);
-File.WriteAllText(Path.GetDirectoryName(goneStore.FilePath)!, string.Empty);
+var goneFolder = TempFolder();
+var goneStore = new SampleStore(goneFolder, new Lines<SampleStore>(gone), clock);
+Directory.Delete(goneFolder);
+File.WriteAllText(goneFolder, string.Empty);
 goneStore.Dispose();
 Check("store: nothing to save, nothing said to be lost", gone.Count == 0, string.Join(" | ", gone));
 
