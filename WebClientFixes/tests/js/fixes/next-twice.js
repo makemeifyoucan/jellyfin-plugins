@@ -298,13 +298,6 @@ test('next-twice', async check => {
         gone.pm.removeFromPlaylist([gone.pm._playQueueManager.getPlaylist()[3].PlaylistItemId]);
         await gone.settle();
         check('next-twice: ' + fixes + ': two Nexts, and the song that loads taken out of the queue: it plays, and nothing after it', gone.starts.join() === 'song3,song4' && quiet(gone), gone.detail());
-        const wraps = await nextTwices(fixes); // ...the queue's last, with Repeat All: its first is what was asked for
-        await wraps.playing(wraps.songs(3), 1);
-        wraps.pm.setRepeatMode('RepeatAll');
-        wraps.next(); await wait(20); wraps.next();
-        wraps.pm.removeFromPlaylist([wraps.pm._playQueueManager.getPlaylist()[2].PlaylistItemId]);
-        await wraps.settle();
-        check('next-twice: ' + fixes + ': ...the last one, with Repeat All: on to the first', wraps.starts.join() === 'song2,song3,song1' && quiet(wraps), wraps.detail());
         const film = await nextTwices(fixes); // picked while a film plays
         await film.playing(film.films(1).concat(film.songs(5)), 0);
         film.tap(3); await wait(20); film.next(); await film.settle();

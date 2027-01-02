@@ -31,8 +31,7 @@
 // 4. The load and what is owed are forgotten at playbackManager's play or stop, at a Next, Previous or pick that is
 //    passed on (a load of its own, or none), at playbackcancelled or playbackerror, at a playbackstop naming no next
 //    item, and at any other start. So is what is owed when that entry has left the queue by its start: Jellyfin has no
-//    place to go on from then, and a Next goes to the queue's first (getNextItemInfo). With Repeat All that is right
-//    after the last one.
+//    place to go on from then, and a Next goes to the queue's first (getNextItemInfo).
 // 5. As a song ends by itself, Jellyfin goes on with a nextTrack of its own (3599; told from a press by ownNext,
 //    play-numbers.js). That is a load too, and the first Next pressed during it asks for the song already on its way:
 //    dropped, not owed. Pressed before Jellyfin's own has come, the press is the load and Jellyfin's own is dropped. A
@@ -58,7 +57,7 @@
 // After an upgrade, at rule 2: the queue's place still where the load was asked from is the bug; the place already at
 // the loading entry is Jellyfin having moved it at the press (clean). A Jellyfin that fixes this another way reads as
 // the bug: retired by a plugin release then (FixedIn).
-var nextLoad = null; // the song asked for while it loads: { entry, from, player, at, own: Jellyfin's own Next, pick, last: of the queue }
+var nextLoad = null; // the song asked for while it loads: { entry, from, player, at, own: Jellyfin's own Next, pick }
 var nextsOwed = 0; // what was pressed during it: Nexts, less the Previouses
 var NEXT_LOAD_LASTS = 30000;
 var NEXTS_OWED_AT_MOST = 2;
@@ -138,7 +137,7 @@ function nextTwiceAsk(pm, name, args) {
     var stream = p.streamInfo, next = queueItemAsked(pm, name, args[0]);
     var into = (!own || !stream || stream.ended) && isSong(next) && next.PlaylistItemId !== from && forJellyfin(pm, next);
     if (into) {
-        nextLoad = { entry: next.PlaylistItemId, from: from, player: into, at: Date.now(), own: own, pick: pick, last: queue.getPlaylist().pop() === next };
+        nextLoad = { entry: next.PlaylistItemId, from: from, player: into, at: Date.now(), own: own, pick: pick };
     }
     return false;
 }
@@ -150,7 +149,7 @@ function nextTwiceStart(pm, player) {
     if (!load || !owed || player !== load.player || queue.getCurrentPlaylistItemId() !== load.entry || (player.paused() && !pauseWanted)) {
         return;
     }
-    if (queue.getCurrentPlaylistIndex() < 0 && !(load.last && owed > 0)) { // taken out of the queue (rule 4)
+    if (queue.getCurrentPlaylistIndex() < 0) { // taken out of the queue (rule 4)
         return;
     }
     Promise.resolve().then(function () {
