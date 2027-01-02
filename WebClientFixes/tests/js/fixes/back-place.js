@@ -656,9 +656,13 @@ test('back-place', async check => {
         ['back-place: a list asking twice at once as it is put back: the page it was left on', [async p => {
             await listBack(p, [NEXT], 694, { slow: 50, before: el => setTimeout(() => el.ask(), 10) });
         }], r => r.p.drawn.pop() === 'E100' && r.p.y === 694],
-        ['back-place: ...the second refused: the page it was left on all the same', [async p => {
-            await listBack(p, [NEXT], 694, { slow: 50, fail: 2, before: el => setTimeout(() => el.ask(), 10) });
+        ['back-place: ...the second slower: the same', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, before: el => setTimeout(() => { el.slow = 300; el.ask(); setTimeout(() => { el.slow = 50; }, 5); }, 10) });
         }], r => r.p.drawn.pop() === 'E100' && r.p.y === 694],
+        ['back-place: ...no connection for its page of results: the first page, and Next goes on from it', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, before: el => { setTimeout(() => el.ask(), 60); setTimeout(() => { el.refused = true; }, 30); } });
+            await sleep(300); tap(p); p.doc.getElementById('listPage').refused = false; await press(p, NEXT); await sleep(80);
+        }], r => r.p.asked.pop() === '100'],
         ['back-place: a letter picked, a menu opened before its answer: that letter, after the menu is closed', [async p => {
             p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p); await sleep(20);
             el.slow = 50; press(p, 'H'); p.push(LIST); await sleep(80); p.back(); await sleep(20);
@@ -759,6 +763,7 @@ test('back-place', async check => {
         ['back-place: ...left at that tab\'s top: the tab, told once', ['library', { y: 0 }], r => r.said === '1 | 1 | 0 | 1'],
         ['back-place: ...then the first tab picked: it opens', ['Home', { then: async t => { await sleep(300); t.selectedIndex(0); } }], r => r.p.loaded.join() === '1,0'],
         ['back-place: left on its first tab: as Jellyfin opens it', ['library', { left: 0 }], r => r.said === '0 | 0 | 694 | 1'],
+        ['back-place: ...Live TV, its opening told twice: the other never loaded', ['Live TV', { left: 0, opens: 1 }], r => r.said === '0 | 0 | 694 | 1'],
         ['back-place: left on its first tab, its address opening another: the first', ['library', { left: 0, opens: 1, y: 0 }], r => r.said === '0 | 0 | 0 | 1'],
         ['back-place: ...left 694 px down it: the other never loaded', ['library', { left: 0, opens: 1 }], r => r.said === '0 | 0 | 694 | 1'],
         ['back-place check: another tab: the bug, opened too', ['library', { y: 0 }, 'f=&c=back-place'], r => r.said === '1 | 1 | 0 | 1' && checksOf(r.p) === 'back-place:bug'],
@@ -888,5 +893,17 @@ test('back-place', async check => {
     x.back(); pageOn(1, 1); await sleep(60); x.back(); await sleep(100);
     pageOn(0, 0, true); await sleep(1200);
     check('back-place: Back again just as a tab is put back: the next page\'s tab and place too', x.loaded.join() === '1' && x.y === 694, x.loaded.join() + ' ' + x.y);
+    // Back within the 120 ms of a landing tab opening: that isn't the next page's. Then a tap before a page with its
+    // opening stopped shows: a tab opens all the same.
+    tap(x);
+    x.doc.querySelector('.tabs-viewmenubar').children[0].click(); await sleep(150);
+    x.push('#/tv?id=u'); pageOn(0, 1); await sleep(60); x.back(); await sleep(100);
+    pageOn(0, 1, true); await sleep(1200);
+    check('back-place: Back just as a landing tab opens: the next page\'s tab and place', x.loaded.join() === '0' && x.y === 694, x.loaded.join() + ' ' + x.y);
+    tap(x);
+    x.push('#/details?id=a'); x.put('itemDetailPage', 900); await sleep(5); x.back();
+    const el = x.page('itemDetailPage', 2000, tabs(0)); x.swap(el); el.dispatchEvent(x.told('viewbeforeshow', false));
+    headerTabs(x, [...el.children]).selectedIndex(1); tap(x); x.show(el, false); await sleep(300);
+    check('back-place: a tap before the page shows, its opening stopped: the tab it was left on', x.loaded.join() === '0', x.loaded.join());
     tap(x);
 });

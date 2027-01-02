@@ -34,16 +34,17 @@ function listBuilt(e) {
     placeLists.set(page, at);
     chainMethod(list, 'fetchData', function (ask) {
         return function () {
-            var due = dueHere(), turn; // due: this page's. A list being left may ask, the address another's
-            function asks() {
-                turn = ++at.asked;
-                return ask.call(list);
-            }
+            var due = dueHere(), turn = at.asked + 1;
             function latest() {
                 return turn === at.asked; // not asked for something else since
             }
+            due = due && due.page === page ? due : null; // this page's. A list being left may ask, the address another's
+            if (due && due.list) {
+                return due.list; // asking twice at once: both are after where it was left
+            }
+            at.asked = turn;
             at.asking = true;
-            return (due && due.page === page ? askWhereLeft(due, page, list, at, asks, latest) : asks()).then(function (answer) {
+            var answers = (due ? askWhereLeft(due, page, list, at, ask, latest) : ask.call(list)).then(function (answer) {
                 if (latest()) {
                     at.start = answer && answer.StartIndex || 0;
                     at.letter = pickedLetter(page);
@@ -55,7 +56,14 @@ function listBuilt(e) {
                 return answer;
             }).finally(function () {
                 at.asking = false;
+                if (due) {
+                    due.list = null;
+                }
             });
+            if (due) {
+                due.list = answers;
+            }
+            return answers;
         };
     });
 }
@@ -70,24 +78,23 @@ function listKept(due) {
 
 // A list's answer with a restore due: where it was left. Refused, or no connection: what it still shows stays, with the
 // letter and the page of results its buttons go on from, unless someone had it ask for something else since (latest).
-function askWhereLeft(due, page, list, at, asks, latest) {
+function askWhereLeft(due, page, list, at, ask, latest) {
     var shown = null, lettered = false;
     return Promise.resolve().then(function () { // the letters are made right after the list is asked (list.js 877-888)
         shown = pickedLetter(page);
         lettered = attempt('a list\'s letter', turnLetter, [due, page, list]);
-        return asks();
+        return ask.call(list);
     }).then(function (answer) {
         if (lettered) {
             turned(due, LIST_TURNED);
         }
         var by = attempt('a list\'s page of results', turnPages, [due, page, list, at.step, answer]);
-        return !by ? answer : asks().then(function (there) {
+        return !by ? answer : ask.call(list).then(function (there) {
             turned(due, LIST_TURNED);
             return there;
         }, function () {
             if (latest()) {
                 pressPages(page, list, -by);
-                due.turnedTo = undefined;
             }
             return answer;
         });
@@ -113,17 +120,14 @@ function pressLetter(page, list, letter) {
 }
 
 // Goes to the page of results the list was left on, or the last there is when that one is gone: how many pages on (or
-// back, below 0). None without its letter: those are other pages. From where the list was turned to already, when it
-// asked twice at once (turnedTo): the other answer starts where it did before.
+// back, below 0). None without its letter: those are other pages.
 function turnPages(due, page, list, step, answer) {
     var to = Math.max(0, Math.min(due.place.start, answer.TotalRecordCount - 1));
-    var from = due.turnedTo === undefined ? answer.StartIndex : due.turnedTo;
-    var by = due === placeDue && pickedLetter(page) === due.place.letter ? Math.floor((to - from) / step) : 0;
+    var by = due === placeDue && pickedLetter(page) === due.place.letter ? Math.floor((to - answer.StartIndex) / step) : 0;
     if (!by || !pageButton(page, by) || !notOn(LIST_TURNED)) {
         return 0;
     }
     pressPages(page, list, by);
-    due.turnedTo = from + by * step;
     return by;
 }
 
@@ -178,21 +182,25 @@ function turned(due, what) {
 // script. Opening another than the first, the second event comes 120 ms after the first (emby-tabs.js 86-97, 261-265):
 // stopped too, the restore over by then or not. What someone picks says which tab was open; an opening doesn't.
 var TAB_TURNED = 'the tab it was left on';
-var placeHeld = null; // the tabs, and the tab, of an opening stopped: { tabs, tab }
+var placeHeld = null; // an opening stopped, or two of the same tab: { tabs, tab, more: how many second events are to come }
 var placeLate = false; // the page being shown is not the address's (shownHere), nor are the tabs told before the next
 
 // The first tab too: an address can open another one (?tab=, a landing tab).
 function holdTab(e) {
     var due = dueHere(), tabs = e.target, left = due && due.place.tab, to = e.detail.selectedTabIndex, from = e.detail.previousIndex;
-    var opening = typeof from !== 'number' || from === to;
+    var opening = typeof from !== 'number' || from === to, first = e.type === 'beforetabchange';
     if (opening && placeHeld && placeHeld.tabs === tabs && placeHeld.tab === to) {
         e.stopImmediatePropagation();
-        if (e.type === 'tabchange') {
-            placeHeld = null; // told whole: Jellyfin may tell that tab again later (triggerTabChange, as a video ends)
+        placeHeld.more += first ? 1 : -1;
+        if (!placeHeld.more) {
+            placeHeld = null; // Jellyfin may tell that tab again later (triggerTabChange, as a video ends)
         }
         return;
     }
-    if (!due && !opening && e.type === 'beforetabchange') {
+    if (!first) {
+        return; // of an opening or a pick that went through
+    }
+    if (!due && !opening) {
         placePicked = true; // by a click or a swipe (maintabsmanager.js 55-65)
     }
     if (!opening || left === null || due.turned || placeLate || String(to) === left || !tabs.classList.contains('tabs-viewmenubar') ||
@@ -200,7 +208,7 @@ function holdTab(e) {
         return;
     }
     e.stopImmediatePropagation();
-    placeHeld = { tabs: tabs, tab: to };
+    placeHeld = { tabs: tabs, tab: to, more: 1 };
     due.tabs = tabs;
     if (due.page) {
         Promise.resolve().then(function () {
