@@ -7219,6 +7219,73 @@ run(async () => {
         browser.close(D);
     }
 
+    // ---------------- ... devices that control and are controlled (dogear-limit-remote-play-loop). Pages linked as
+    // castPair's are, one for each of the sessions given; control(t, session) is Jellyfin's cast menu on t.
+    const linkedPages = async (...sessions) => {
+        const subs = Object.fromEntries(sessions.map(s => [s, []]));
+        const pages = [];
+        for (const session of sessions) {
+            const t = await setup('#/home', { __api: calls => {
+                const api = castApi(subs[session], 'dev-' + session, session)(calls), send = api.sendCommand;
+                api.sendCommand = (id, cmd) => send(id, cmd).then(() => { setTimeout(() => (subs[id] || []).filter(s => s.types.includes('GeneralCommand')).forEach(s =>
+                    s.fn({ MessageType: 'GeneralCommand', Data: Object.assign({ ControllingUserId: 'user1' }, cmd) })), 5); });
+                return api;
+            } });
+            pages.push(t);
+        }
+        return pages;
+    };
+    const control = (t, session) => {
+        t.pm.setDefaultPlayerActive = () => t.pm.setActivePlayer('localplayer'); // playbackmanager.js 12.4 lines 4348-4350
+        t.pm.setActivePlayer(sessionPlayer(), sessionTarget(session));
+    };
+    const controls = t => { const i = t.pm.getPlayerInfo(); return i && !i.isLocalPlayer ? i.id : null; };
+    const plays = t => (t.hub.item() ? t.hub.item().Id : null);
+    const sentPlays = (t, to) => castSent(t.calls, to).filter(m => m.op === 'play').length;
+    {
+        const [A, B] = await linkedPages('sessA', 'sessB');
+        control(A, 'sessB');
+        await wait(1500);
+        control(B, 'sessA');
+        await wait(1500);
+        check('cast, each controls the other: the newer control stays, the other device lets go', controls(A) === null && controls(B) === 'sessA', [controls(A), controls(B)]);
+        await playFromLibrary(A.doc, 'book2');
+        await wait(5000);
+        check('cast, each controls the other: a Play on the first plays there, nothing goes round', plays(A) === B1 && !plays(B) && sentPlays(A, 'sessB') + sentPlays(B, 'sessA') === 0,
+            { A: plays(A), B: plays(B), sent: [sentPlays(A, 'sessB'), sentPlays(B, 'sessA')] });
+        A.w.close();
+        B.w.close();
+    }
+    {
+        const [A, B, C] = await linkedPages('sessA', 'sessB', 'sessC');
+        control(B, 'sessC');
+        await wait(1500);
+        control(A, 'sessB');
+        await wait(1500);
+        const both = controls(A) === 'sessB' && controls(B) === 'sessC';
+        await playFromLibrary(A.doc, 'book2');
+        await wait(5000);
+        check('cast, a device controlled that controls a third one: what it is asked to play, it plays itself, letting that one go', both && plays(B) === B1 && !plays(C) && controls(B) === null
+            && sentPlays(B, 'sessC') === 0, { both, A: plays(A), B: plays(B), C: plays(C), B_controls: controls(B) });
+        [A, B, C].forEach(t => t.w.close());
+    }
+    {
+        // ... a hello said again by the one that controls for longer: this page's newer control stays, and says so
+        const subs = [];
+        const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        control(t, 'sessB');
+        await wait(3000);
+        const n = hellosTo(t.calls, 'sessB');
+        castSend(subs, 'sessB', 'sessA', 'hello', { held: 60000 });
+        await wait(300);
+        const kept = controls(t), said = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').pop();
+        castSend(subs, 'sessB', 'sessA', 'hello', { held: 1000 });
+        await wait(300);
+        check('cast, each controls the other: an older control\'s hello is answered with this one\'s, a newer one\'s lets go', kept === 'sessB' && hellosTo(t.calls, 'sessB') === n + 1
+            && said.held >= 2000 && said.held < 60000 && controls(t) === null, { kept, said, then: controls(t) });
+        t.w.close();
+    }
+
     // ---------------- ... hidden, it runs no timer: it looks at the device controlled as Jellyfin's session player tells of
     // a change there, and as it shows again
     {

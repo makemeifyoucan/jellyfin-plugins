@@ -4885,6 +4885,9 @@
     // Several pages can share a session (browser tabs): each has an id (tab), and a remote follows one. Jellyfin's server
     // gives a message to one of them alone, whichever spoke to it last (WebSocketController.cs 12.4 lines 98-128), so that
     // page hands it to this browser's others (pages), each acts on what is meant for it, and the one meant says it took it.
+    //
+    // A device can control another and be controlled itself. What it is asked to play, it plays itself, and two devices
+    // never control each other: the newer control stays (letGoForNewer). Passed on, a Play between the two never ended.
     var JUMP_TICKS = 3 * TICKS;    // a position this far off where it was heading has jumped (a seek)
     var SESSION_SETTLE_MS = 3000;  // Jellyfin's session data this soon after a report or an action can be from before it
     var HELLO_WAIT_MS = 8000;      // a book playing there this long that DogEar hasn't reported: hello again
@@ -5040,6 +5043,9 @@
             return;
         }
         watchers[from] = me;
+        if (op === 'hello') {
+            letGoForNewer(from, Number(d.held) || 0);
+        }
         var busy = state.playing && playingHere();
         if (d.tab === TAB) {
             tellPages({ took: m });
@@ -5060,11 +5066,34 @@
         doForRemote(op, d);
     }
 
+    // A hello from the very device controlled from here, which has controlled this one for held ms: the newer control stays.
+    // When that is this page's, its own hello has the other let go.
+    function letGoForNewer(from, held) {
+        if (!remote || remote.id !== from) {
+            return;
+        }
+        if (elapsed(remote.since) >= held) {
+            playHere();
+        } else {
+            hello(remote);
+        }
+    }
+
+    // Jellyfin plays on this device again, whatever it controls from here.
+    function playHere() {
+        var pm = localPlayer();
+        if (!playingHere() && typeof pm.setDefaultPlayerActive === 'function') {
+            pm.setDefaultPlayerActive();
+            watchRemote(); // playerchange has it run already, unless another listener threw before it
+        }
+    }
+
     // Actions are for one book: one meant for another (it changed meanwhile) is answered with a report at once.
     function doForRemote(op, d) {
         var n = Number(d.n), at = Date.now(), b = state.detail;
         var mine = op === 'play' || (op !== 'hello' && state.playing && b && playingHere() && normId(d.book) === normId(b.Book.Id));
         if (op === 'play') {
+            playHere();
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
         } else if (mine) {
             switch (op) {
@@ -5192,7 +5221,7 @@
             return;
         }
         if (!remote) {
-            remote = { id: p.id, name: p.name, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
+            remote = { id: p.id, name: p.name, since: now, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
                 session: null, sessionAt: now, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
             hookSessionPlayer(currentPlayer(localPlayer()));
         }
@@ -5235,7 +5264,7 @@
 
     function hello(to) {
         to.helloDue = 0;
-        sendRemote(to.id, 'hello').then(function (s) {
+        sendRemote(to.id, 'hello', { held: elapsed(to.since) }).then(function (s) {
             if (s === 'failed' && !to.last) {
                 to.helloDue = Date.now() + 10000; // this session's id not known yet, or the connection down: again
             }
