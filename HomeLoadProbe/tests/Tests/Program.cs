@@ -98,6 +98,7 @@ timed.Dispose();
 
 // When the saves come, on a clock of the test's own. Each save leaves a new file, seen here as one deleted coming back.
 var clock = new ManualClock();
+SampleStore StoreIn(string folder) => new(folder, NullLogger<SampleStore>.Instance, clock);
 var pacedLog = new List<string>();
 var paced = new SampleStore(TempFolder(), new Lines<SampleStore>(pacedLog), clock);
 bool Saved(double seconds)
@@ -211,14 +212,14 @@ foreach (var (broken, read) in new[]
     {
         clock.Advance(TimeSpan.FromMinutes(1));
         File.WriteAllText(file, text);
-        _ = new SampleStore(folder, NullLogger<SampleStore>.Instance, clock);
+        _ = StoreIn(folder);
     }
 
     Check("store: that file stays until the save, for a server killed before it", File.Exists(file) && File.ReadAllText(file) == broken + " ");
     clock.Advance(TimeSpan.FromSeconds(2));
     var aside = Directory.GetFiles(folder, "*.broken").Order().Select(File.ReadAllText).ToList();
     Check("store: of a file that can't be read in full, what can be is saved, and each such file is kept", File.ReadAllText(file) == read && aside.SequenceEqual([broken, broken + " "]), broken);
-    Check("store: clear deletes those", new SampleStore(folder, NullLogger<SampleStore>.Instance, clock).Clear() && Directory.GetFiles(folder).SequenceEqual([file]), string.Join(" ", Directory.GetFiles(folder)));
+    Check("store: clear deletes those", StoreIn(folder).Clear() && Directory.GetFiles(folder).SequenceEqual([file]), string.Join(" ", Directory.GetFiles(folder)));
 }
 
 // Samples, waits, a disk that refuses saves for a while, Clear, a stop and a kill, in orders of every kind (the seed is
@@ -321,34 +322,35 @@ clock.Advance(TimeSpan.FromHours(1));
 Check("store: a save that fails after a read that failed is logged too", bothLog.Count == 2 && bothLog[1].Contains("could not save"), string.Join(" | ", bothLog));
 both.Dispose();
 
-// A samples.json linked to a file elsewhere stays a link.
+// A samples.json linked to a file elsewhere stays a link, and that file must be there.
 var elsewhere = Path.Combine(TempFolder(), "elsewhere.json");
 File.WriteAllText(elsewhere, "[{\"old\":1}]");
-var linkPath = Path.Combine(TempFolder(), "samples.json");
-File.CreateSymbolicLink(linkPath, elsewhere);
-var linked = new SampleStore(Path.GetDirectoryName(linkPath)!, NullLogger<SampleStore>.Instance, clock);
+var linkFolder = TempFolder();
+File.CreateSymbolicLink(Path.Combine(linkFolder, "samples.json"), elsewhere);
+bool StillLinked() => new FileInfo(Path.Combine(linkFolder, "samples.json")).LinkTarget == elsewhere;
+void Away() => File.Move(elsewhere, elsewhere + ".away");
+void Back() => File.Move(elsewhere + ".away", elsewhere, true);
+var linked = StoreIn(linkFolder);
 linked.Add(new JsonObject { ["new"] = 1 }, 1000);
 linked.Dispose();
-File.Move(elsewhere, elsewhere + ".away");
-linked = new SampleStore(Path.GetDirectoryName(linkPath)!, NullLogger<SampleStore>.Instance, clock);
+Away();
+linked = StoreIn(linkFolder);
 linked.Add(new JsonObject { ["newer"] = 1 }, 1000);
 clock.Advance(TimeSpan.FromMinutes(5));
-Check("store: while a link's file isn't there, nothing is saved in its place", !File.Exists(elsewhere) && new FileInfo(linkPath).LinkTarget == elsewhere);
-File.Move(elsewhere + ".away", elsewhere, true);
+Check("store: while a link's file isn't there, nothing is saved in its place", !File.Exists(elsewhere) && StillLinked());
+Back();
 clock.Advance(TimeSpan.FromMinutes(10));
-var savedBack = File.ReadAllText(elsewhere);
-File.Move(elsewhere, elsewhere + ".away");
-Check("store: nor is a clear, which says so", !linked.Clear() && !File.Exists(elsewhere));
-File.Move(elsewhere + ".away", elsewhere, true);
+Check("store: a save goes through a link", StillLinked() && File.ReadAllText(elsewhere) == "[{\"old\":1},{\"new\":1},{\"newer\":1}]");
+Away();
+Check("store: a clear isn't done while a link's file isn't there, and says so", !linked.Clear() && !File.Exists(elsewhere));
+Back();
 clock.Advance(TimeSpan.FromMinutes(1));
-Check("store: but it is done once the file is back", File.Exists(elsewhere) && File.ReadAllText(elsewhere) == "[]");
+Check("store: but it is once the file is back", File.ReadAllText(elsewhere) == "[]");
 linked.Dispose();
-Check("store: a save goes through a link", new FileInfo(linkPath).LinkTarget == elsewhere && savedBack == "[{\"old\":1},{\"new\":1},{\"newer\":1}]", savedBack);
 File.WriteAllText(elsewhere, "{not json");
-linked = new SampleStore(Path.GetDirectoryName(linkPath)!, NullLogger<SampleStore>.Instance, clock);
+linked = StoreIn(linkFolder);
 clock.Advance(TimeSpan.FromSeconds(2));
-linked.Dispose();
-Check("store: a damaged file behind a link is replaced there, and kept there", new FileInfo(linkPath).LinkTarget == elsewhere && File.ReadAllText(elsewhere) == "[]" && Directory.GetFiles(Path.GetDirectoryName(elsewhere)!, "*.broken").Length == 1);
+Check("store: a damaged file behind a link is replaced there, and kept there", StillLinked() && File.ReadAllText(elsewhere) == "[]" && Directory.GetFiles(Path.GetDirectoryName(elsewhere)!, "*.broken").Length == 1);
 
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
 // added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.

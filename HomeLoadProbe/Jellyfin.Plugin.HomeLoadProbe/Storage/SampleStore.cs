@@ -300,7 +300,8 @@ public sealed class SampleStore : IDisposable
 
             if (_keepAside && File.Exists(path))
             {
-                File.Replace(tmp, path, path + _time.GetUtcNow().ToString("'.'yyyyMMdd'-'HHmmss'.broken'", CultureInfo.InvariantCulture));
+                var aside = string.Create(CultureInfo.InvariantCulture, $"{path}.{_time.GetUtcNow():yyyyMMdd-HHmmss}.broken");
+                File.Replace(tmp, path, aside);
             }
             else
             {
@@ -341,6 +342,10 @@ public sealed class SampleStore : IDisposable
             _bytes = _samples.Sum(s => (long)s.Length);
             TrimLocked();
             _read = true;
+            if (_keepAside)
+            {
+                SaveSoonLocked();
+            }
         }
 
         _failures = 0;
@@ -433,11 +438,6 @@ public sealed class SampleStore : IDisposable
         if (odd is not null)
         {
             _keepAside = true;
-            lock (_lock)
-            {
-                SaveSoonLocked();
-            }
-
             _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one, as .broken", samples.Count, path);
         }
 
