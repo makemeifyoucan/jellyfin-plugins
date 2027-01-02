@@ -24,8 +24,12 @@ public sealed class ProbeInjectionStartupFilter : IStartupFilter
 {
     public const string ScriptPath = "HomeLoadProbe/probe.js";
 
-    // The script URL's ?v=: the plugin version, which only an update changes.
-    private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+    /// <summary>
+    /// The script URL's ?ver=: the plugin version, which only an update changes. Not ?v=: 1.0.7.0 and older have devices
+    /// keep their script for a year under any address with a v, so one of them, put back while a page of this version
+    /// loads, would have its script kept as this version's.
+    /// </summary>
+    internal static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
 
     private readonly ILogger<ProbeInjectionStartupFilter> _logger;
 
@@ -68,7 +72,7 @@ public sealed class ProbeInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&show={(showResult ? 1 : 0)}\"></script>";
+        var tag = $"<script defer src=\"../{ScriptPath}?ver={version}&show={(showResult ? 1 : 0)}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;
