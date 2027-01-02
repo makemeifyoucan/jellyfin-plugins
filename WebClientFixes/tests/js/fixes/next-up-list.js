@@ -161,6 +161,14 @@ test('next-up-list', async check => {
     check('next-up-list: no page size: the whole list, counted right', whole.shown === '1,2,3,4,5' && whole.paging === '1-5 of 5', whole.paging);
 });
 test('next-up-list', async check => {
+    // back-place puts a list back on a later page: Next pressed on its one button as often as it takes, then one call.
+    const s = await nextUp(['next-up-list'], { shows: 9 }), list = await s.open(), next = list.page.querySelector('.btnNextPage');
+    next.parentNode.replaceChild(next.cloneNode(true), next); // without Jellyfin's own hearing of it
+    for (let i = 0; i < 3; i++) { list.page.querySelector('.btnNextPage').click(); }
+    const answer = await s.ask(6, 2);
+    check('next-up-list: Next pressed three times for one call: three pages on', answer.StartIndex === 6, answer.StartIndex);
+});
+test('next-up-list', async check => {
     const s = await nextUp(['next-up-list']), list = await s.open();
     // A refresh due as the button is pressed: its timer, older, runs ahead of any the press sets.
     const pressAsRefreshed = async name => {

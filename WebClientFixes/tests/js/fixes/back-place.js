@@ -54,10 +54,12 @@ async function placePage(fixes, opts = {}) {
     };
     p.replace = () => send('replace', { destination: { url: entries[at].url, key: '' } });
     p.back = (by = -1) => { send('traverse', { destination: entries[at + by] }); at += by; go(); };
-    p.show = (el, isRestored) => { el.dispatchEvent(new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } };
+    // An older page is told what it was opened with, its address's query (viewManager.js 101-123 v12.4): late for it, when late.
+    p.told = (type, isRestored, late) => { const at = (late || w.location.hash).slice(1); return new w.CustomEvent(type, { bubbles: true, detail: { isRestored, params: Object.fromEntries(new w.URLSearchParams(at.slice(at.indexOf('?') + 1))) } }); };
+    p.show = (el, isRestored, late) => { el.dispatchEvent(kept.contains(el) ? p.told('pageshow', isRestored, late) : new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } };
     // Another page in place of the one shown, which goes; put shows it too.
     p.swap = el => doc.querySelectorAll('.page').forEach(o => { if (o !== el) { o.remove(); } });
-    p.put = (id, h, html) => { const el = p.page(id, h, html); p.swap(el); p.show(el); };
+    p.put = (id, h, html, late) => { const el = p.page(id, h, html); p.swap(el); p.show(el, undefined, late); };
     p.open = async (hash, id, h, html) => { p.push(hash); p.put(id, h, html); await sleep(5); };
     // Home left at y, an item opened; then Back, Home built again: empty, then whole after 200 ms (or at once).
     p.leave = async (y = 694, html) => { const el = p.page('indexPage', 2000, html); p.show(el, false); await p.scroll(y); await p.open('#/details?id=a', 'itemDetailPage', 900); };
@@ -79,6 +81,7 @@ async function placePage(fixes, opts = {}) {
 }
 const paging = later => `<div class="paging"><button class="btnPreviousPage"${later ? '' : ' disabled'}></button></div>`;
 const spinning = p => { const s = p.doc.createElement('div'); s.className = 'docspinner mdlSpinnerActive'; return p.doc.body.appendChild(s); };
+const tap = p => p.w.dispatchEvent(new p.w.Event('pointerdown'));
 const tabs = open => [0, 1].map(i => `<div class="pageTabContent${i === open ? ' is-active' : ''}" data-index="${i}"></div>`).join('');
 
 test('back-place', async check => {
@@ -109,7 +112,7 @@ test('back-place', async check => {
     await tapped.home();
     await sleep(50);
     const held = tapped.doc.documentElement.style.overflowAnchor;
-    tapped.w.dispatchEvent(new tapped.w.Event('pointerdown'));
+    tap(tapped);
     check('back-place: a tap before the page is still: the anchoring back on at once, nothing listened to', held === 'none' && !tapped.doc.documentElement.style.overflowAnchor && tapped.heard === tapped.listening && !tapped.sizes.length,
         `${held} ${tapped.doc.documentElement.style.overflowAnchor} ${tapped.heard}`);
     const moved = await placePage(['back-place']);
@@ -200,7 +203,7 @@ test('back-place', async check => {
     await sleep(50);
     const to = tried.w.scrollTo;
     let trials = 0;
-    tried.w.scrollTo = (...a) => { to(...a); if (typeof a[0] === 'object' && ++trials === 2) { tried.w.dispatchEvent(new tried.w.Event('pointerdown')); } };
+    tried.w.scrollTo = (...a) => { to(...a); if (typeof a[0] === 'object' && ++trials === 2) { tap(tried); } };
     tried.grow(tried.doc.querySelector('.page'), 850);
     await sleep(50);
     tried.w.scrollTo = to;
@@ -360,8 +363,8 @@ test('back-place', async check => {
             p.back(1);
             p.put('itemDetailPage', 900);
         }], r => r.p.y === 100],
-        ['back-place: given up at a tap on a card: left at the top, so back at the top', [async p => { await p.leave(); await p.home(); p.w.dispatchEvent(new p.w.Event('pointerdown')); await p.open('#/details?id=b', 'itemDetailPage', 900); await p.home(); }], r => r.p.y === 0],
-        ['back-place: a tap on Back before the page loads loses no place', [async p => { await p.leave(); await p.scroll(100); await p.open('#/details?id=b', 'itemDetailPage', 900); p.back(); p.put('itemDetailPage', 800); p.w.dispatchEvent(new p.w.Event('pointerdown')); await p.home(); p.back(1); p.put('itemDetailPage', 900); }], r => r.p.y === 100],
+        ['back-place: given up at a tap on a card: left at the top, so back at the top', [async p => { await p.leave(); await p.home(); tap(p); await p.open('#/details?id=b', 'itemDetailPage', 900); await p.home(); }], r => r.p.y === 0],
+        ['back-place: a tap on Back before the page loads loses no place', [async p => { await p.leave(); await p.scroll(100); await p.open('#/details?id=b', 'itemDetailPage', 900); p.back(); p.put('itemDetailPage', 800); tap(p); await p.home(); p.back(1); p.put('itemDetailPage', 900); }], r => r.p.y === 100],
         ['back-place: another tab opened, the page not moved: that tab\'s place', [async p => {
             const el = p.page('indexPage', 2000, tabs(0)); p.show(el, false); await p.scroll(694);
             el.children[0].classList.remove('is-active'); el.children[1].classList.add('is-active');
@@ -374,7 +377,7 @@ test('back-place', async check => {
             p.back(); p.put('itemDetailPage', 2000);
         }], r => r.p.y === 0],
         ['back-place: a link tapped before the page gone back to shows: its place stays', [async p => {
-            await p.leave(); await p.scroll(50); p.back(); p.w.dispatchEvent(new p.w.Event('pointerdown'));
+            await p.leave(); await p.scroll(50); p.back(); tap(p);
             await p.open('#/details?id=b', 'itemDetailPage', 900);
             await p.home();
         }], r => r.p.y === 694],
@@ -384,7 +387,7 @@ test('back-place', async check => {
             p.back(); p.put('lyricPage', 2000);
         }], r => r.p.y === 0 && r.p.heard === r.p.listening],
         ['back-place: the page still up scrolled before the one gone back to shows: that one\'s place stays', [async p => {
-            await p.leave(); await p.scroll(50); p.back(); p.w.dispatchEvent(new p.w.Event('pointerdown')); await p.scroll(90);
+            await p.leave(); await p.scroll(50); p.back(); tap(p); await p.scroll(90);
             await p.open('#/details?id=b', 'itemDetailPage', 900);
             await p.home();
         }], r => r.p.y === 694],
@@ -452,4 +455,497 @@ test('back-place', async check => {
         ['back-place watch: whole in its first frame: left at the top', [w, { whole: true }], r => said(r, '', 0, 'watch') && appliedCount(r.p.w, 'back-place') === 0],
         ['back-place watch: too short for its place: left where it was', [w, { h: 1200, at: 100 }], r => said(r, '', 100, 'watch') && appliedCount(r.p.w, 'back-place') === 0]
     ], r => `${checksOf(r.p)} ${r.p.y} ${modeOf(r.p.w, 'back-place')} ${appliedCount(r.p.w, 'back-place')}`);
+});
+
+// ---- lists (/list) and tabs
+
+// A /list page as Jellyfin builds it (list.js, emby-itemscontainer.js, alphaPicker.js v12.4): 250 films, 25 to a letter
+// from A to J, or as many as o says; its page of results and letter in its own variables, both forgotten with the page.
+// Shown and asked for its first answer at once, its letters made right after. size: how many films an answer holds when
+// the server gives fewer than asked for; fail: the request, or requests, that get no answer (1: the first); el.version:
+// what each film's name ends with, as the server has it when asked. p.asked: each request ('100H'); p.drawn: the first
+// film of each drawing.
+function filmList(p, o = {}) {
+    const total = o.total || 250, limit = o.limit === undefined ? 100 : o.limit, doc = p.doc;
+    const el = p.page('listPage', 800, '<div class="paging"></div><div class="alphaPicker"></div><div class="itemsContainer"></div>');
+    const [bar, letters, list] = el.children;
+    let start = 0, letter = null, loading = false;
+    const shown = () => doc.querySelector('.alphaPickerButton-selected');
+    p.asked = p.asked || [];
+    p.drawn = p.drawn || [];
+    p.w.localStorage.setItem('user-libraryPageSize', limit);
+    let paused = false, late = false, count = 0;
+    const button = (name, off, click) => { const b = bar.appendChild(doc.createElement('button')); b.className = name; b.disabled = off; b.addEventListener('click', click); };
+    const turn = by => { if (!loading) { start = Math.max(0, start + by); list.refreshItems().then(() => p.w.scrollTo(0, 0)); } };
+    list.fetchData = async () => {
+        loading = true;
+        p.asked.push(start + (letter || ''));
+        const from = start, all = Array.from({ length: total }, (_, i) => String.fromCharCode(65 + Math.floor(i / 25)) + i).filter(f => !letter || f[0] === letter);
+        const version = el.version || '', refused = [].concat(o.fail).includes(++count) || el.refused;
+        await sleep(el.slow || o.slow || 1);
+        if (refused) { loading = false; throw new Error('no connection'); }
+        bar.innerHTML = '';
+        if (limit && limit < all.length) {
+            button('btnPreviousPage', !from, () => turn(-limit));
+            button('btnNextPage', from + limit >= all.length, () => turn(limit));
+        }
+        loading = false;
+        return { Items: all.slice(from, from + (o.size === undefined ? limit || total : o.size)).map(f => f + version), StartIndex: from, TotalRecordCount: all.length };
+    };
+    list.__proto__ = Object.create(Object.getPrototypeOf(list), { refreshItems: { configurable: true, writable: true, value() { // as emby-itemscontainer's prototype has it
+        late = paused;
+        return paused ? Promise.resolve() : this.fetchData().then(answer => { p.drawn.push(answer.Items[0]); p.grow(el, 2000); }).catch(() => {});
+    } } });
+    // Another page over it, and it again as viewContainer.js kept it.
+    el.leave = () => { paused = true; el.classList.add('hide'); };
+    el.again = (y, first) => { doc.querySelectorAll('.page').forEach(o => o.classList.toggle('hide', o !== el)); p.show(el, true); p.y = y || 0; if (first) { first(); } paused = false; if (late) { list.refreshItems(); } };
+    p.swap(el);
+    el.dispatchEvent(p.told('pagebeforeshow', false));
+    p.show(el, false);
+    if (o.before) { o.before(el); }
+    list.refreshItems();
+    'ABCDEFGHIJ'.split('').forEach(l => {
+        const b = letters.appendChild(doc.createElement('button'));
+        b.className = 'alphaPickerButton'; b.dataset.value = l;
+        b.addEventListener('click', () => {
+            const on = shown();
+            if (o.stuck) { list.refreshItems(); return; }
+            letter = letter === l ? null : l;
+            if (on) { on.classList.remove('alphaPickerButton-selected'); }
+            if (letter) { b.classList.add('alphaPickerButton-selected'); }
+            start = 0;
+            list.refreshItems();
+        });
+    });
+    el.ask = () => list.refreshItems();
+    return el;
+}
+const press = async (p, what) => { p.doc.querySelector(what.length > 1 ? what : `.alphaPickerButton[data-value="${what}"]`).click(); await sleep(20); };
+const LIST = '#/list?genreId=g';
+// The list opened as first says, each of presses made, scrolled to y; a film opened; Back, the list built again as o says.
+async function listBack(p, presses, y, o, first) {
+    p.push(LIST);
+    filmList(p, first);
+    await sleep(20);
+    for (const what of presses) { await press(p, what); }
+    if (y !== undefined) { await p.scroll(y); }
+    await p.open('#/details?id=a', 'itemDetailPage', 900);
+    p.asked = [];
+    p.drawn = [];
+    p.back();
+    return filmList(p, o);
+}
+const letterOn = p => (p.doc.querySelector('.alphaPickerButton-selected') || { dataset: {} }).dataset.value;
+// A film opened over a list Jellyfin keeps.
+async function over(p, el, id) {
+    el.leave();
+    p.push('#/details?id=' + id);
+    const film = p.page('itemDetailPage', 900);
+    p.show(film, false);
+    await sleep(5);
+    return film;
+}
+// The same list opened twice, Jellyfin keeping one page for both: first's presses, scrolled to y, a film, the list again
+// and later's presses, another film. Back three times goes to the first.
+async function openedTwice(p, first, later, y, o) {
+    p.push(LIST);
+    const el = filmList(p, o);
+    await sleep(20);
+    for (const what of first) { await press(p, what); }
+    await p.scroll(y);
+    (await over(p, el, 'a')).remove();
+    p.push(LIST);
+    el.again();
+    for (const what of later) { await press(p, what); }
+    await p.scroll(500);
+    await over(p, el, 'b');
+    p.asked = [];
+    return el;
+}
+const NEXT = '.btnNextPage', PREVIOUS = '.btnPreviousPage';
+const state = p => `${p.asked} | ${p.drawn} | ${p.y} | ${appliedDetails(p.w, 'back-place')}`;
+const TURNED = '/list: the page of results or letter it was left on';
+
+test('back-place', async check => {
+    await cases(check, async (play, query) => ({ p: await placePage(query || ['back-place']), play }), async r => {
+        r.x = await r.play(r.p);
+        await sleep(1500);
+        r.p.state = state(r.p);
+        tap(r.p); // over, before the window closes
+    }, [
+        ['back-place: a list left on its second page: drawn once, on that page, at its place', [p => listBack(p, [NEXT], 694)], r => r.p.state === `0,100 | E100 | 694 | ${TURNED}`],
+        ['back-place: ...on its third: the same', [p => listBack(p, [NEXT, NEXT], 694)], r => r.p.state === `0,200 | I200 | 694 | ${TURNED}`],
+        ['back-place: ...at its very top: that page too, told once', [p => listBack(p, [NEXT])], r => r.p.state === `0,100 | E100 | 0 | ${TURNED}`],
+        ['back-place: ...then Next and Previous: from that page', [async p => { await listBack(p, [NEXT], 694); await sleep(1200); await press(p, NEXT); await press(p, PREVIOUS); await press(p, PREVIOUS); }], r => r.p.asked.join() === '0,100,200,100,0' && r.p.drawn.join() === 'E100,I200,E100,A0'],
+        ['back-place: a list left with a letter picked: with that letter, at its place', [p => listBack(p, ['H'], 694)], r => r.p.state === `0H | H175 | 694 | ${TURNED}`],
+        ['back-place: ...on that letter\'s second page (smaller pages)', [p => listBack(p, ['H', NEXT], 694, { limit: 10 }, { limit: 10 })], r => r.p.state === `0H,10H | H185 | 694 | ${TURNED}`],
+        ['back-place: ...then the letter pressed again: every film, as Jellyfin does', [async p => { await listBack(p, ['H'], 694); await sleep(1200); await press(p, 'H'); }], r => r.p.asked.join() === '0H,0'],
+        ['back-place: a list left on its first page, no letter: asked for once', [p => listBack(p, [], 694)], r => r.p.state === '0 | A0 | 694 | /list: 0 to 694 px'],
+        ['back-place: a list moved on from a letter, back on its first page: asked for once', [p => listBack(p, ['H', 'H', NEXT, PREVIOUS], 694)], r => r.p.state === '0 | A0 | 694 | /list: 0 to 694 px'],
+        ['back-place: a tap while the list is held back: its first page, nothing more asked', [async p => { await listBack(p, [NEXT], 694, { slow: 50 }); await sleep(10); tap(p); }], r => r.p.state === '0 | A0 | 0 | '],
+        ['back-place: the page it was left on gone since (films deleted): the last there is, at its top', [p => listBack(p, [NEXT, NEXT], 694, { total: 200 })], r => r.p.state === `0,100 | E100 | 0 | ${TURNED}`],
+        ['back-place: ...one page left: that one', [p => listBack(p, [NEXT], 694, { total: 90 })], r => r.p.state === '0 | A0 | 0 | '],
+        ['back-place: smaller pages picked since: the page that starts there', [p => listBack(p, [NEXT], 694, { limit: 50 })], r => r.p.state === `0,100 | E100 | 694 | ${TURNED}`],
+        ['back-place: larger pages: the page that holds it, at its top', [p => listBack(p, [NEXT, NEXT], undefined, { limit: 150 })], r => r.p.state === `0,150 | G150 | 0 | ${TURNED}`],
+        ['back-place: ...on that letter\'s second page, the letter gone: the first page, not another\'s second', [p => listBack(p, ['H', NEXT], 694, { limit: 10, stuck: true }, { limit: 10 })], r => r.p.state === '0 | A0 | 0 | '],
+        ['back-place: a letter that can\'t be picked any more: not asked for ever', [p => listBack(p, ['H'], 694, { stuck: true })], r => r.p.state === '0 | A0 | 0 | '],
+        ['back-place: away and back twice: both times', [async p => {
+            await listBack(p, [NEXT], 694); await sleep(1200); await p.open('#/details?id=b', 'itemDetailPage', 900); p.asked = []; p.back(); filmList(p);
+        }], r => r.p.asked.join() === '0,100' && r.p.y === 694],
+        ['back-place: a letter picked at the top, which scrolls nothing, then Back and Forward: that letter', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); filmList(p); await sleep(20); await press(p, 'H');
+            p.back(); p.put('indexPage', 2000); p.asked = []; p.drawn = []; p.back(1); filmList(p);
+        }], r => r.p.state === `0H | H175 | 0 | ${TURNED}`],
+        ['back-place: the list opened anew (a push): its first page', [async p => { await listBack(p, [NEXT], 694); await sleep(1200); p.asked = []; p.push('#/home'); p.put('indexPage', 2000); p.push(LIST); filmList(p); }], r => r.p.asked.join() === '0' && r.p.y === 0],
+        ['back-place: the server gives fewer films than asked for: the same page all the same', [p => listBack(p, [NEXT, NEXT], 694, { size: 60 })], r => r.p.state === `0,200 | I200 | 694 | ${TURNED}`],
+        ['back-place: ...none, though it says there are some: not pressed for ever', [p => listBack(p, [NEXT], undefined, { size: 0 })], r => r.p.asked.join() === '0,100'],
+        ['back-place: no answer for the page it was left on: the first page drawn, and Next goes on from it', [async p => { await listBack(p, [NEXT, NEXT], 694, { fail: 2 }); await sleep(1000); tap(p); await press(p, NEXT); }], r => r.p.asked.join() === '0,200,100' && r.p.drawn.join() === 'A0,E100'],
+        ['back-place: ...Previous stays off on that first page', [p => listBack(p, [NEXT], 694, { fail: 2 })], r => r.p.doc.querySelector(PREVIOUS).disabled && r.p.drawn.join() === 'A0'],
+        ['back-place: the same list opened twice, Jellyfin keeping one page for both: each on its own page of results', [async p => {
+            const el = await openedTwice(p, [NEXT, NEXT], [PREVIOUS], 300); p.back(-3); el.again(500);
+        }], r => r.p.asked.join() === '100,200' && r.p.y === 300],
+        ['back-place: ...with a letter picked in the later one: cleared', [async p => {
+            const el = await openedTwice(p, [], ['H'], 300); p.back(-3); el.again();
+        }], r => r.p.asked.join() === '0' && r.p.y === 300],
+        ['back-place: a tap on Back as the list\'s first answer comes: its page of results isn\'t forgotten', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50 }); await sleep(10); tap(p); await sleep(60);
+            p.back(1); p.put('itemDetailPage', 900); await sleep(5); p.asked = []; p.back(); filmList(p);
+        }], r => r.p.asked.join() === '0,100' && r.p.y === 694],
+        ['back-place: ...a tap on Back before it asks again: the earlier one isn\'t forgotten', [async p => {
+            const el = await openedTwice(p, [NEXT, NEXT], [PREVIOUS], 300);
+            p.back(-3); el.again(0, () => tap(p)); await sleep(20);
+            p.back(1); el.leave(); p.show(p.page('itemDetailPage', 900), false); await sleep(5);
+            p.asked = []; p.back(); el.again();
+        }], r => r.p.asked.join() === '100,200' && r.p.y === 300],
+        ['back-place: ...no answer to it: the letter and page of results of what it still shows, and Next from there', [async p => {
+            const el = await openedTwice(p, [], ['H', NEXT], 300, { limit: 10 });
+            el.refused = true; p.back(-3); el.again(); await sleep(20); el.refused = false;
+            p.letter = letterOn(p); p.toldBefore = appliedCount(p.w, 'back-place'); await press(p, NEXT);
+        }], r => r.p.asked.join() === '0,20H' && r.p.letter === 'H' && r.p.toldBefore === 0],
+        ['back-place: ...no answer, once another letter was picked meanwhile: that letter stays', [async p => {
+            const el = await openedTwice(p, [], ['H'], 300);
+            Object.assign(el, { slow: 50, refused: true }); p.back(-3); el.again(); await sleep(5);
+            Object.assign(el, { slow: 0, refused: false }); tap(p); await press(p, 'B'); await sleep(100); p.letter = letterOn(p);
+        }], r => r.p.letter === 'B' && r.p.drawn.pop() === 'B25'],
+        ['back-place: ...no answer for its page of results, a letter picked meanwhile: Next goes on from that letter\'s first', [async p => {
+            const el = await openedTwice(p, [], [NEXT, NEXT], 300, { limit: 10, fail: 5 });
+            el.slow = 50; p.back(-3); el.again(); await sleep(60); el.slow = 0; tap(p); await press(p, 'H'); await sleep(100); await press(p, NEXT);
+        }], r => r.p.asked.join() === '20,0,0H,10H'],
+        ['back-place: ...a slow answer, both on their first page: told once', [async p => {
+            const el = await openedTwice(p, [], ['H'], 300); el.slow = 1200; p.back(-3); el.again();
+        }], r => r.p.y === 300 && appliedCount(r.p.w, 'back-place') === 1],
+        ['back-place: a letter or Next pressed, and Back before its answer: Forward shows what was on the screen', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); let el = filmList(p, { limit: 10 }); await sleep(20); await press(p, NEXT); await p.scroll(600);
+            p.seen = [];
+            for (const what of ['H', NEXT]) {
+                el.slow = 50; press(p, what); p.back(); p.put('indexPage', 2000); await sleep(60);
+                p.asked = []; p.back(1); el = filmList(p, { limit: 10 }); await sleep(1200); p.seen.push(p.asked.join() + '@' + p.y);
+            }
+        }], r => r.p.seen.join(' ') === '0,10@600 0,10@600'],
+        ['back-place: ...a film opened before its answer: Back shows what was on the screen', [async p => {
+            p.push(LIST); const el = filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(600);
+            el.slow = 50; press(p, NEXT); await p.open('#/details?id=a', 'itemDetailPage', 900); await sleep(60); p.asked = []; p.back(); filmList(p);
+        }], r => r.p.asked.join() === '0,100' && r.p.y === 600],
+        ['back-place: ...Next pressed as an older answer comes, the letter\'s still to come: kept', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p, { limit: 10 }); await sleep(20);
+            el.slow = 20; el.ask(); el.slow = 60; press(p, 'H'); await sleep(30); el.slow = 0; press(p, NEXT); await sleep(5);
+            p.back(); p.put('indexPage', 2000); await sleep(80); p.asked = []; p.back(1); filmList(p, { limit: 10 });
+        }], r => r.p.asked.join() === '0H,10H'],
+        ['back-place: a list Jellyfin kept, asking again as it shows, slow and then with no answer: at its place', [async p => {
+            p.push(LIST); const el = filmList(p); await sleep(20); await p.scroll(694); await over(p, el, 'a');
+            Object.assign(el, { slow: 1500, refused: true }); el.ask(); p.back(); el.again();
+        }], r => r.p.y === 694],
+        ['back-place: a list asking twice at once as it is put back: the page it was left on', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, before: el => setTimeout(() => el.ask(), 10) });
+        }], r => r.p.drawn.pop() === 'E100' && r.p.y === 694],
+        ['back-place: ...the second slower: the same', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, before: el => setTimeout(() => { el.slow = 300; el.ask(); setTimeout(() => { el.slow = 50; }, 5); }, 10) });
+        }], r => r.p.drawn.pop() === 'E100' && r.p.y === 694],
+        ['back-place: ...no connection for its page of results: the first page, and Next goes on from it', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, before: el => { setTimeout(() => el.ask(), 60); setTimeout(() => { el.refused = true; }, 30); } });
+            await sleep(1000); tap(p); p.doc.getElementById('listPage').refused = false; p.asked = []; await press(p, NEXT); await sleep(80);
+        }], r => r.p.asked.join() === '100'],
+        ['back-place: ...a tap before it asks again: the same', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, fail: [2, 3], before: el => { setTimeout(() => tap(p), 60); setTimeout(() => el.ask(), 70); } });
+            await sleep(1000); p.asked = []; await press(p, NEXT); await sleep(80);
+        }], r => r.p.asked.join() === '100'],
+        ['back-place: ...as a video ends (Next Up): what is so by then, on the page it was left on', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, before: el => setTimeout(() => { el.version = ' watched'; el.ask(); }, 60) });
+        }], r => r.p.drawn.pop() === 'E100 watched' && r.p.y === 694],
+        ['back-place: a letter picked, a menu opened before its answer: that letter, after the menu is closed', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p); await sleep(20);
+            el.slow = 50; press(p, 'H'); p.push(LIST); await sleep(80); p.back(); await sleep(20);
+            p.back(); p.put('indexPage', 2000); p.asked = []; p.back(1); filmList(p);
+        }], r => r.p.asked.join() === '0H'],
+        ['back-place: a film showing late over a list Jellyfin kept: not taken for the list', [async p => {
+            p.push(LIST); const el = filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(694); await over(p, el, 'a');
+            p.back(); el.again(694); await sleep(1200); tap(p);
+            p.put('itemDetailPage', 2000, '', '#/details?id=a'); await p.scroll(300); p.open('#/details?id=b', 'itemDetailPage', 900); await sleep(5);
+            p.asked = []; p.back(); filmList(p);
+        }], r => r.p.asked.join() === '0,100' && r.p.y === 694],
+        ['back-place: two quick Backs, the page in between still showing: the list where it was left', [async p => {
+            p.push(LIST); filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(694);
+            await p.open('#/details?id=a', 'itemDetailPage', 900); await p.open('#/details?id=b', 'itemDetailPage', 900);
+            p.asked = []; p.back(); p.back(); p.put('itemDetailPage', 2000, '', '#/details?id=a'); await sleep(30); filmList(p);
+        }], r => r.p.asked.join() === '0,100' && r.p.y === 694],
+        ['back-place: two quick Backs from one film to another, the one in between still showing: where the earlier was left', [async p => {
+            p.push('#/details?id=a'); p.put('itemDetailPage', 2000); await sleep(5); await p.scroll(694);
+            await p.open('#/details?id=b', 'itemDetailPage', 2000); await p.open('#/details?id=c', 'itemDetailPage', 900);
+            p.back(); p.back(); p.put('itemDetailPage', 1000, '', '#/details?id=b'); await sleep(100); p.put('itemDetailPage', 2000);
+        }], r => r.p.y === 694 && !r.p.doc.documentElement.style.overflowAnchor],
+        ['back-place: Previous pressed with no touch before it (a screen reader), a restore still due: it stays', [async p => {
+            await listBack(p, [NEXT, NEXT], 694, { total: 200 }); await sleep(100); await press(p, PREVIOUS);
+        }], r => r.p.asked.join() === '0,100,0'],
+        ['back-place: another list asking once more as it is left: as it was', [async p => {
+            p.push(LIST); filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(300);
+            p.push('#/list?genreId=h'); const other = filmList(p); await sleep(20);
+            p.asked = []; p.back(); other.ask(); await sleep(20); p.other = p.asked.join(); filmList(p);
+        }], r => r.p.other === '0' && r.p.asked.join() === '0,0,100' && r.p.y === 300],
+        ['back-place check: page sizes turned off since: every film is there, no bug told', [p => listBack(p, [NEXT], undefined, { limit: 0 }), 'f=&c=back-place'], r => r.p.asked.join() === '0' && !checksOf(r.p)],
+        ['back-place: ...kept as it was left: not asked again', [async p => {
+            p.push(LIST); const el = filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(300);
+            await over(p, el, 'a');
+            p.asked = []; p.back(); el.again(300);
+        }], r => r.p.asked.join() === '' && r.p.y === 300],
+        ['back-place: Back, Forward and Back before the list asks: where it was left', [async p => {
+            p.push(LIST); filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(694); await p.open('#/details?id=a', 'itemDetailPage', 900);
+            p.asked = []; p.drawn = []; p.back(); filmList(p, { before(el) { p.back(1); p.back(); p.show(el, false); } });
+        }], r => r.p.asked.join() === '0,100'],
+        ['back-place check: a list on its second page: put back, the bug told once', [p => listBack(p, [NEXT], 694, { slow: 50 }), 'f=&c=back-place'], r => r.p.state === `0,100 | E100 | 694 | ${TURNED}` && checksOf(r.p) === 'back-place:bug'],
+        ['back-place check: ...left at its top: put back, the bug told', [p => listBack(p, [NEXT]), 'f=&c=back-place'], r => r.p.state === `0,100 | E100 | 0 | ${TURNED}` && checksOf(r.p) === 'back-place:bug'],
+        ['back-place watch: a list on its second page: the bug, the fix back on, and put back', [p => listBack(p, [NEXT], 694), 'f=&w=back-place'], r => r.p.state === `0,100 | E100 | 694 | ${TURNED}` && checksOf(r.p) === 'back-place:bug' && modeOf(r.p.w, 'back-place') === 'fix'],
+        ['back-place watch: a list on its first page: left at the top', [p => listBack(p, [], 694), 'f=&w=back-place'], r => r.p.state === '0 | A0 | 0 | ' && !checksOf(r.p)],
+        ['back-place: off: its first page (the bug the fix is for)', [p => listBack(p, [NEXT], 694), []], r => r.p.state === '0 | A0 | 0 | '],
+        ['back-place: an older library left with a letter picked, built again without it: not scrolled, another film is there', [async p => {
+            const letters = on => tabs(0).replace('></div>', `><div class="alphaPicker"><button class="alphaPickerButton${on ? ' alphaPickerButton-selected' : ''}" data-value="H"></button></div></div>`);
+            await p.leave(694, letters(true)); await p.home(2000, { html: letters(false) });
+        }], r => r.p.y === 0]
+    ], r => r.p.state + ' | ' + checksOf(r.p) + ' | ' + r.p.w.__webClientFixes.failed);
+});
+
+// Jellyfin's tabs in the header (emby-tabs.js 66-103, 235-265): picking the tab already open tells its two events at
+// once, another one as a click does, the second 120 ms later, with no previousIndex where it is an opening. p.loaded: the tabs that loaded.
+function headerTabs(p, panels) {
+    const old = p.doc.querySelector('.tabs-viewmenubar');
+    if (old) { old.remove(); }
+    const el = p.doc.body.appendChild(p.doc.createElement('div'));
+    el.className = 'tabs-viewmenubar';
+    el.innerHTML = '01'.replace(/\d/g, i => `<button class="emby-tab-button" data-index="${i}"></button>`);
+    const tell = (type, to, from) => el.dispatchEvent(new p.w.CustomEvent(type, { detail: { selectedTabIndex: to, previousIndex: from } }));
+    let at = 0, opened = false;
+    p.loaded = [];
+    el.addEventListener('beforetabchange', e => panels.forEach((t, i) => t.classList.toggle('is-active', i === e.detail.selectedTabIndex)));
+    el.addEventListener('tabchange', e => p.loaded.push(e.detail.selectedTabIndex));
+    el.addEventListener('click', e => el.selectedIndex(+e.target.dataset.index));
+    el.triggerTabChange = () => tell('tabchange', at); // emby-tabs.js 314-322
+    el.selectedIndex = to => {
+        const from = opened || !to ? at : null; // opened on another than the first: before the tabs know which is open
+        opened = true;
+        at = to;
+        tell('beforetabchange', to, from);
+        if (to === from) { tell('tabchange', to); } else { setTimeout(() => tell('tabchange', to, from), 120); }
+    };
+    return el;
+}
+test('back-place', async check => {
+    // Built again as Jellyfin builds each page: told its first tab as it shows (the libraries), twice (Live TV), or only
+    // after that (Home).
+    const build = { library: (t, show, to) => { t.selectedIndex(to); show(); }, 'Live TV': (t, show, to) => { t.selectedIndex(to); return Promise.resolve().then(() => { t.selectedIndex(to); show(); }); },
+        Home: (t, show, to) => { show(); return Promise.resolve().then(() => t.selectedIndex(to)); } };
+    const back = async (p, how, o = {}) => {
+        await p.leave(o.y === undefined ? 694 : o.y, tabs(o.left === undefined ? 1 : o.left));
+        p.back();
+        const el = p.page('indexPage', 2000, tabs());
+        p.swap(el);
+        const t = headerTabs(p, [...el.children]);
+        await build[how](t, () => p.show(el, false), o.opens || 0);
+        p.soon = p.doc.querySelector('.is-active').getAttribute('data-index');
+        if (o.then) { await o.then(t); }
+    };
+    await cases(check, async (how, o, query) => ({ p: await placePage(query || ['back-place']), how, o }), async r => {
+        await back(r.p, r.how, r.o);
+        await sleep(1500);
+        r.said = `${r.p.soon} | ${r.p.loaded} | ${r.p.y} | ${appliedCount(r.p.w, 'back-place')}`;
+        tap(r.p);
+    }, [
+        ...Object.keys(build).map(how => [`back-place: ${how} left on its second tab: opens on it, the first never loaded, at its place`, [how], r => r.said === '1 | 1 | 694 | 1']),
+        ['back-place: ...left at that tab\'s top: the tab, told once', ['library', { y: 0 }], r => r.said === '1 | 1 | 0 | 1'],
+        ['back-place: ...then the first tab picked: it opens', ['Home', { then: async t => { await sleep(300); t.selectedIndex(0); } }], r => r.p.loaded.join() === '1,0'],
+        ['back-place: left on its first tab: as Jellyfin opens it', ['library', { left: 0 }], r => r.said === '0 | 0 | 694 | 1'],
+        ['back-place: ...Live TV, its opening told twice: the other never loaded', ['Live TV', { left: 0, opens: 1 }], r => r.said === '0 | 0 | 694 | 1'],
+        ['back-place: left on its first tab, its address opening another: the first', ['library', { left: 0, opens: 1, y: 0 }], r => r.said === '0 | 0 | 0 | 1'],
+        ['back-place: ...left 694 px down it: the other never loaded', ['library', { left: 0, opens: 1 }], r => r.said === '0 | 0 | 694 | 1'],
+        ['back-place check: another tab: the bug, opened too', ['library', { y: 0 }, 'f=&c=back-place'], r => r.said === '1 | 1 | 0 | 1' && checksOf(r.p) === 'back-place:bug'],
+        ['back-place watch: another tab: the bug, the fix back on, and opened', ['library', {}, 'f=&w=back-place'], r => r.said === '1 | 1 | 694 | 1' && checksOf(r.p) === 'back-place:bug']
+    ], r => r.said + ' | ' + checksOf(r.p) + ' | ' + r.p.w.__webClientFixes.failed);
+    // A tab picked with nothing scrolled, then left by Back: Forward opens that one, not the one it was scrolled on.
+    const p = await placePage(['back-place']);
+    const films = open => { const el = p.page('indexPage', 2000, tabs(open)); p.swap(el); return { el, t: headerTabs(p, [...el.children]) }; };
+    p.show(p.page('homePage', 2000), false);
+    p.push('#/movies');
+    const first = films(0);
+    p.show(first.el, false);
+    await p.scroll(300);
+    await p.scroll(0);
+    first.t.selectedIndex(0);
+    first.t.children[1].click();
+    await sleep(200);
+    p.back();
+    p.put('homePage', 2000);
+    await sleep(20);
+    p.back(1);
+    const again = films(0);
+    again.t.selectedIndex(0);
+    p.show(again.el, false);
+    await sleep(300);
+    tap(p);
+    check('back-place: a tab picked with nothing scrolled, then Back and Forward: that tab', p.loaded.join() === '1', p.loaded.join());
+    // A swipe to another tab clicks nothing.
+    tap(p);
+    again.t.selectedIndex(0);
+    await sleep(150);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1);
+    const swiped = films(0);
+    swiped.t.selectedIndex(0); p.show(swiped.el, false); await sleep(300);
+    check('back-place: a swipe to another tab with nothing scrolled, then Back and Forward: that tab', p.loaded.join() === '0', p.loaded.join());
+    tap(p);
+    swiped.t.selectedIndex(1);
+    // A tap on Back before the page's tabs are opened: the one it was left on isn't forgotten.
+    const built = async tapped => { const f = films(0); if (tapped) { tap(p); } p.show(f.el, false); f.t.selectedIndex(0); await sleep(300); };
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1); await built(true);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1); await built(false);
+    check('back-place: a tap on Back before a page opens its first tab: the tab it was left on is opened the next time', p.loaded.join() === '1', p.loaded.join());
+    // Put back on its tab, and a tap on Back before that tab is told open (120 ms): how far down it was isn't forgotten.
+    tap(p);
+    await p.scroll(500);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1);
+    const quick = films(0);
+    quick.t.selectedIndex(0); p.show(quick.el, false); await sleep(5); tap(p); await sleep(200);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1); await built(false);
+    check('back-place: a tap on Back just as the tab is put back: how far down it was isn\'t forgotten', p.y === 500, p.y);
+    // The tab already open tapped before the page is whole: it picks nothing.
+    tap(p);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1);
+    const same = films(0);
+    tap(p); p.show(same.el, false); same.t.selectedIndex(0); same.t.children[0].click(); await sleep(20);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1); await built(false);
+    check('back-place: a tap on the tab already open, then Back: how far down it was isn\'t forgotten', p.y === 500, p.y);
+    // Its opening on another tab than the first (its address, a landing tab) as the restore was ended by a tap: not a pick.
+    tap(p);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1);
+    const landed = films(1);
+    tap(p); p.show(landed.el, false); landed.t.selectedIndex(1); await sleep(200);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1); await built(false);
+    check('back-place: a tap on Back before a page opens its landing tab: how far down it was isn\'t forgotten', p.y === 500, p.y);
+    // The tab whose opening was stopped, picked since, told again as a video ends: loaded again.
+    tap(p);
+    p.doc.querySelector('.tabs-viewmenubar').children[0].click(); await sleep(150);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1);
+    const ends = films(1);
+    ends.t.selectedIndex(1); p.show(ends.el, false); await sleep(300);
+    tap(p); ends.t.children[1].click(); await sleep(200);
+    const before = p.loaded.length;
+    ends.t.triggerTabChange();
+    check('back-place: a tab told again as a video ends, its opening stopped earlier: told', p.loaded.length === before + 1, p.loaded.join());
+    // Kept by Jellyfin on the tab a later visit picked, and told nothing: the tab this visit was left on.
+    tap(p);
+    const q = await placePage(['back-place']);
+    const home = q.page('indexPage', 2000, tabs(0)), head = headerTabs(q, [...home.children]);
+    head.selectedIndex(0); q.show(home, false); await q.scroll(694);
+    const film = () => { const f = q.page('itemDetailPage', 900); home.classList.add('hide'); q.show(f, false); return f; };
+    const again2 = (y, f) => { f.remove(); home.classList.remove('hide'); q.show(home, true); q.y = y; };
+    q.push('#/details?id=a'); let f = film(); await sleep(5);
+    q.push('#/home'); again2(0, f); head.children[1].click(); await sleep(150);
+    q.push('#/details?id=b'); f = film(); await sleep(5);
+    q.back(-3); again2(0, f); await sleep(300);
+    check('back-place: a page with tabs kept for two visits: the tab and place of the one gone back to', q.y === 694 && q.loaded.pop() === 0, q.y + ' ' + q.loaded);
+    tap(q);
+    // Two quick Backs through two libraries: the one between builds late, its tabs its own.
+    const z = await placePage(['back-place']);
+    const older = z.page('itemDetailPage', 2000, tabs(0)); // any of the older pages, in their container
+    z.push('#/movies?id=m');
+    headerTabs(z, [...older.children]).selectedIndex(0); z.show(older, false); z.doc.querySelector('.tabs-viewmenubar').children[1].click(); await sleep(150); await z.scroll(694);
+    z.push('#/tv?id=t'); z.put('itemDetailPage', 2000); await sleep(5); z.push('#/details?id=a'); z.put('itemDetailPage', 900); await sleep(5);
+    z.back(); z.back();
+    const late = z.page('itemDetailPage', 2000, tabs(0)); z.swap(late);
+    late.dispatchEvent(z.told('viewbeforeshow', false, '#/tv?id=t'));
+    const lateTabs = headerTabs(z, [...late.children]); lateTabs.selectedIndex(0); z.show(late, false, '#/tv?id=t');
+    const lateOpen = late.querySelector('.is-active').dataset.index;
+    const right = z.page('itemDetailPage', 2000, tabs(1)); z.swap(right);
+    right.dispatchEvent(z.told('viewbeforeshow', false));
+    const loads = z.loaded; headerTabs(z, [...right.children]).selectedIndex(1); z.show(right, false); await sleep(1200);
+    check('back-place: two quick Backs, a library in between: its tabs are left alone', lateOpen === '0' && loads.join() === '0' && z.y === 694, [lateOpen, loads, z.y].join(' | '));
+    // Back again within the 120 ms of a tab put back: the next page's tab too.
+    tap(z);
+    const x = await placePage(['back-place']);
+    const pageOn = (open, landing, home) => {
+        const el = x.page('itemDetailPage', 2000, tabs(open)); x.swap(el); el.dispatchEvent(x.told('viewbeforeshow', false));
+        const t = headerTabs(x, [...el.children]);
+        if (home) { x.show(el, false); } // Home opens its tab after it shows
+        t.selectedIndex(landing);
+        if (!home) { x.show(el, false); }
+        return t;
+    };
+    x.push('#/movies?id=m'); pageOn(0, 0).children[1].click(); await sleep(150); await x.scroll(694);
+    x.push('#/tv?id=t'); pageOn(1, 1).children[0].click(); await sleep(150); await x.scroll(300);
+    x.push('#/details?id=a'); x.put('itemDetailPage', 900); await sleep(5);
+    x.back(); pageOn(1, 1); await sleep(60); x.back(); await sleep(100);
+    pageOn(0, 0, true); await sleep(1200);
+    check('back-place: Back again just as a tab is put back: the next page\'s tab and place too', x.loaded.join() === '1' && x.y === 694, x.loaded.join() + ' ' + x.y);
+    // Back within the 120 ms of a landing tab opening: that isn't the next page's.
+    tap(x);
+    x.doc.querySelector('.tabs-viewmenubar').children[0].click(); await sleep(150);
+    x.push('#/tv?id=u'); pageOn(0, 1); await sleep(60); x.back(); await sleep(100);
+    pageOn(0, 1, true); await sleep(1200);
+    check('back-place: Back just as a landing tab opens: the next page\'s tab and place', x.loaded.join() === '0' && x.y === 694, x.loaded.join() + ' ' + x.y);
+    tap(x);
+});
+
+// Every order of what comes at once: a list asking again, its answers' speeds and refusals, a tap; and a page's tabs,
+// told once or twice, before or after it shows, with a tap at each moment (0: before it is told; none comes between that
+// and its showing, viewContainer.js 101-118).
+test('back-place', async check => {
+    const bad = [], lists = [];
+    for (const again of [0, 10, 70, 120]) { for (const slow of [20, 90]) { for (const refused of [[], [2], [3], [2, 3]]) { for (const tapped of [0, 5, 60, 110]) { lists.push([again, slow, refused, tapped]); } } } }
+    await Promise.all(lists.map(async ([again, slow, refused, tapped]) => {
+        const p = await placePage(['back-place']);
+        const el = await listBack(p, [NEXT], 694, { slow: 50, fail: refused, before: el => { if (again) { setTimeout(() => { el.slow = slow; el.ask(); setTimeout(() => { el.slow = 50; }, 5); }, again); } if (tapped) { setTimeout(() => tap(p), tapped); } } });
+        await sleep(1500);
+        const last = p.drawn[p.drawn.length - 1], y = p.y, said = JSON.stringify([again, slow, refused, tapped]) + ' ' + p.asked + ' | ' + p.drawn + ' | ' + y;
+        if (!refused.length && !tapped && !(last === 'E100' && y === 694)) { bad.push('not put back: ' + said); }
+        el.slow = 0; tap(p); p.asked = [];
+        if (last && p.doc.querySelector(NEXT) && !p.doc.querySelector(NEXT).disabled) { await press(p, NEXT); if (+p.asked[0] !== parseInt(last.slice(1), 10) + 100) { bad.push('Next goes on from another page: ' + said + ' then ' + p.asked); } }
+        tap(p);
+    }));
+    const pages = [];
+    for (const how of ['library', 'twice', 'Home']) { for (const left of [0, 1]) { for (const opens of [0, 1]) { for (const at of [-1, 0, 1, 5, 60, 119, 125]) { pages.push([how, left, opens, at]); } } } }
+    await Promise.all(pages.map(async ([how, left, opens, at]) => {
+        const p = await placePage(['back-place']);
+        await p.leave(694, tabs(left));
+        p.back();
+        const el = p.page('indexPage', 2000, tabs()); p.swap(el);
+        const t = headerTabs(p, [...el.children]);
+        if (at > 0) { setTimeout(() => tap(p), at); }
+        if (at === 0) { tap(p); }
+        if (how !== 'Home') { t.selectedIndex(opens); }
+        if (how === 'twice') { t.selectedIndex(opens); }
+        p.show(el, false);
+        if (how === 'Home') { await Promise.resolve(); t.selectedIndex(opens); }
+        await sleep(1500);
+        const on = [...el.children].filter(x => x.classList.contains('is-active')).map(x => +x.dataset.index), said = JSON.stringify([how, left, opens, at]) + ' loaded ' + p.loaded + ' open ' + on + ' y ' + p.y;
+        if (!p.loaded.length || on.length !== 1 || p.loaded[p.loaded.length - 1] !== on[0]) { bad.push('the tab open is not the one loaded: ' + said); }
+        if (at < 0 && (p.loaded.join() !== String(left) && how !== 'twice' || on[0] !== left || p.y !== 694)) { bad.push('not put back: ' + said); }
+        tap(p);
+    }));
+    check(`back-place: every order of ${lists.length} lists and ${pages.length} pages with tabs`, !bad.length, bad.length + '\n' + bad.slice(0, 12).join('\n'));
 });

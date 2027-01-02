@@ -31,7 +31,8 @@ build.
 ## Web Client Fixes' code
 
 - `Web/fixes.js` reaches devices as one script on purpose: each makes one cached request. It is written in parts (root
-  README *A script in parts*): a file per fix in `Web/fixes/`, what the fixes share in `Web/fixes/shared/`. They are all
+  README *A script in parts*): a file per fix in `Web/fixes/` (`back-place`
+  has a second one, `back-view.js`), what the fixes share in `Web/fixes/shared/`. They are all
   in one function, so a name declared in one is every other's too: a helper two fixes use goes in `shared/`.
 - Its tests are laid out the same way: a file per fix in `tests/js/fixes/`, what two of them use in `tests/js/shared/`,
   run by `tests/js/fixes.test.js` (`WCF_ONLY=<id>` runs one fix's while you work on it).

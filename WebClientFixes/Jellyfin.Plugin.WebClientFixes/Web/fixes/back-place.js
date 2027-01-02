@@ -6,12 +6,14 @@
 // libraryMenu.js 816-817 scrolls to the top every page whose pageshow doesn't say it was restored: a React page's
 // never does (Page.tsx 49), nor does an older page's built again (jellyfin-web v12.4). The browser puts a place back
 // once, as the page is first drawn, and Home is still empty then.
-// Here each history entry's place is kept as its own page scrolls, and as a link leaves it (by its key in the browser's
+// Here each history entry's place is kept as its own page scrolls, as a link leaves it, as Back or Forward leaves it
+// once another tab was picked on it, and as a list answers someone's letter, Next or Previous (by its key in the browser's
 // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
-// window's width, the tab open on the page and whether a list is past its first page of results. Back or Forward to
-// an entry left more than PLACE_NEAR down, at another address, makes a restore due: it takes the first pageshow at
-// that address and scrolls there once, as soon as the page can be scrolled that far: in the first frame after it, or
-// in the frame after a later change (seen live: Home and a show's page are tall enough 40 to 140 ms after Back, and
+// window's width, the tab open on the page, and a list's page of results and letter. Back or Forward to an entry left
+// more than PLACE_NEAR down, or of a page with tabs or a list (its tab, or its page of results and letter, put back
+// first: back-view.js), at another address, makes a restore due: it takes the first pageshow at that address
+// and scrolls there once, as soon as the page can be scrolled that far: in the first frame after it, or in the frame
+// after a later change (seen live: Home and a show's page are tall enough 40 to 140 ms after Back, and
 // change no more). A page that never gets that tall is scrolled as far as it goes once it has stopped changing for
 // PLACE_STILL. From an early scroll until the page is still, the browser's scroll anchoring is off: a row that
 // arrives above the place would move the page down by its height, though the place was counted with it. It gives up,
@@ -24,13 +26,16 @@
 // 211-229, 73-77).
 // Checking: a page built again that couldn't reach its place in its first frame, judged once it is still (not in the
 // first frame: a Jellyfin that puts the place back may do so a frame later), and so not scrolled before: there by
-// itself is a clean pass; above its place, though it can be scrolled to it, is the bug. Watching (off): the page is
-// left where it is until that bug is seen.
+// itself is a clean pass; above its place, though it can be scrolled to it, is the bug. So is a tab, or a list's page of
+// results or letter, other than the one left. Watching (off): the page is left as it is until that bug is seen.
+// The sections: the page and its place; keeping a place; a restore, from the navigation to its end. A list's page of
+// results and letter, and the older pages' tabs, are in back-view.js.
 var PLACE_NEAR = 20, PLACE_STILL = 1000, PLACE_GIVE_UP = 10000, PLACES_KEPT = 50;
 var PLACE_INPUTS = ['pointerdown', 'wheel', 'keydown'];
 var places = null; // the entries' places by key, the last scrolled last (a Map: every browser with the API has it)
 var placeShown = null; // the address the last page was shown for: until the next shows, the page up is that one's
 var placeDue = null; // the restore under way
+var placePicked = false; // a tab, letter or page of results was picked on the page: to be kept, though nothing scrolled
 var placeTried = null; // where the last trial scroll (placeReach) left the page: its scroll event comes a frame later
 
 // ---- the page and its place
@@ -50,15 +55,27 @@ function shownPage() {
     return null;
 }
 
-// The tab open on a page that keeps its tabs side by side (Home, the older library pages): its panel's number, null
-// for a page without. Not read from the header, whose tabs stay Home's on the modern library pages
-// (libraryMenu.js 787-791).
+// The panel of the tab open on a page that keeps its tabs side by side (Home, the older library pages). Not read from
+// the header, whose tabs stay Home's on the modern library pages (libraryMenu.js 787-791).
+function openPanel(page) {
+    return page.getElementsByClassName('pageTabContent is-active')[0];
+}
+
+// That tab's number, null for a page without tabs.
 function openTab(page) {
-    var panel = page.getElementsByClassName('pageTabContent is-active')[0];
+    var panel = openPanel(page);
     return panel ? panel.getAttribute('data-index') : null;
 }
 
-// Whether a list is past its first page of results: built again, it starts on its first (list.js 439-442).
+// The letter picked beside a list (alphaPicker.js), null for none. Each tab of an older library has its own letters.
+function pickedLetter(page) {
+    var letters = (openPanel(page) || page).getElementsByClassName('alphaPicker')[0]; // above the cards: soon found
+    var on = letters && letters.getElementsByClassName('alphaPickerButton-selected')[0];
+    return on ? on.getAttribute('data-value') : null;
+}
+
+// Whether the results shown are past their first page: an older library's tab, whose pages are its own (its second one
+// isn't put back), starts on the first when it is built again (movies.js 293).
 function pastFirstResults(page) {
     var buttons = page.getElementsByClassName('btnPreviousPage');
     for (var i = 0; i < buttons.length; i++) {
@@ -67,6 +84,17 @@ function pastFirstResults(page) {
         }
     }
     return false;
+}
+
+// ---- keeping a place
+
+// What is shown of a page, other than how far down: of a list what it last answered, not what was pressed since. start: where a list's page of results starts, none for other pages.
+function pageView(page) {
+    var list = placeLists.get(page);
+    return {
+        width: window.innerWidth, tab: openTab(page), letter: list ? list.letter : pickedLetter(page), start: list && list.start,
+        past: pastFirstResults(page)
+    };
 }
 
 // Whether the page up is the one at this address, not still the one before it: shown for it, or a React page (none of
@@ -94,7 +122,7 @@ function keepPlace() {
     if (!entry) {
         return;
     }
-    setPlace(entry.key, { y: window.scrollY, url: entry.url, width: window.innerWidth, tab: openTab(page), past: pastFirstResults(page) });
+    setPlace(entry.key, Object.assign({ y: window.scrollY, url: entry.url }, pageView(page)));
     if (places.size > PLACES_KEPT) {
         places.delete(places.keys().next().value);
     }
@@ -116,6 +144,11 @@ function placeScrolled() {
         }
     }
     keepPlace();
+}
+
+// What the log and the server are told: the page, and what of it.
+function placeAt(what) {
+    return routeOf(window.location.hash) + ': ' + what;
 }
 
 function scrollToPlace(y) {
@@ -153,20 +186,46 @@ function nearPlace(a, b) {
 // ---- a restore, from the navigation to its end
 
 function placeNavigate(e) {
-    if (e.navigationType === 'push') {
-        keepPlace(); // a tab opened, or a tap that ended a restore, moved nothing
+    // A tap that ended a restore moved nothing. As Back or Forward leaves the page only what was picked on it is kept: a
+    // tap on Back before it is whole has ended its restore too, and it would lose the place still to be put back.
+    if (e.navigationType === 'push' || placePicked) {
+        keepPlace();
     }
+    placePicked = false;
     endPlace(); // whatever was due: any navigation is past it
     var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
-    if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href &&
-        hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
+    // A dialog closing (an entry of its own, dialogHelper.js 185): what was kept under it is the page's.
+    var over = to.url === window.location.href && places.get(window.navigation.currentEntry.key);
+    if (place && over) {
+        setPlace(to.key, over);
+    }
+    if (place && (place.y > PLACE_NEAR || place.start !== undefined || place.tab !== null) && place.url === to.url &&
+        to.url !== window.location.href && hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
         setPlace(to.key, place); // last again: nothing is kept as it is put back
         placeDue = {
             place: place, page: null, at: null, judged: false, still: null, frame: 0, put: false, anchor: null,
+            turned: false, tabs: null,
             sizes: new window.ResizeObserver(placeChanged), changes: new window.MutationObserver(placeMutated)
         };
         placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
         hearPlace('addEventListener');
+    }
+}
+
+// A tab, a letter or a page of results pressed by someone: also with no touch or key before it (a screen reader). Kept
+// once the page shows it: another tab tells so itself (holdTab), a list as it answers (listBuilt; Next and Previous do
+// nothing while it asks, list.js 462, 472).
+function placeClicked(e) {
+    var button = !placePressing && e.target.closest('.emby-tab-button, .alphaPickerButton, .btnNextPage, .btnPreviousPage');
+    if (!button) {
+        return;
+    }
+    endPlace();
+    var list = placeLists.get(button.closest('.page'));
+    if (list) {
+        list.picked = list.picked || !list.asking || button.classList.contains('alphaPickerButton');
+    } else if (!button.classList.contains('emby-tab-button')) {
+        placePicked = true;
     }
 }
 
@@ -177,6 +236,11 @@ function hearPlace(how) {
     PLACE_INPUTS.forEach(function (type) {
         window[how](type, endPlace, { capture: true, passive: true });
     });
+}
+
+// The restore due at the address now.
+function dueHere() {
+    return placeDue && placeDue.place.url === window.location.href ? placeDue : null;
 }
 
 function endPlace() {
@@ -201,23 +265,36 @@ function placeHidden() {
     }
 }
 
+// Whether a page shows for the address now: one of two quick Backs still shows, late (viewContainer.js 98), when the
+// address is already the next one's. Told by what it was opened with, its address's query (viewManager.js 101-123; the
+// whole path where there is none); a React page has none, and is never late.
+function shownHere(e) {
+    var opened = e.detail && e.detail.params, here = window.location.hash.slice(1);
+    return !opened || new URLSearchParams(opened).toString() === new URLSearchParams(here.slice(here.indexOf('?') + 1)).toString();
+}
+
 // Each of Jellyfin's pages as it shows. With a restore due, the first at its address: watched for changes from here on.
 function placePageShown(e) {
-    var due = placeDue, page = e.target;
+    var page = e.target, restored = !!(e.detail && e.detail.isRestored);
     if (!page.classList || !page.classList.contains('page')) {
         return;
     }
-    placeShown = window.location.href;
-    if (!due || due.page || window.location.href !== due.place.url) {
+    placeShown = shownHere(e) ? window.location.href : '#'; // late: no address's, so nothing of it is kept
+    var due = dueHere();
+    if (!due || due.page || placeShown === '#') {
         return;
     }
     due.page = page;
+    pickLeftTab(due, restored);
+    if (restored) {
+        listKept(due);
+    }
     due.changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     due.changes.observe(document.body, { childList: true }); // Jellyfin's spinner, added as it first shows
     hearParts(due);
     due.frame = window.requestAnimationFrame(function () {
         due.frame = 0;
-        attempt('a page\'s first frame', placeDrawn, [due, !!(e.detail && e.detail.isRestored)]);
+        attempt('a page\'s first frame', placeDrawn, [due, restored]);
     });
     placeChanged();
 }
@@ -278,11 +355,17 @@ function placeChanged() {
     }
 }
 
-// Shown, as wide as it was, on the tab and the page of results it was left on, and not loading (Jellyfin's spinner).
+// Shown, as wide as it was, on the tab, the page of results and the letter it was left on, and not loading
+// (Jellyfin's spinner).
 function placeReady(due) {
     var place = due.place, spinner = pageSpinner();
-    return !(spinner && spinner.classList.contains('mdlSpinnerActive')) && due.page.getClientRects().length > 0 &&
-        window.innerWidth === place.width && (place.tab === null || openTab(due.page) === place.tab) && pastFirstResults(due.page) === place.past;
+    if ((spinner && spinner.classList.contains('mdlSpinnerActive')) || !due.page.getClientRects().length) {
+        return false;
+    }
+    var view = pageView(due.page);
+    return Object.keys(view).every(function (key) {
+        return view[key] === place[key] || (key === 'tab' && place.tab === null);
+    });
 }
 
 // The page's first frame: where it is by then, and whether its place could be reached already. Then it isn't judged,
@@ -307,8 +390,8 @@ function tryPlace(due, still) {
     var y = due.place.y, from = window.scrollY, judged = still && due.judged;
     if (nearPlace(from, y)) {
         endPlace();
-        if (judged) {
-            evidence('back-place', 'clean', routeOf(window.location.hash) + ': back at its place by itself');
+        if (judged && !due.turned) {
+            evidence('back-place', 'clean', placeAt('back at its place by itself'));
         }
         return;
     }
@@ -320,7 +403,7 @@ function tryPlace(due, still) {
     if (!reached && !(still && Math.abs(to - y) < Math.abs(from - y))) {
         return;
     }
-    var went = routeOf(window.location.hash) + ': ' + Math.round(from) + ' to ' + Math.round(to) + ' px';
+    var went = placeAt(Math.round(from) + ' to ' + Math.round(to) + ' px');
     if (still || !repairing('back-place')) {
         endPlace();
     } else {
@@ -337,7 +420,7 @@ function tryPlace(due, still) {
         scrollToPlace(y);
         due.at = window.scrollY;
         placeTried = null; // really moved: its events are the page's
-        if (!again) {
+        if (!again && !due.turned) { // told once a restore
             applied('back-place', went);
         }
     }
@@ -348,7 +431,15 @@ FIXES['back-place'] = function () {
         return;
     }
     places = new Map();
+    placeLists = new WeakMap();
     window.addEventListener('scroll', placeScrolled, { passive: true });
     document.addEventListener('pageshow', placePageShown, true);
+    document.addEventListener('pagebeforeshow', listBuilt, true);
+    document.addEventListener('viewbeforeshow', function (e) { // sent each time a page shows, before its tabs are told
+        placeLate = !shownHere(e);
+    }, true);
+    document.addEventListener('beforetabchange', holdTab, true);
+    document.addEventListener('tabchange', holdTab, true);
+    document.addEventListener('click', placeClicked, true);
     window.navigation.addEventListener('navigate', placeNavigate);
 };
