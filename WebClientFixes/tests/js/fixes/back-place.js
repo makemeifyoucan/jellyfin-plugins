@@ -907,3 +907,41 @@ test('back-place', async check => {
     check('back-place: a tap before the page shows, its opening stopped: the tab it was left on', x.loaded.join() === '0', x.loaded.join());
     tap(x);
 });
+
+// Every order of what comes at once: a list asking again, its answers' speeds and refusals, a tap; and a page's tabs,
+// told once or twice, before or after it shows, with a tap at each moment.
+test('back-place', async check => {
+    const bad = [], lists = [];
+    for (const again of [0, 10, 60, 120]) { for (const slow of [20, 90]) { for (const refused of [0, 2, 3]) { for (const tapped of [0, 5, 60, 110]) { lists.push([again, slow, refused, tapped]); } } } }
+    await Promise.all(lists.map(async ([again, slow, refused, tapped]) => {
+        const p = await placePage(['back-place']);
+        const el = await listBack(p, [NEXT], 694, { slow: 50, fail: refused, before: el => { if (again) { setTimeout(() => { el.slow = slow; el.ask(); setTimeout(() => { el.slow = 50; }, 5); }, again); } if (tapped) { setTimeout(() => tap(p), tapped); } } });
+        await sleep(1500);
+        const last = p.drawn[p.drawn.length - 1], y = p.y, said = JSON.stringify([again, slow, refused, tapped]) + ' ' + p.asked + ' | ' + p.drawn + ' | ' + y;
+        if (!refused && !tapped && !(last === 'E100' && y === 694)) { bad.push('not put back: ' + said); }
+        el.slow = 0; tap(p); p.asked = [];
+        if (last && p.doc.querySelector(NEXT) && !p.doc.querySelector(NEXT).disabled) { await press(p, NEXT); if (+p.asked[0] !== +last.slice(1) + 100) { bad.push('Next goes on from another page: ' + said + ' then ' + p.asked); } }
+        tap(p);
+    }));
+    const pages = [];
+    for (const how of ['library', 'twice', 'Home']) { for (const left of [0, 1]) { for (const opens of [0, 1]) { for (const at of [-1, 0, 1, 5, 60, 119, 125]) { pages.push([how, left, opens, at]); } } } }
+    await Promise.all(pages.map(async ([how, left, opens, at]) => {
+        const p = await placePage(['back-place']);
+        await p.leave(694, tabs(left));
+        p.back();
+        const el = p.page('indexPage', 2000, tabs()); p.swap(el);
+        const t = headerTabs(p, [...el.children]);
+        if (at > 0) { setTimeout(() => tap(p), at); }
+        if (how !== 'Home') { t.selectedIndex(opens); }
+        if (at === 0) { tap(p); }
+        if (how === 'twice') { t.selectedIndex(opens); }
+        p.show(el, false);
+        if (how === 'Home') { await Promise.resolve(); t.selectedIndex(opens); }
+        await sleep(1500);
+        const on = [...el.children].filter(x => x.classList.contains('is-active')).map(x => +x.dataset.index), said = JSON.stringify([how, left, opens, at]) + ' loaded ' + p.loaded + ' open ' + on + ' y ' + p.y;
+        if (!p.loaded.length || on.length !== 1 || p.loaded[p.loaded.length - 1] !== on[0]) { bad.push('the tab open is not the one loaded: ' + said); }
+        if (at < 0 && (p.loaded.join() !== String(left) && how !== 'twice' || on[0] !== left || p.y !== 694)) { bad.push('not put back: ' + said); }
+        tap(p);
+    }));
+    check(`back-place: every order of ${lists.length} lists and ${pages.length} pages with tabs`, !bad.length, bad.length + '\n' + bad.slice(0, 12).join('\n'));
+});
