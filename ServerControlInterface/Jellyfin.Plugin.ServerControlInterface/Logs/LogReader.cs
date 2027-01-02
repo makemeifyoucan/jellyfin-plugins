@@ -42,11 +42,11 @@ public static partial class LogReader
     /// <summary>
     /// The files in the log folder whose names pass <paramref name="keep"/>, each one's size and write time read only then:
     /// from names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed
-    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing, and so is one that can't be asked about
-    /// while another can. A folder that isn't there has none; one that can't be read throws. <paramref name="heard"/> is called
-    /// with each answer of the drive's (<see cref="DriveReads"/>); <paramref name="lineOf"/> is given by tests alone.
+    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing; one whose size can't be read is listed
+    /// without it. A folder that isn't there has none; one that can't be read throws. <paramref name="heard"/> is called with
+    /// each answer of the drive's (<see cref="DriveReads"/>); <paramref name="infoOf"/> is given by tests alone.
     /// </summary>
-    public static List<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard, Func<string, string, LogFileLine?>? lineOf = null)
+    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard, Func<string, (long Size, DateTime ModifiedUtc)>? infoOf = null)
     {
         IEnumerable<string> paths;
         try
@@ -55,11 +55,9 @@ public static partial class LogReader
         }
         catch (DirectoryNotFoundException)
         {
-            return [];
+            yield break;
         }
 
-        var lines = new List<LogFileLine>();
-        Exception? failed = null;
         foreach (var path in paths)
         {
             heard();
@@ -69,35 +67,36 @@ public static partial class LogReader
                 continue;
             }
 
-            try
-            {
-                if ((lineOf ?? LineOf)(path, name) is { } line)
-                {
-                    lines.Add(line);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                failed ??= ex;
-            }
-
+            var line = LineOf(path, name, infoOf ?? InfoOf);
             heard();
+            if (line is not null)
+            {
+                yield return line;
+            }
         }
-
-        return lines.Count > 0 || failed is null ? lines : throw new IOException("None of the log files could be read: " + failed.Message, failed);
     }
 
-    private static LogFileLine? LineOf(string path, string name)
+    private static LogFileLine? LineOf(string path, string name, Func<string, (long Size, DateTime ModifiedUtc)> infoOf)
     {
-        var file = new FileInfo(path);
         try
         {
-            return FileLine(name, file.Length, file.LastWriteTimeUtc); // one read
+            var (size, modifiedUtc) = infoOf(path);
+            return FileLine(name, size, modifiedUtc);
         }
-        catch (FileNotFoundException) // FileInfo.Exists would say no to one that couldn't be asked about, too
+        catch (FileNotFoundException)
         {
             return null;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return FileLine(name, null, null);
+        }
+    }
+
+    private static (long Size, DateTime ModifiedUtc) InfoOf(string path)
+    {
+        var file = new FileInfo(path);
+        return (file.Length, file.LastWriteTimeUtc); // one read
     }
 
     /// <summary>When the entry a line starts was written, in UTC, or null for a line that starts none.</summary>
@@ -116,7 +115,7 @@ public static partial class LogReader
 
     /// <summary>A file name the page may ask for: a bare name of a log in the folder, never a path.</summary>
     public static bool SafeName(string? name)
-        => !string.IsNullOrEmpty(name) && name == Path.GetFileName(name) && !name.StartsWith('.')
+        => !string.IsNullOrEmpty(name) && name.Length <= 255 && name == Path.GetFileName(name) && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !name.StartsWith('.')
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
@@ -139,7 +138,7 @@ public static partial class LogReader
     }
 
     /// <summary>A file of the log folder as the Server log page lists it: its kind, and a day's log's day and part.</summary>
-    public static LogFileLine FileLine(string name, long size, DateTime modifiedUtc)
+    public static LogFileLine FileLine(string name, long? size, DateTime? modifiedUtc)
     {
         var day = DayLog(name);
         return new LogFileLine { Name = name, Size = size, ModifiedUtc = modifiedUtc, Kind = KindOf(name), Day = day?.Day, Part = day?.Part };
@@ -376,7 +375,7 @@ public static partial class LogReader
 
     /// <summary>
     /// The file a page shows first and follows: the newest of Jellyfin's own logs, a day's log (<see cref="DayLog"/>)
-    /// whenever there is one, so another file written since (a tool's log, which <see cref="KindOf"/> can't tell from
+    /// whenever there is one (by its day and part, which its name has), so another file written since (a tool's log, which <see cref="KindOf"/> can't tell from
     /// Jellyfin's) isn't taken for today's; the newest of the others on a server that names its log otherwise. Of those,
     /// the one <paramref name="followed"/> stays until another was written <see cref="TakesOver"/> later: two logs written
     /// side by side (all of it, and its errors) would take turns.
@@ -387,11 +386,11 @@ public static partial class LogReader
         var days = server.Where(f => f.Day is not null).ToList();
         if (days.Count > 0)
         {
-            return Ordered(days).First().Name;
+            return days.OrderByDescending(f => f.Day, StringComparer.Ordinal).ThenByDescending(f => f.Part).First().Name;
         }
 
         var newest = Ordered(server).FirstOrDefault();
         var still = server.FirstOrDefault(f => f.Name == followed);
-        return newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
+        return still is { ModifiedUtc: null } || newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
     }
 }

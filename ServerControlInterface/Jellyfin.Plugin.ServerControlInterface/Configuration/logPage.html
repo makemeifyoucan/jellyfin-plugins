@@ -177,7 +177,7 @@
             var readDay = null; // the file's Day, or null
             var began = null; // following: the last entry's offset when it began; what is past it was written since
             var answered = 0; // the latest list asked for (asking) that was read, or failed
-            var stalled = false; // the last follow was answered that the log's drive is silent: the summary says so
+            var trouble = ''; // what the summary says of following: the last follow's failure, when it was the log's
             var timer = null;
             var searchTimer = null;
             var asking = 0; // the latest request: answers to older ones are dropped
@@ -212,7 +212,7 @@
                     if (had && nowhere()) { button.focus({ preventScroll: true }); }
                 };
             }
-            function size(bytes) { return bytes === 0 ? 'empty' : bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB'; }
+            function size(bytes) { return bytes == null ? 'can\'t be read now' : bytes === 0 ? 'empty' : bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB'; }
 
             function shownFile() { return files.filter(function (f) { return f.Name === q('sciFile').value; })[0] || null; }
             // The log's own clock ("2026-12-07 08:36:23.889 +00:00"): the server's time, as the log has it. With its date
@@ -245,13 +245,13 @@
             // is one, as the server picks it (LogReader.Newest): another file written since isn't taken for today's.
             function newestServerFile() {
                 var server = files.filter(function (f) { return f.Kind === 'server'; });
-                return server.filter(function (f) { return f.Day; })[0] || server[0] || null;
+                return server.filter(function (f) { return f.Day; }).sort(function (a, b) { return b.Day - a.Day || b.Part - a.Part; })[0] || server[0] || null;
             }
             // The newest, or one of two logs of one's own written side by side: the server stays on the one followed until
             // another was written a minute later (LogReader.TakesOver).
             function canFollow() {
                 var f = shownFile(), newest = newestServerFile();
-                return !!f && !!newest && (f === newest || (f.Kind === 'server' && !newest.Day && new Date(newest.ModifiedUtc) - new Date(f.ModifiedUtc) < 60000));
+                return !!f && !!newest && (f === newest || (f.Kind === 'server' && !newest.Day && (!f.ModifiedUtc || new Date(newest.ModifiedUtc) - new Date(f.ModifiedUtc) < 60000)));
             }
 
             function drawFiles(keep) {
@@ -308,7 +308,7 @@
             function summary() {
                 var what = [readFilters.level, readFilters.words].filter(Boolean).join(', ');
                 var end = cut ? ' The file is very large: only its last 64 MB are read.' : '';
-                end += !q('sciFollow').checked ? '' : stalled ? ' Following' + SILENT : entries.length ? ' Following: new entries come in at the top.' : '';
+                end += !q('sciFollow').checked ? '' : trouble ? ' Following' + trouble : entries.length ? ' Following: new entries come in at the top.' : '';
                 if (!entries.length) {
                     return (what ? 'No entries: ' + what + '.' : 'The file is empty.') + end;
                 }
@@ -422,8 +422,7 @@
                 return ApiClient.getUrl('ServerControlInterface/Log') + '?' + p.join('&');
             }
 
-            function silent(r) { return !!r && r.status === 504; }
-            function why(r) { return silent(r) ? SILENT : '.'; }
+            function why(r) { return r && r.status === 504 ? SILENT : '.'; }
 
             function load() {
                 var mine = ++asking, asked = url(), filtered = filters();
@@ -438,7 +437,7 @@
                     more = !!(r && r.More);
                     cut = !!(r && r.Cut);
                     at = r || null;
-                    stalled = false;
+                    trouble = '';
                     readWith = asked;
                     readFilters = filtered;
                     readDay = (shownFile() || {}).Day || null;
@@ -499,7 +498,7 @@
                             return;
                         }
                         followTaken = n;
-                        stall(false);
+                        say('');
                         if (r.Replaced) { return again(); }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
                         // reaches the rest.
@@ -528,15 +527,18 @@
                         if (fresh.length || dropped) { draw(followRows(old, fresh, reread)); }
                         return newDay(mine, r.Newest);
                     }, function (r) {
-                        // Tried again either way: without a word unless the drive is silent, as the server may be restarting.
-                        if (silent(r) && mine === asking && at && n > followTaken) { stall(true); }
+                        // Asked again each time; without a word when it isn't the log's failure: the server may be restarting.
+                        if (!r || mine !== asking || !at || n < followTaken || !q('sciFollow').checked) { return; }
+                        if (r.status === 404) { return start(); } // the file is gone (Jellyfin keeps a few days'): on to the newest
+                        if (r.status === 504) { say(SILENT); }
+                        if (r.status === 500) { say(': the log can\'t be read now.'); }
                     }).then(follow, follow);
                 }, EVERY);
             }
 
-            function stall(is) {
-                if (stalled === is) { return; }
-                stalled = is;
+            function say(words) {
+                if (trouble === words) { return; }
+                trouble = words;
                 q('sciSummary').textContent = summary();
             }
 

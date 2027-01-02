@@ -165,7 +165,7 @@ public static partial class HealthRules
     /// <summary>
     /// Of the log folder's files, those of Jellyfin's own logs with entries of the last 24 hours, newest first: each part
     /// of its days' logs (<see cref="LogReader.DayLog"/>), then the logs under another name (a logging.json of one's own:
-    /// <see cref="LogReader.KindOf"/>) written since, which may also be another program's.
+    /// <see cref="LogReader.KindOf"/>) written since, which may also be another program's, or when isn't known.
     /// </summary>
     public static List<LogFileLine> LogFiles(IEnumerable<LogFileLine> files, DateTime nowUtc, TimeZoneInfo zone)
     {
@@ -178,7 +178,7 @@ public static partial class HealthRules
             days.Add(day.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
         }
 
-        return LogReader.Ordered(files.Where(f => f.Kind == "server" && ((f.Day is not null && days.Contains(f.Day)) || f.ModifiedUtc >= nowUtc.AddHours(-24))))
+        return LogReader.Ordered(files.Where(f => f.Kind == "server" && ((f.Day is not null && days.Contains(f.Day)) || f.ModifiedUtc >= nowUtc.AddHours(-24) || (f.Day is null && f.ModifiedUtc is null))))
             .OrderByDescending(f => f.Day).ThenByDescending(f => f.Part).ToList(); // no day: last, in Ordered's order
     }
 

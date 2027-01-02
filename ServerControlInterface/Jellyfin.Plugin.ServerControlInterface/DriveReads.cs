@@ -56,10 +56,11 @@ public sealed class DriveReads
             }
 
             thing.Asked = began;
+            thing.Reads++;
         }
 
         var heard = began;
-        var done = Task.Factory.StartNew(() => Run(thing, () => work(() => Volatile.Write(ref heard, Stopwatch.GetTimestamp()))), CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+        var done = Task.Factory.StartNew(() => Run(what, thing, () => work(() => Volatile.Write(ref heard, Stopwatch.GetTimestamp()))), CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
         while (!done.IsCompleted)
         {
             var last = Volatile.Read(ref heard);
@@ -83,7 +84,7 @@ public sealed class DriveReads
         return await done.ConfigureAwait(false);
     }
 
-    private T Run<T>(Thing thing, Func<T> work)
+    private T Run<T>(string what, Thing thing, Func<T> work)
     {
         try
         {
@@ -94,12 +95,19 @@ public sealed class DriveReads
             lock (_lock)
             {
                 thing.Ended = Stopwatch.GetTimestamp();
+                if (--thing.Reads == 0) // none waits on a silent drive
+                {
+                    _things.Remove(what);
+                }
             }
         }
     }
 
     private sealed class Thing
     {
+        // Those under way, the ones left behind too.
+        public int Reads { get; set; }
+
         // When a read of it was last begun.
         public long Asked { get; set; }
 

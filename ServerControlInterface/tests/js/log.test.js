@@ -377,6 +377,32 @@ run(async () => {
         close();
     }
     {
+        // Followed, the log can't be read (LogController's 500): says so, the rows staying. Then its file gone (404): the newest.
+        const server = makeServer();
+        const { doc, w, errors, rows, close } = await open(server);
+        const read = server.read, said = () => doc.querySelector('#sciSummary').textContent;
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.read = () => Promise.reject({ status: 500 });
+        await until(() => /can't be read/.test(said()), 500);
+        check('follow, the log can\'t be read: says so', said() === 'The newest 2 entries. Following: the log can\'t be read now.' && rows().length === 2, said());
+        server.files = [{ Name: tomorrow, Size: 300, ModifiedUtc: nowUtc(), Kind: 'server' }];
+        server.read = function (u) { return u.searchParams.get('file') === today ? Promise.reject({ status: 404 }) : read.call(this, u); };
+        await until(() => doc.querySelector('#sciFile').value === tomorrow && rows().length === 2, 500);
+        check('follow, its file deleted: on to the newest, still following', doc.querySelector('#sciFile').value === tomorrow && doc.querySelector('#sciFollow').checked && /Following: new entries/.test(said()) && errors.length === 0, said());
+        close();
+    }
+    {
+        // A file whose size can't be read: listed, and today's still.
+        const server = makeServer();
+        server.files = [server.files[2], Object.assign({}, server.files[0], { Size: null, ModifiedUtc: null })];
+        const { doc, errors, close } = await open(server);
+        const options = [...doc.querySelectorAll('#sciFile option')].map(o => o.textContent);
+        check('files: today\'s, its size not known: today still', options.join('|') === 'Yesterday (3.0 MB)|Today (can\'t be read now)' && doc.querySelector('#sciFile').value === today && !doc.querySelector('#sciFollow').disabled && errors.length === 0, options.join('|'));
+        close();
+    }
+    {
         // Followed with nothing found: says so too.
         const server = makeServer();
         const { doc, w, errors, close } = await open(server);

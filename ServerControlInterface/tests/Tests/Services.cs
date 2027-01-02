@@ -391,13 +391,30 @@ static class Services
         // One given up on after a later one was answered: the drive isn't silent, so the one after it isn't refused while another goes on.
         var early = SilentAsync("g", Hang);
         await Task.Delay(silence / 4);
-        await drives.ReadAsync("g", _ => 1);
+        await drives.ReadAsync("g", _ => 1, TimeSpan.FromSeconds(10));
         var lost = await early;
         using var more = new ManualResetEventSlim();
         var longer = drives.ReadAsync("g", _ => more.Wait(TimeSpan.FromSeconds(60)), TimeSpan.FromMinutes(2));
-        var beside = await AskAsync(drives, "g", _ => 2);
+        int? beside = await drives.ReadAsync("g", _ => 2, TimeSpan.FromSeconds(10));
         more.Set();
         check("drive: one that answered a later read isn't taken as silent for an earlier one", lost && beside == 2 && await longer, $"{lost} {beside}");
+
+        // Unless the earlier one heard from the drive after that, and then no more.
+        using var go = new ManualResetEventSlim();
+        early = SilentAsync("h", heard =>
+        {
+            go.Wait(TimeSpan.FromSeconds(60));
+            heard();
+            return Hang(heard);
+        });
+        await drives.ReadAsync("h", _ => 1, TimeSpan.FromSeconds(10));
+        go.Set();
+        lost = await early;
+        using var still = new ManualResetEventSlim();
+        longer = drives.ReadAsync("h", _ => still.Wait(TimeSpan.FromSeconds(60)), TimeSpan.FromMinutes(2));
+        beside = await AskAsync(drives, "h", _ => 2);
+        still.Set();
+        check("drive: silent since an earlier read last heard from it: one is begun, others wait for it", lost && beside is null && await longer, $"{lost} {beside}");
 
         var slow = await AskAsync(new DriveReads { Silence = TimeSpan.FromSeconds(1) }, "c", heard =>
         {
@@ -443,23 +460,21 @@ static class Services
         await followedFailing.Files();
         check("log: a log that can't be read is logged once, not at every follow, and again once it was read since", toldOnce == 1 && told.Count == 2, $"{toldOnce} {string.Join(" | ", told)}");
 
-        // One file that can't be asked about leaves the others listed; when none can, the listing fails.
+        // A file whose size can't be read is listed without it, and stays the newest by its name; or the one followed.
         var some = Directory.CreateDirectory(Path.Combine(root, "some")).FullName;
         File.WriteAllText(Path.Combine(some, "log_20261207.log"), "x");
-        File.WriteAllText(Path.Combine(some, "log_20261206.log"), "x");
-        LogFileLine? LineOf(string path, string name) => name == "log_20261206.log" ? LogReader.FileLine(name, 1, DateTime.UtcNow) : throw new UnauthorizedAccessException("bad");
-        var rest = LogReader.Files(some, _ => true, () => { }, LineOf).Select(f => f.Name).ToList();
-        string? none = null;
-        try
-        {
-            _ = LogReader.Files(some, name => name == "log_20261207.log", () => { }, LineOf);
-        }
-        catch (IOException ex)
-        {
-            none = ex.Message;
-        }
-
-        check("log: a file whose size can't be read leaves the others listed; when none can, that is said", rest.SequenceEqual(["log_20261206.log"]) && none?.EndsWith("bad", StringComparison.Ordinal) == true, $"{string.Join(",", rest)} {none}");
+        File.WriteAllText(Path.Combine(some, "log_20261206.log"), "xy");
+        List<LogFileLine> Listed(string bad) => LogReader.Files(some, _ => true, () => { }, path => path.EndsWith(bad, StringComparison.Ordinal) ? throw new UnauthorizedAccessException("bad") : (new FileInfo(path).Length, new FileInfo(path).LastWriteTimeUtc)).ToList();
+        var today = Listed("07.log");
+        var newest = LogReader.Newest(today);
+        File.Move(Path.Combine(some, "log_20261207.log"), Path.Combine(some, "own.log"));
+        File.Move(Path.Combine(some, "log_20261206.log"), Path.Combine(some, "other.log"));
+        var stays = LogReader.Newest(Listed("own.log"), "own.log");
+        check("log: a file whose size can't be read is listed without it, and is still the newest, or the one followed",
+            string.Join(",", today.Select(f => f.Name + "=" + f.Size).Order()) == "log_20261206.log=2,log_20261207.log=" && newest == "log_20261207.log" && stays == "own.log", $"{string.Join(",", today.Select(f => f.Name + f.Size))} {newest} {stays}");
+        var odd = (await denied.Read("a\0.log", null, null, null, null, null, null)).Result as BadRequestObjectResult;
+        var longName = (await denied.Read(new string('a', 300) + ".log", null, null, null, null, null, null)).Result as BadRequestObjectResult;
+        check("log: a name no file can have is refused", odd is not null && longName is not null, null);
 
         // Over the API too: the file put in its place answers Replaced to the mark of an entry of the one before.
         var folder = Directory.CreateDirectory(TwoCopies.PathsIn(root).LogDirectoryPath).FullName;

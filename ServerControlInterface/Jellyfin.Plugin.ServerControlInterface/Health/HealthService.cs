@@ -624,7 +624,7 @@ public sealed class HealthService : IHostedService, IDisposable
         var files = new List<LogFileLine>();
         try
         {
-            files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server", heard);
+            files.AddRange(LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server", heard)); // those listed before a failure stay
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -641,7 +641,7 @@ public sealed class HealthService : IHostedService, IDisposable
             }
 
             chosen.Add((file.Name, Math.Min(LogTailBytes, left)));
-            left -= Math.Min(LogTailBytes, file.Size);
+            left -= Math.Min(LogTailBytes, file.Size ?? LogTailBytes);
         }
 
         var read = new LogRead();
