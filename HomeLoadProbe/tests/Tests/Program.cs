@@ -119,7 +119,23 @@ for (var i = 0; i < 1200; i++)
 
 Check("1.0.6: at most 64 MB are kept, the newest", full.Count * 60000L is > 60_000_000 and <= SampleStore.MaxTotalBytes
     && JsonNode.Parse(full.ToJson())!.AsArray()[^1]!["n"]!.GetValue<int>() == 1199, full.Count + " kept");
+// The server stopping as a save writes: the store is done only once that save is on disk, or the server could end first.
 full.Clear();
+for (var i = 0; i < 1000; i++)
+{
+    full.Add(new JsonObject { ["n"] = i, ["x"] = new string('x', 60000) }, 1000);
+}
+
+var saving = Task.Run(full.Flush);
+while (!File.Exists(full.FilePath + ".tmp") && !saving.IsCompleted)
+{
+    Thread.Yield();
+}
+
+full.Dispose();
+Check("store: a save under way as the server stops is on disk once the store is done", new FileInfo(full.FilePath).Length > 60_000_000 && !File.Exists(full.FilePath + ".tmp"), new FileInfo(full.FilePath).Length + " bytes");
+await saving;
+File.Delete(full.FilePath);
 var zerosDir = TempFolder();
 var zeros = "{\"t\":{},\"x\":[0" + string.Concat(Enumerable.Repeat(",0", 32000)) + "]}";
 File.WriteAllText(Path.Combine(zerosDir, "samples.json"), "[" + string.Join(',', Enumerable.Repeat(zeros, 200)) + "]");

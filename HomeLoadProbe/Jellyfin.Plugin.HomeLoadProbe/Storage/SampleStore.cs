@@ -35,8 +35,6 @@ public sealed class SampleStore : IDisposable
     private readonly Timer _timer;
     private long _bytes;
     private bool _dirty;
-    private long _version;
-    private long _written;
 
     public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger)
         : this(Path.Combine(paths.PluginConfigurationsPath, "HomeLoadProbe"), logger)
@@ -99,7 +97,6 @@ public sealed class SampleStore : IDisposable
             }
 
             _dirty = true;
-            _version++;
         }
 
         _timer.Change(2000, Timeout.Infinite);
@@ -127,34 +124,27 @@ public sealed class SampleStore : IDisposable
             _samples.Clear();
             _bytes = 0;
             _dirty = true;
-            _version++;
         }
 
         Flush();
     }
 
-    // The timer and Clear can both save: one write at a time, and an older snapshot never lands after a newer one.
+    // The timer, Clear and Dispose can all save. Each takes its snapshot in its turn to write, so an older one never lands
+    // after a newer one, and the last save, as the server stops, waits for one still under way.
     public void Flush()
     {
-        byte[][] samples;
-        long version;
-        lock (_lock)
-        {
-            if (!_dirty)
-            {
-                return;
-            }
-
-            samples = _samples.ToArray();
-            version = _version;
-            _dirty = false;
-        }
-
         lock (_writeLock)
         {
-            if (version <= _written)
+            byte[][] samples;
+            lock (_lock)
             {
-                return;
+                if (!_dirty)
+                {
+                    return;
+                }
+
+                samples = _samples.ToArray();
+                _dirty = false;
             }
 
             try
@@ -166,7 +156,6 @@ public sealed class SampleStore : IDisposable
                 }
 
                 File.Move(tmp, FilePath, true);
-                _written = version;
             }
             catch (Exception ex)
             {
