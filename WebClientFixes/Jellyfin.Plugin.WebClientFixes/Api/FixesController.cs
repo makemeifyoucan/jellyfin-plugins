@@ -240,7 +240,7 @@ public sealed class FixesController : ControllerBase
         var allOff = retirement.OffSince;
         return log.Select(f =>
         {
-            f = f with { JellyfinVersion = version, AutoRetire = auto, AllOffSince = allOff };
+            f = f with { JellyfinVersion = version, AutoRetire = auto, AllOffSince = allOff, SettingsUnread = !Plugin.SettingsRead };
             return states.TryGetValue(f.Id, out var s)
                 ? f with
                 {

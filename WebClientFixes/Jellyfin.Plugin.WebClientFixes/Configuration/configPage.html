@@ -90,6 +90,7 @@
                 <p class="wcfIntro">Works around bugs in Jellyfin's web client, which the Android app also runs, until Jellyfin fixes
                     them. The fixes apply to all media: music, video and audiobooks.</p>
 
+                <div class="infoBanner" id="wcfProblem" role="status"></div>
                 <div class="infoBanner" id="wcfAllOff" role="status"></div>
 
                 <div class="paperList wcfPanel">
@@ -1083,7 +1084,9 @@
 
             // All fixes off, in the settings as last loaded or saved; while those haven't loaded, as the status has it.
             function allOff() { return stored ? !on(stored, 'UseFixes') : !!offSince(); }
-            function offSince() { var id = Object.keys(status)[0]; return id && status[id].AllOffSince; }
+            function offSince() { return ofAll().AllOffSince; }
+            // What the status says with every fix, of them all.
+            function ofAll() { return status[Object.keys(status)[0]] || {}; }
             // Switched on and not running, or its check or watch waiting, only because all fixes are off.
             function waits(f) { return allOff() && !f.ProtectsFiles && f.Enabled && f.Mode !== 'Retired'; }
 
@@ -1140,7 +1143,8 @@
             var status = {};    // the fixes' status as the server last gave it, by fix id
             var stored = null;  // the settings as last loaded or saved
             var visits = 0;     // showing the page and a finished save each count: an answer asked for before them is old, and fills nothing in
-            var unsure = {};    // the switches sent to the server, by id, until it says they are saved: a save that failed can have reached it, so the next one writes them too
+            var failed = false; // the settings didn't load
+            var unsure = {};    // by id, the switches to keep and save whatever the settings say: changed before those came, or sent to the server and not answered (a save that failed can have reached it)
 
             // A switch changed since the settings were loaded or saved says so.
             function differs(box) { return !!stored && box.checked !== on(stored, box.id); }
@@ -1197,6 +1201,8 @@
                     q('wcfSummary').innerHTML = summary(list);
                 }
                 var since = offSince();
+                q('wcfProblem').textContent = failed ? 'The settings couldn\'t be loaded, so the switches don\'t show them. Reload the page to try again.'
+                    : ofAll().SettingsUnread ? 'Jellyfin can\'t read the file with this plugin\'s settings, so the switches show their defaults. Saving replaces that file with what you see here.' : '';
                 q('wcfAllOff').textContent = !allOff() ? '' : (since ? 'The fixes have been off since ' + day(since) : 'The fixes are off') +
                     '. Those that keep Jellyfin from deleting your files go by their own switches. To have the rest back as their own switches say, turn on Use the fixes and save.';
             }
@@ -1236,6 +1242,9 @@
             });
 
             q('WebClientFixesForm').addEventListener('change', function (e) {
+                if (!stored) {
+                    unsure[e.target.id] = true;
+                }
                 var row = e.target.closest('.wcfFix');
                 if (row) {
                     render(row);
@@ -1250,9 +1259,6 @@
             // The switches to save: those that differ from the settings last loaded or saved, and those of a save that failed.
             function changed() { return SWITCHES.filter(function (id) { return unsure[id] || differs(q(id)); }); }
 
-            // The switches wait for the settings: one changed before they arrive would be put back.
-            function wait(yes) { SWITCHES.forEach(function (id) { q(id).disabled = yes; }); }
-
             // Save while it saves: one save at a time. Not disabled, which would take the focus from it.
             var saveButton = q('WebClientFixesForm').querySelector('[type="submit"]');
             function saving() { return saveButton.getAttribute('aria-disabled') === 'true'; }
@@ -1261,11 +1267,11 @@
             // The settings as the server has them; a switch changed here and not saved stays. sent: what a save just wrote,
             // each switch then as saved or changed since.
             function fill(c, sent) {
-                wait(false);
                 SWITCHES.forEach(function (id) {
-                    if (!(id in sent) && !differs(q(id))) { q(id).checked = on(c, id); }
+                    if (!(id in sent) && !unsure[id] && !differs(q(id))) { q(id).checked = on(c, id); }
                 });
                 stored = c;
+                failed = false;
                 unsure = {};
                 renderAll();
             }
@@ -1273,7 +1279,7 @@
             page.addEventListener('pageshow', function () {
                 var visit = ++visits;
                 unsure = {};
-                wait(true);
+                failed = false;
                 stored = null; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 renderAll();
                 Dashboard.showLoadingMsg();
@@ -1282,7 +1288,13 @@
                     if (visit !== visits) { return; }
                     fill(c, {});
                     Dashboard.hideLoadingMsg();
-                }, function () { Dashboard.hideLoadingMsg(); });
+                }, function () {
+                    Dashboard.hideLoadingMsg();
+                    if (visit === visits) {
+                        failed = true;
+                        renderTop();
+                    }
+                });
             });
 
             // Use the fixes was changed and saved here: this page, and no other, loads again to be with or without them. What

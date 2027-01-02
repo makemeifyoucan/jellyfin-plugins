@@ -4047,11 +4047,10 @@ Check("all off: settings that can't be read at start-up: retirement goes by thos
 var staleC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
 ((EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>)pluginC.GetType().GetProperty("ConfigurationChanged")!.GetValue(pluginC)!)(pluginC, staleC);
 Check("all off: a change told after a newer one: retirement goes by the settings in force", OffSinceC() == offSince, $"{OffSinceC()}");
-// A save whose write fails (a full disk, say) changes nothing, as the page then says: written whole beside the file, then
-// put in its place and in force.
+// A save whose write fails (a full disk, say) changes nothing, as the page then says.
 var writtenC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
-var wholeC = File.ReadAllText(unreadableFile);
-Directory.CreateDirectory(unreadableFile + ".tmp");
+File.Move(unreadableFile, unreadableFile + ".aside");
+Directory.CreateDirectory(unreadableFile);
 var threwC = false;
 try
 {
@@ -4062,7 +4061,33 @@ catch (Exception)
     threwC = true;
 }
 
-Directory.Delete(unreadableFile + ".tmp");
+Directory.Delete(unreadableFile);
+File.Move(unreadableFile + ".aside", unreadableFile);
+Check("copies: a save whose write fails says so and changes nothing: the settings and retirement as they were", threwC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
+var wholeC = File.ReadAllText(unreadableFile);
+var newFileC = Path.Combine(unreadableDir, "new.xml");
+var halvesC = 0;
+foreach (var target in new[] { unreadableFile, newFileC })
+{
+    try
+    {
+        // The disk fills up halfway through the new contents.
+        Plugin.WriteOrKeep(target, new byte[100_000], (path, bytes) =>
+        {
+            File.WriteAllBytes(path, bytes.Length == 100_000 ? bytes[..4096] : bytes);
+            if (bytes.Length == 100_000)
+            {
+                throw new IOException("No space left on device");
+            }
+        });
+    }
+    catch (IOException)
+    {
+        halvesC++;
+    }
+}
+
+Check("copies: a settings file whose write fails halfway is put back as it was, or not there", halvesC == 2 && File.ReadAllText(unreadableFile) == wholeC && !File.Exists(newFileC), $"{halvesC}");
 if (!OperatingSystem.IsWindows())
 {
     // A settings file that is a link to one kept elsewhere stays one (a file mounted on its own can't be replaced either).
@@ -4070,7 +4095,7 @@ if (!OperatingSystem.IsWindows())
     File.Move(unreadableFile, keptC);
     File.CreateSymbolicLink(unreadableFile, keptC);
     ((IHasPluginConfiguration)pluginC).UpdateConfiguration(((IHasPluginConfiguration)pluginC).Configuration);
-    Check("copies: saved through a link, the file it leads to is written, and nothing is left beside it", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC).Contains("<UseFixes>false<", StringComparison.Ordinal) && !File.Exists(unreadableFile + ".tmp"), new FileInfo(unreadableFile).LinkTarget);
+    Check("copies: saved through a link, the file it leads to is written", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC).Contains("<UseFixes>false<", StringComparison.Ordinal), new FileInfo(unreadableFile).LinkTarget);
     File.Delete(unreadableFile);
     File.Move(keptC, unreadableFile);
 }
@@ -4087,6 +4112,25 @@ savedC.GetType().GetProperty(nameof(PluginConfiguration.FixStalePlayer))!.SetVal
 ((IHasPluginConfiguration)pluginC).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)savedC);
 Check("copies: ...settings saved meanwhile replace the file and are kept (the file not read again)", (long)unreadAt.GetValue(pluginC)! == 0 && OffIn(copyC) == "FixStalePlayer" && File.ReadAllText(unreadableFile).Contains("<FixStalePlayer>false</FixStalePlayer>", StringComparison.Ordinal) && linesC.Count == 1,
     OffIn(copyC) + " " + string.Join(" | ", linesC));
+
+// A file held as Jellyfin started and free again when a save comes, made from the defaults the page then showed: not written over.
+File.WriteAllText(unreadableFile, "garbage");
+pluginC = NewC(unreadableDir);
+var unreadC = (bool)In(copyC, typeof(Plugin)).GetProperty(nameof(Plugin.SettingsRead))!.GetValue(null)!;
+File.Copy(readableFile, unreadableFile, true);
+threwC = false;
+try
+{
+    ((IHasPluginConfiguration)pluginC).UpdateConfiguration(writtenC);
+}
+catch (IOException)
+{
+    threwC = true;
+}
+
+Check("copies: saved from the defaults while the file can be read again: the file's settings are in use, and the save is refused", !unreadC && threwC && OffIn(copyC) == "FixPauseKey" && File.ReadAllText(unreadableFile) == File.ReadAllText(readableFile), $"{threwC} {OffIn(copyC)}");
+((IHasPluginConfiguration)pluginC).UpdateConfiguration(writtenC);
+Check("copies: ...and the next one saves", OffIn(copyC).Length == 0, OffIn(copyC));
 
 var noFileDir = Directory.CreateTempSubdirectory().FullName;
 linesC.Clear();

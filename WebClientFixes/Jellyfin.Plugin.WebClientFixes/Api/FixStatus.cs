@@ -61,6 +61,9 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
     /// <summary>Gets since when all fixes are off; null while they are on.</summary>
     public DateTime? AllOffSince { get; init; }
 
+    /// <summary>Gets a value indicating whether the settings file can't be read, so that the switches have their defaults.</summary>
+    public bool SettingsUnread { get; init; }
+
     /// <summary>Gets a value indicating whether the fix stays on while all are off (<see cref="FixInfo.ProtectsFiles"/>).</summary>
     public bool ProtectsFiles { get; init; }
 }

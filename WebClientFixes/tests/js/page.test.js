@@ -161,6 +161,32 @@ run(async () => {
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());
         s.w.close();
     }
+    // ---------------- Settings that come late, or not at all
+    {
+        const s = await open('ok', 'ok');
+        let come;
+        s.w.ApiClient.getPluginConfiguration = () => new Promise(r => { come = r; });
+        s.q('FixPauseKey').focus();
+        s.show();
+        check('page: shown again, the switch keeps the focus Jellyfin gave it', s.w.document.activeElement === s.q('FixPauseKey') && !s.q('FixPauseKey').disabled);
+        s.q('FixPauseKey').checked = false;
+        s.change('FixPauseKey');
+        come({ FixPauseKey: true, FixHomeRows: false });
+        await wait(5);
+        check('page: a switch changed before the settings came stays changed, and says it isn\'t saved', !s.q('FixPauseKey').checked && /Turns off when you save/.test(s.said('pause-key')) && !s.q('FixHomeRows').checked, s.said('pause-key'));
+        const problem = () => s.q('wcfProblem') ? s.q('wcfProblem').textContent : '';
+        const fine = problem();
+        s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('503'));
+        s.show();
+        await wait(5);
+        check('page: the settings failed to load: it says so', fine === '' && /couldn't be loaded/.test(problem()), problem());
+        s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({});
+        s.w.ApiClient.getJSON = () => Promise.resolve(STATUS.map(f => ({ ...f, SettingsUnread: true })));
+        s.show();
+        await wait(5);
+        check('page: the settings file can\'t be read: it says that these are the defaults, and what saving does', /can't read the file/.test(problem()) && /replaces/.test(problem()), problem());
+        s.w.close();
+    }
     // ---------------- Use the fixes: every fix off at once
     {
         const s = await open('ok', 'ok');
@@ -375,13 +401,12 @@ run(async () => {
         answers[0]({});
         await wait(5);
         await s.save();
-        check('page: the switches wait for the settings: one changed before would be lost', s.q('FixPauseKey').disabled);
         check('page: an earlier visit\'s settings, arriving first, don\'t let Save write', s.saved.length === 0 && s.alerts.length === 1, s.alerts.join());
         answers[2]({ FixPauseKey: false });
         await wait(5);
         answers[1]({});
         await wait(5);
-        check('page: ...arriving last, they don\'t put back what this visit\'s show', !s.q('FixPauseKey').checked && !s.q('FixPauseKey').disabled);
+        check('page: ...arriving last, they don\'t put back what this visit\'s show', !s.q('FixPauseKey').checked);
         // Saved on a slow connection, the page left and shown again: the settings asked for meanwhile, arriving after the
         // save, are older than what it wrote.
         let written;

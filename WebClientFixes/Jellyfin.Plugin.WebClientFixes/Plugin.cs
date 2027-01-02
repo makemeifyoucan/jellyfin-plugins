@@ -25,7 +25,8 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// never through Jellyfin's: Jellyfin keeps one serializer per type name for the whole server, so with two copies of the
 /// plugin loaded (below) whichever copy asked second would fail to read the file and, failing, write over it with nothing.
 /// The settings are read once, as the plugin is created; a file that can't be read (another program holding it, say)
-/// gives the defaults, is left as it is and is read again a minute later, until it reads or the settings are saved.
+/// gives the defaults, is left as it is and is read again a minute later, until it reads or the settings are saved (a
+/// save first reads it once more, and is refused if it now reads: what the page showed was the defaults).
 /// </para>
 /// <para>
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts (its Restart in the
@@ -122,6 +123,49 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>
     public static bool? IsCurrentCopy(LocalPlugin? running, IPlugin self) => running?.Instance is { } instance ? ReferenceEquals(instance, self) : null;
 
+    /// <summary>
+    /// Writes a file in place (it may be a link, or mounted on its own, so nothing is moved over it). When that fails, which
+    /// throws, what it held is put back: a full disk has room for that again. Pure, for tests.
+    /// </summary>
+    public static void WriteOrKeep(string path, byte[] contents, Action<string, byte[]> write)
+    {
+        var existed = File.Exists(path);
+        byte[]? before = null;
+        try
+        {
+            before = existed ? File.ReadAllBytes(path) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Can't be read, and may be written all the same: nothing to put back then.
+        }
+
+        try
+        {
+            write(path, contents);
+        }
+        catch (Exception)
+        {
+            try
+            {
+                if (before is not null)
+                {
+                    write(path, before);
+                }
+                else if (!existed)
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+                // The first failure is the one to tell.
+            }
+
+            throw;
+        }
+    }
+
     // A copy that stands aside offers no page: the dashboard would list both copies' pages.
     public IEnumerable<PluginPageInfo> GetPages()
     {
@@ -188,7 +232,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             var unreadAt = Volatile.Read(ref _unreadAt);
             if (unreadAt != 0 && Environment.TickCount64 - unreadAt >= ReadAgainAfterMs)
             {
-                ReadAgain();
+                ReadAgain(ReadAgainAfterMs);
             }
 
             return Configuration;
@@ -204,6 +248,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         ArgumentNullException.ThrowIfNull(configuration);
         var settings = (PluginConfiguration)configuration;
+        if (ReadAgain(0))
+        {
+            // The page that saves was filled with the defaults: they would be written over the user's settings.
+            throw new IOException("Web Client Fixes could read its settings file only now, and uses it. Nothing was saved: save again");
+        }
+
         lock (_settingsLock)
         {
             // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
@@ -232,18 +282,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         lock (_settingsLock)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            // First beside it: a full disk then fails there, and the file stays as it was. Not moved over it, which would
-            // replace a link to a file kept elsewhere, and fails for a file mounted on its own (Docker).
-            var trial = ConfigurationFilePath + ".tmp";
-            try
-            {
-                File.WriteAllBytes(trial, buffer.ToArray());
-                File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
-            }
-            finally
-            {
-                File.Delete(trial);
-            }
+            WriteOrKeep(ConfigurationFilePath, buffer.ToArray(), File.WriteAllBytes);
         }
     }
 
@@ -267,14 +306,15 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         return new PluginConfiguration();
     }
 
-    private void ReadAgain()
+    // Reads the file again if it couldn't be read, at least so long ago. Returns whether it reads now.
+    private bool ReadAgain(long afterMs)
     {
         PluginConfiguration? settings;
         lock (_settingsLock)
         {
-            if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < ReadAgainAfterMs)
+            if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < afterMs)
             {
-                return; // read or saved meanwhile, or tried just now
+                return false; // read or saved meanwhile, or tried just now
             }
 
             if (TryRead(ConfigurationFilePath, out settings, out _))
@@ -289,10 +329,13 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             }
         }
 
-        if (settings is not null)
+        if (settings is null)
         {
-            ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement went by the switches it noted last (FixRetirement.OnStartup)
+            return false;
         }
+
+        ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement went by the switches it noted last (FixRetirement.OnStartup)
+        return true;
     }
 
     private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)
