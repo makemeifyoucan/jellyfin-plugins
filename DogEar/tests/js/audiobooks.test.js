@@ -7195,6 +7195,12 @@ run(async () => {
         to('Q', 'playpause', { book: 'book1', tab, paused: true });
         await wait(1500);
         check('cast there, two tabs, another user in the one given a Pause: done where the book plays', a.paused && heard(Q).length === 0, { paused: a.paused, Q: heard(Q) });
+        // ... the one it is for gone, and this user's other one with no book: that one does a Play
+        P.pm.stop();
+        await wait(1000);
+        to('Q', 'play', { book: 'book2', tab: 'gone', opts: { fromStart: true } });
+        await wait(3000);
+        check('cast there, a tab gone, another user in the one given a Play: done in this user\'s other one', !!P.hub.item() && P.hub.item().Id === B1 && !Q.hub.item(), { P: P.hub.item(), Q: Q.hub.item() });
         close(P);
         close(Q);
     }

@@ -4961,7 +4961,7 @@
         }
     }
 
-    // Asks this browser's other pages who acts on msg, and gives the best bid and its page (0 when none bids): 3, the page
+    // Asks this browser's other pages who acts on msg, and gives the best bid and its page (0 when none bids): 4, the page
     // meant, at once; less, once all have had 0.8 s to answer. That a page is gone can't be told (a closed one says
     // nothing), so the one that asks goes by who answers, and it alone chooses: one that answers too late does nothing.
     function askPages(msg, then) {
@@ -4971,7 +4971,7 @@
                 best = bid;
                 tab = from;
             }
-            if (bid === 3) {
+            if (bid === 4) {
                 done();
             }
         };
@@ -5102,7 +5102,7 @@
     // given to. One for a page that is gone (closed, or loaded again since) goes to the one a book plays in, else one with a
     // paused book, else the one it was given to. The remote follows that one from then on.
     function remoteOp(from, me, op, d, how) {
-        var mine = d.tab === TAB, bid = mine ? 3 : activity(remoteReport());
+        var mine = d.tab === TAB, active = activity(remoteReport());
         if (op === 'bye') {
             delete watchers[from];
             return 0;
@@ -5111,11 +5111,11 @@
         if (op === 'hello' && remote && remote.id === from) {
             settleControl(d.picked);
         }
-        if (how === 'chosen' || (how === 'given' && (mine || !d.tab)) || (!d.tab && bid)) {
+        if (how === 'chosen' || (how === 'given' && (mine || !d.tab)) || (!d.tab && active)) {
             act();
             return 0;
         }
-        return bid;
+        return !d.tab ? 0 : mine ? 4 : active + 1; // one with no book too: the page asking may be another user's
 
         // For a page that is gone, only a Play is still done: anything else was meant for the book there.
         function act() {
