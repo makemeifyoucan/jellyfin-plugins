@@ -2349,19 +2349,28 @@
         return q;
     }
 
+    // Why a start was refused (the server's Error, or null for a request that failed), here or on the device named.
+    function refusalText(error, name) {
+        return error === 'not-connected' ? (name || 'This device') + ' lost its connection to the server. Please try again.'
+            : error === 'chapters-changed' ? 'The book\'s chapters have changed. Please pick one again.'
+            : error === 'chapters-unread' ? 'The chapters couldn\'t be read. Please try again.'
+                : 'Could not start playback' + (name ? ' on ' + name : '') + (error ? ': ' + error : '');
+    }
+
     // The Play request failed: nothing starts.
     function playRefused(start, bookId, err) {
         var gone = notFound(err); // a chapter of files it no longer has: combined or converted since the page loaded it
+        start.planned.at = 0; // nothing to wait for: where the player is counts again
         if (!start.overtaken()) { // else the listener has gone on to something else
-            toast('Could not start playback');
+            toast(refusalText(null));
             if (gone) {
                 unshowPicked(start.planned);
             }
+            tellRefused(start.planned, null, gone);
         }
         if (gone) {
             bookChanged(bookId);
         }
-        start.planned.at = 0;
         tickSoon();
         return false;
     }
@@ -2483,20 +2492,17 @@
     function planRefused(planned, plan) {
         planned.at = 0; // nothing to wait for: where the player is counts again
         tickSoon();
-        if (plan && plan.Error) {
-            toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.'
-                : plan.Error === 'chapters-changed' ? 'The book\'s chapters have changed. Please pick one again.'
-                : plan.Error === 'chapters-unread' ? 'The chapters couldn\'t be read. Please try again.'
-                    : 'Could not start playback: ' + plan.Error);
-            diag('play error', plan.Error);
-            sendDiagnostics('play error: ' + plan.Error);
-            if (plan.Error === 'chapters-changed') {
-                unshowPicked(planned); // that chapter is gone
-                bookChanged(plan.BookId);
-            }
-        } else {
-            toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
+        var error = (plan && plan.Error) || null; // none: an answer with no files (DogEar's server always names them)
+        toast(refusalText(error));
+        if (error) {
+            diag('play error', error);
+            sendDiagnostics('play error: ' + error);
         }
+        if (error === 'chapters-changed') {
+            unshowPicked(planned); // that chapter is gone
+            bookChanged(plan.BookId);
+        }
+        tellRefused(planned, error, error === 'chapters-changed');
     }
 
     // The server's answer to a start playBook asked for (start: its record planned, opts, the local player pm or none,
@@ -5074,7 +5080,7 @@
                     tellPages({ took: m });
                     sendRemote(from, 'state', Object.assign(remoteReport(), { gone: d.tab }), me);
                     if (op === 'play') {
-                        doForRemote(op, d);
+                        doForRemote(from, op, d);
                     }
                 });
             }
@@ -5082,7 +5088,7 @@
         } else if (passed && !busy) {
             return; // a hello, to them all: the page it was given to answers for those with no book
         }
-        doForRemote(op, d);
+        doForRemote(from, op, d);
     }
 
     // A hello from the very device controlled from here, which has controlled this one for held ms: the newer control stays.
@@ -5108,9 +5114,10 @@
     }
 
     // Actions are for one book: one meant for another (it changed meanwhile) is answered with a report at once.
-    function doForRemote(op, d) {
+    function doForRemote(from, op, d) {
         var n = Number(d.n), at = Date.now(), b = state.detail;
         var mine = op === 'play' || (op !== 'hello' && state.playing && b && playingHere() && normId(d.book) === normId(b.Book.Id));
+        var before = state.planned;
         if (op === 'play') {
             playHere();
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
@@ -5132,6 +5139,9 @@
                 case 'sleepmore': extendSleep(); break;
             }
         }
+        if (state.planned !== before) {
+            state.planned.askedBy = { id: from, book: d.book };
+        }
         // An action once it has taken effect (a seek, a new book), unless a report has gone since (the player's own
         // events send one); a hello, or an action that doesn't apply, straight away.
         setTimeout(function () { reportToWatchers(!mine || reported.at < at); }, mine ? 400 : 0);
@@ -5140,6 +5150,15 @@
     // Whether voice boost can be switched on this device from elsewhere: once its sound path is built (from a tap here).
     function boostSwitchable() {
         return boostSupported() && hub.contextState() !== 'none';
+    }
+
+    // A start that a remote asked for (a book, or a chapter of the one playing) was refused: it is told why, where the book
+    // is, and whether it has changed since the remote loaded it.
+    function tellRefused(planned, error, changed) {
+        var by = planned.askedBy;
+        if (by && watchers[by.id]) {
+            sendRemote(by.id, 'state', Object.assign(remoteReport(), { refused: { error: error, changed: changed, book: by.book } }), watchers[by.id]);
+        }
     }
 
     // What the playing device tells its remotes: which page it is, the book, the position in it (where a seek goes, from
@@ -5409,6 +5428,13 @@
         }
         if (n) {
             remote.helloDue = 0; // answered
+        }
+        if (r.refused) {
+            remote.asked = null; // told now, not by playBook 15 s after the press
+            toast(refusalText(r.refused.error, remote.name || 'The other device'));
+            if (r.refused.changed) {
+                bookChanged(r.refused.book); // as this page loaded it, the same tap would fail again
+            }
         }
         if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && !(r.book && !(remote.last && remote.last.book))) {
             return;

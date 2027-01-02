@@ -7286,6 +7286,66 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- ... a start asked for from another device and refused here: it says why there too, at once
+    // (dogear-limit-chapter-list-stale, point 2)
+    {
+        const subs = [];
+        let error = 'chapters-changed', fail = 0;
+        const { w, calls, hub } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __play: plan => (fail ? Promise.reject({ status: fail }) : Object.assign(plan, error ? { Error: error } : { ItemIds: null })) });
+        const a = await addAudio(w, B1, 60);
+        await wait(300);
+        const answers = async (op, data) => {
+            const n = castSent(calls, 'sessA').length;
+            castSend(subs, 'sessA', 'sessB', op, data);
+            await wait(1000);
+            return castSent(calls, 'sessA').slice(n).filter(r => r.refused);
+        };
+        const play = () => answers('play', { book: 'book1', opts: { chapterIndex: 2, file: 'gone', pos: 0 } });
+        const inBook = await answers('chapter', { book: 'book2', n: 1, file: 'gone', at: 0 });
+        check('cast there: a chapter the server refuses: told why, and where the book still is', inBook.length === 1 && inBook[0].refused.error === 'chapters-changed' && inBook[0].refused.changed && inBook[0].refused.book === 'book2'
+            && inBook[0].book === 'book2' && Math.abs(inBook[0].pos - MIN) < 2 * TICKS && hub.item() && a.currentTime >= 60, inBook);
+        const start = await play();
+        error = null;
+        const noFiles = await play();
+        fail = 404;
+        const notFound = await play();
+        fail = 500;
+        const failed = await play();
+        check('cast there: a book the server refuses: each answer told, once', start.concat(noFiles, notFound, failed).map(r => [r.refused.error, r.refused.changed, r.refused.book].join(' ')).join() === 'chapters-changed true book1, false book1, true book1, false book1',
+            [start, noFiles, notFound, failed].map(l => l.map(r => r.refused)));
+        w.close();
+    }
+    {
+        // ... and on the device that asked: said at once, without "didn't start" 15 s on, and the book loaded again
+        const subs = [];
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1300);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click(); // book1's page
+        await wait(300);
+        doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await wait(500);
+        const gets = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length, before = gets();
+        const sent = castSent(calls, 'sessB').some(m => m.op === 'play');
+        const said = text => [...doc.querySelectorAll('.abp-toast')].filter(t => t.textContent.includes(text)).length;
+        // from another page there than the one followed, which was gone
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't2', book: null, refused: { error: 'chapters-changed', changed: true, book: 'book1' } });
+        await wait(100);
+        const why = said('chapters have changed');
+        await wait(500);
+        const again = gets() - before;
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { error: 'not-connected', book: 'book1' } });
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { error: null, book: 'book1' } });
+        await wait(100);
+        const named = [said('Chrome lost its connection to the server'), said('Could not start playback on Chrome')];
+        await wait(16000);
+        check('cast: a start refused there: said here at once, with the device\'s name where it matters, and not again as "didn\'t start"', sent && why === 1 && named.join() === '1,1' && said('didn\'t start') === 0,
+            { sent, why, named, later: said('didn\'t start') });
+        check('cast: ... chapters that changed: the book is loaded again here', again >= 1, again);
+        w.close();
+    }
+
     // ---------------- ... the connection lost and back, as a phone's is once locked (dogear-bug-remote-silent-after-lock):
     // Jellyfin ended the session meanwhile, and the playing device forgot this one. status: the SDK's socket
     // (websocket-service.js 1.0.2), connected or not.
