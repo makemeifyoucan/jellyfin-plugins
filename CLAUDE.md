@@ -155,6 +155,10 @@ message says why, what was checked live, and what still needs a device.
 **Check claims.** A claim from an item, the ledger, another plugin, a peer or an example is checked against Jellyfin's
 code, this repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
 
+**No guessing** (every change of code, patch and rewrite alike). Don't guess when the code can be told. If it can't be
+told, change things so it doesn't need to know. If it still has to guess, choose the guess that does the least harm if
+it's wrong, never one that could lose a place, a file or an edit, and write down why (in the code's comment).
+
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
 - As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
@@ -167,8 +171,8 @@ changes):
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
   is of the plugin's own code (a fix still touches as little of Jellyfin as it can), and rests on what the code or the
-  player really reports, or on what was seen live, never on a guess. A rewrite of more than the function or section with
-  the problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
+  player really reports, or on what was seen live (*No guessing*, above). A rewrite of more than the function or section
+  with the problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
 - When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
   project, the coordinator) what and why, and go on with what you can reach.
 
@@ -194,7 +198,8 @@ take the first of these that fits, but the rewrite before it when that ends more
 - **Rewrite** the part so that a no at 1 becomes a yes, and a no at 2 or 3 where it can (at 4: so that it no longer goes
   by what failed): a number or an id that goes along with each request, or an answer that can be asked for. Try it on a
   throwaway copy first. A rewrite that goes by the same guess is one more patch: don't build it.
-- **Patch all the same,** when the fix going wrong does less harm than the bug. In doubt, it does the harmless thing.
+- **Patch all the same,** when the fix going wrong does less harm than the bug. What it still has to guess follows *No
+  guessing* (above).
 - **Leave it,** when the fix going wrong could do more harm than the bug. Ask the user first when the bug stops
   playback, keeps Jellyfin from opening, or loses a place, a file, an edit or a setting. A limit found in a review stays
   only for the reasons in `docs/reviews.md` *Findings*.
