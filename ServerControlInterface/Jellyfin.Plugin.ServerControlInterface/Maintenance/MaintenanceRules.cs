@@ -108,21 +108,20 @@ public static class MaintenanceRules
     /// (jellyfin-android's ExternalPlayer.kt:121 in 2.7.3), administrators' too: nothing in it tells whose it is. Of the
     /// others, only what a device let finish needs:
     /// <list type="bullet">
-    /// <item>Anything from the device itself, with a sign-in it plays with (<see cref="FinishingDevice.Tokens"/>; while none
-    /// is known, any of its user's).</item>
-    /// <item>The stream of its item (<see cref="StreamItem"/>) with such a sign-in, from wherever. A stream names no device: a
-    /// Chromecast's comes with the token alone, that of the phone that started it, and Jellyfin takes it for the phone (its
-    /// AuthorizationContext.cs:146-148 in 12.4). So the phone itself passes for that stream, and nothing else.</item>
-    /// <item>The stream of its item that names its playback, with any sign-in of its user's. A converted stream's address
-    /// holds the PlaySessionId that the device reports (12.4's StreamInfo.cs:1026-1030), and a phone or browser can speak to
-    /// a Chromecast between its stream's beginning and the report of it.</item>
-    /// <item>Its progress reports, with any sign-in of its user's. A Chromecast takes the token of whatever phone or browser
-    /// spoke to it last (jellyfin-chromecast's maincontroller.ts:311), and a browser speaks to it as it opens Jellyfin.
-    /// Refused, its reports would lose the place, and Jellyfin would take the item as ended. They only write that user's own
-    /// places.</item>
+    /// <item>Anything from the device itself, with the sign-in it plays with (<see cref="FinishingDevice.Token"/>; while that
+    /// isn't known, any of its user's).</item>
+    /// <item>The stream of its item (<see cref="StreamItem"/>) with that sign-in, from wherever: a stream can name no device.
+    /// A Chromecast's comes with the token alone, that of the phone that started it, and Jellyfin takes it for the phone (its
+    /// AuthorizationContext.cs:146-148 in 12.4).</item>
+    /// <item>A Chromecast's stream, with any sign-in of its user's (<see cref="FinishingDevice.Shared"/>). It takes the token
+    /// of whatever phone or browser spoke to it last (jellyfin-chromecast's maincontroller.ts:311 on master, 2 Jan 2027), and
+    /// a browser speaks to it as it opens Jellyfin, while its stream keeps the one it began with: nothing tells which that
+    /// was. So that viewer can stream that one item elsewhere too, and nothing else.</item>
+    /// <item>Its progress reports, with any sign-in of its user's, for the same reason. Refused, they would lose the place,
+    /// and Jellyfin would take the item as ended. They only write that user's own places.</item>
     /// </list>
     /// </summary>
-    public static bool Passes(AuthorizationInfo who, bool privileged, string method, string relativePath, string? playSessionId, IReadOnlyCollection<FinishingDevice> finishing)
+    public static bool Passes(AuthorizationInfo who, bool privileged, string method, string relativePath, IReadOnlyCollection<FinishingDevice> finishing)
     {
         if (!who.IsAuthenticated || privileged)
         {
@@ -135,11 +134,16 @@ public static class MaintenanceRules
         {
             var own = f.DeviceId == who.DeviceId;
             var users = f.UserId == who.UserId;
-            var its = f.Tokens.Count == 0 ? users : who.Token is { } token && f.Tokens.Contains(token);
-            var streams = f.ItemId == item && (its || (users && !string.IsNullOrEmpty(playSessionId) && f.PlaySessionId == playSessionId));
-            return streams || (own && (its || (report && users)));
+            var its = f.Token is null ? users : f.Token == who.Token;
+            return (own && (its || (report && users))) || (f.ItemId == item && (its || (f.Shared && users)));
         });
     }
+
+    /// <summary>
+    /// Whether a client plays with the sign-ins of the devices that speak to it: a Chromecast, told as Jellyfin tells it
+    /// (12.4's AuthorizationContext.cs:151-152).
+    /// </summary>
+    public static bool IsShared(string? client) => client?.Contains("chromecast", StringComparison.OrdinalIgnoreCase) == true;
 
     // What a player tells while it plays (PlaystateController's ReportPlaybackProgress and PingPlaybackSession): not a start.
     private static bool IsProgress(string method, string relativePath)

@@ -40,8 +40,8 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     // maintenance.json. Every refusal and every check of a request takes _lock, so nothing is written under it.
     private readonly StateFile<MaintenanceState> _file;
 
-    // The tokens each session has reported the item it plays with. Jellyfin keeps the sessions: these go with their session.
-    private readonly ConditionalWeakTable<SessionInfo, SignIns> _signIns = new();
+    // The token each session last reported the item it plays with. Jellyfin keeps the sessions: these go with their session.
+    private readonly ConditionalWeakTable<SessionInfo, SignIn> _signIns = new();
 
     private MaintenanceState _state;
     private volatile bool _on;
@@ -98,57 +98,30 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     /// <param name="who">Who asks, as Jellyfin says.</param>
     /// <param name="method">The request's method.</param>
     /// <param name="relativePath">Its path (<see cref="MaintenanceRules.Relative(string, string?)"/>).</param>
-    /// <param name="playSessionId">The playback it names, or null.</param>
-    public bool Passes(AuthorizationInfo who, string method, string relativePath, string? playSessionId)
+    public bool Passes(AuthorizationInfo who, string method, string relativePath)
     {
         var privileged = who.IsApiKey || IsAdministrator(who.User);
         lock (_lock)
         {
             // Over, when it ended while Jellyfin was asked who this is.
-            return !_state.On || MaintenanceRules.Passes(who, privileged, method, relativePath, playSessionId, _state.Finishing);
+            return !_state.On || MaintenanceRules.Passes(who, privileged, method, relativePath, _state.Finishing);
         }
     }
 
     /// <summary>Whether a sign-in of this user's is refused. Asked once it is known whose it is: that can take seconds.</summary>
     public bool Refuses(User? user) => IsOn && !IsAdministrator(user);
 
-    /// <summary>
-    /// A session reported its playback with this token: one that it plays with (<see cref="PlayingSignIns"/>). They are
-    /// gathered from the item's start, and only then: of a playback that was under way as Jellyfin itself started, say, the
-    /// sign-in its stream began with can be another than those it reports with since. A new start begins anew (the same item
-    /// again can be another sign-in's), one told again doesn't: a Chromecast tells it each time it goes on after a pause
-    /// (jellyfin-chromecast's maincontroller.ts:248).
-    /// </summary>
-    /// <param name="session">The session.</param>
-    /// <param name="token">The token its report came with.</param>
-    /// <param name="playSessionId">The playback it names, or null.</param>
-    /// <param name="starts">Whether it is the report of a start.</param>
-    public void NoteSignIn(SessionInfo session, string token, string? playSessionId, bool starts)
+    /// <summary>A session reported its playback with this token: the sign-in it plays with (<see cref="PlayingSignIns"/>).</summary>
+    public void NoteSignIn(SessionInfo session, string token)
     {
         lock (_lock)
         {
-            if (session.NowPlayingItem is not { } item)
+            if (session.NowPlayingItem is { } item)
             {
-                return;
-            }
-
-            var signIns = SignInsOf(session, item.Id);
-            var toldAgain = !string.IsNullOrEmpty(playSessionId) && signIns?.PlaySessionId == playSessionId;
-            if (starts && !toldAgain)
-            {
-                _signIns.AddOrUpdate(session, signIns = new SignIns(item.Id));
-            }
-
-            if (signIns is not null)
-            {
-                signIns.Tokens.Add(token);
-                signIns.PlaySessionId = playSessionId;
+                _signIns.AddOrUpdate(session, new SignIn(item.Id, token));
             }
         }
     }
-
-    // Under the lock. Null while its item's start wasn't told.
-    private SignIns? SignInsOf(SessionInfo session, Guid itemId) => _signIns.TryGetValue(session, out var noted) && noted.ItemId == itemId ? noted : null;
 
     public MaintenanceLine Line()
     {
@@ -268,13 +241,12 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         {
             if (s.NowPlayingItem is { } item && !string.IsNullOrEmpty(s.DeviceId))
             {
-                var signIns = SignInsOf(s, item.Id);
                 finishing.Add(new FinishingDevice
                 {
                     DeviceId = s.DeviceId,
                     UserId = s.UserId,
-                    Tokens = signIns?.Tokens.ToList() ?? [],
-                    PlaySessionId = signIns?.PlaySessionId,
+                    Token = _signIns.TryGetValue(s, out var signIn) && signIn.ItemId == item.Id ? signIn.Token : null,
+                    Shared = MaintenanceRules.IsShared(s.Client),
                     ItemId = item.Id.ToString("N"),
                     Name = $"{s.UserName} on {s.DeviceName}: {item.Name}",
                     LastSeenUtc = now
@@ -426,10 +398,5 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         }
     }
 
-    private sealed record SignIns(Guid ItemId)
-    {
-        public HashSet<string> Tokens { get; } = [];
-
-        public string? PlaySessionId { get; set; }
-    }
+    private sealed record SignIn(Guid ItemId, string Token);
 }

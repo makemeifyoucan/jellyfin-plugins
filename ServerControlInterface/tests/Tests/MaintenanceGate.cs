@@ -134,7 +134,6 @@ static class MaintenanceGate
             using var http = new HttpClient();
             await GateChecks(check, maintenance, http, baseUrl, () => lookups);
             await FinishChecks(check, app.Services, http, baseUrl, playing, cast);
-            await AgainChecks(check, app.Services, http, baseUrl, cast);
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, gateLog, thrown, caught);
             await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, signIns, () => blankLookups);
@@ -204,7 +203,7 @@ static class MaintenanceGate
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
         // Reports that tell nothing of a session's own sign-in: Jellyfin's own between two, one made in another's request.
-        await Reported(services, new PlaybackStartEventArgs { Session = cast, PlaySessionId = "cast" }, "phone", casting: true);
+        await Reported(services, new PlaybackStartEventArgs { Session = cast }, "phone", casting: true);
         await Progress(playing, "copied", automated: true);
         await Progress(playing, null);
         await Progress(playing, "borrowed");
@@ -221,66 +220,25 @@ static class MaintenanceGate
         await CastChecks(check, services, http, baseUrl, cast);
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
-        // Two sign-ins reported the same item (two phones on a Chromecast: its stream keeps the first's), then one the next.
+        // Signed in again on that device since (a new session there, or after its connection dropped, tells no new start).
         await Progress(playing, "copied");
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
         var first = await Send("/UserViews", "finishing");
         var second = await Send("/UserViews", "copied");
         playing.NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Next" };
-        await Reported(services, new PlaybackStartEventArgs { Session = playing }, "finishing");
+        await Progress(playing, "finishing");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
         var next = await Send("/UserViews", "finishing");
         var gone = await Send("/UserViews", "copied");
-        check("gate: \"finish\": every sign-in that reported the item counts, none from the item before", LetBy(first) && LetBy(second) && LetBy(next) && Refused(gone), $"{Seen(first)} {Seen(second)} {Seen(next)} {Seen(gone)}");
+        check("gate: \"finish\": the sign-in that reported the item last counts, none from the item before", Refused(first) && LetBy(second) && LetBy(next) && Refused(gone), $"{Seen(first)} {Seen(second)} {Seen(next)} {Seen(gone)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
-    }
-
-    // A Chromecast: the same item again, by another sign-in; then paused for so long that Jellyfin takes it as ended; then
-    // an item whose start wasn't told (Jellyfin itself started since). Off before and after.
-    private static async Task AgainChecks(Action<string, bool, string?> check, IServiceProvider services, HttpClient http, string baseUrl, SessionInfo cast)
-    {
-        var maintenance = services.GetRequiredService<MaintenanceService>();
-        async Task<List<HttpResponseMessage>> Streams(params string[] asked) // each "<token> <playback>", with maintenance on
-        {
-            await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
-            var answers = new List<HttpResponseMessage>();
-            foreach (var a in asked.Select(a => a.Split(' ')))
-            {
-                answers.Add(await Request(http, HttpMethod.Get, $"{baseUrl}/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts?PlaySessionId={a[1]}", a[0]));
-            }
-
-            await maintenance.TurnOffAsync("admin", Guid.Empty);
-            return answers;
-        }
-
-        string Saw(List<HttpResponseMessage> answers) => string.Join(" / ", answers.Select(Seen));
-        await Reported(services, new PlaybackStartEventArgs { Session = cast, PlaySessionId = "again" }, "browser", casting: true);
-        var again = await Streams("phone again", "phone before", "browser before");
-        check("gate: \"finish\": a stream that names the playback goes on, with a sign-in of its user's that hasn't reported it; a sign-in that only played the item before doesn't count",
-            LetBy(again[0]) && Refused(again[1]) && LetBy(again[2]), Saw(again));
-
-        await Reported(services, new PlaybackStartEventArgs { Session = cast, PlaySessionId = "again" }, "phone", casting: true); // told twice
-        foreach (var hears in services.GetServices<IEventConsumer<PlaybackStopEventArgs>>()) // none now; one that forgot the sign-ins would fail here
-        {
-            await hears.OnEvent(new PlaybackStopEventArgs { Session = cast });
-        }
-
-        await Reported(services, new PlaybackProgressEventArgs { Session = cast, PlaySessionId = "again" }, "phone", casting: true);
-        var paused = await Streams("browser none", "phone none", "viewer none");
-        check("gate: \"finish\": a stream goes on with the sign-in it began with, also once Jellyfin took a long pause for the end, or the start was told twice",
-            LetBy(paused[0]) && LetBy(paused[1]) && Refused(paused[2]), Saw(paused));
-
-        cast.NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Since before" };
-        await Reported(services, new PlaybackProgressEventArgs { Session = cast, PlaySessionId = "since" }, "browser", casting: true);
-        var since = await Streams("phone none", "browser none", "borrowed none");
-        check("gate: \"finish\": of a playback whose start wasn't told (Jellyfin itself started since), any of its viewer's sign-ins can stream the item, nobody else's",
-            LetBy(since[0]) && LetBy(since[1]) && Refused(since[2]), Saw(since));
     }
 
     // "finish", on: a Chromecast, with the sign-in of the phone that started it, then another's.
     private static async Task CastChecks(Action<string, bool, string?> check, IServiceProvider services, HttpClient http, string baseUrl, SessionInfo cast)
     {
+        var maintenance = services.GetRequiredService<MaintenanceService>();
         Task<HttpResponseMessage> Send(string path, string token) => Request(http, HttpMethod.Get, baseUrl + path, token);
         Task<HttpResponseMessage> CastReports(string token) => http.SendAsync(new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", token }, { "X-Cast", "1" } } });
         var castStream = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/0.ts", "phone");
@@ -290,13 +248,19 @@ static class MaintenanceGate
         check("gate: \"finish\": a Chromecast's stream, asked for with its phone's token alone, goes by, and its reports; another item's, or anything else of the phone's, doesn't",
             LetBy(castStream) && LetBy(castReport) && Refused(castNew) && Refused(phone), $"{Seen(castStream)} {Seen(castReport)} {Seen(castNew)} {Seen(phone)}");
 
-        // A browser that opens Jellyfin now speaks to the Chromecast, whose reports come with its token from then on.
+        // A browser that opens Jellyfin speaks to the Chromecast, whose reports come with its token from then on; its stream
+        // keeps the phone's. Nothing tells which it is: of this viewer's, each passes for that stream. Here the browser
+        // spoke before the next item's first report.
         var browsers = await CastReports("browser");
-        await Reported(services, new PlaybackProgressEventArgs { Session = cast }, "browser", casting: true);
-        var browser = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "browser");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
+        cast.NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Cast next" };
+        await Reported(services, new PlaybackStartEventArgs { Session = cast }, "browser", casting: true);
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
         var castStill = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "phone");
-        check("gate: \"finish\": a Chromecast's reports pass with the sign-in of a browser that spoke to it since, which gets nothing else by that; its stream goes on",
-            LetBy(browsers) && Refused(browser) && LetBy(castStill), $"{Seen(browsers)} {Seen(browser)} {Seen(castStill)}");
+        var elses = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "borrowed");
+        var browser = await Send("/UserViews", "browser");
+        check("gate: \"finish\": a Chromecast's reports pass with the sign-in of a browser that spoke to it since, which can't browse by that, and its stream goes on with the phone's; another viewer's sign-in gets neither",
+            LetBy(browsers) && LetBy(castStill) && Refused(elses) && Refused(browser), $"{Seen(browsers)} {Seen(castStill)} {Seen(elses)} {Seen(browser)}");
     }
 
     // What Jellyfin raises as it handles the report a session's device sends with this token (none: no request), its

@@ -685,31 +685,29 @@ Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any 
     && !MaintenanceRules.IsSignIn("GET", $"/Users/{someUser:N}/Authenticate") && !MaintenanceRules.IsSignIn("POST", "/Users/me/Authenticate") && !MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Password")
     && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
 var film = Guid.NewGuid();
-var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, Tokens = ["playing", "before"], ItemId = film.ToString("N"), LastSeenUtc = t0 } };
+var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", UserId = someUser, Token = "playing", ItemId = film.ToString("N"), LastSeenUtc = t0 } };
 var anotherUser = Guid.NewGuid();
-bool LetsAs(bool signedIn, string? token, string? device, string method, string path, Guid? user = null, bool privileged = false, string? playback = null)
+bool LetsAs(bool signedIn, string? token, string? device, string method, string path, Guid? user = null, bool privileged = false)
 {
     var account = new User("someone", "provider", "reset") { Id = user ?? someUser };
-    return MaintenanceRules.Passes(new AuthorizationInfo { IsAuthenticated = signedIn, Token = token, DeviceId = device, User = account }, privileged, method, path, playback, finishing);
+    return MaintenanceRules.Passes(new AuthorizationInfo { IsAuthenticated = signedIn, Token = token, DeviceId = device, User = account }, privileged, method, path, finishing);
 }
 
 bool Lets(string? token, string? device, Guid? stream = null, Guid? user = null) => LetsAs(true, token, device, "GET", stream is null ? "/UserViews" : $"/Videos/{stream}/stream", user);
-Check("maint: anonymous, administrators and the sign-ins a finishing device plays with pass",
-    LetsAs(false, null, null, "GET", "/UserViews") && LetsAs(true, "x", "x", "GET", "/UserViews", anotherUser, true) && Lets("playing", "tv") && Lets("before", "tv"));
+Check("maint: anonymous, administrators and the sign-in a finishing device plays with pass",
+    LetsAs(false, null, null, "GET", "/UserViews") && LetsAs(true, "x", "x", "GET", "/UserViews", anotherUser, true) && Lets("playing", "tv"));
 Check("maint: another sign-in doesn't, whatever device it names or stream it asks for", !Lets("other", "phone") && !Lets("other", "tv") && !Lets("other", "phone", film) && !Lets("", "tv") && !Lets(null, "tv"));
-Check("maint: that sign-in from a device that isn't the one finishing (the phone that started a Chromecast) passes for the item's stream alone",
+Check("maint: that sign-in from elsewhere (a stream that names no device) passes for the item's stream alone",
     Lets("playing", "phone", film) && !Lets("playing", "phone") && !Lets("playing", "phone", Guid.NewGuid()) && !Lets("playing", null));
 bool Reports(string path, string method = "POST", string? device = "tv", Guid? user = null) => LetsAs(true, "other", device, method, path, user);
 Check("maint: the finishing device's progress reports pass with any sign-in of its user's (a Chromecast takes the last phone's): not a start, nor from another device or another user",
     Reports("/Sessions/Playing/Progress") && Reports("/sessions/playing/ping/") && !Reports("/Sessions/Playing") && !Reports("/Sessions/Playing/Progress", "GET")
     && !Reports("/Sessions/Playing/Progress", device: "phone") && !Reports("/Sessions/Playing/Progress", user: anotherUser));
-finishing[0].PlaySessionId = "this one";
-bool Plays(string? playback, Guid? stream = null, Guid? user = null) => LetsAs(true, "other", "phone", "GET", $"/Videos/{stream ?? film}/hls1/main/0.ts", user, playback: playback);
-Check("maint: the item's stream passes with any sign-in of its user's when it names the finishing device's playback: not another playback, item or user",
-    Plays("this one") && !Plays("another") && !Plays("") && !Plays(null) && !Plays("this one", Guid.NewGuid()) && !Plays("this one", user: anotherUser) && !LetsAs(true, "other", "tv", "GET", "/UserViews", playback: "this one"));
-finishing[0].PlaySessionId = null;
-Check("maint: a finishing device with no playback's id lets none by for naming none", !Plays(null) && !Plays(""));
-finishing[0].Tokens = [];
+finishing[0].Shared = MaintenanceRules.IsShared("Chromecast");
+Check("maint: a finishing Chromecast's stream passes with any sign-in of its user's (nothing tells which it began with), nothing else of theirs does",
+    Lets("other", "phone", film) && !Lets("other", "phone", Guid.NewGuid()) && !Lets("other", "phone", film, anotherUser) && !Lets("other", "tv") && !Lets("other", "phone") && !MaintenanceRules.IsShared("Jellyfin Web") && !MaintenanceRules.IsShared(null));
+finishing[0].Shared = false;
+finishing[0].Token = null;
 Check("maint: while a finishing device's sign-in isn't known yet, its user's pass so, nobody else's",
     Lets("any", "tv") && Lets("any", "phone", film) && !Lets("any", "phone") && !Lets("any", "tv", user: anotherUser) && !Lets("any", "phone", film, anotherUser));
 Check("maint: the item of a stream: a read under /Videos/{id}/ or /Audio/{id}/, any form of id, nothing else",

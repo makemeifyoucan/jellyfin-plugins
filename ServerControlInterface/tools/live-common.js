@@ -30,12 +30,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The API, as a device of its own (so its session is not the browser's). raw() answers whatever came; api() throws on a
 // failure and answers the JSON, or null for an empty body. Each tool names its own default device.
-function auth(device, token) {
-    return `MediaBrowser Client="SCI live check", Device="${device}", DeviceId="sci-live-${device.replace(/\W/g, '')}", Version="1.0"` + (token ? `, Token="${token}"` : '');
+function auth(device, token, client = 'SCI live check') {
+    return `MediaBrowser Client="${client}", Device="${device}", DeviceId="sci-live-${device.replace(/\W/g, '')}", Version="1.0"` + (token ? `, Token="${token}"` : '');
 }
 function apiAs(defaultDevice) {
-    const raw = (method, url, { device = defaultDevice, token, body } = {}) =>
-        fetch(SERVER + url, { method, headers: { Authorization: auth(device, token), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const raw = (method, url, { device = defaultDevice, token, body, client } = {}) =>
+        fetch(SERVER + url, { method, headers: { Authorization: auth(device, token, client), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     async function api(method, url, opts = {}) {
         const r = await raw(method, url, opts);
         if (!r.ok) { throw new Error(`${method} ${url}: ${r.status} ${await r.text()}`); }

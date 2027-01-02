@@ -110,7 +110,7 @@ async function setUp(admin) {
         const me = await raw('GET', '/UserViews', { device: 'Viewer TV', token: viewerToken });
         check('server: the viewer\'s requests are refused as ParentalControl, with the message', me.status === 403 && me.headers.get('x-application-error-code') === 'ParentalControl' &&
             (await me.text()) === MESSAGE, me.status);
-        const streamOf = (item, token, playback = '') => fetch(`${SERVER}/Videos/${item}/stream?static=true&ApiKey=${token}&PlaySessionId=${playback}`, { method: 'HEAD' }).then(r => r.status);
+        const streamOf = (item, token) => fetch(`${SERVER}/Videos/${item}/stream?static=true&ApiKey=${token}`, { method: 'HEAD' }).then(r => r.status);
         const stream = await streamOf(items[0], viewerToken);
         check('server: a stream with the token in its address is refused too', stream === 403, stream);
         const adminMe = await raw('GET', '/UserViews', { token: admin });
@@ -179,7 +179,7 @@ async function setUp(admin) {
         const box = await player(viewer2, 'Viewer Box');
         await box.play(items[0]);
         const phone = await signIn(VIEWER, VIEWER_PASSWORD, 'Viewer phone');
-        await api('POST', '/Sessions/Playing', { device: 'Chromecast', token: phone, body: { ItemId: items[0], PositionTicks: 100000000, PlayMethod: 'Transcode', PlaySessionId: 'sci-live-cast', CanSeek: true } });
+        await api('POST', '/Sessions/Playing', { client: 'Chromecast', device: 'Chromecast', token: phone, body: { ItemId: items[1], PositionTicks: 100000000, PlayMethod: 'Transcode', CanSeek: true } });
         // A Quick Connect code the viewer authorized before maintenance.
         const settings = await api('GET', '/System/Configuration', { token: admin });
         if (!settings.QuickConnectAvailable) { await api('POST', '/System/Configuration', { token: admin, body: Object.assign(settings, { QuickConnectAvailable: true }) }); }
@@ -202,23 +202,20 @@ async function setUp(admin) {
         const copied = await raw('GET', '/UserViews', { device: 'Viewer Box', token: viewerToken });
         const elsewhere = await streamOf(items[0], viewerToken);
         check('finish: another sign-in of the same viewer is refused, naming that device or asking for what it plays', copied.status === 403 && elsewhere === 403, copied.status + ',' + elsewhere);
-        const castReport = (token, ticks) => raw('POST', '/Sessions/Playing/Progress', { device: 'Chromecast', token, body: { ItemId: items[0], PositionTicks: ticks } }).then(r => r.status);
-        const casts = [await streamOf(items[0], phone), await castReport(phone, 200000000)];
+        const castReport = (token, ticks) => raw('POST', '/Sessions/Playing/Progress', { client: 'Chromecast', device: 'Chromecast', token, body: { ItemId: items[1], PositionTicks: ticks } }).then(r => r.status);
+        const casts = [await streamOf(items[1], phone), await castReport(phone, 200000000)];
         check('finish: a Chromecast\'s stream and reports pass, with its phone\'s sign-in', casts.join() === '200,204', casts.join());
-        const phones = [await streamOf(items[1], phone), await raw('GET', '/UserViews', { device: 'Viewer phone', token: phone }).then(r => r.status)];
+        const phones = [await streamOf(items[0], phone), await raw('GET', '/UserViews', { device: 'Viewer phone', token: phone }).then(r => r.status)];
         check('finish: nothing else of that phone\'s does', phones.join() === '403,403', phones.join());
-        // Its stream can carry a sign-in that it hasn't reported with since Jellyfin started; it names the playback
-        // (12.4's StreamInfo.cs:1026-1030, for a converted one; asked unconverted here, so that nothing is).
-        const named = [await streamOf(items[0], viewerToken, 'sci-live-cast'), await streamOf(items[1], viewerToken, 'sci-live-cast'), await streamOf(items[0], viewerToken, 'another')];
-        check('finish: its stream passes with another of the viewer\'s sign-ins when it names the playback, and no other does', named.join() === '200,403,403', named.join());
-        // A browser that speaks to the Chromecast since: its reports carry that one's token (jellyfin-chromecast's maincontroller.ts:311).
-        const joined = [await castReport(viewerToken, 210000000), await streamOf(items[0], viewerToken), await streamOf(items[0], phone)];
-        check('finish: its reports pass with the sign-in of a browser that spoke to it since, which gets nothing else; its stream goes on', joined.join() === '204,403,200', joined.join());
+        // A browser that speaks to the Chromecast since: its reports carry that one's token (jellyfin-chromecast's
+        // maincontroller.ts:311), its stream keeps the phone's. Nothing tells which, so each of the viewer's passes for it.
+        const joined = [await castReport(viewerToken, 210000000), await streamOf(items[1], phone), await streamOf(items[1], viewerToken), await streamOf(items[0], viewerToken)];
+        check('finish: its reports pass with the sign-in of a browser that spoke to it since, and its stream with any of the viewer\'s; no other stream does', joined.join() === '204,200,200,403', joined.join());
         await box.play(items[1]);
-        await raw('POST', '/Sessions/Playing', { device: 'Chromecast', token: phone, body: { ItemId: items[1] } });
+        await raw('POST', '/Sessions/Playing', { client: 'Chromecast', device: 'Chromecast', token: phone, body: { ItemId: items[0] } });
         await sleep(6500);
         const next = [await raw('GET', '/UserViews', { device: 'Viewer Box', token: viewer2 }).then(r => r.status), await streamOf(items[0], phone), await streamOf(items[1], phone)];
-        await raw('POST', '/Sessions/Playing/Stopped', { device: 'Chromecast', token: phone, body: { ItemId: items[1] } });
+        await raw('POST', '/Sessions/Playing/Stopped', { client: 'Chromecast', device: 'Chromecast', token: phone, body: { ItemId: items[0] } });
         check('finish: on another item, each is kept out', next.join() === '403,403,403', next.join());
         await api('DELETE', '/ServerControlInterface/Maintenance', { token: admin });
         box.socket.close();

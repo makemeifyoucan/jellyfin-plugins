@@ -199,7 +199,7 @@ static class Services
         File.Delete(file);
         Directory.CreateDirectory(file);
         var changed = await maintenance.TurnOnAsync("admin", Guid.Empty, "New", "now", null);
-        bool LetsViewer() => maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews", null);
+        bool LetsViewer() => maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews");
         var refused = !LetsViewer();
         var off = await maintenance.TurnOffAsync("admin", Guid.Empty);
         check("maint: a viewer's request that Jellyfin was still looking up as it ended goes by", refused && LetsViewer(), null);
@@ -246,7 +246,7 @@ static class Services
         var maintenance = Maintenance(paths, sessions, seen: held.Seen);
         var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
         await held.Writing.WaitAsync();
-        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews", null), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
+        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews"), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
         var answered = await Soon(asked);
         string? late = null;
         HealthReport? saving = null;
