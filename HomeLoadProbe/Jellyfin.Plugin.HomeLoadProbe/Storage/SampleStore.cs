@@ -178,12 +178,11 @@ public sealed class SampleStore : IDisposable
     {
         lock (_writeLock)
         {
-            Queue<byte[]> deleted;
+            var all = DeleteBroken(); // first: on a full disk, they make room
+            byte[][] deleted;
             lock (_lock)
             {
-                deleted = _samples;
-                _samples = new Queue<byte[]>(); // for what comes meanwhile
-                _bytes = 0;
+                deleted = _samples.ToArray();
             }
 
             try
@@ -193,16 +192,13 @@ public sealed class SampleStore : IDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Home Load Probe: could not clear {Path}", FilePath);
-                lock (_lock)
-                {
-                    PutBeforeLocked(deleted);
-                }
-
                 return false;
             }
 
             lock (_lock)
             {
+                _samples = new Queue<byte[]>(_samples.Except(deleted)); // the same arrays, not the same text: what came meanwhile stays
+                _bytes = _samples.Sum(s => (long)s.Length);
                 _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
                 _dirty = false;
                 if (_samples.Count > 0)
@@ -211,7 +207,7 @@ public sealed class SampleStore : IDisposable
                 }
             }
 
-            return DeleteBroken();
+            return all;
         }
     }
 
@@ -330,13 +326,6 @@ public sealed class SampleStore : IDisposable
         _failing = null;
     }
 
-    private void PutBeforeLocked(IEnumerable<byte[]> older)
-    {
-        _samples = new Queue<byte[]>(older.Concat(_samples));
-        _bytes = _samples.Sum(s => (long)s.Length);
-        TrimLocked(int.MaxValue); // the next sample brings the number to keep
-    }
-
     private void TrimLocked(int max)
     {
         while (_samples.Count > max || _bytes > MaxTotalBytes)
@@ -403,7 +392,6 @@ public sealed class SampleStore : IDisposable
             if (aside is not null)
             {
                 File.Replace(tmp, FilePath, aside);
-                _logger.LogWarning("Home Load Probe: kept as {Aside}: a {Path} that couldn't be read in full, or that was put there since the last save", aside, FilePath);
             }
             else
             {
@@ -424,6 +412,11 @@ public sealed class SampleStore : IDisposable
             }
 
             throw;
+        }
+
+        if (aside is not null)
+        {
+            _logger.LogWarning("Home Load Probe: kept as {Aside}: a {Path} that couldn't be read in full, or that was put there since the last save", aside, FilePath);
         }
     }
 
@@ -475,7 +468,9 @@ public sealed class SampleStore : IDisposable
 
         lock (_lock)
         {
-            PutBeforeLocked(kept);
+            _samples = new Queue<byte[]>(kept.Concat(_samples));
+            _bytes = _samples.Sum(s => (long)s.Length);
+            TrimLocked(int.MaxValue); // the next sample brings the number to keep
             _known = true;
             if (_keepAside)
             {

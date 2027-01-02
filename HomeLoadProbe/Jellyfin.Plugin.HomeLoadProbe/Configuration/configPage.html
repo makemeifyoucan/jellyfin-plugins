@@ -21,8 +21,7 @@
         #HomeLoadProbePage .hlpHead > h3.sectionTitle { margin: 0; }
         #HomeLoadProbePage .hlpHead .raised { margin: 0; padding: .6em 1em; }
         #HomeLoadProbePage .hlpHead .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
-        #HomeLoadProbePage .hlpHead .button-flat:disabled { opacity: .5; cursor: default; }
-        #HomeLoadProbePage .hlpHead .button-flat:enabled:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #HomeLoadProbePage .hlpHead .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
         /* Jellyfin takes every button's outline (emby-button.scss line 13, v12.4) and gives only the raised ones a look with the focus. */
         #HomeLoadProbePage .hlpHead .button-flat:focus { background: var(--jf-palette-secondary-main, #00a4dc); color: var(--jf-palette-secondary-contrastText, #ffffff); }
         #HomeLoadProbePage .hlpIntro { max-width: 62em; margin: 0 0 1.75em; }
@@ -132,7 +131,7 @@
                     <div class="sectionTitleContainer flex align-items-center hlpHead">
                         <h3 class="sectionTitle">Results</h3>
                         <button is="emby-button" type="button" class="button-flat" id="hlpClear"><span>Clear</span></button>
-                        <button is="emby-button" type="button" class="button-flat" id="hlpDownload" disabled><span>Download</span></button>
+                        <button is="emby-button" type="button" class="button-flat" id="hlpDownload"><span>Download</span></button>
                         <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
                     </div>
                     <div id="hlpLoadError" class="hlpError" role="alert"></div>
@@ -171,6 +170,7 @@
             var page = document.querySelector('#HomeLoadProbePage');
             var samples = [];
             var loaded = false; // the settings are in the fields: Save writes what those hold, the probe off until then
+            var haveResults = false; // Download waits for them: an empty list would look as if there were none
             var loads = 0; // only the last one's answer counts: an older one can come after it
             var visits = 0; // an answer to an earlier visit fills nothing in: the settings may have changed since
 
@@ -301,7 +301,7 @@
                         return r;
                     });
                     render();
-                    q('hlpDownload').disabled = false; // until then it would hand over an empty list as if there were none
+                    haveResults = true;
                     q('hlpLoadError').textContent = '';
                 }, function () {
                     if (mine !== loads) { return; }
@@ -344,6 +344,10 @@
 
             q('hlpRefresh').addEventListener('click', load);
             q('hlpDownload').addEventListener('click', function () {
+                if (!haveResults) {
+                    Dashboard.alert('The measurements haven\'t loaded, so nothing was downloaded. Press Refresh and try again.');
+                    return;
+                }
                 var a = document.createElement('a');
                 a.href = URL.createObjectURL(new Blob([JSON.stringify(samples, null, 1)], { type: 'application/json' }));
                 a.download = 'home-load-probe.json';

@@ -110,7 +110,8 @@ run(async () => {
         opts.resultsFail = false;
         await refresh();
         check('the next one that works takes the message away', kept.doc.querySelector('#hlpLoadError').textContent === '');
-        check('the download waits for results', doc.querySelector('#hlpDownload').disabled && !kept.doc.querySelector('#hlpDownload').disabled);
+        doc.querySelector('#hlpDownload').click();
+        check('a download before any results says so, and hands over nothing', shown.alerts.length === 1 && /nothing was downloaded/.test(shown.alerts[0]) && !doc.querySelector('a[download]'));
         opts.resultsFail = true;
         kept.w.confirm = () => true;
         kept.doc.querySelector('#hlpClear').click();

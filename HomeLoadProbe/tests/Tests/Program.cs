@@ -444,6 +444,8 @@ Directory.Delete(shut.FilePath);
 Check("store: once it is gone, another that can't be is logged too", shut.ToJson() == "[]" && Directory.CreateDirectory(shut.FilePath).Exists && shut.ToJson() is null
     && shutLog.Count(l => l.Contains("could not read")) == 2, string.Join(" | ", shutLog));
 Check("store: a clear that fails says why, each time", !shut.Clear() && !shut.Clear() && shutLog.Count(l => l.Contains("could not clear")) == 2 && shut.ToJson() is null, string.Join(" | ", shutLog));
+File.WriteAllText(shut.FilePath + ".1.broken", string.Empty);
+Check("store: but deletes what was put aside, which may make the room it needs", !shut.Clear() && !File.Exists(shut.FilePath + ".1.broken"));
 shut.Dispose();
 
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
