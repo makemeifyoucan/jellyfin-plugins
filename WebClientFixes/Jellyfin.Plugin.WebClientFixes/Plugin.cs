@@ -197,7 +197,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     /// <summary>
     /// Takes new settings (the settings page's save). Saved first, with this copy's own serializer: when that fails, which the
-    /// page then says, nothing has changed (Jellyfin's own puts them in force before it writes them, and then tells no one).
+    /// page then says, the settings in force stay as they were (Jellyfin's own puts them in force before it writes them, and then tells no one).
     /// </summary>
     /// <param name="configuration">The new settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
@@ -231,7 +231,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         lock (_settingsLock)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!); // a file's folder, never a root
             File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
         }
     }

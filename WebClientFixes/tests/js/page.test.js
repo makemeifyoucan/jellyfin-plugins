@@ -192,6 +192,13 @@ run(async () => {
         s.q('wcfRefresh').click();
         await wait(5);
         check('page: Refresh asks for settings that didn\'t load again', problem() === '' && !s.q('FixHomeRows').checked, problem());
+        let first;
+        s.w.ApiClient.getPluginConfiguration = () => new Promise(r => { first = first || r; });
+        s.show();
+        s.q('wcfRefresh').click();
+        first({ FixPauseKey: false });
+        await wait(5);
+        check('page: Refresh while the settings load leaves their answer on its way', !s.q('FixPauseKey').checked);
         s.w.close();
     }
     // ---------------- Use the fixes: every fix off at once

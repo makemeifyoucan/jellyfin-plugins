@@ -4047,7 +4047,7 @@ Check("all off: settings that can't be read at start-up: retirement goes by thos
 var staleC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
 ((EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>)pluginC.GetType().GetProperty("ConfigurationChanged")!.GetValue(pluginC)!)(pluginC, staleC);
 Check("all off: a change told after a newer one: retirement goes by the settings in force", OffSinceC() == offSince, $"{OffSinceC()}");
-// A save whose write fails (a full disk, say) changes nothing, as the page then says.
+// A save whose write fails changes nothing in force, as the page then says.
 var writtenC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
 File.Move(unreadableFile, unreadableFile + ".aside");
 Directory.CreateDirectory(unreadableFile);

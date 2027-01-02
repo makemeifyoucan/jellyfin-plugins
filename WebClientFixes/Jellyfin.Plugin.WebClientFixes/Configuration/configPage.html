@@ -1140,7 +1140,7 @@
             var GOVERN = ['UseFixes', 'AutoRetire'];
             var status = {};    // the fixes' status as the server last gave it, by fix id
             var stored = null;  // the settings as last loaded or saved
-            var visits = 0;     // showing the page and a finished save each count: an answer asked for before them is old, and fills nothing in
+            var visits = 0;     // showing the page, a Refresh that loads the settings and a finished save each count: an answer asked for before them is old, and fills nothing in
             var failed = false; // the settings didn't load
             var unsure = {};    // by id, the switches to keep and save whatever the settings say: changed before those came, or sent to the server and not answered (a save that failed can have reached it)
 
@@ -1275,6 +1275,7 @@
 
             function load() {
                 var visit = ++visits;
+                failed = false;
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     if (visit !== visits) { return; }
                     fill(c, {});
@@ -1364,7 +1365,7 @@
                 if (stored) {
                     save();
                 } else {
-                    Dashboard.alert('The settings haven\'t loaded yet, so nothing was saved. Reload the page and try again.');
+                    Dashboard.alert('The settings haven\'t loaded yet, so nothing was saved. Press Refresh, then save again.');
                 }
                 return false;
             });
@@ -1372,7 +1373,7 @@
             // Settings that didn't come are asked for again too.
             q('wcfRefresh').addEventListener('click', function () {
                 loadStatus();
-                if (!stored) { load(); }
+                if (failed) { load(); }
             });
 
             // Enter in the search field would submit the form: Save.
