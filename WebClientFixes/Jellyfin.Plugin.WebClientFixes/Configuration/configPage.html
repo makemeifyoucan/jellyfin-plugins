@@ -1199,8 +1199,7 @@
                     q('wcfSummary').innerHTML = summary(list);
                 }
                 var since = offSince();
-                q('wcfProblem').textContent = failed ? 'The settings couldn\'t be loaded, so the switches don\'t show them. Press Refresh to try again.'
-                    : stored && stored.UnreadSince ? 'Jellyfin can\'t read the file with this plugin\'s settings, so the switches show their defaults. If it still can\'t when you save, what you see here replaces that file.' : '';
+                q('wcfProblem').textContent = failed ? 'The settings couldn\'t be loaded, so the switches don\'t show them. Press Refresh to try again.' : '';
                 q('wcfAllOff').textContent = !allOff() ? '' : (since ? 'The fixes have been off since ' + day(since) : 'The fixes are off') +
                     '. Those that keep Jellyfin from deleting your files go by their own switches. To have the rest back as their own switches say, turn on Use the fixes and save.';
             }
@@ -1339,7 +1338,6 @@
                     if (visit === visits) {
                         Object.keys(sent).forEach(function (id) { unsure[id] = true; });
                     }
-                    c.UnreadSince = null;
                     return ApiClient.updatePluginConfiguration(pluginId, c).then(function () { return c; });
                 }).then(function (c) {
                     setSaving(false);
@@ -1371,10 +1369,10 @@
                 return false;
             });
 
-            // Settings that didn't come, or were the defaults for a file that couldn't be read, are asked for again too.
+            // Settings that didn't come are asked for again too.
             q('wcfRefresh').addEventListener('click', function () {
                 loadStatus();
-                if (!stored || stored.UnreadSince) { load(); }
+                if (!stored) { load(); }
             });
 
             // Enter in the search field would submit the form: Save.

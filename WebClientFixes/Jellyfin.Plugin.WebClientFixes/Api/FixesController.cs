@@ -228,7 +228,6 @@ public sealed class FixesController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<IReadOnlyList<FixStatus>> Status()
     {
-        Plugin.ReadUnread();
         return Ok(Combine(_log.Status(), _retirement));
     }
 

@@ -25,8 +25,7 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// never through Jellyfin's: Jellyfin keeps one serializer per type name for the whole server, so with two copies of the
 /// plugin loaded (below) whichever copy asked second would fail to read the file and, failing, write over it with nothing.
 /// The settings are read once, as the plugin is created; a file that can't be read (another program holding it, say)
-/// gives the defaults, is left as it is and is read again a minute later, until it reads or the settings are saved (the
-/// settings page has it read once more as it opens and saves).
+/// gives the defaults, is left as it is and is read again a minute later, until it reads or the settings are saved.
 /// </para>
 /// <para>
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts (its Restart in the
@@ -47,7 +46,7 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// over it is safe.
 /// </para>
 /// </remarks>
-public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginConfiguration
+public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
     public const string PluginName = "Web Client Fixes";
 
@@ -123,52 +122,6 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>
     public static bool? IsCurrentCopy(LocalPlugin? running, IPlugin self) => running?.Instance is { } instance ? ReferenceEquals(instance, self) : null;
 
-    /// <summary>Reads a settings file that couldn't be read once more, for someone about to look at the settings.</summary>
-    public static void ReadUnread() => Instance?.ReadAgain(0);
-
-    /// <summary>
-    /// Writes a file in place (it may be a link, or mounted on its own, so nothing is moved over it). When that fails, which
-    /// throws, what it held is put back: a full disk has room for that again. Pure, for tests.
-    /// </summary>
-    public static void WriteOrKeep(string path, byte[] contents, Action<string, byte[]> write)
-    {
-        var existed = File.Exists(path);
-        byte[]? before = null;
-        try
-        {
-            before = existed ? File.ReadAllBytes(path) : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Can't be read, and may be written all the same: nothing to put back then.
-        }
-
-        try
-        {
-            write(path, contents);
-        }
-        catch (Exception failure)
-        {
-            try
-            {
-                if (before is not null)
-                {
-                    write(path, before);
-                }
-                else if (!existed)
-                {
-                    File.Delete(path);
-                }
-            }
-            catch (Exception)
-            {
-                throw new IOException($"{path} couldn't be written, nor put back as it was: it may be cut short", failure);
-            }
-
-            throw;
-        }
-    }
-
     // A copy that stands aside offers no page: the dashboard would list both copies' pages.
     public IEnumerable<PluginPageInfo> GetPages()
     {
@@ -235,23 +188,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
             var unreadAt = Volatile.Read(ref _unreadAt);
             if (unreadAt != 0 && Environment.TickCount64 - unreadAt >= ReadAgainAfterMs)
             {
-                ReadAgain(ReadAgainAfterMs);
+                ReadAgain();
             }
 
-            return Configuration;
-        }
-    }
-
-    /// <summary>
-    /// Gets the settings as Jellyfin's settings API gives them (PluginsController.cs:167-172, v12.4), to the settings page as it
-    /// opens and again as it saves: a file that couldn't be read is read once more first, or the page would show the
-    /// defaults, and save them over what the user had.
-    /// </summary>
-    BasePluginConfiguration IHasPluginConfiguration.Configuration
-    {
-        get
-        {
-            ReadAgain(0);
             return Configuration;
         }
     }
@@ -270,7 +209,6 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
             // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
             // place before SettingsRead says so.
             SaveConfiguration(settings);
-            settings.UnreadSince = null; // a caller can send back what it was given
             Configuration = settings;
             Volatile.Write(ref _unreadAt, 0);
         }
@@ -294,7 +232,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
         lock (_settingsLock)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            WriteOrKeep(ConfigurationFilePath, buffer.ToArray(), File.WriteAllBytes);
+            File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
         }
     }
 
@@ -315,16 +253,15 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
 
         _unreadAt = Environment.TickCount64;
         _logger.LogError(error, "Web Client Fixes couldn't read its settings file {Path}: using the defaults until it reads (it is read again every minute, and left as it is) or the settings are saved", path);
-        return new PluginConfiguration { UnreadSince = DateTime.UtcNow };
+        return new PluginConfiguration();
     }
 
-    // Reads the file again if it couldn't be read, at least so long ago.
-    private void ReadAgain(long afterMs)
+    private void ReadAgain()
     {
         PluginConfiguration? settings;
         lock (_settingsLock)
         {
-            if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < afterMs)
+            if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < ReadAgainAfterMs)
             {
                 return; // read or saved meanwhile, or tried just now
             }

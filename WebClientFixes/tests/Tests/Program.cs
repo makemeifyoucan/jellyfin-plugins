@@ -4064,44 +4064,6 @@ catch (Exception)
 Directory.Delete(unreadableFile);
 File.Move(unreadableFile + ".aside", unreadableFile);
 Check("copies: a save whose write fails says so and changes nothing: the settings and retirement as they were", threwC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
-var wholeC = File.ReadAllText(unreadableFile);
-var newFileC = Path.Combine(unreadableDir, "new.xml");
-var halvesC = 0;
-foreach (var target in new[] { unreadableFile, newFileC })
-{
-    try
-    {
-        // The disk fills up halfway through the new contents.
-        Plugin.WriteOrKeep(target, new byte[100_000], (path, bytes) =>
-        {
-            File.WriteAllBytes(path, bytes.Length == 100_000 ? bytes[..4096] : bytes);
-            if (bytes.Length == 100_000)
-            {
-                throw new IOException("No space left on device");
-            }
-        });
-    }
-    catch (IOException)
-    {
-        halvesC++;
-    }
-}
-
-Check("copies: a settings file whose write fails halfway is put back as it was, or not there", halvesC == 2 && File.ReadAllText(unreadableFile) == wholeC && !File.Exists(newFileC), $"{halvesC}");
-if (!OperatingSystem.IsWindows())
-{
-    // A settings file that is a link to one kept elsewhere stays one.
-    var keptC = Path.Combine(unreadableDir, "kept.xml");
-    File.Move(unreadableFile, keptC);
-    File.CreateSymbolicLink(unreadableFile, keptC);
-    var changedC = ((IHasPluginConfiguration)pluginC).Configuration;
-    changedC.GetType().GetProperty(nameof(PluginConfiguration.FixHomeRows))!.SetValue(changedC, false);
-    ((IHasPluginConfiguration)pluginC).UpdateConfiguration(changedC);
-    Check("copies: saved through a link, the file it leads to is written", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC) == wholeC.Replace("<FixHomeRows>true<", "<FixHomeRows>false<", StringComparison.Ordinal), new FileInfo(unreadableFile).LinkTarget);
-    File.Delete(unreadableFile);
-    File.Move(keptC, unreadableFile);
-}
-
 await serviceC.StopAsync(default);
 ((IDisposable)serviceC).Dispose();
 
@@ -4113,32 +4075,6 @@ savedC.GetType().GetProperty(nameof(PluginConfiguration.FixStalePlayer))!.SetVal
 ((IHasPluginConfiguration)pluginC).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)savedC);
 Check("copies: ...settings saved meanwhile replace the file and are kept (the file not read again)", (long)unreadAt.GetValue(pluginC)! == 0 && OffIn(copyC) == "FixStalePlayer" && File.ReadAllText(unreadableFile).Contains("<FixStalePlayer>false</FixStalePlayer>", StringComparison.Ordinal) && linesC.Count == 1,
     OffIn(copyC) + " " + string.Join(" | ", linesC));
-
-// A file held as Jellyfin started and free again when the page opens or saves, within the minute: it gets the file's settings.
-File.WriteAllText(unreadableFile, "garbage");
-pluginC = NewC(unreadableDir);
-DateTime? UnreadSinceC()
-{
-    var settings = ((IHasPluginConfiguration)pluginC).Configuration;
-    return (DateTime?)settings.GetType().GetProperty(nameof(PluginConfiguration.UnreadSince))!.GetValue(settings);
-}
-
-var unreadC = UnreadSinceC() is not null;
-File.Copy(readableFile, unreadableFile, true);
-var givenC = ((IHasPluginConfiguration)pluginC).Configuration;
-Check("copies: Jellyfin asked for the settings once the file can be read again: the file's, not the defaults", unreadC && !(bool)givenC.GetType().GetProperty(nameof(PluginConfiguration.FixPauseKey))!.GetValue(givenC)! && OffIn(copyC) == "FixPauseKey" && UnreadSinceC() is null, OffIn(copyC));
-File.WriteAllText(unreadableFile, "garbage");
-pluginC = NewC(unreadableDir);
-((IHasPluginConfiguration)pluginC).UpdateConfiguration(((IHasPluginConfiguration)pluginC).Configuration);
-Check("copies: the defaults saved over a file that can't be read: they are the user's now, and the file says nothing of it", UnreadSinceC() is null && !File.ReadAllText(unreadableFile).Contains("UnreadSince", StringComparison.Ordinal), $"{UnreadSinceC()}");
-File.WriteAllText(unreadableFile, "garbage");
-pluginC = NewC(unreadableDir);
-var folderC = Path.GetDirectoryName(unreadableFile)!;
-Directory.Move(folderC, folderC + "-away");
-var awayC = UnreadSinceC() is not null;
-Directory.Move(folderC + "-away", folderC);
-File.Copy(readableFile, unreadableFile, true);
-Check("copies: an unread settings file out of reach for a moment (a share that dropped): still unread, and read once it is back", awayC && UnreadSinceC() is null && OffIn(copyC) == "FixPauseKey", $"{awayC} {OffIn(copyC)}");
 
 var noFileDir = Directory.CreateTempSubdirectory().FullName;
 linesC.Clear();

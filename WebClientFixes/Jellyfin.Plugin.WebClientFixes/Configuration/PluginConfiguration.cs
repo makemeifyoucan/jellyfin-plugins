@@ -1,17 +1,11 @@
-using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Xml.Serialization;
 using MediaBrowser.Model.Plugins;
 
 namespace Jellyfin.Plugin.WebClientFixes.Configuration;
 
 public class PluginConfiguration : BasePluginConfiguration
 {
-    /// <summary>Gets or sets since when the settings file can't be read, for the settings page: these are the defaults then, not the user's. Null otherwise, and never in the file.</summary>
-    [XmlIgnore]
-    public DateTime? UnreadSince { get; set; }
-
     /// <summary>
     /// Gets or sets a value indicating whether the fixes run at all. Off, none does, whatever its own switch says, except
     /// those that keep Jellyfin from deleting files (<see cref="FixInfo.ProtectsFiles"/>). The switches stay as they are.
