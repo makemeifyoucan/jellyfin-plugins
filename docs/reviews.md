@@ -20,11 +20,11 @@ For code, tests, tools and docs alike:
 5. **The same area twice:** when two rounds' errors or gaps land in the same area (a function, a section, a sentence),
    fix the second round's ones there as step 2 says, then replace the area with something simpler (not with `/simplify`)
    instead of patching it again: for code, a *Simplify* commit (`CLAUDE.md`) with its pinning test first, and a probe
-   where reading doesn't settle it (named in the message); for a document, a plainer statement. `CLAUDE.md` *Which kind
-   of fix* says how to choose; a choice that changes behaviour is a fix, with a failing test, not a *Simplify*, and one
-   the user would notice is asked first. Commit both before that round's other fixes. Before the final round, the next
-   fix round starts after them. The final round, or after it the extra round, sees them with the rest. A redesign is not
-   this: it becomes an item, or a question for the user (for a limit, always the question).
+   where reading doesn't settle it (named in the message); for a document, a plainer statement. Code can also be
+   replaced by the first two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the
+   behaviour changes. Commit both before that round's other fixes. Before the final round, the next fix round starts
+   after them. The final round, or after it the extra round, sees them with the rest. A redesign is not this: it becomes
+   an item, or a question for the user (for a limit, always the question).
 
 - **The end:** round 1, a final round or an extra round that finds only nits or none ends the review. Its nits are still
   fixed. The second extra round, or a later one the user asked for, also ends it when what it finds isn't serious: fix

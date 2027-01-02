@@ -173,9 +173,8 @@ changes):
   project, the coordinator) what and why, and go on with what you can reach.
 
 **Which kind of fix** (each bug and limit a job starts with, after its research and before its first patch; each limit a
-review finds; a review's other errors only at step 5 of `docs/reviews.md`, to choose what replaces the area). Say the
-smallest fix in one sentence: "when this happens, the code goes by that". If you can't, simplify the place first (that
-ends no bug by itself). Then answer four questions:
+review finds). Say the smallest fix in one sentence: "when this happens, the code goes by that". If you can't, simplify
+the place first (that ends no bug by itself). Then answer four questions:
 1. **Told?** Is "that" read at that moment from what knows it: the player, the server, the file, the request being
    handled? No when it is worked out from a time, a name or size, or the order of events, or when something asked for is
    taken as done (a Play sent isn't a play started).
@@ -190,10 +189,11 @@ Four yes: patch it, unless a rewrite ends more bugs or limits (above). When it m
 with several versions, list the kinds there are and test each first. Any no is a warning that a patch will keep failing:
 take the first of these that fits, but the rewrite before it when that ends more bugs or limits.
 - **Keep the case from coming up:** take the part out, act at once instead of waiting, or promise less. What the user
-  would notice, or a feature taken out or put behind a switch, is the user's choice.
-- **Rewrite** the part so that each no at 1 to 3 becomes a yes (at 4: so that it no longer goes by what failed): a
-  number or an id that goes along with each request, or an answer that can be asked for. Try it on a throwaway copy
-  first. A rewrite that goes by the same guess is one more patch: don't build it.
+  would notice, or a feature taken out or put behind a switch, is the user's choice. So is promising less for a limit
+  found in a review.
+- **Rewrite** the part so that a no at 1 becomes a yes, and a no at 2 or 3 where it can (at 4: so that it no longer goes
+  by what failed): a number or an id that goes along with each request, or an answer that can be asked for. Try it on a
+  throwaway copy first. A rewrite that goes by the same guess is one more patch: don't build it.
 - **Patch all the same,** when the fix going wrong does less harm than the bug. In doubt, it does the harmless thing.
 - **Leave it,** when the fix going wrong could do more harm than the bug. Ask the user first when the bug stops
   playback, keeps Jellyfin from opening, or loses a place, a file, an edit or a setting. A limit found in a review stays
