@@ -91,7 +91,11 @@ function pressLetter(page, list, letter) {
 function turnPages(due, page, list, step, answer) {
     var to = Math.max(0, Math.min(due.place.start, answer.TotalRecordCount - 1));
     var by = due === placeDue && pickedLetter(page) === due.place.letter ? Math.floor((to - answer.StartIndex) / step) : 0;
-    return by && pageButton(page, by) && notOn(LIST_TURNED) && pressPages(page, list, by) ? by : 0;
+    if (!by || !pageButton(page, by) || !notOn(LIST_TURNED)) {
+        return 0;
+    }
+    pressPages(page, list, by);
+    return by;
 }
 
 function pageButton(page, by) {
@@ -99,13 +103,13 @@ function pageButton(page, by) {
 }
 
 function pressPages(page, list, by) {
-    return pressList(list, pageButton(page, by), Math.abs(by));
+    pressList(list, pageButton(page, by), Math.abs(by));
 }
 
-// Whether there was a button to press. Pressed when off too: back from a page that couldn't be had, it still is.
+// Presses it, if there is one. When off too: back from a page that couldn't be had, it still is.
 function pressList(list, button, times) {
     if (!button) {
-        return false;
+        return;
     }
     var off = button.disabled;
     button.disabled = false;
@@ -121,7 +125,6 @@ function pressList(list, button, times) {
     });
     placePressing = false;
     button.disabled = off;
-    return true;
 }
 
 // Jellyfin didn't put this back: the bug. Whether to do it here.
@@ -148,6 +151,9 @@ var TAB_TURNED = 'the tab it was left on';
 // The first tab too: an address can open another one (?tab=, a landing tab).
 function holdTab(e) {
     var due = dueHere(), tabs = e.target, left = due && due.place.tab;
+    if (!due && e.type === 'beforetabchange' && e.detail.previousIndex !== e.detail.selectedTabIndex) {
+        placePicked = true; // a swipe to another tab clicks nothing (maintabsmanager.js 55-65); an opening has both the same
+    }
     if (left === null || due.turned || String(e.detail.selectedTabIndex) === left ||
         !tabs.classList.contains('tabs-viewmenubar') || !tabs.querySelector('.emby-tab-button[data-index="' + left + '"]') ||
         !notOn(TAB_TURNED)) {
