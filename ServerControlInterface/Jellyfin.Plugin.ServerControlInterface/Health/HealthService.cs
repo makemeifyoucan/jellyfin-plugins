@@ -624,7 +624,7 @@ public sealed class HealthService : IHostedService, IDisposable
         var files = new List<LogFileLine>();
         try
         {
-            files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server", heard).ToList();
+            files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server", heard);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

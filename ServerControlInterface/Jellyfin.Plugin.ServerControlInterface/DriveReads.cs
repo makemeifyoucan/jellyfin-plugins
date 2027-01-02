@@ -19,8 +19,7 @@ namespace Jellyfin.Plugin.ServerControlInterface;
 public sealed class DriveReads
 {
     private readonly object _lock = new();
-    private readonly Dictionary<string, (long Since, long Asked)> _silent = new(); // by thing: since when, and when last asked
-    private readonly Dictionary<string, long> _ended = new(); // by thing: when a read of it last ended
+    private readonly Dictionary<string, Thing> _things = new(); // by what is read
 
     /// <summary>Gets how long a drive may say nothing before it is taken as not answering. Set by tests alone.</summary>
     public TimeSpan Silence { get; init; } = TimeSpan.FromSeconds(15);
@@ -37,23 +36,30 @@ public sealed class DriveReads
     /// <param name="silence">How long this one may hear nothing, when that isn't <see cref="Silence"/>.</param>
     public async Task<T> ReadAsync<T>(string what, Func<Action, T> work, TimeSpan? silence = null)
     {
-        var began = Stopwatch.GetTimestamp();
+        Thing? thing;
+        long began;
         lock (_lock)
         {
-            if (_silent.TryGetValue(what, out var silent))
+            if (!_things.TryGetValue(what, out thing))
             {
-                var wait = Stopwatch.GetElapsedTime(silent.Since, silent.Asked);
-                if (Stopwatch.GetElapsedTime(silent.Asked, began) < (wait < Longest ? wait : Longest))
+                _things[what] = thing = new Thing();
+            }
+
+            began = Stopwatch.GetTimestamp();
+            if (thing.IsSilent)
+            {
+                var wait = Stopwatch.GetElapsedTime(thing.SilentSince, thing.Asked);
+                if (Stopwatch.GetElapsedTime(thing.Asked, began) < (wait < Longest ? wait : Longest))
                 {
                     throw new DriveSilentException();
                 }
-
-                _silent[what] = (silent.Since, began);
             }
+
+            thing.Asked = began;
         }
 
         var heard = began;
-        var done = Task.Factory.StartNew(() => Run(what, () => work(() => Volatile.Write(ref heard, Stopwatch.GetTimestamp()))), CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+        var done = Task.Factory.StartNew(() => Run(thing, () => work(() => Volatile.Write(ref heard, Stopwatch.GetTimestamp()))), CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
         while (!done.IsCompleted)
         {
             var last = Volatile.Read(ref heard);
@@ -62,11 +68,8 @@ public sealed class DriveReads
             {
                 lock (_lock)
                 {
-                    // Not when one ended since this began (this one just now, perhaps): the drive answers.
-                    if (_ended.GetValueOrDefault(what) < began)
-                    {
-                        _silent.TryAdd(what, (last, began));
-                    }
+                    // When one ended after last (this one just now, perhaps), the thing stays not silent: IsSilent compares the two.
+                    thing.SilentSince = thing.IsSilent ? thing.SilentSince : last;
                 }
 
                 throw new DriveSilentException();
@@ -78,7 +81,7 @@ public sealed class DriveReads
         return await done.ConfigureAwait(false);
     }
 
-    private T Run<T>(string what, Func<T> work)
+    private T Run<T>(Thing thing, Func<T> work)
     {
         try
         {
@@ -88,9 +91,22 @@ public sealed class DriveReads
         {
             lock (_lock)
             {
-                _silent.Remove(what); // done or failed, the drive answered
-                _ended[what] = Stopwatch.GetTimestamp();
+                thing.Ended = Stopwatch.GetTimestamp();
             }
         }
+    }
+
+    private sealed class Thing
+    {
+        // When a read of it was last begun.
+        public long Asked { get; set; }
+
+        // When one last ended: done or failed, the drive answered.
+        public long Ended { get; set; }
+
+        // When the drive was last heard from, as one was given up on.
+        public long SilentSince { get; set; }
+
+        public bool IsSilent => SilentSince > Ended;
     }
 }

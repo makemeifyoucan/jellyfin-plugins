@@ -46,7 +46,7 @@ public static partial class LogReader
     /// while another can. A folder that isn't there has none; one that can't be read throws. <paramref name="heard"/> is called
     /// with each answer of the drive's (<see cref="DriveReads"/>); <paramref name="lineOf"/> is given by tests alone.
     /// </summary>
-    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard, Func<string, string, LogFileLine?>? lineOf = null)
+    public static List<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard, Func<string, string, LogFileLine?>? lineOf = null)
     {
         IEnumerable<string> paths;
         try
@@ -55,10 +55,10 @@ public static partial class LogReader
         }
         catch (DirectoryNotFoundException)
         {
-            yield break;
+            return [];
         }
 
-        var any = false;
+        var lines = new List<LogFileLine>();
         Exception? failed = null;
         foreach (var path in paths)
         {
@@ -69,10 +69,12 @@ public static partial class LogReader
                 continue;
             }
 
-            LogFileLine? line = null;
             try
             {
-                line = (lineOf ?? LineOf)(path, name);
+                if ((lineOf ?? LineOf)(path, name) is { } line)
+                {
+                    lines.Add(line);
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -80,17 +82,9 @@ public static partial class LogReader
             }
 
             heard();
-            if (line is not null)
-            {
-                any = true;
-                yield return line;
-            }
         }
 
-        if (failed is not null && !any)
-        {
-            throw new IOException("None of the log files could be read: " + failed.Message, failed);
-        }
+        return lines.Count > 0 || failed is null ? lines : throw new IOException("None of the log files could be read: " + failed.Message, failed);
     }
 
     private static LogFileLine? LineOf(string path, string name)
