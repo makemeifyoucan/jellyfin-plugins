@@ -192,7 +192,6 @@ function placeNavigate(e) {
         keepPlace();
     }
     placePicked = false;
-    placeHeld = null;
     endPlace(); // whatever was due: any navigation is past it
     var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
     // A dialog closing (an entry of its own, dialogHelper.js 185): what was kept under it is the page's.
@@ -436,7 +435,7 @@ FIXES['back-place'] = function () {
     window.addEventListener('scroll', placeScrolled, { passive: true });
     document.addEventListener('pageshow', placePageShown, true);
     document.addEventListener('pagebeforeshow', listBuilt, true);
-    document.addEventListener('viewbeforeshow', function (e) { // the first of a page's events: its tabs are told from here
+    document.addEventListener('viewbeforeshow', function (e) { // sent each time a page shows, before its tabs are told
         placeLate = !shownHere(e);
     }, true);
     document.addEventListener('beforetabchange', holdTab, true);

@@ -656,6 +656,9 @@ test('back-place', async check => {
         ['back-place: a list asking twice at once as it is put back: the page it was left on', [async p => {
             await listBack(p, [NEXT], 694, { slow: 50, before: el => setTimeout(() => el.ask(), 10) });
         }], r => r.p.drawn.pop() === 'E100' && r.p.y === 694],
+        ['back-place: ...the second refused: the page it was left on all the same', [async p => {
+            await listBack(p, [NEXT], 694, { slow: 50, fail: 2, before: el => setTimeout(() => el.ask(), 10) });
+        }], r => r.p.drawn.pop() === 'E100' && r.p.y === 694],
         ['back-place: a letter picked, a menu opened before its answer: that letter, after the menu is closed', [async p => {
             p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p); await sleep(20);
             el.slow = 50; press(p, 'H'); p.push(LIST); await sleep(80); p.back(); await sleep(20);
@@ -721,6 +724,7 @@ function headerTabs(p, panels) {
     el.addEventListener('beforetabchange', e => panels.forEach((t, i) => t.classList.toggle('is-active', i === e.detail.selectedTabIndex)));
     el.addEventListener('tabchange', e => p.loaded.push(e.detail.selectedTabIndex));
     el.addEventListener('click', e => el.selectedIndex(+e.target.dataset.index));
+    el.triggerTabChange = () => tell('tabchange', at); // emby-tabs.js 314-322
     el.selectedIndex = to => {
         const from = opened || !to ? at : null; // opened on another than the first: before the tabs know which is open
         opened = true;
@@ -828,6 +832,17 @@ test('back-place', async check => {
     p.back(); p.put('homePage', 2000); await sleep(20);
     p.back(1); await built(false);
     check('back-place: a tap on Back before a page opens its landing tab: how far down it was isn\'t forgotten', p.y === 500, p.y);
+    // The tab whose opening was stopped, picked since, told again as a video ends: loaded again.
+    tap(p);
+    p.doc.querySelector('.tabs-viewmenubar').children[0].click(); await sleep(150);
+    p.back(); p.put('homePage', 2000); await sleep(20);
+    p.back(1);
+    const ends = films(1);
+    ends.t.selectedIndex(1); p.show(ends.el, false); await sleep(300);
+    tap(p); ends.t.children[1].click(); await sleep(200);
+    const before = p.loaded.length;
+    ends.t.triggerTabChange();
+    check('back-place: a tab told again as a video ends, its opening stopped earlier: told', p.loaded.length === before + 1, p.loaded.join());
     // Kept by Jellyfin on the tab a later visit picked, and told nothing: the tab this visit was left on.
     tap(p);
     const q = await placePage(['back-place']);
@@ -856,5 +871,22 @@ test('back-place', async check => {
     right.dispatchEvent(z.told('viewbeforeshow', false));
     const loads = z.loaded; headerTabs(z, [...right.children]).selectedIndex(1); z.show(right, false); await sleep(1200);
     check('back-place: two quick Backs, a library in between: its tabs are left alone', lateOpen === '0' && loads.join() === '0' && z.y === 694, [lateOpen, loads, z.y].join(' | '));
+    // Back again within the 120 ms of a tab put back: the next page's tab too.
     tap(z);
+    const x = await placePage(['back-place']);
+    const pageOn = (open, landing, home) => {
+        const el = x.page('itemDetailPage', 2000, tabs(open)); x.swap(el); el.dispatchEvent(x.told('viewbeforeshow', false));
+        const t = headerTabs(x, [...el.children]);
+        if (home) { x.show(el, false); } // Home opens its tab after it shows
+        t.selectedIndex(landing);
+        if (!home) { x.show(el, false); }
+        return t;
+    };
+    x.push('#/movies?id=m'); pageOn(0, 0).children[1].click(); await sleep(150); await x.scroll(694);
+    x.push('#/tv?id=t'); pageOn(1, 1).children[0].click(); await sleep(150); await x.scroll(300);
+    x.push('#/details?id=a'); x.put('itemDetailPage', 900); await sleep(5);
+    x.back(); pageOn(1, 1); await sleep(60); x.back(); await sleep(100);
+    pageOn(0, 0, true); await sleep(1200);
+    check('back-place: Back again just as a tab is put back: the next page\'s tab and place too', x.loaded.join() === '1' && x.y === 694, x.loaded.join() + ' ' + x.y);
+    tap(x);
 });

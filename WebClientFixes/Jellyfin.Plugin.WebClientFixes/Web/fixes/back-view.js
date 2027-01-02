@@ -34,12 +34,16 @@ function listBuilt(e) {
     placeLists.set(page, at);
     chainMethod(list, 'fetchData', function (ask) {
         return function () {
-            var due = dueHere(), turn = ++at.asked; // due: this page's. A list being left may ask, the address another's
+            var due = dueHere(), turn; // due: this page's. A list being left may ask, the address another's
+            function asks() {
+                turn = ++at.asked;
+                return ask.call(list);
+            }
             function latest() {
                 return turn === at.asked; // not asked for something else since
             }
             at.asking = true;
-            return (due && due.page === page ? askWhereLeft(due, page, list, at, ask, latest) : ask.call(list)).then(function (answer) {
+            return (due && due.page === page ? askWhereLeft(due, page, list, at, asks, latest) : asks()).then(function (answer) {
                 if (latest()) {
                     at.start = answer && answer.StartIndex || 0;
                     at.letter = pickedLetter(page);
@@ -66,23 +70,24 @@ function listKept(due) {
 
 // A list's answer with a restore due: where it was left. Refused, or no connection: what it still shows stays, with the
 // letter and the page of results its buttons go on from, unless someone had it ask for something else since (latest).
-function askWhereLeft(due, page, list, at, ask, latest) {
+function askWhereLeft(due, page, list, at, asks, latest) {
     var shown = null, lettered = false;
     return Promise.resolve().then(function () { // the letters are made right after the list is asked (list.js 877-888)
         shown = pickedLetter(page);
         lettered = attempt('a list\'s letter', turnLetter, [due, page, list]);
-        return ask.call(list);
+        return asks();
     }).then(function (answer) {
         if (lettered) {
             turned(due, LIST_TURNED);
         }
-        var by = latest() && attempt('a list\'s page of results', turnPages, [due, page, list, at.step, answer]);
-        return !by ? answer : ask.call(list).then(function (there) {
+        var by = attempt('a list\'s page of results', turnPages, [due, page, list, at.step, answer]);
+        return !by ? answer : asks().then(function (there) {
             turned(due, LIST_TURNED);
             return there;
         }, function () {
             if (latest()) {
                 pressPages(page, list, -by);
+                due.turnedTo = undefined;
             }
             return answer;
         });
@@ -108,14 +113,17 @@ function pressLetter(page, list, letter) {
 }
 
 // Goes to the page of results the list was left on, or the last there is when that one is gone: how many pages on (or
-// back, below 0). None without its letter: those are other pages.
+// back, below 0). None without its letter: those are other pages. From where the list was turned to already, when it
+// asked twice at once (turnedTo): the other answer starts where it did before.
 function turnPages(due, page, list, step, answer) {
     var to = Math.max(0, Math.min(due.place.start, answer.TotalRecordCount - 1));
-    var by = due === placeDue && pickedLetter(page) === due.place.letter ? Math.floor((to - answer.StartIndex) / step) : 0;
+    var from = due.turnedTo === undefined ? answer.StartIndex : due.turnedTo;
+    var by = due === placeDue && pickedLetter(page) === due.place.letter ? Math.floor((to - from) / step) : 0;
     if (!by || !pageButton(page, by) || !notOn(LIST_TURNED)) {
         return 0;
     }
     pressPages(page, list, by);
+    due.turnedTo = from + by * step;
     return by;
 }
 
@@ -179,12 +187,15 @@ function holdTab(e) {
     var opening = typeof from !== 'number' || from === to;
     if (opening && placeHeld && placeHeld.tabs === tabs && placeHeld.tab === to) {
         e.stopImmediatePropagation();
+        if (e.type === 'tabchange') {
+            placeHeld = null; // told whole: Jellyfin may tell that tab again later (triggerTabChange, as a video ends)
+        }
         return;
     }
     if (!due && !opening && e.type === 'beforetabchange') {
         placePicked = true; // by a click or a swipe (maintabsmanager.js 55-65)
     }
-    if (left === null || due.turned || placeLate || String(to) === left || !tabs.classList.contains('tabs-viewmenubar') ||
+    if (!opening || left === null || due.turned || placeLate || String(to) === left || !tabs.classList.contains('tabs-viewmenubar') ||
         !tabs.querySelector('.emby-tab-button[data-index="' + left + '"]') || !notOn(TAB_TURNED)) {
         return;
     }
