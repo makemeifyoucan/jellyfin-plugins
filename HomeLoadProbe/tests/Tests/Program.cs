@@ -57,8 +57,7 @@ string Decode(byte[] raw, string coding)
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><link rel=\"manifest\" href=\"manifest.json\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div><script src=\"late.js\"></script></body></html>";
 var injected = ProbeInjectionStartupFilter.Inject(Page, "1.0.0.0");
-var tagAt = injected.IndexOf("../HomeLoadProbe/probe.js?v=1.0.0.0&amp;show=1", StringComparison.Ordinal);
-tagAt = tagAt >= 0 ? tagAt : injected.IndexOf("../HomeLoadProbe/probe.js?v=1.0.0.0&show=1", StringComparison.Ordinal);
+var tagAt = injected.IndexOf("../HomeLoadProbe/probe.js?ver=1.0.0.0&show=1", StringComparison.Ordinal);
 Check("inject: tag added", tagAt > 0, injected);
 Check("inject: before jellyfin-web's first script in head", tagAt < injected.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
 Check("inject: deferred", injected.Contains("<script defer src=\"../HomeLoadProbe/probe.js", StringComparison.Ordinal));
@@ -224,15 +223,27 @@ cs.Flush();
 Check("1.0.1: saving again after a clear writes nothing older", File.ReadAllText(cs.FilePath) == "[]");
 
 var scriptCtl = Controller(cs, null);
-scriptCtl.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&show=1");
+scriptCtl.HttpContext.Request.QueryString = new QueryString("?ver=" + typeof(Plugin).Assembly.GetName().Version + "&show=1");
 var script = scriptCtl.GetScript() as FileStreamResult;
 var scriptBytes = ReadAll(script?.FileStream);
 var scriptText = Encoding.UTF8.GetString(scriptBytes);
 Check("api: probe.js served", script is not null && script.ContentType.StartsWith("application/javascript", StringComparison.Ordinal) && scriptText.Contains("__homeLoadProbe", StringComparison.Ordinal));
-Check("api: versioned probe.js is immutable", scriptCtl.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
+Check("api: this version's probe.js is immutable", scriptCtl.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
 var plainCtl = Controller(cs, null);
 (plainCtl.GetScript() as FileStreamResult)?.FileStream.Dispose();
 Check("api: unversioned probe.js revalidates", plainCtl.Response.Headers.CacheControl.ToString() == "no-cache");
+// A page from just before an update (or from before going back to an older version) still loading as the server restarts.
+foreach (var other in new[] { "?v=1.0.0.0&show=1", "?v=" + typeof(Plugin).Assembly.GetName().Version, "?ver=1.0.0.0&show=1", "?ver=" })
+{
+    var otherCtl = Controller(cs, null);
+    otherCtl.HttpContext.Request.QueryString = new QueryString(other);
+    var otherScript = otherCtl.GetScript() as FileStreamResult;
+    otherScript?.FileStream.Dispose();
+    Check("1.0.8: probe.js isn't kept as another version's: " + other, otherScript is not null && otherCtl.Response.Headers.CacheControl.ToString() == "no-cache", otherCtl.Response.Headers.CacheControl);
+}
+
+// 1.0.7 and older keep their script for a year under any address with a v: a page of this version must not ask them for one.
+Check("1.0.8: the page's script address has no v", !System.Text.RegularExpressions.Regex.IsMatch(injected, "probe\\.js\\?[^\"]*\\bv="), injected);
 // That the embedded script is tools/strip.js's output is tools/check-embedded.js's to check, in every build.
 var embedded = ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.HomeLoadProbe.Web.probe.js"));
 Check("api: probe.js is sent as it is embedded, byte for byte", scriptBytes.AsSpan().SequenceEqual(embedded), $"{scriptBytes.Length} bytes sent, {embedded.Length} embedded");
@@ -368,8 +379,9 @@ using (var copiesHttp = new HttpClient())
         var bothPage = await copiesHttp.GetStringAsync(bothBase + "/web/index.html");
         // One tag either way (Inject adds none to a page that has one): which copy added it shows below, with B alone.
         Check("copies: the page has one probe script tag " + name, System.Text.RegularExpressions.Regex.Matches(bothPage, "HomeLoadProbe/probe\\.js").Count == 1, bothPage);
-        var bothScript = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/probe.js?v=1");
+        var bothScript = await copiesHttp.GetAsync(bothBase + "/web/" + System.Text.RegularExpressions.Regex.Match(bothPage, "src=\"([^\"]*probe\\.js[^\"]*)\"").Groups[1].Value);
         Check("copies: probe.js answers (both copies' routes, the one standing aside left out: not ambiguous) " + name, bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__homeLoadProbe", StringComparison.Ordinal), bothScript.StatusCode.ToString());
+        Check("1.0.8: the address in the page is the one whose script devices keep " + name, bothScript.Headers.CacheControl?.ToString().Contains("immutable", StringComparison.Ordinal) == true, bothScript.RequestMessage?.RequestUri + " " + bothScript.Headers.CacheControl);
         var report = await copiesHttp.PostAsync(bothBase + "/HomeLoadProbe/Samples", new StringContent("{\"t\":{\"homeDone\":" + homeDone + "}}", Encoding.UTF8, "application/json"));
         var bothSamples = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/Samples");
         var bothSamplesText = await bothSamples.Content.ReadAsStringAsync();
@@ -394,7 +406,7 @@ using (var copiesHttp = new HttpClient())
     var (asideApp, asideBase) = await CopiesHost(PathsIn(asideDir), copyB);
     var asidePage = await copiesHttp.GetStringAsync(asideBase + "/web/index.html");
     Check("copies: standing aside, the page goes out as Jellyfin's", asidePage == Page, asidePage);
-    var asideScript = await copiesHttp.GetAsync(asideBase + "/HomeLoadProbe/probe.js?v=1");
+    var asideScript = await copiesHttp.GetAsync(asideBase + "/HomeLoadProbe/probe.js?ver=1");
     var asideReport = await copiesHttp.PostAsync(asideBase + "/HomeLoadProbe/Samples", new StringContent("{\"t\":{}}", Encoding.UTF8, "application/json"));
     Check("copies: standing aside, its controller is left out", asideScript.StatusCode == HttpStatusCode.NotFound && asideReport.StatusCode == HttpStatusCode.NotFound, asideScript.StatusCode + " " + asideReport.StatusCode);
     await asideApp.StopAsync();

@@ -91,7 +91,7 @@ happen still waits past the timer that would do it. Run a new one under each of 
   code.
 - Work for another plugin goes in an item in Plugin TODOs (below), not in code. Tell the user.
 - Build, test and run your plugin alone. All plugins together only for the final check before a release (README
-  *Releasing*, step 2, then the live checks with every plugin installed), for `tools/dev-check.sh` on Jellyfin's next
+  *Releasing*, step 2, and the live checks with every plugin installed), for `tools/dev-check.sh` on Jellyfin's next
   version, and for a change to the shared files.
 - A bug in Jellyfin itself goes to Web Client Fixes, except one that hits audiobooks in DogEar's player: DogEar fixes
   that. A bug is Jellyfin's when it shows with no plugin installed, or, for a plugin's own player or pages, when
@@ -155,6 +155,11 @@ message says why, what was checked live, and what still needs a device.
 **Check claims.** A claim from an item, the ledger, another plugin, a peer or an example is checked against Jellyfin's
 code, this repository's code, or a probe before anything builds on it. Correct a wrong one where you found it.
 
+**No guessing** (every change of code, patch and rewrite alike). Don't guess when the code can be told. If it can't be
+told, change things so it doesn't need to know. If it still has to guess, choose the guess that does the least harm if
+it's wrong, never one that could lose a place, a file or an edit, and write down why (in the code's comment). When every
+guess left could, don't build it: a bug or limit follows *Leave it* (below); for anything else, ask the user.
+
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
 - As each job starts (a fix: once the bug is seen), look on the internet for how other projects solve the same problem:
@@ -167,10 +172,39 @@ changes):
   that none helped.
 - Lean towards a rewrite when it would fix more bugs or limits than a patch, and name the ones each would fix. A rewrite
   is of the plugin's own code (a fix still touches as little of Jellyfin as it can), and rests on what the code or the
-  player really reports, or on what was seen live, never on a guess. A rewrite of more than the function or section with
-  the problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
+  player really reports, or on what was seen live (*No guessing*, above). A rewrite of more than the function or section
+  with the problem is planned and agreed as a feature is; for a bug, the fix's steps still apply.
 - When the research needs more than the environment allows (a blocked site, a missing tool), tell the user (in a
   project, the coordinator) what and why, and go on with what you can reach.
+
+**Which kind of fix** (each bug or limit a job starts with, after its research and before its first patch; also each
+limit a review finds). Say the smallest fix in one sentence: "when this happens, the code goes by that". If you can't,
+simplify the place first. Then ask:
+1. **Told?** Does the code read "that", at that moment, from what knows it (the player, the server, the file, the
+   request being handled)? No when it works it out from a time, a name, a size or the order of events, or takes
+   something asked for as done (a Play sent isn't a play started).
+2. **At once?** Is it decided and done in one step? No when anything waits or is kept for later, unless the late answer
+   carries its own request's number or id.
+3. **Alone?** Does it leave alone the players, reports, requests and objects that Jellyfin or another fix also uses? No
+   when it holds one back, stops, undoes or makes one up, or keeps a note on a shared object.
+4. **First?** No when an earlier fix of the same cause came back after its release, had errors in two review rounds, or
+   was taken out.
+
+Four yes: patch it, unless a rewrite ends more bugs or limits. If it meets files, pictures, links or items with several
+versions, list the kinds and test each first. Any no: a patch will probably keep failing. Take the first of these that
+fits, or the rewrite sooner when it ends more bugs or limits:
+- **Keep the case from coming up:** take the part out, act at once instead of waiting, or promise less (only when no
+  rewrite lets the code be told). Ask the user before a change they'd notice, before a feature is taken out or put
+  behind a switch, and before promising less for a limit found in a review.
+- **Rewrite** so that question 1 becomes a yes, and 2 and 3 where they can: a number on each request, say, or an answer
+  that can be asked for. After a no at 4, don't go by what failed. Try it on a throwaway copy first. A rewrite that goes
+  by the same guess is one more patch: don't build it.
+- **Patch all the same** when the fix going wrong does less harm than the bug (*No guessing* still holds).
+- **Leave it** when the fix going wrong could do more harm than the bug. Ask the user first when the bug stops playback,
+  keeps Jellyfin from opening, or loses a place, a file, an edit or a setting. A limit found in a review stays only for
+  the reasons in `docs/reviews.md` *Findings*.
+
+Write the sentence, the answers and the choice in the job's item (with no item, in the commit message).
 
 **A fix:**
 1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed, or a review found
@@ -183,12 +217,12 @@ changes):
      stable. A bug the release candidate fixes still gets its fix for the stable release.
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
-3. **Research examples and choose** a patch, a rewrite or no fix (above). For no fix, record why (the ledger, or the
-   item) and stop. Otherwise **write a test that fails on the old code** (*Common commands*).
+3. **Research examples and choose** the kind of fix (both above). To leave it, record why (the ledger, or the item) and
+   stop. Otherwise **write a test that fails on the old code** (*Common commands*).
 4. **Act only on your own players and elements** (`docs/players.md`).
 5. **Run the live check alone.**
-6. **Record it:** the ledger entry, a `release` item with the device steps (the release moves them to the device
-   checklist), and the other plugin's copy if needed.
+6. **Record it:** the ledger entry, a `release` item with the device steps a checklist takes (*Plugin TODOs*;
+   the release moves them there), and the other plugin's copy if needed.
 7. **Search for the same mistake** elsewhere in your plugin.
 
 **An idea** (a question whose answer isn't known) starts when the user picks it:
@@ -232,15 +266,17 @@ changes):
 
 **When to do what:**
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
-- A page or device script changed: the live check alone, per fix or once per batch.
-- Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then its review by rounds
-  (`docs/reviews.md`).
+- A page or device script changed: the live check alone, per fix or once per batch, before the review's final round
+  (`docs/reviews.md` *A batch's review, by rounds*).
+- Every batch, before its pull request: `/simplify` (skip under 10 changed lines, added plus removed), then its review
+  by rounds (`docs/reviews.md`).
 - Every batch, when its review has ended (or it is a reorganize that needs none): one question to the user, "Push and
   merge?" (`docs/reviews.md` *The question at the end*). Push nothing before the yes. A release follows *Releasing*
   instead.
 - Every release, before `./build.sh --manifest --release`: a review of its own, by the same rounds, of all it ships
-  (the plugin's changes since its last release's tag), whatever its batches' reviews read. For a first release,
-  the whole plugin's review is this one.
+  (the plugin's changes since its last release's tag), whatever its batches' reviews read. README *Releasing*, step 1,
+  says where its security review and its live checks with every plugin come. For a first release, the whole plugin's
+  review is this one.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.
@@ -271,16 +307,17 @@ changes):
 ## Releasing
 
 - Release only when the user asks. Follow README *Releasing*, in order.
-- Claude can't create GitHub releases. Send the user the zip and notes from `artifacts/`, with the website steps and the
-  `gh release create --target <full head SHA> --prerelease` command, and wait.
+- Claude can't create GitHub releases. Send the user the zip and notes from `artifacts/`, with the website steps and
+  their filled-in link (README *Releasing*, step 5) and the `gh release create --target <full head SHA> --prerelease`
+  command, and wait.
 - `git fetch origin main` before opening the pull request and before merging. If it moved, merge it, build again,
   check the version still reports `unchanged`, push, and give the user the new head SHA if the release isn't made yet.
 - Merge only after the release exists and checks out (README *Releasing*, step 6). Merge through the API with
   `merge_method=merge` and `sha=$(git rev-parse HEAD)`.
 - `./build.sh --manifest --release <Folder>` once per version. Never `--replace` a published version.
 - After merging: check `main` (README *Releasing*, step 8), move the shipped items' device steps to their device
-  checklists, close the shipped items, mark their ledger entries `fixed` with `fix` and `since`, fast-forward the
-  branch.
+  checklists (those a checklist takes: *Plugin TODOs*), close the shipped items, mark their ledger entries `fixed` with
+  `fix` and `since`, fast-forward the branch.
 - Put Jellyfin issue numbers in code spans in pull request text (`` `jellyfin-web #1234` ``).
 
 ## Settings pages
@@ -324,7 +361,9 @@ TODO notes in the repository.
   a device checklist the user reports done, `checked: <date>`.
   Never delete an item.
 - Leave other plugins' items alone, except to hand over a copy.
-- One `device` item per plugin and device (`<prefix>-device-<device>`). A release adds its device steps there.
+- One `device` item per plugin and device (`<prefix>-device-<device>`). A release adds its device steps there: only
+  steps the live checks can't stand in for, whose failure could lose a place or stop playback on an Android phone or a
+  computer. No other step is kept (the user's decision).
 - Reopen an item only when its reason changed, and say what. Ask before reopening one the user closed, except a device
   checklist a release reopens to add its steps.
 - When you add or finish an item for another conversation, or an item of its stops waiting, tell that conversation the

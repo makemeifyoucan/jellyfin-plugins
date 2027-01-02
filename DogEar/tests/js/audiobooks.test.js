@@ -21996,19 +21996,11 @@ run(async () => {
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
     // (the build strips their comments; ClientController compresses them itself, with Brotli at its smallest) is held
-    // by the server tests (tests/Harness), which print it on every build. Here: player.js's length, and the shared
-    // functions the scripts wrap. Raise a budget, or add a wrap to the list, only on purpose, and say why in the commit.
+    // by the server tests (tests/Harness), which print it on every build, and their start-up time is checked live
+    // (DogEar's CLAUDE.md). Here: the shared functions the scripts wrap. Add one to the list only on purpose, and say why
+    // in the commit.
     // [name, text]. player.js first: a function is the first script's whose text holds its source.
     const SCRIPTS = [['player.js', playerScript], ['audiobooks.js', script]];
-
-    // ---------------- player.js under 3,000 lines, so with no start-up budget of its own
-    {
-        // Past 3,000 lines player.js also needs a start-up budget, checked live (audiobooks.js has one: DogEar's
-        // CLAUDE.md): give it one there, then take this check out. The root CLAUDE.md draws that line at 2,000;
-        // DogEar's owner moved it to 3,000 for player.js.
-        const playerLines = playerScript.replace(/\n$/, '').split('\n').length;
-        check('player.js at most 3,000 lines, so with no start-up budget of its own', playerLines <= 3000, playerLines + ' lines');
-    }
 
     // ---------------- the shared functions each script wraps: each once, the list as recorded
     // Watched from before the scripts start: jellyfin-web's Events and playbackManager, its router (one of the parts it

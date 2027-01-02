@@ -12,7 +12,7 @@
 //
 //   --plugin   the plugin folder whose script it is; it must be installed and active on the live server, and alone:
 //              the run stops when another of this repository's plugins is installed beside it
-//   --together the final check before a release: every plugin installed (./tools/live-server.sh with no setting);
+//   --together before a release (README Releasing, step 1): every plugin installed (./tools/live-server.sh, no setting);
 //              the run stops when one is missing
 //   --script   a part of the script's URL that names it alone, as the page loads it: WebClientFixes/fixes.js
 //   --budget   the most the median may take, in ms, of the first visits and of the reloads: 80,25
@@ -444,7 +444,7 @@ async function main() {
         process.exit(2);
     }
     if (others.length && !options.together) {
-        console.error(`also installed: ${others.join(', ')}. Check ${name} alone (JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh, inside the build lock), or pass --together for the final check before a release.`);
+        console.error(`also installed: ${others.join(', ')}. Check ${name} alone (JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh, inside the build lock), or pass --together for the check before a release.`);
         process.exit(2);
     }
     if (options.together && missing.length) {
