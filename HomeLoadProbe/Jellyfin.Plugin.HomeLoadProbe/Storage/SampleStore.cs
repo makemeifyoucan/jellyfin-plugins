@@ -46,8 +46,10 @@ public sealed class SampleStore : IDisposable
     private readonly TimeProvider _time;
     private readonly ITimer _timer;
     private long _bytes;
+    private int _max = int.MaxValue; // the number to keep, as the last sample had it
     private bool _dirty; // a save waits, on the timer
     private bool _read; // what the file held is in _samples: until then it is never written over
+    private bool _keepAside; // the file holds something that isn't in _samples: the next save keeps it beside the new one
     private int _failures; // tries in a row that failed to read the file or, once it is read, to save it
     private TimeSpan _paidUntil; // the time the saves so far have used up, on Now's clock
 
@@ -116,7 +118,8 @@ public sealed class SampleStore : IDisposable
         {
             _samples.Enqueue(json);
             _bytes += json.Length;
-            TrimLocked(Math.Max(1, max));
+            _max = Math.Max(1, max);
+            TrimLocked();
             SaveSoonLocked();
         }
 
@@ -137,8 +140,11 @@ public sealed class SampleStore : IDisposable
         return Encoding.UTF8.GetString(json.GetBuffer(), 0, (int)json.Length);
     }
 
-    /// <summary>Deletes every sample, and every file <see cref="Load"/> put aside.</summary>
-    /// <returns>Whether the disk has none left either; if not, the save is tried again, and the log says why.</returns>
+    /// <summary>Deletes every sample, and every file a save put aside.</summary>
+    /// <returns>
+    /// Whether the disk has none left either. If not, the log says why; a save that failed is tried again, a file put aside
+    /// that stays isn't.
+    /// </returns>
     public bool Clear()
     {
         lock (_writeLock)
@@ -152,8 +158,8 @@ public sealed class SampleStore : IDisposable
                 _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
             }
 
+            _keepAside = false;
             _failures = 0;
-
             Flush();
             return DeleteBroken() && _failures == 0;
         }
@@ -259,17 +265,25 @@ public sealed class SampleStore : IDisposable
         _failures++;
     }
 
-    private void TrimLocked(int max)
+    private void TrimLocked()
     {
-        while (_samples.Count > max || _bytes > MaxTotalBytes)
+        while (_samples.Count > _max || _bytes > MaxTotalBytes)
         {
             _bytes -= _samples.Dequeue().Length;
         }
     }
 
-    // The file itself when samples.json is a link to it: a save would put a file in the link's place. LinkTarget is asked
-    // first because ResolveLinkTarget throws when there is no file; for a link it gives one (the "!").
-    private string RealPath() => new FileInfo(FilePath).LinkTarget is null ? FilePath : File.ResolveLinkTarget(FilePath, true)!.FullName;
+    // The file itself when samples.json is a link to it: a save would put a file in the link's place. It must be there: its
+    // disk may only be away, and what is saved in its folder meanwhile would be hidden once the disk is back.
+    private string RealPath()
+    {
+        if (new FileInfo(FilePath).LinkTarget is null)
+        {
+            return FilePath; // no link, or nothing there yet
+        }
+
+        return File.ResolveLinkTarget(FilePath, true) is { Exists: true } file ? file.FullName : throw new FileNotFoundException("The file that samples.json links to isn't there");
+    }
 
     private void WriteFile(byte[][] samples)
     {
@@ -284,7 +298,16 @@ public sealed class SampleStore : IDisposable
                 file.Flush(true); // on the disk before it replaces the old one, or a power cut could leave neither
             }
 
-            File.Move(tmp, path, true);
+            if (_keepAside && File.Exists(path))
+            {
+                File.Replace(tmp, path, path + _time.GetUtcNow().ToString("'.'yyyyMMdd'-'HHmmss'.broken'", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                File.Move(tmp, path, true);
+            }
+
+            _keepAside = false;
         }
         catch
         {
@@ -316,7 +339,7 @@ public sealed class SampleStore : IDisposable
         {
             _samples = new Queue<byte[]>(kept.Concat(_samples));
             _bytes = _samples.Sum(s => (long)s.Length);
-            TrimLocked(int.MaxValue);
+            TrimLocked();
             _read = true;
         }
 
@@ -353,9 +376,8 @@ public sealed class SampleStore : IDisposable
         return all;
     }
 
-    // The samples that can be read, up to where the file breaks off. A file that holds anything else is kept as it was,
-    // beside the new one. Each sample's bytes are cut out of it as they are: parsed into a document instead, a
-    // sample full of small values took 29 times its size.
+    // The samples that can be read, up to where the file breaks off. Each one's bytes are cut out of the file as they are:
+    // parsed into a document instead, a sample full of small values took 29 times its size.
     private List<byte[]> Load()
     {
         var samples = new List<byte[]>();
@@ -371,7 +393,7 @@ public sealed class SampleStore : IDisposable
         }
         catch (FileNotFoundException) when (path == FilePath)
         {
-            return samples; // none yet. A link's file must be there: its disk may only be away, with all of them on it.
+            return samples; // none yet
         }
 
         Exception? odd = null;
@@ -410,14 +432,13 @@ public sealed class SampleStore : IDisposable
 
         if (odd is not null)
         {
-            var aside = path + _time.GetUtcNow().ToString("'.'yyyyMMdd'-'HHmmss'.broken'", CultureInfo.InvariantCulture);
-            File.Move(path, aside);
+            _keepAside = true;
             lock (_lock)
             {
                 SaveSoonLocked();
             }
 
-            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the file is kept as {Aside}", samples.Count, path, aside);
+            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one, as .broken", samples.Count, path);
         }
 
         return samples;

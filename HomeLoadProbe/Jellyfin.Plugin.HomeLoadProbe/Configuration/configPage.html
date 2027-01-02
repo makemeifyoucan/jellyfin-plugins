@@ -343,7 +343,7 @@
             q('hlpClear').addEventListener('click', function () {
                 if (!window.confirm('Delete all measurements?')) { return; }
                 ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('HomeLoadProbe/Samples') }).then(null, function () {
-                    Dashboard.alert('The measurements could not be deleted from the server\'s disk, so they may come back when Jellyfin restarts. The server log says why. Try again later.');
+                    Dashboard.alert('Not everything could be deleted. Try again later; the server log may say why.');
                 }).then(load);
             });
         })();

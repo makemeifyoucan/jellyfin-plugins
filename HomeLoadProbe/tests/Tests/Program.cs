@@ -194,6 +194,10 @@ var readLate = File.ReadAllText(unread.FilePath);
 Check("store: a file that can't be read at first is read before the first save", readLate == "[{\"old\":1},{\"new\":1}]" && unread.ToJson() == readLate
     && unreadLog.Count == 1 && unreadLog[0].Contains("could not read"), readLate + string.Join(" | ", unreadLog));
 unread = Unread(new List<string>());
+unread.Add(new JsonObject { ["new"] = 2 }, 2);
+clock.Advance(TimeSpan.FromMinutes(10));
+Check("store: with what it held, no more are kept than asked for", unread.ToJson() == "[{\"new\":1},{\"new\":2}]", unread.ToJson());
+unread = Unread(new List<string>());
 unread.Clear();
 Check("store: clear empties it too", File.ReadAllText(unread.FilePath) == "[]" && unread.Count == 0);
 foreach (var (broken, read) in new[]
@@ -210,6 +214,7 @@ foreach (var (broken, read) in new[]
         _ = new SampleStore(folder, NullLogger<SampleStore>.Instance, clock);
     }
 
+    Check("store: that file stays until the save, for a server killed before it", File.Exists(file) && File.ReadAllText(file) == broken + " ");
     clock.Advance(TimeSpan.FromSeconds(2));
     var aside = Directory.GetFiles(folder, "*.broken").Order().Select(File.ReadAllText).ToList();
     Check("store: of a file that can't be read in full, what can be is saved, and each such file is kept", File.ReadAllText(file) == read && aside.SequenceEqual([broken, broken + " "]), broken);
@@ -329,10 +334,21 @@ linked = new SampleStore(Path.GetDirectoryName(linkPath)!, NullLogger<SampleStor
 linked.Add(new JsonObject { ["newer"] = 1 }, 1000);
 clock.Advance(TimeSpan.FromMinutes(5));
 Check("store: while a link's file isn't there, nothing is saved in its place", !File.Exists(elsewhere) && new FileInfo(linkPath).LinkTarget == elsewhere);
-File.Move(elsewhere + ".away", elsewhere);
+File.Move(elsewhere + ".away", elsewhere, true);
 clock.Advance(TimeSpan.FromMinutes(10));
+var savedBack = File.ReadAllText(elsewhere);
+File.Move(elsewhere, elsewhere + ".away");
+Check("store: nor is a clear, which says so", !linked.Clear() && !File.Exists(elsewhere));
+File.Move(elsewhere + ".away", elsewhere, true);
+clock.Advance(TimeSpan.FromMinutes(1));
+Check("store: but it is done once the file is back", File.Exists(elsewhere) && File.ReadAllText(elsewhere) == "[]");
 linked.Dispose();
-Check("store: a save goes through a link", new FileInfo(linkPath).LinkTarget == elsewhere && File.ReadAllText(elsewhere) == "[{\"old\":1},{\"new\":1},{\"newer\":1}]");
+Check("store: a save goes through a link", new FileInfo(linkPath).LinkTarget == elsewhere && savedBack == "[{\"old\":1},{\"new\":1},{\"newer\":1}]", savedBack);
+File.WriteAllText(elsewhere, "{not json");
+linked = new SampleStore(Path.GetDirectoryName(linkPath)!, NullLogger<SampleStore>.Instance, clock);
+clock.Advance(TimeSpan.FromSeconds(2));
+linked.Dispose();
+Check("store: a damaged file behind a link is replaced there, and kept there", new FileInfo(linkPath).LinkTarget == elsewhere && File.ReadAllText(elsewhere) == "[]" && Directory.GetFiles(Path.GetDirectoryName(elsewhere)!, "*.broken").Length == 1);
 
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
 // added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.
@@ -357,13 +373,20 @@ for (var i = 0; i < 1200; i++)
 Check("1.0.6: at most 64 MB are kept, the newest", full.Count * 60000L is > 60_000_000 and <= SampleStore.MaxTotalBytes
     && JsonNode.Parse(full.ToJson())!.AsArray()[^1]!["n"]!.GetValue<int>() == 1199, full.Count + " kept");
 // The server stopping as a save writes: the store is done only once that save is on disk, or the server could end first.
-var saving = Task.Run(full.Flush);
-while (!File.Exists(full.FilePath + ".tmp") && !saving.IsCompleted)
+Task saving;
+bool underWay;
+var tries = 0;
+do
 {
-    Thread.Yield();
+    full.Add(new JsonObject { ["try"] = tries }, 10000);
+    saving = Task.Run(full.Flush);
+    while (!(underWay = File.Exists(full.FilePath + ".tmp")) && !saving.IsCompleted)
+    {
+        Thread.Yield();
+    }
 }
+while (!underWay && ++tries < 20); // a save that was done before this thread saw it
 
-var underWay = File.Exists(full.FilePath + ".tmp");
 full.Dispose();
 Check("store: a save under way as the server stops is on disk once the store is done", underWay && !File.Exists(full.FilePath + ".tmp") && File.Exists(full.FilePath) && new FileInfo(full.FilePath).Length > 60_000_000, "under way: " + underWay);
 await saving;

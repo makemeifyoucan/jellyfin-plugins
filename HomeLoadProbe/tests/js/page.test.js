@@ -117,7 +117,7 @@ run(async () => {
         w.confirm = () => true;
         doc.querySelector('#hlpClear').click();
         await wait(50);
-        check('clear: says so only when the server could not delete them, fails: ' + clearFails, shown.alerts.length === (clearFails ? 1 : 0) && shown.alerts.every(a => /could not be deleted/.test(a)) && errors.length === 0, shown.alerts.join(' | ') + errors.join(' | '));
+        check('clear: says so only when it failed, fails: ' + clearFails, shown.alerts.length === (clearFails ? 1 : 0) && shown.alerts.every(a => /Not everything could be deleted/.test(a)) && errors.length === 0, shown.alerts.join(' | ') + errors.join(' | '));
     }
     {
         // Save writes what the fields hold: before the settings are in them, that is the probe off.
