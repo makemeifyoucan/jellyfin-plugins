@@ -383,12 +383,19 @@ function pressOptions(n, options, begun) {
     });
 }
 
-// A call of one of those three (name; args: its arguments), run by run. Jellyfin's own names no player.
-function numberPress(pm, name, args, run) {
-    var end = name === 'nextTrack' && !args[0] ? ownNext : null;
-    if (end) { // once the call has run: a fix under this one reads it too (next-twice)
+// At a call of playbackManager's name, naming player or none: the item's end it is Jellyfin's own Next for, which names
+// no player, or null. That end is over once the call has run: the fixes that step into nextTrack all ask.
+function ownNextAsked(name, player) {
+    var end = name === 'nextTrack' && !player ? ownNext : null;
+    if (end) {
         Promise.resolve().then(function () { ownNext = null; });
     }
+    return end;
+}
+
+// A call of one of those three (name; args: its arguments), run by run.
+function numberPress(pm, name, args, run) {
+    var end = ownNextAsked(name, args[0]);
     var item = playsHere(pm) && attempt(name, queueItemAsked, [pm, name, args[0]]), options = item && item.playOptions;
     if (!item || (options && options.aspectRatio === 'cover')) {
         return run();

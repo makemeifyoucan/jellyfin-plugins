@@ -73,42 +73,43 @@ function placeLoading(queue) {
     return queue.getPlaylist().findIndex(function (i) { return i.PlaylistItemId === nextLoad.entry; });
 }
 
-// Rules 2 and 5: a press kept back (step: 1 for Next, -1 for Previous), or Jellyfin's own Next (own), during a load.
-function keepNext(queue, step, own) {
+// Rules 2 and 5: a press kept back (step: 1 for Next, -1 for Previous), or Jellyfin's own Next (own), while the song
+// at loading loads.
+function keepNext(queue, loading, step, own) {
     if (own || nextLoad.own) {
         nextLoad.own = false;
         applied('next-twice', 'left out a second ask for the song already on its way as the one before it ended');
         return;
     }
-    var list = queue.getPlaylist(), owed = nextsOwed + step, place = placeLoading(queue) + owed;
-    if (place >= 0 && (place < list.length || queue.getRepeatMode() === 'RepeatAll') && Math.abs(owed) <= NEXTS_OWED_AT_MOST) {
+    var owed = nextsOwed + step, place = loading + owed;
+    if (place >= 0 && (place < queue.getPlaylist().length || queue.getRepeatMode() === 'RepeatAll') && Math.abs(owed) <= NEXTS_OWED_AT_MOST) {
         nextsOwed = owed;
     }
 }
 
-// Rules 1, 2 and 5, at a nextTrack (step 1) or previousTrack (-1) naming player or none: whether it is kept back.
-function nextTwiceAsk(pm, step, player) {
-    var p = player || pm.getCurrentPlayer(), own = step > 0 && !player && !!ownNext;
+// Rules 1, 2 and 5, at a nextTrack or previousTrack (name) naming player or none: whether it is kept back.
+function nextTwiceAsk(pm, name, player) {
+    var p = player || pm.getCurrentPlayer(), step = name === 'nextTrack' ? 1 : -1, own = !!ownNextAsked(name, player);
     if (pm.syncPlayEnabled || !queuedPlayer(p)) {
         return false;
     }
-    var queue = pm._playQueueManager, place = queue.getCurrentPlaylistItemId();
-    if (placeLoading(queue) >= 0 && !(nextLoad.own && step < 0)) {
-        if (place === nextLoad.from) {
+    var queue = pm._playQueueManager, loading = placeLoading(queue), from = queue.getCurrentPlaylistItemId();
+    if (loading >= 0 && !(nextLoad.own && step < 0)) {
+        if (from === nextLoad.from) {
             var kept = bug('next-twice', 'a press while the next song loaded would have counted from the song before');
             if (kept) {
-                keepNext(queue, step, own);
+                keepNext(queue, loading, step, own);
             }
             return kept;
         }
-        if (place === nextLoad.entry) {
+        if (from === nextLoad.entry) {
             evidence('next-twice', 'clean', 'a press while the next song loaded found the queue already moved on');
         }
     }
     forgetNexts();
-    var stream = p.streamInfo, next = step > 0 ? (queue.getNextItemInfo() || {}).item : queue.getPlaylist()[queue.getCurrentPlaylistIndex() - 1];
-    if (stream && stream.started && isSong(stream.item) && isSong(next) && next.PlaylistItemId !== place) {
-        nextLoad = { entry: next.PlaylistItemId, from: place, player: p, at: Date.now(), own: own };
+    var stream = p.streamInfo, next = queueItemAsked(pm, name, player);
+    if (stream && stream.started && isSong(stream.item) && isSong(next) && next.PlaylistItemId !== from) {
+        nextLoad = { entry: next.PlaylistItemId, from: from, player: p, at: Date.now(), own: own };
     }
     return false;
 }
@@ -122,9 +123,7 @@ function nextTwiceStart(pm, player) {
     }
     Promise.resolve().then(function () {
         attempt('playbackManager.nextTrack', function () {
-            var paused = pauseWanted;
-            pm[owed > 0 ? 'nextTrack' : 'previousTrack'](player);
-            pauseWanted = paused; // no press of the user's (early-pause)
+            moveQueue(pm, owed > 0 ? 'nextTrack' : 'previousTrack', player);
             applied('next-twice', 'went ' + (owed > 0 ? 'on by a Next' : 'back by a Previous') + ' pressed while the song before was loading');
             if (nextLoad) {
                 nextsOwed = owed - (owed > 0 ? 1 : -1); // with that one's load
@@ -166,14 +165,14 @@ function nextTwicePlay(streamInfo, play, player) {
 }
 
 function hookNextTwice(pm) {
-    [['nextTrack', 1], ['previousTrack', -1]].forEach(function (way) {
-        chainMethod(pm, way[0], function (method) {
+    ['nextTrack', 'previousTrack'].forEach(function (name) {
+        chainMethod(pm, name, function (method) {
             return function (player) {
                 var kept = false;
                 try { // not attempt(): one less call at each press
-                    kept = nextTwiceAsk(pm, way[1], player);
+                    kept = nextTwiceAsk(pm, name, player);
                 } catch (e) {
-                    hookFailed('playbackManager.' + way[0], e); // the press goes on all the same
+                    hookFailed('playbackManager.' + name, e); // the press goes on all the same
                 }
                 return kept ? undefined : method.apply(this, arguments);
             };

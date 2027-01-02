@@ -924,14 +924,13 @@ function waitForAnswer(held, first, send, resolve) {
 
 // Once the server is back, rule 6: whether the queue goes on to another entry.
 function queueMovedOn(pm, move) {
-    var queue = pm._playQueueManager, paused = pauseWanted;
+    var queue = pm._playQueueManager;
     if (queue.getPlaylist().indexOf(move.item) >= 0) {
         return false;
     }
     if (queue.getNextItemInfo()) {
         dropMove();
-        pm.nextTrack(move.player);
-        pauseWanted = paused; // no press of the user's (early-pause)
+        moveQueue(pm, 'nextTrack', move.player);
     } else {
         endMoveWait(pm);
     }

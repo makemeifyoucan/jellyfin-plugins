@@ -12,15 +12,8 @@ const pressed = async (fixes, keys, from = 2, opts = {}) => {
     return t;
 };
 
-// Next pressed n times while the first one's song loads, from the first of opts.items(t) (five songs if not given),
-// then every load answered.
-const nextsAtOnce = async (fixes, n, opts = {}) => {
-    const t = await nextTwices(fixes, opts);
-    await t.playing(opts.items ? opts.items(t) : t.songs(5));
-    for (let i = 0; i < n; i++) { t.next(); await wait(20); }
-    await t.settle();
-    return t;
-};
+// Next pressed n times while the first one's song loads, from the first song.
+const nextsAtOnce = (fixes, n, opts) => pressed(fixes, 'N'.repeat(n), 0, opts);
 
 test('next-twice', async check => {
     const off = await nextsAtOnce('', 2);

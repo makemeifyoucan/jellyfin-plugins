@@ -410,6 +410,13 @@ function queueItemAsked(pm, method, asked) {
     return queue.getPlaylist()[pm.getCurrentPlaylistIndex() - 1];
 }
 
+// A Next or Previous (method) of the script's own: no press of the user's, so what early-pause keeps stands.
+function moveQueue(pm, method, player) {
+    var paused = pauseWanted;
+    pm[method](player);
+    pauseWanted = paused;
+}
+
 // The item a stream plays (its Id), if it has one.
 function streamItem(streamInfo) {
     return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
