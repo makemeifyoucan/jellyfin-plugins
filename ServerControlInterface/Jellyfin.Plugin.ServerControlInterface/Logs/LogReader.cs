@@ -272,10 +272,10 @@ public static partial class LogReader
     /// <paramref name="before"/> (from the end when null), or the newest <paramref name="limit"/> from
     /// <paramref name="after"/> on (following; the entry at that offset again, as it may have grown). Either way no more
     /// than <see cref="MaxRead"/> bytes from the end are read. <paramref name="mark"/> is the <see cref="LogEntry.Mark"/> of
-    /// the entry at that offset as it was read before: another there now, or none, and the page says
+    /// the entry at that offset, or with neither at <paramref name="last"/>, as it was read before: another there now, or none, and the page says
     /// <see cref="LogPage.Replaced"/>. <paramref name="heard"/> is called with each part read.
     /// </summary>
-    public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit, string? mark = null, Action? heard = null)
+    public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit, string? mark = null, Action? heard = null, long? last = null)
     {
         var size = stream.Length;
         var page = new LogPage { File = name, Size = size };
@@ -306,10 +306,11 @@ public static partial class LogReader
         var found = new Queue<LogEntry>();
         var older = skipped;
         LogEntry? end = null; // the last entry read
+        var asked = before ?? after ?? last;
         LogEntry? known = null; // the one at the offset asked with
         foreach (var e in Entries(lines, query))
         {
-            if (e.Offset == (before ?? after))
+            if (e.Offset == asked)
             {
                 known = e;
             }
@@ -339,7 +340,7 @@ public static partial class LogReader
         page.Last = end?.Offset ?? start;
         page.LastMark = end?.Mark;
         // Not told of an offset before what is read of a very large file.
-        page.Replaced = mark is not null && !skipped && !(page.Cut && before <= start) && known?.Mark != mark;
+        page.Replaced = mark is not null && !skipped && !(page.Cut && asked <= start) && known?.Mark != mark;
         return page;
     }
 

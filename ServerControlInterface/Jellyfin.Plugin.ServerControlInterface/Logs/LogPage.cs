@@ -33,19 +33,19 @@ public sealed class LogPage
     public string? LastMark { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether the entry asked from (before or after, with its mark) is no longer there: the
+    /// Gets or sets a value indicating whether the entry asked with (before, after or last, with its mark) is no longer there: the
     /// file was cut back or replaced since, a larger one put in its place included, so what was read of it before is gone.
     /// </summary>
     public bool Replaced { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether the file followed is no longer there: only <see cref="Newest"/> is told then.</summary>
+    /// <summary>Gets or sets a value indicating whether the file asked for isn't there (any more): only <see cref="Newest"/> is told then.</summary>
     public bool Gone { get; set; }
 
     /// <summary>Gets or sets a value indicating whether only the end of a very large file was read.</summary>
     public bool Cut { get; set; }
 
     /// <summary>
-    /// Gets or sets the newest of Jellyfin's own logs when following (asked with after), else null: a page following
+    /// Gets or sets the newest of Jellyfin's own logs when following (asked with after), or when the file is gone, else null: a page following
     /// another file moves on to it (a new day's, or the next part of a full one).
     /// </summary>
     public string? Newest { get; set; }

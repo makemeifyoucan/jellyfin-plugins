@@ -59,7 +59,7 @@ function makeServer() {
             const before = u.searchParams.get('before'), after = u.searchParams.get('after'), limit = this.limit;
             if (this.failLoads && after === null) { return Promise.reject(new Error('500')); }
             const log = this.log.map(e => Object.assign({ Mark: 'm' + e.Time + e.Message }, e)), mark = u.searchParams.get('mark');
-            const replaced = mark !== null && !log.some(e => e.Offset === +(before || after) && e.Mark === mark);
+            const replaced = mark !== null && !log.some(e => e.Offset === +(before || after || u.searchParams.get('last')) && e.Mark === mark);
             let found = log.filter(e => (!level || rank.indexOf(e.Level) >= rank.indexOf(level)) && (!q || (e.Message + e.Source + (e.Detail || '')).toLowerCase().includes(q)));
             if (after !== null) { found = found.filter(e => e.Offset >= +after); }
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
@@ -409,6 +409,47 @@ run(async () => {
         const options = [...doc.querySelectorAll('#sciFile option')].map(o => o.textContent);
         check('files: today\'s, its size not known: today still', options.join('|') === 'Today (can\'t be read now)|Yesterday (3.0 MB)|FFmpeg.Transcode-abc.log (2 KB)' && doc.querySelector('#sciFile').value === today && !doc.querySelector('#sciFollow').disabled && errors.length === 0, options.join('|'));
         close();
+    }
+    {
+        // The list read again (a level picked) before following met the file put in the other's place: nothing in it is new.
+        const server = makeServer();
+        server.limit = 9;
+        const { doc, w, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await until(() => follows(server).length > 0, 500);
+        server.log.splice(0, 9, entry(0, 'Error', 'Other one'), entry(900, 'Error', 'Other two'));
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await until(() => /Other two/.test(marked(rows)), 500);
+        const first = marked(rows);
+        await wait(100);
+        server.log.push(entry(1000, 'Error', 'Other three'));
+        await until(() => /Other three/.test(marked(rows)), 500);
+        check('the file replaced, the list read again before following met it: only what comes since is marked', first === 'Other two|Other one' && marked(rows) === 'Other three*|Other two|Other one' && errors.length === 0, first + ' / ' + marked(rows));
+        close();
+    }
+    {
+        // The list read (a level picked) after its file was deleted, the follow before it failed: on to the newest. Without
+        // Follow it is said, and by Show older too.
+        for (const following of [true, false]) {
+            const server = makeServer();
+            const { doc, w, errors, rows, close } = await open(server);
+            const read = server.read;
+            doc.querySelector('#sciFollow').checked = following;
+            server.files = [{ Name: tomorrow, Size: 300, ModifiedUtc: nowUtc(), Kind: 'server' }];
+            server.read = function (u) { return u.searchParams.get('file') === today ? Promise.resolve({ Gone: true, Newest: tomorrow, Entries: [] }) : read.call(this, u); };
+            doc.querySelector('#sciOlder').click();
+            await wait(20);
+            const older = doc.querySelector('#sciOlderFailed').textContent;
+            doc.querySelector('#sciLevel').value = 'Error';
+            doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+            await wait(100);
+            const shown = doc.querySelector('#sciFile').value + ' ' + rows().length + ' ' + doc.querySelector('#sciEntries .sciError').textContent;
+            check('the file deleted, the list read again' + (following ? ', following: on to the newest' : ': says so') + '; Show older says so', older === 'That log file isn\'t there any more.' &&
+                (following ? doc.querySelector('#sciFile').value === tomorrow && rows().length === 2 : /^log_\d+\.log 0 That log file isn't there any more\.$/.test(shown)) && errors.length === 0, older + ' / ' + shown);
+            close();
+        }
     }
     {
         // Followed with nothing found: says so too.

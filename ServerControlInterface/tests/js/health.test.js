@@ -152,7 +152,7 @@ run(async () => {
     {
         // A folder whose free space the system doesn't give; no entry read from the log, then one, with and without errors.
         const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogNewestUtc: null });
-        const { doc, errors, close } = await open([some, fine, sick]);
+        const { doc, errors, close } = await open([some, fine, sick, Object.assign({}, fine, { LogReadUtc: iso(now - 12e4) })]);
         const text = id => doc.querySelector(id).textContent;
         check('storage: a folder whose free space isn\'t known is named, not "No disks reported"', /Free space not known:Shows \/media\/shows/.test(text('#sciStorage')) && !/No disks reported/.test(text('#sciStorage')), text('#sciStorage'));
         const looks = 'Looks at the last 24 hours of Jellyfin\'s log, in its usual format: at most the last 4 MB of a file, 16 MB in all. ';
@@ -165,6 +165,9 @@ run(async () => {
         const read = looks + 'The newest entry it read is from ' + new Date(now - 6e4).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
         check('log: says what it looks at and the newest entry it read, with none found and with some', none === 'None found.' + read &&
             /Database is locked/.test(text('#sciLog')) && text('#sciLog').endsWith(read) && errors.length === 0, none + ' / ' + text('#sciLog'));
+        doc.querySelector('#sciCheck').click();
+        await wait(20);
+        check('log: read for an earlier check: says when', /\. It was read for an earlier check: .*\d.*\.$/.test(text('#sciLog')), text('#sciLog'));
         close();
     }
     {

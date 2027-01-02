@@ -173,7 +173,7 @@
             var asked = 0, drawn = 0; // refreshes numbered (the timer's, Stop's): an answer is drawn only if no later one has been
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var last = {}; // the HTML each part was last drawn with, by its id
-            var lost = null; // the session whose Stop… (or form) had the focus: taken with the table by a failed refresh, or by sending its Stop
+            var lost = null; // the session whose Stop… (or form) had the focus: taken with the table by a failed refresh, or by sending its Stop ('' once that is done)
             var EVERY = window.SCI_TEST_SESSIONS_EVERY || 5000;
 
             function q(id) { return page.querySelector('#' + id); }
@@ -530,7 +530,9 @@
                 send.disabled = true;
                 var message = form.querySelector('[data-stopmessage]').value.trim();
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
-                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(null, function (r) {
+                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(function () {
+                    if (lost === id) { lost = ''; } // no session's: the title, as with one that stopped (focusStop), also while it still plays
+                }, function (r) {
                     Dashboard.alert(noAnswer(r) ? 'The server didn\'t answer, so that device may or may not have stopped. The list shows whether it still plays.'
                         : 'That device didn\'t stop: it may have stopped already, or it takes no commands.');
                 }).then(function () {

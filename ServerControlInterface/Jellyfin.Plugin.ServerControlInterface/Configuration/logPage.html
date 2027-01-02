@@ -175,7 +175,7 @@
             var readWith = null;
             var readFilters = null;
             var readDay = null; // the file's Day, or null
-            var began = null; // following: the last entry's offset when it began; what is past it was written since
+            var began = null; // following: the last entry when it began ({ Last, LastMark }); what is past it was written since
             var answered = 0; // the latest list asked for (asking) that was read, or failed
             var trouble = ''; // what the summary says of following: the last follow's failure, when it was the log's
             var timer = null;
@@ -187,6 +187,7 @@
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             // A failed request's words for a 504: LogController's, or a proxy's that waited for the answer in vain.
             var SILENT = ': the log\'s drive or share may be slow, or not answering.';
+            var GONE = 'That log file isn\'t there any more.';
             var UNREAD = ': the log can\'t be read now.';
             var HEADS = ['Time', 'Level', 'Where', 'Message'];
             var LEVELS = {
@@ -270,7 +271,7 @@
             // Following: what was written since it began is marked, in any list read meanwhile (read again, or older).
             function mark(read) {
                 if (began != null && q('sciFollow').checked) {
-                    read.forEach(function (e) { e.fresh = e.Offset > began; });
+                    read.forEach(function (e) { e.fresh = e.Offset > began.Last; });
                 }
                 return read;
             }
@@ -431,8 +432,14 @@
                     nothing('', 'No log files.');
                     return Promise.resolve();
                 }
-                return ApiClient.getJSON(asked).then(function (r) {
+                // Following, with the entry it began at: another file in the place of that one has nothing new since.
+                return ApiClient.getJSON(asked + (began ? '&last=' + began.Last + markOf(began.LastMark) : '')).then(function (r) {
                     if (mine !== asking) { return; }
+                    if (r && r.Gone) {
+                        nothing('<p class="sciError">' + GONE + '</p>', '');
+                        return newDay(mine, r.Newest);
+                    }
+                    if (r && r.Replaced) { began = null; }
                     answered = mine;
                     entries = mark(list(r && r.Entries));
                     more = !!(r && r.More);
@@ -459,6 +466,7 @@
                 return ApiClient.getJSON(readWith + '&before=' + last.Offset + markOf(last.Mark)).then(function (r) {
                     // Only onto the list it was asked for: a filter changed meanwhile loads another (asked before or since).
                     if (mine !== asking || entries[entries.length - 1] !== last) { return; }
+                    if (r && r.Gone) { q('sciOlderFailed').textContent = GONE; return; }
                     if (r && r.Replaced) { return again(); }
                     var added = mark(list(r && r.Entries)), shown = entries.length;
                     entries = entries.concat(added);
@@ -488,7 +496,7 @@
                     if (document.hidden || answered !== asking) { follow(); return; }
                     // No list (its read failed): read it again, then go on from there.
                     if (!at) { load().then(follow, follow); return; }
-                    if (began == null) { began = at.Last; }
+                    if (began == null) { began = { Last: at.Last, LastMark: at.LastMark }; }
                     var mine = asking, from = at.Last, n = ++followAsked;
                     // Only onto the list it was asked from (no other asked for since, nor the page left), and not after a newer
                     // one's answer: two can be out (one slower than EVERY, a dropped answer scheduling the next), and the older,

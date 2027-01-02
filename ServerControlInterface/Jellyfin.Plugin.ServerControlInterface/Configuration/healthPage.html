@@ -299,7 +299,8 @@
                 // can't be told, as a log can end, go on elsewhere or change its format without a trace.
                 var read = '<div class="fieldDescription">Looks at the last 24 hours of Jellyfin\'s log, in its usual format: at most the last 4 MB of a file, 16 MB in all. ' +
                     (report.LogNewestUtc ? 'The newest entry it read is from ' + esc(when(report.LogNewestUtc)) + '.'
-                        : 'It found no entry to read: Jellyfin may log only errors, somewhere else or in another format, or the files can\'t be read.') + '</div>';
+                        : 'It found no entry to read: Jellyfin may log only errors, somewhere else or in another format, or the files can\'t be read.') +
+                    (report.LogReadUtc ? ' It was read for an earlier check: ' + esc(when(report.LogReadUtc)) + '.' : '') + '</div>';
                 q('sciLog').innerHTML = (groups.length
                     ? panel(table(['Last', 'Times', 'Where', 'Message'], groups.map(function (g) {
                         return [esc(when(g.LastUtc)), esc(String(g.Count)), esc(g.Source),

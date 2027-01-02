@@ -452,8 +452,8 @@ run(async () => {
         close();
     }
     {
-        // Stop playback sent and done, the focus lost with its disabled button: on that session's Stop… while it still plays,
-        // then, with the last session gone, on the Playing title.
+        // Stop playback sent and done, the focus lost with its disabled button: on the Playing title, not on that session's
+        // Stop… while it still plays (Enter pressed once too often would stop it again), and there with the last session gone.
         const alone = Object.assign({}, full, { Sessions: [full.Sessions[0]] });
         const { w, doc, errors, close } = await open([alone, alone, Object.assign({}, full, { Sessions: [] })], { every: 300 });
         doc.querySelector('[data-stop="s1"]').click();
@@ -461,9 +461,9 @@ run(async () => {
         doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
         loseFocus(doc);
         await until(() => !doc.querySelector('[data-stopform]'), 500);
-        const still = doc.activeElement === doc.querySelector('[data-stop="s1"]');
+        const title = doc.querySelector('#sciPlayingTitle'), still = !!doc.querySelector('[data-stop="s1"]') && doc.activeElement === title;
         await until(() => /Nobody is playing/.test(doc.querySelector('#sciPlaying').textContent), 500);
-        check('stop done: the focus on that session\'s Stop… while it still plays, then on the Playing title', still && doc.activeElement === doc.querySelector('#sciPlayingTitle') && errors.length === 0,
+        check('stop done: the focus on the Playing title, while that session still plays and after', still && doc.activeElement === title && errors.length === 0,
             still + ' ' + doc.activeElement.outerHTML.slice(0, 100));
         close();
     }

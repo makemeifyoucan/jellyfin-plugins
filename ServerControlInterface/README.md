@@ -399,7 +399,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Shutdown` (POST), `Sessions`,
   `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Updates`, `Backups` (GET, POST),
   `Backups/{id}` (DELETE), `Backups/{id}/File`, `Backups/Upload` (POST, a copy's zip as base64 text), `Log/Files`, `Log` (`file`, `level`, `q`,
-  `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
+  `before`, `after`, `limit`; `last` and `mark`, an entry known from before, to be told when the file was replaced), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Playback through a restart (*Playback during a restart*) is a check in front of Jellyfin's own request handling too:
   the start of each request's path. A stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download` or

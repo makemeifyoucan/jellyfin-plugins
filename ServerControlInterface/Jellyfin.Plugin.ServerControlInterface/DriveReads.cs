@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.ServerControlInterface;
 /// silent one: each read says when it hears from it (the Action it is given), and goes on for as long as it does.
 /// Once a read of a thing was given up on, another of the same is begun only when as long again has passed as the drive had
 /// been silent when the last was, or <see cref="Longest"/>, until one ends, however it ends. So the threads left stay few
-/// (for each thing read, about ten in the first two hours, then one an hour), and a share mounted anew, whose old calls
+/// (for each thing read, those asked for before the first was given up on, about ten in two hours, then one an hour), and a share mounted anew, whose old calls
 /// never return, is still read again. What a read hears on the way doesn't end the wait for others: it may be the system's
 /// own copy of a folder or a file's size.
 /// </summary>

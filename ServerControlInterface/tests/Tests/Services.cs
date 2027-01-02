@@ -435,19 +435,19 @@ static class Services
         // The Server log page's requests: 504 when the drive is silent, for the files and for a file.
         var silent = LogApi(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), new DriveReads { Silence = silence });
         var files = (await silent.Files()).Result as ObjectResult;
-        var file = (await silent.Read("log_20261207.log", null, null, null, null, null, null)).Result as ObjectResult;
+        var file = (await silent.Read("log_20261207.log", null, null, null, null, null, null, null)).Result as ObjectResult;
         check("log: a drive that doesn't answer: 504 for the files and for a file", files?.StatusCode == 504 && file?.StatusCode == 504, $"{files?.StatusCode} {file?.StatusCode}");
         answer.Set();
 
         // One that can't be read, or not listed (here a link to itself): said, as an empty folder would be nothing wrong.
         var denied = LogApi(LogAsked(root, () => throw new UnauthorizedAccessException("denied")));
         var deniedFiles = (await denied.Files()).Result as ObjectResult;
-        var deniedFile = (await denied.Read("log_20261207.log", null, null, null, null, null, null)).Result as ObjectResult;
+        var deniedFile = (await denied.Read("log_20261207.log", null, null, null, null, null, null, null)).Result as ObjectResult;
         var unlisted = TwoCopies.PathsIn(Path.Combine(root, "unlisted"));
         Directory.CreateDirectory(Path.GetDirectoryName(unlisted.LogDirectoryPath) ?? root);
         Directory.CreateSymbolicLink(unlisted.LogDirectoryPath, unlisted.LogDirectoryPath);
         var unlistedFiles = (await LogApi(unlisted).Files()).Result as ObjectResult;
-        var unlistedFile = (await LogApi(unlisted).Read("log_20261207.log", null, null, null, null, null, null)).Result as ObjectResult;
+        var unlistedFile = (await LogApi(unlisted).Read("log_20261207.log", null, null, null, null, null, null, null)).Result as ObjectResult;
         var noFolder = (await LogApi(TwoCopies.PathsIn(Path.Combine(root, "no-folder"))).Files()).Value;
         check("log: a folder or file that can't be read: 500, for the files too; one that isn't there has no files",
             deniedFiles?.StatusCode == 500 && deniedFile?.StatusCode == 500 && unlistedFiles?.StatusCode == 500 && unlistedFile?.StatusCode == 500 && noFolder is { Length: 0 },
@@ -476,9 +476,9 @@ static class Services
         var stays = LogReader.Newest(Listed("own.log"), "own.log");
         check("log: a file whose size can't be read is listed without it, and is still the newest, or the one followed",
             string.Join(",", today.Select(f => f.Name + "=" + f.Size).Order()) == "log_20261206.log=2,log_20261207.log=" && newest == "log_20261207.log" && stays == "own.log", $"{string.Join(",", today.Select(f => f.Name + f.Size))} {newest} {stays}");
-        var odd = (await denied.Read("a\0.log", null, null, null, null, null, null)).Result as BadRequestObjectResult;
-        var longName = (await LogApi(TwoCopies.PathsIn(root)).Read(new string('é', 200) + ".log", null, null, null, null, null, null)).Result;
-        check("log: a name no file can have is refused, or not there", odd is not null && longName is NotFoundResult, $"{odd} {longName}");
+        var odd = (await denied.Read("a\0.log", null, null, null, null, null, null, null)).Result as BadRequestObjectResult;
+        var longName = (await LogApi(TwoCopies.PathsIn(root)).Read(new string('é', 200) + ".log", null, null, null, null, null, null, null)).Value;
+        check("log: a name no file can have is refused, or not there", odd is not null && longName is { Gone: true }, $"{odd} {longName}");
 
         // Over the API too: the file put in its place answers Replaced to the mark of an entry of the one before.
         var folder = Directory.CreateDirectory(TwoCopies.PathsIn(root).LogDirectoryPath).FullName;
@@ -486,16 +486,16 @@ static class Services
         var at = new DateTime(2026, 12, 7, 8, 0, 0, DateTimeKind.Utc);
         File.WriteAllText(path, Error(at, "INF", "one") + Error(at, "INF", "two"));
         var api = LogApi(TwoCopies.PathsIn(root));
-        var page = (await api.Read("log_20261207.log", null, null, null, null, null, null)).Value;
-        var same = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark)).Value;
+        var page = (await api.Read("log_20261207.log", null, null, null, null, null, null, null)).Value;
+        var same = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark, null)).Value;
         File.WriteAllText(path, string.Concat(Enumerable.Range(0, 9).Select(i => Error(at, "INF", "new" + i))));
-        var replaced = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark)).Value;
-        var gone = (await api.Read("log_20261206.log", null, null, null, 0, null, "m")).Value;
+        var replaced = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark, null)).Value;
+        var gone = (await api.Read("log_20261206.log", null, null, null, 0, null, "m", null)).Value;
         check("log: following a file that is gone names the newest", gone is { Gone: true, Newest: "log_20261207.log" }, gone?.Newest);
-        var missing = (await api.Read("log_20261208.log", null, null, null, null, null, null)).Result;
-        var path2 = (await api.Read("../config/system.xml", null, null, null, null, null, null)).Result;
+        var missing = (await api.Read("log_20261208.log", null, null, null, null, null, null, null)).Value;
+        var path2 = (await api.Read("../config/system.xml", null, null, null, null, null, null, null)).Result;
         check("log: following says when another file was put in its place, a larger one too", same is { Replaced: false, Newest: "log_20261207.log" } && replaced is { Replaced: true } && replaced.Size > page?.Size, $"{same?.Replaced} {replaced?.Replaced}");
-        check("log: a file that isn't there, and a path, are refused", missing is NotFoundResult && path2 is BadRequestObjectResult, $"{missing} {path2}");
+        check("log: a file that isn't there is said to be gone, and a path refused", missing is { Gone: true, Newest: "log_20261207.log" } && path2 is BadRequestObjectResult, $"{missing?.Newest} {path2}");
     }
 
     private static async Task HealthChecks(Action<string, bool, string?> check, string root)
@@ -575,7 +575,7 @@ static class Services
         var readMeanwhile = await slow.CheckAsync();
         check("health: a log on a slow drive: the look says it is still being read, and the next one has it, without reading it again",
             stillReading.LogTimedOut && stillReading.LogSlow && stillReading.Findings.Single(f => f.Area == "Log").Text.StartsWith("The server's log is still being read", StringComparison.Ordinal)
-            && !readMeanwhile.LogTimedOut && readMeanwhile.LogErrors.Single().Message == "on a slow drive" && asksBefore == 2 && slowReads == asksBefore,
+            && !readMeanwhile.LogTimedOut && readMeanwhile.LogReadUtc < readMeanwhile.CheckedUtc && readMeanwhile.LogErrors.Single().Message == "on a slow drive" && asksBefore == 2 && slowReads == asksBefore,
             $"first timed out={stillReading.LogTimedOut} slow={stillReading.LogSlow}; then timed out={readMeanwhile.LogTimedOut} errors={readMeanwhile.LogErrors.Count} reads={asksBefore}/{slowReads}");
 
         // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
@@ -995,9 +995,9 @@ static class Services
             File.SetLastWriteTimeUtc(file, now.AddMinutes(2));
         }
 
-        var followed = (await logApi.Read($"log_{day}.log", null, null, null, 0, null, null)).Value;
-        var read = (await logApi.Read($"log_{day}.log", null, null, null, null, null, null)).Value;
-        var newest = (await logApi.Read(null, null, null, null, null, null, null)).Value;
+        var followed = (await logApi.Read($"log_{day}.log", null, null, null, 0, null, null, null)).Value;
+        var read = (await logApi.Read($"log_{day}.log", null, null, null, null, null, null, null)).Value;
+        var newest = (await logApi.Read(null, null, null, null, null, null, null, null)).Value;
         check("log: a follow names the newest server log, a conversion's, a recording's or an app's newer log not counted; a plain read names none; no file reads the newest",
             followed?.Newest == $"log_{day}_002.log" && read is { Newest: null } && newest?.File == $"log_{day}_002.log",
             $"{followed?.Newest} / {read?.Newest} / {newest?.File}");

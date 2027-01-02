@@ -475,6 +475,7 @@ public sealed class HealthService : IHostedService, IDisposable
         report.LogErrors = read.Groups.Take(50).ToList();
         report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
         report.LogNewestUtc = read.NewestUtc;
+        report.LogReadUtc = read.DoneUtc < report.CheckedUtc ? read.DoneUtc : null;
     }
 
     // A run as it begins, the result of the one before it still there (12.4's ScheduledTaskWorker.cs:302-318): a task's
