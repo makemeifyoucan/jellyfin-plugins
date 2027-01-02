@@ -192,7 +192,7 @@ def main():
         MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n')
         for tag, title, zip_path, notes in new:
             print(f'Release to create: {tag}\n  gh release create {tag} {zip_path.relative_to(ROOT)} --repo {repo} '
-                  f'--target <head commit> --title "{title}" --notes-file {notes.relative_to(ROOT)} --prerelease')
+                  f'--target <full head SHA> --title "{title}" --notes-file {notes.relative_to(ROOT)} --prerelease')
         if images:
             print('manifest.json: new picture for ' + ', '.join(images) + ' (shown once it is on the main branch)')
         if not new and not images:

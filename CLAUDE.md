@@ -221,8 +221,8 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
    stop. Otherwise **write a test that fails on the old code** (*Common commands*).
 4. **Act only on your own players and elements** (`docs/players.md`).
 5. **Run the live check alone.**
-6. **Record it:** the ledger entry, a `release` item with the device steps (the release moves them to the device
-   checklist), and the other plugin's copy if needed.
+6. **Record it:** the ledger entry, a `release` item with the device steps a checklist takes (*Plugin TODOs*;
+   the release moves them there), and the other plugin's copy if needed.
 7. **Search for the same mistake** elsewhere in your plugin.
 
 **An idea** (a question whose answer isn't known) starts when the user picks it:
@@ -274,10 +274,9 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
   merge?" (`docs/reviews.md` *The question at the end*). Push nothing before the yes. A release follows *Releasing*
   instead.
 - Every release, before `./build.sh --manifest --release`: a review of its own, by the same rounds, of all it ships
-  (the plugin's changes since its last release's tag), whatever its batches' reviews read. `/security-review` comes
-  first, when C# changed (`docs/reviews.md` *A release's security review*), and the live checks with every plugin
-  installed before the final round (README *Releasing*, step 1). For a first release, the whole plugin's review is this
-  one.
+  (the plugin's changes since its last release's tag), whatever its batches' reviews read. README *Releasing*, step 1,
+  says where its security review and its live checks with every plugin come. For a first release, the whole plugin's
+  review is this one.
 - A plan, or another document outside a batch: its own review (`docs/reviews.md`), only when the user asks.
 - The whole plugin's review (`docs/reviews.md`): before its first release, after a batch over 1,000 lines, and when the
   user asks.
@@ -317,7 +316,7 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
   `merge_method=merge` and `sha=$(git rev-parse HEAD)`.
 - `./build.sh --manifest --release <Folder>` once per version. Never `--replace` a published version.
 - After merging: check `main` (README *Releasing*, step 8), move the shipped items' device steps to their device
-  checklists, close the shipped items, mark their ledger entries `fixed` with `fix` and `since`, fast-forward the
+  checklists (those a checklist takes: *Plugin TODOs*), close the shipped items, mark their ledger entries `fixed` with `fix` and `since`, fast-forward the
   branch.
 - Put Jellyfin issue numbers in code spans in pull request text (`` `jellyfin-web #1234` ``).
 

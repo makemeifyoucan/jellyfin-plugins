@@ -25,7 +25,7 @@ For code, tests, tools and docs alike:
    errors hang on the order of presses, requests or events, a script that runs every order of them against the tests'
    fakes comes before the next round: keep it with the tests when it is quick. Code can also be replaced by the first
    two choices of `CLAUDE.md` *Which kind of fix*, in a fix with a failing test where the behaviour changes. Commit the
-   fix and the replacement before that round's other fixes, what the script finds among them. Before the final round,
+   fix, then the replacement, then that round's other fixes and those of what the script finds. Before the final round,
    the next fix round starts after the replacement. The final round, or after it the extra round, sees them with the
    rest. A redesign is not this: it becomes an item, or a question for the user (for a limit, always the question).
 
@@ -64,8 +64,9 @@ For code, tests, tools and docs alike:
 
 ## A release's security review
 
-Once per release, when its range (below) has C#: `/security-review`, before round 1, so that every round and the live
-checks see its fixes, and none comes after the final build.
+Once per release, when its range (below) has C#: `/security-review`, before round 1 (and after
+`/simplify`, when the release brings a batch of its own), so that every round and the live checks see its fixes, and
+none comes after the final build.
 - The command shows what the branch has and `origin/HEAD` doesn't, and most of what a release ships is on `main`
   already. So its sub-task reads this diff in place of the one shown, made in the repository's root and saved to a file:
   `git diff <from> HEAD -- ':(glob)<Folder>/Jellyfin.Plugin.<Folder>/**/*.cs'`. An empty one means no security review,

@@ -105,7 +105,7 @@ Each plugin is built, tested and run on its own while it is worked on: `--plugin
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
 with `--plugin` they leave it out. The tests of the repository's own tools are then skipped when they already passed, in
 any worktree, with the files outside the plugins' folders, Node.js, .NET and the programs they use as they are. All the
-plugins come together only in the final check before a release (*Releasing*, step 2), so a release is seen working
+plugins come together only before a release (*Releasing*, steps 1 and 2), so a release is seen working
 beside the others, and in `tools/dev-check.sh` on Jellyfin's next version (below).
 
 ### A script in parts
@@ -136,7 +136,7 @@ node tools/live-pages.js out                          # the installed plugins' s
 ./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin installed: is the bug Jellyfin's own?
-./tools/live-server.sh                                # every plugin installed: the final check before a release
+./tools/live-server.sh                                # every plugin installed: before a release
 ./tools/live-server.sh stop
 ```
 
@@ -161,8 +161,8 @@ lines (`CLAUDE.md`, *Scripts every device loads*). It also prints the script's t
 wrappers), held to a budget with `--total`; `--init <file>` runs a plugin's own set-up in the page first (every feature
 on, say), and `--init-module <file>` does the same from a Node module that works the set-up out first: it exports
 `page`, the function the page runs, and `arg`, what `page` is called with or a function that returns it (the fix ids
-read from the plugin's script, say). It runs with the plugin alone, or with `--together` and every plugin installed in
-the final check before a release.
+read from the plugin's script, say). It runs with the plugin alone, or with `--together` and every plugin installed
+before a release (*Releasing*, step 1).
 `live-media.py` gives the server something to play: short files made with ffmpeg under `/tmp/jellyfin-live/media`
 (movies, among them one with an external subtitle and one mkv with two audio tracks; a series of six 8 s episodes; an
 album; DogEar's three books, one an `.m4b` with chapters; with `--sets` naming `livetv`, 24 channels and a guide with
@@ -234,11 +234,11 @@ plugin's zip as its asset. A release goes through a pull request, and the GitHub
 request is merged, so `main`'s `manifest.json` never lists a version Jellyfin can't download yet:
 
 1. On a branch, bump the version: `build.yaml` (with a changelog line) and the csproj. Then the release's reviews
-   (`docs/reviews.md`): the security review first, when C# changed, then the rounds. Before the final round, a release
-   that changes a page, a device script or what the server adds to jellyfin-web is checked live with every plugin
-   installed: `./build.sh`, then `./tools/live-server.sh` and the plugin's live scripts, inside the build lock
-   (*Checking the plugins in a real Jellyfin*). A plugin's file calls this the final check's live part. After the
-   reviews, read the changelog line again: they can have changed what it says.
+   (`docs/reviews.md`): the security review first, when its section asks for one, then the rounds. Before the final
+   round, or before step 2 when round 1 ends the review, every release is checked live with every plugin installed:
+   `./build.sh`, then `./tools/live-server.sh` and the live scripts the plugin's `CLAUDE.md` names, and at least
+   `tools/live-pages.js`, inside the build lock (*Checking the plugins in a real Jellyfin*). A plugin's file calls this
+   the final check's live part. After the reviews, read the changelog line again: they can have changed what it says.
 2. The final check, every plugin built and tested together: `./build.sh --manifest --release <Folder>` (one `--release`
    for each plugin released) builds them all, runs every test (the side-by-side ones included), adds the new version to
    `manifest.json`, and writes the zip and its release notes to `artifacts/`.
@@ -252,7 +252,7 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 4. Open a pull request.
 5. Create the GitHub release at the pull request's head commit, not `main`, with exactly that zip (its MD5 is in
    `manifest.json`) and the notes, as a pre-release:
-   `gh release create <tag> artifacts/<zip> --target <head commit> --title "<Name> <version>" --notes-file
+   `gh release create <tag> artifacts/<zip> --target <full head SHA> --title "<Name> <version>" --notes-file
    artifacts/<tag>.notes.md --prerelease`. On the website, a link fills the form in:
    `https://github.com/<owner>/<repository>/releases/new?tag=<tag>&target=<branch>&title=<title>&prerelease=1&body=<notes>`,
    each value URL-encoded (a `/` as `%2F`). Without `target` the release is made on `main`, and has to be deleted with
