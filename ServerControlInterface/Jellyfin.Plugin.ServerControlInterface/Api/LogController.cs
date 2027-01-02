@@ -33,18 +33,11 @@ public sealed class LogController : ControllerBase
 
     /// <summary>The log files, newest first. 504 when the drive or share they are on doesn't answer.</summary>
     [HttpGet("Log/Files")]
-    public async Task<ActionResult<LogFileLine[]>> Files()
+    public Task<ActionResult<LogFileLine[]>> Files()
     {
         Response.Headers.CacheControl = "no-store";
         var paths = _paths; // the read holds on to these alone: one on a silent drive would keep this request's controller
-        try
-        {
-            return await _drives.ReadAsync("log files", heard => LogReader.Ordered(LogReader.Files(paths.LogDirectoryPath, _ => true, heard)).ToArray()).ConfigureAwait(false);
-        }
-        catch (DriveSilentException ex)
-        {
-            return Silent(ex);
-        }
+        return Answer("log files", heard => LogReader.Ordered(LogReader.Files(paths.LogDirectoryPath, _ => true, heard)).ToArray());
     }
 
     /// <summary>
@@ -67,7 +60,7 @@ public sealed class LogController : ControllerBase
         }
 
         var paths = _paths; // as in Files
-        LogPage? ReadFile(Action heard) // null when the file isn't there
+        LogPage? ReadFile(Action heard)
         {
             var name = string.IsNullOrEmpty(file) ? NewestServerLog(paths, heard) : file;
             if (name is null)
@@ -93,24 +86,28 @@ public sealed class LogController : ControllerBase
             return read;
         }
 
+        return await Answer("log " + file, ReadFile).ConfigureAwait(false);
+    }
+
+    // What a read of the log's drive gives; 404 for null. A silent drive is answered (504) as a proxy in front of Jellyfin
+    // answers a request that takes too long: the page says the same of both.
+    private async Task<ActionResult<T>> Answer<T>(string what, Func<Action, T?> read)
+        where T : class
+    {
         try
         {
-            var page = await _drives.ReadAsync("log " + file, ReadFile).ConfigureAwait(false);
-            return page is null ? NotFound() : page;
+            return await _drives.ReadAsync(what, read).ConfigureAwait(false) is { } found ? found : NotFound();
         }
         catch (DriveSilentException ex)
         {
-            return Silent(ex);
+            return Problem(ex.Message, statusCode: 504);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Server Control Interface: couldn't read {File}", file ?? "the newest log");
-            return Problem("The log file couldn't be read.", statusCode: 500);
+            _logger.LogWarning(ex, "Server Control Interface: couldn't read the {What}", what);
+            return Problem("The log couldn't be read.", statusCode: 500);
         }
     }
-
-    // As a proxy in front of Jellyfin answers a request that takes too long: the page says the same of both.
-    private ObjectResult Silent(DriveSilentException ex) => Problem(ex.Message, statusCode: 504);
 
     /// <summary>
     /// The newest of Jellyfin's own logs, or null. Asked at every follow (every 2 s while a page follows), so the names

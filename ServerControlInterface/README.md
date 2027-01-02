@@ -192,8 +192,8 @@ worst first, each with what to do about it; then the detail:
   5% (for conversions on a Linux RAM disk, tmpfs: under a tenth and a quarter of its size where those are less): the
   database, images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look
   under 5 GB. A library folder that isn't there is a problem (in Docker, usually a volume that didn't mount), and a
-  drive or share that doesn't answer within 10 seconds is said so. A folder whose free space the system doesn't give is
-  named.
+  drive or share that doesn't answer within 10 seconds is said so (one that stays silent is asked again
+  at least once an hour). A folder whose free space the system doesn't give is named.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
   asking for.
 - **Scheduled tasks that failed** the last time they ran, with the error. A task whose last result Jellyfin
@@ -365,7 +365,8 @@ kept together under **Details** rather than spread over many lines.
   the page is open and the tab is in front.
 - A file over 64 MB is read from its end. *Dashboard › Logs* (the link in the intro) has the file as it is.
 - When the drive or share the log is on says nothing for 15 seconds, the page says so instead of loading for good. While it
-  is silent it is asked again only now and then, less often the longer it lasts, and at once again when it answers.
+  is silent it is asked again only now and then, less often the longer it lasts, but at least once an hour: a
+  share mounted anew can take that long to show here. One that only comes back is read again at once.
 - A file that was cut back, or replaced by another, is read afresh as soon as following or **Show older** meets it.
 
 ## Maintenance mode

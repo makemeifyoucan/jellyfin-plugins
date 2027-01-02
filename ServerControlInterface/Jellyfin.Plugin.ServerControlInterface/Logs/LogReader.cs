@@ -42,32 +42,49 @@ public static partial class LogReader
     /// <summary>
     /// The files in the log folder whose names pass <paramref name="keep"/>, each one's size and write time read only then:
     /// from names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed
-    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing. <paramref name="heard"/> is called
-    /// with each answer of the drive's (<see cref="DriveReads"/>).
+    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing. A folder that isn't there has none; one
+    /// that can't be read throws. <paramref name="heard"/> is called with each answer of the drive's (<see cref="DriveReads"/>).
     /// </summary>
-    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action? heard = null)
+    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard)
     {
-        if (!Directory.Exists(dir))
+        IEnumerable<string> paths;
+        try
+        {
+            paths = Directory.EnumerateFiles(dir); // opens the folder; Directory.Exists would say no to one that fails to answer
+        }
+        catch (DirectoryNotFoundException)
         {
             yield break;
         }
 
-        foreach (var path in Directory.EnumerateFiles(dir))
+        foreach (var path in paths)
         {
-            heard?.Invoke();
+            heard();
             var name = Path.GetFileName(path);
             if (!SafeName(name) || !keep(name))
             {
                 continue;
             }
 
-            var file = new FileInfo(path);
-            if (file.Exists) // one read: Exists, Length and the time
+            var line = LineOf(path, name);
+            heard();
+            if (line is not null)
             {
-                yield return FileLine(name, file.Length, file.LastWriteTimeUtc);
+                yield return line;
             }
+        }
+    }
 
-            heard?.Invoke();
+    private static LogFileLine? LineOf(string path, string name)
+    {
+        var file = new FileInfo(path);
+        try
+        {
+            return FileLine(name, file.Length, file.LastWriteTimeUtc); // one read
+        }
+        catch (FileNotFoundException) // FileInfo.Exists would say no to one that couldn't be asked about, too
+        {
+            return null;
         }
     }
 

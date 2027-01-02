@@ -288,16 +288,7 @@ static class Services
     {
         // Not disposed: the storage check's thread may still be inside Wait when it is set.
         var answer = new ManualResetEventSlim();
-        var hung = Fake<ISystemManager>.Of((m, _) =>
-        {
-            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
-            {
-                return null;
-            }
-
-            answer.Wait(TimeSpan.FromSeconds(60));
-            return Storage();
-        });
+        var hung = StorageAsked(() => answer.Wait(TimeSpan.FromSeconds(60)));
         var health = Health(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), NoPlugins, hung, drives: new DriveReads { Silence = HealthService.StorageWait });
         var started = Stopwatch.StartNew();
         try
@@ -325,18 +316,20 @@ static class Services
             return 1;
         }
 
-        async Task<bool> SilentAsync(string what, Func<Action, int> work)
+        // What the read gives, or null when the drive is silent.
+        async Task<int?> AskAsync(DriveReads asked, string what, Func<Action, int> work)
         {
             try
             {
-                await drives.ReadAsync(what, work);
-                return false;
+                return await asked.ReadAsync(what, work);
             }
             catch (DriveSilentException)
             {
-                return true;
+                return null;
             }
         }
+
+        async Task<bool> SilentAsync(string what, Func<Action, int> work) => await AskAsync(drives, what, work) is null;
 
         // Asked again and again for 16 times the silence: begun at 0, then at about 1, 2, 4 and 8 times, or later.
         var started = Stopwatch.StartNew();
@@ -353,8 +346,17 @@ static class Services
 
         check("drive: a read of one that says nothing is given up on once it has been silent long enough", first && gaveUpAfter >= silence - TimeSpan.FromMilliseconds(20), $"{first} after {gaveUpAfter.TotalMilliseconds:0} ms");
         check("drive: asked again and again while it is silent, few reads are begun, each after as long again", all && begun is >= 2 and <= 6 && asks > begun * 3, $"{begun} begun of {asks}");
-        var other = await drives.ReadAsync("b", _ => 2);
+        var other = await drives.ReadAsync("b", _ => 2, TimeSpan.FromSeconds(10)); // enough on a busy machine
         check("drive: another thing is read meanwhile", other == 2, null);
+
+        var capped = new DriveReads { Silence = silence, Longest = silence };
+        begun = 0;
+        for (var asking = Stopwatch.StartNew(); asking.Elapsed < silence * 16; await Task.Delay(5))
+        {
+            await AskAsync(capped, "a", Hang);
+        }
+
+        check("drive: silent for long, it is still asked again each time the longest wait has passed", begun is >= 8 and <= 17, $"{begun} begun");
 
         // The share mounted anew: the reads from before never return, but one begun since does, and then each is read at once.
         var again = false;
@@ -367,21 +369,12 @@ static class Services
         var atOnce = !await SilentAsync("a", _ => 1) && !await SilentAsync("a", _ => 1);
         check("drive: one that answers again while the old reads still wait is read again, then each time asked", again && atOnce && !answer.IsSet, $"{again} {atOnce}");
 
-        var slow = await drives.ReadAsync("c", heard =>
-        {
-            for (var i = 0; i < 10; i++)
-            {
-                Thread.Sleep(50);
-                heard();
-            }
-
-            return 3;
-        });
-        check("drive: one that is slow but goes on answering is read to the end", slow == 3, null);
+        // A failure is an answer too: a silence after it starts from nothing, whatever still waits from the one before.
+        await SilentAsync("f", Hang);
         string? failure = null;
         try
         {
-            await drives.ReadAsync<int>("d", _ => throw new IOException("unreadable"));
+            await drives.ReadAsync<int>("f", _ => throw new IOException("unreadable"));
         }
         catch (IOException ex)
         {
@@ -389,6 +382,23 @@ static class Services
         }
 
         check("drive: a read that fails says why, not that the drive is silent", failure == "unreadable", failure);
+        await Task.Delay(silence * 3);
+        await SilentAsync("f", Hang);
+        begun = 0;
+        await SilentAsync("f", Hang);
+        check("drive: silent anew after a read that failed, it is asked again as soon as the first time", begun == 1, $"{begun}");
+
+        var slow = await AskAsync(new DriveReads { Silence = TimeSpan.FromSeconds(1) }, "c", heard =>
+        {
+            for (var i = 0; i < 15; i++)
+            {
+                Thread.Sleep(100);
+                heard();
+            }
+
+            return 3;
+        });
+        check("drive: one that is slow but goes on answering is read to the end", slow == 3, $"{slow}");
 
         // The Server log page's requests: 504 when the drive is silent, for the files and for a file.
         var silent = LogApi(LogAsked(root, () => answer.Wait(TimeSpan.FromSeconds(60))), new DriveReads { Silence = silence });
@@ -397,19 +407,32 @@ static class Services
         check("log: a drive that doesn't answer: 504 for the files and for a file", files?.StatusCode == 504 && file?.StatusCode == 504, $"{files?.StatusCode} {file?.StatusCode}");
         answer.Set();
 
+        // One that can't be read, or not listed (here a link to itself): said, as an empty folder would be nothing wrong.
+        var denied = LogApi(LogAsked(root, () => throw new UnauthorizedAccessException("denied")));
+        var deniedFiles = (await denied.Files()).Result as ObjectResult;
+        var deniedFile = (await denied.Read("log_20261207.log", null, null, null, null, null, null)).Result as ObjectResult;
+        var unlisted = TwoCopies.PathsIn(Path.Combine(root, "unlisted"));
+        Directory.CreateDirectory(Path.GetDirectoryName(unlisted.LogDirectoryPath) ?? root);
+        Directory.CreateSymbolicLink(unlisted.LogDirectoryPath, unlisted.LogDirectoryPath);
+        var unlistedFiles = (await LogApi(unlisted).Files()).Result as ObjectResult;
+        var noFolder = (await LogApi(TwoCopies.PathsIn(Path.Combine(root, "no-folder"))).Files()).Value;
+        check("log: a folder or file that can't be read: 500, for the files too; one that isn't there has no files",
+            deniedFiles?.StatusCode == 500 && deniedFile?.StatusCode == 500 && unlistedFiles?.StatusCode == 500 && noFolder is { Length: 0 },
+            $"{deniedFiles?.StatusCode} {deniedFile?.StatusCode} {unlistedFiles?.StatusCode} {noFolder?.Length}");
+
         // Over the API too: the file put in its place answers Replaced to the mark of an entry of the one before.
         var folder = Directory.CreateDirectory(TwoCopies.PathsIn(root).LogDirectoryPath).FullName;
         var path = Path.Combine(folder, "log_20261207.log");
         var at = new DateTime(2026, 12, 7, 8, 0, 0, DateTimeKind.Utc);
         File.WriteAllText(path, Error(at, "INF", "one") + Error(at, "INF", "two"));
         var api = LogApi(TwoCopies.PathsIn(root));
-        var page = (await api.Read("log_20261207.log", null, null, null, null, null, null)).Value!;
-        var same = (await api.Read("log_20261207.log", null, null, null, page.Last, null, page.LastMark)).Value!;
+        var page = (await api.Read("log_20261207.log", null, null, null, null, null, null)).Value;
+        var same = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark)).Value;
         File.WriteAllText(path, string.Concat(Enumerable.Range(0, 9).Select(i => Error(at, "INF", "new" + i))));
-        var replaced = (await api.Read("log_20261207.log", null, null, null, page.Last, null, page.LastMark)).Value!;
+        var replaced = (await api.Read("log_20261207.log", null, null, null, page?.Last, null, page?.LastMark)).Value;
         var missing = (await api.Read("log_20261208.log", null, null, null, null, null, null)).Result;
         var path2 = (await api.Read("../config/system.xml", null, null, null, null, null, null)).Result;
-        check("log: following says when another file was put in its place, a larger one too", !same.Replaced && same.Newest == "log_20261207.log" && replaced.Replaced && replaced.Size > page.Size, $"{same.Replaced} {replaced.Replaced}");
+        check("log: following says when another file was put in its place, a larger one too", same is { Replaced: false, Newest: "log_20261207.log" } && replaced is { Replaced: true } && replaced.Size > page?.Size, $"{same?.Replaced} {replaced?.Replaced}");
         check("log: a file that isn't there, and a path, are refused", missing is NotFoundResult && path2 is BadRequestObjectResult, $"{missing} {path2}");
     }
 
@@ -419,16 +442,10 @@ static class Services
         // thread of its own for as long as it hangs.
         var calls = 0;
         using var answer = new ManualResetEventSlim();
-        var hung = Fake<ISystemManager>.Of((m, _) =>
+        var hung = StorageAsked(() =>
         {
-            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
-            {
-                return null;
-            }
-
             Interlocked.Increment(ref calls);
             answer.Wait(TimeSpan.FromSeconds(30));
-            return Storage();
         });
         var health = Health(TwoCopies.PathsIn(root), NoPlugins, hung);
         var first = health.CheckAsync();
@@ -437,6 +454,11 @@ static class Services
         var reports = await Task.WhenAll(first, second);
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
+
+        // Jellyfin's storage call is one, silent until it has asked every disk, asleep perhaps: longer than a drive may be otherwise.
+        var waking = StorageAsked(() => Thread.Sleep(600));
+        var woken = await Health(TwoCopies.PathsIn(root), NoPlugins, waking, drives: new DriveReads { Silence = TimeSpan.FromMilliseconds(200) }).CheckAsync(false);
+        check("health: a storage check that takes longer than a drive may be silent is waited for", !woken.StorageTimedOut, null);
 
         // A read of the log that hangs may do so for good (its share mounted anew meanwhile), so once its drive has been silent
         // for long enough, a look reads it itself.
@@ -448,7 +470,7 @@ static class Services
             {
                 logAnswer.Wait(TimeSpan.FromSeconds(30));
             }
-        }), NoPlugins, NoStorage, drives: new DriveReads { Silence = TimeSpan.FromMilliseconds(200) });
+        }), NoPlugins, NoStorage, drives: new DriveReads { Silence = TimeSpan.FromMilliseconds(500) });
         var gaveUp = await remounted.CheckAsync();
         var afterwards = await remounted.CheckAsync();
         check("health: a look after one whose read of the log hangs for good reads the log itself", gaveUp.LogTimedOut && !gaveUp.LogSlow && !afterwards.LogTimedOut && !logAnswer.IsSet,
@@ -508,16 +530,10 @@ static class Services
                 logSawStorage = storageAsked.Wait(TimeSpan.FromSeconds(5));
             }
         });
-        var waitsForLog = Fake<ISystemManager>.Of((m, _) =>
+        var waitsForLog = StorageAsked(() =>
         {
-            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
-            {
-                return null;
-            }
-
             storageAsked.Set();
             storageSawLog = logAsked.Wait(TimeSpan.FromSeconds(5));
-            return Storage();
         });
         var overlapped = await Health(askingPaths, NoPlugins, waitsForLog).CheckAsync();
         check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", logSawStorage && storageSawLog && !overlapped.StorageTimedOut, $"the log saw the storage check begin: {logSawStorage}, the storage check saw the log: {storageSawLog}");
@@ -866,16 +882,7 @@ static class Services
         check("alerts: when a task's failures couldn't be saved, the next check saves them", unsaved is not null && savedLater == unsaved, $"{unsaved} {savedLater}");
         // The storage asked for once a check: counted, whether the check every few minutes ran shows.
         var storageLooks = 0;
-        var countingStorage = Fake<ISystemManager>.Of((m, _) =>
-        {
-            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
-            {
-                return null;
-            }
-
-            Interlocked.Increment(ref storageLooks);
-            return Storage();
-        });
+        var countingStorage = StorageAsked(() => Interlocked.Increment(ref storageLooks));
         var unwatched = Health(TwoCopies.PathsIn(root), withBroken, countingStorage);
         Plugin.Config.HealthAlerts = false;
         try
@@ -1704,6 +1711,18 @@ static class Services
             return m.Invoke(paths, a);
         });
     }
+
+    // No folders; `asked` runs as the storage is asked for.
+    private static ISystemManager StorageAsked(Action asked) => Fake<ISystemManager>.Of((m, _) =>
+    {
+        if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+        {
+            return null;
+        }
+
+        asked();
+        return Storage();
+    });
 
     // An entry as Jellyfin writes it to its log.
     private static string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";

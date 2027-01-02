@@ -342,12 +342,51 @@ run(async () => {
         const said = doc.querySelector('#sciEntries').textContent;
         server.read = read;
         await until(() => rows().length === 2, 500);
-        check('a drive that doesn\'t answer: says so; read once it does, following', said === 'Couldn\'t read the log: the drive or share it is on may be slow, or not answering.' && rows().length === 2, said);
+        check('a drive that doesn\'t answer: says so; read once it does, following', said === 'Couldn\'t read the log: the log\'s drive or share may be slow, or not answering.' && rows().length === 2, said);
         server.read = () => Promise.reject({ status: 504 });
         doc.querySelector('#SciLogPage').dispatchEvent(new w.Event('pageshow'));
         await wait(20);
-        check('a drive that doesn\'t answer: says so of the files too', doc.querySelector('#sciEntries').textContent === 'Couldn\'t list the log files: the drive or share it is on may be slow, or not answering.' &&
+        check('a drive that doesn\'t answer: says so of the files too', doc.querySelector('#sciEntries').textContent === 'Couldn\'t list the log files: the log\'s drive or share may be slow, or not answering.' &&
             errors.length === 0, doc.querySelector('#sciEntries').textContent);
+        close();
+    }
+    {
+        // The same while a list is shown: Show older and the summary of a list followed say so, until it answers again.
+        const server = makeServer();
+        const { doc, w, errors, rows, close } = await open(server);
+        const read = server.read, said = () => doc.querySelector('#sciSummary').textContent;
+        server.read = () => Promise.reject({ status: 504 });
+        doc.querySelector('#sciOlder').click();
+        await wait(20);
+        const older = doc.querySelector('#sciOlderFailed').textContent;
+        server.read = read;
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.read = () => Promise.reject({ status: 504 });
+        await until(() => /not answering/.test(said()), 500);
+        const silent = said(), before = follows(server).length;
+        server.read = () => Promise.reject({ status: 503 });
+        await until(() => follows(server).length >= before + 3, 500);
+        const restarting = said();
+        server.read = read;
+        await until(() => !/not answering/.test(said()), 500);
+        check('Show older, a drive that doesn\'t answer: says so', older === 'Couldn\'t read older entries: the log\'s drive or share may be slow, or not answering. Try again.', older);
+        check('follow, a drive that doesn\'t answer: the summary says so, the rows stay, until it answers', silent === 'The newest 2 entries. Following: the log\'s drive or share may be slow, or not answering.' &&
+            restarting === silent && said() === 'The newest 2 entries. Following: new entries come in at the top.' && rows().length === 2 && errors.length === 0, [silent, restarting, said()].join(' / '));
+        close();
+    }
+    {
+        // The files couldn't be listed as the page opened: a level picked since lists them again, rather than say there are none.
+        const server = makeServer();
+        server.fails = true;
+        const { doc, w, errors, rows, close } = await open(server);
+        await wait(20);
+        server.fails = false;
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await until(() => rows().length === 2, 500);
+        check('the files failed to be listed: a level picked lists them again', doc.querySelector('#sciFile').value === today && rows().length === 2 && errors.length === 0, doc.querySelector('#sciEntries').textContent + doc.querySelector('#sciSummary').textContent);
         close();
     }
     {

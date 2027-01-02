@@ -177,12 +177,15 @@
             var readDay = null; // the file's Day, or null
             var began = null; // following: the last entry's offset when it began; what is past it was written since
             var answered = 0; // the latest list asked for (asking) that was read, or failed
+            var stalled = false; // the last follow was answered that the log's drive is silent: the summary says so
             var timer = null;
             var searchTimer = null;
             var asking = 0; // the latest request: answers to older ones are dropped
             var followAsked = 0, followTaken = 0; // follows numbered: an answer older than one taken is dropped
             var listing = 0, listed = 0; // the files listed, numbered: an answer older than a list already read is dropped
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
+            // A failed request's words for a 504: LogController's, or a proxy's that waited for the answer in vain.
+            var SILENT = ': the log\'s drive or share may be slow, or not answering.';
             var HEADS = ['Time', 'Level', 'Where', 'Message'];
             var LEVELS = {
                 Fatal: '<span class="sciError">Fatal</span>',
@@ -311,7 +314,7 @@
                 var plain = readFilters.level && entries.some(function (e) { return !e.Level; });
                 return (more ? 'The newest ' + plural(entries.length, 'entry', 'entries') : plural(entries.length, 'entry', 'entries')) + (what ? ': ' + what : '') + '.' +
                     (plain ? ' Lines that name no level are shown too.' : '') + end +
-                    (q('sciFollow').checked ? ' Following: new entries come in at the top.' : '');
+                    (q('sciFollow').checked ? ' Following' + (stalled ? SILENT : ': new entries come in at the top.') : '');
             }
 
             // Following only the newest server log: back on the page after a new day's file began, the one shown isn't.
@@ -418,9 +421,8 @@
                 return ApiClient.getUrl('ServerControlInterface/Log') + '?' + p.join('&');
             }
 
-            // What a failed request says: a drive or share that doesn't answer (LogController's 504), or a proxy that waited for
-            // the answer in vain.
-            function why(r) { return r && r.status === 504 ? ': the drive or share it is on may be slow, or not answering.' : '.'; }
+            function silent(r) { return !!r && r.status === 504; }
+            function why(r) { return silent(r) ? SILENT : '.'; }
 
             function load() {
                 var mine = ++asking, asked = url(), filtered = filters();
@@ -435,6 +437,7 @@
                     more = !!(r && r.More);
                     cut = !!(r && r.Cut);
                     at = r || null;
+                    stalled = false;
                     readWith = asked;
                     readFilters = filtered;
                     readDay = (shownFile() || {}).Day || null;
@@ -460,8 +463,8 @@
                     entries = entries.concat(added);
                     more = !!(r && r.More);
                     draw(addRows(shown, added));
-                }, function () {
-                    if (mine === asking) { q('sciOlderFailed').textContent = 'Couldn\'t read older entries. Try again.'; }
+                }, function (r) {
+                    if (mine === asking) { q('sciOlderFailed').textContent = 'Couldn\'t read older entries' + why(r) + ' Try again.'; }
                 }).then(done);
             }
 
@@ -495,6 +498,7 @@
                             return;
                         }
                         followTaken = n;
+                        stall(false);
                         if (r.Replaced) { return again(); }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
                         // reaches the rest.
@@ -522,8 +526,17 @@
                         at = r;
                         if (fresh.length || dropped) { draw(followRows(old, fresh, reread)); }
                         return newDay(mine, r.Newest);
-                    }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
+                    }, function (r) {
+                        // Tried again either way: without a word unless the drive is silent, as the server may be restarting.
+                        if (silent(r) && mine === asking && at && n > followTaken) { stall(true); }
+                    }).then(follow, follow);
                 }, EVERY);
+            }
+
+            function stall(is) {
+                if (stalled === is) { return; }
+                stalled = is;
+                q('sciSummary').textContent = summary();
             }
 
             // A new day's file, or the next part of a full one: each follow answer names the server's newest log
@@ -563,7 +576,7 @@
 
             // The list read again with what the controls ask now, then followed if following is on.
             function reload() {
-                return load().then(follow);
+                return (files.length ? load() : start()).then(follow); // no files: listing them failed, perhaps
             }
 
             page.addEventListener('pageshow', function () {
