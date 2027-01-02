@@ -46,6 +46,14 @@
     "guid": "32e8a48d-49a8-4202-bf80-2a6b94545b6a",
     "versions": [
       {
+        "version": "1.0.8.0",
+        "changelog": "the measurements are saved more carefully. Many at once no longer have the whole file written again each time, or put its saving off: one is still saved after 2 seconds, or after many saves in an hour within a minute, and within 10 with a large file. A file that can't be read for a moment as Jellyfin starts is no longer written over, and one that is damaged is kept beside the new one, which has what could be read. A save that fails is tried again, and Jellyfin stopping saves what waits at once. A samples.json that is a link is left alone: link its folder instead. The settings page says so when the measurements can't be loaded or deleted, instead of showing none. A page opened just before an update no longer keeps the new version's script as the old one's. Measuring is unchanged.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/homeloadprobe-1.0.8.0/homeloadprobe_1.0.8.0.zip",
+        "checksum": "8d02680555a35a389b97cb4e8ed0c4af",
+        "timestamp": "2027-01-02T10:12:28Z"
+      },
+      {
         "version": "1.0.7.0",
         "changelog": "the settings page has the look of Jellyfin 12's own dashboard. On a wide screen the settings and how to compare stand side by side, with the results in panels under both; on phones the results come before how to compare, and each measurement takes fewer lines, its values three to a line. What is measured and what the columns mean open with a press. The script each device loads while measuring is slightly smaller. Measuring is unchanged.",
         "targetAbi": "12.0.0.0",
