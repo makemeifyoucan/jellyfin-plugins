@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -15,7 +16,7 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 /// The measurements, newest last, kept in samples.json in the plugin's data folder. Every save writes the whole file, to
 /// a temporary one that then replaces it. A sample is on disk 2 s after it came, unless the saves wrote much lately
 /// (<see cref="Allowance"/>). A stop saves what waits; a server that is killed loses it, and the Windows tray's Stop kills
-/// (jellyfin-server-windows, TrayApplicationContext.cs:329-331).
+/// (jellyfin-server-windows v12.4-202610261649, Jellyfin.Windows.Tray/TrayApplicationContext.cs:329-331).
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
@@ -33,15 +34,13 @@ public sealed class SampleStore : IDisposable
     // A sample waits this long for its save, with those that come just after it.
     private static readonly TimeSpan Batch = TimeSpan.FromSeconds(2);
 
-    // A save or a read that failed is tried again after this.
-    private static readonly TimeSpan Retry = TimeSpan.FromMinutes(1);
-
-    // What the saves write is paid for with time, a minute for each MB (Cost), and they may be this far ahead: an hour's
-    // worth, 60 MB, at once, and 1 MB a minute after that. Home screens loaded one after another stay well within it.
+    // Saves are paid for with time (Cost), and may be this far ahead: 60 of them or 60 MB at once, whichever comes first,
+    // and one or 1 MB a minute after that. Home screens loaded one after another stay well within it.
     private static readonly TimeSpan Allowance = TimeSpan.FromHours(1);
 
     private readonly object _lock = new();
     private readonly object _writeLock = new();
+    private readonly string _directory;
     private readonly ILogger<SampleStore> _logger;
     private Queue<byte[]> _samples = new(); // each one's JSON, as the file has it
     private readonly TimeProvider _time;
@@ -49,7 +48,7 @@ public sealed class SampleStore : IDisposable
     private long _bytes;
     private bool _dirty; // a save waits, on the timer
     private bool _read; // what the file held is in _samples: until then it is never written over
-    private bool _failing; // the last save or read failed, and the log says so
+    private int _failures; // tries in a row that failed to read the file or, once it is read, to save it
     private TimeSpan _paidUntil; // the time the saves so far have used up, on Now's clock
 
     public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger)
@@ -61,7 +60,7 @@ public sealed class SampleStore : IDisposable
     {
         _logger = logger;
         _time = time ?? TimeProvider.System;
-        Directory.CreateDirectory(directory);
+        _directory = directory;
         FilePath = Path.Combine(directory, "samples.json");
         _timer = _time.CreateTimer(_ => Flush(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         try
@@ -70,7 +69,7 @@ public sealed class SampleStore : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Failed(ex, "read");
+            TryAgain(ex);
         }
     }
 
@@ -121,7 +120,8 @@ public sealed class SampleStore : IDisposable
             if (!_dirty) // else a save waits already: the next sample never puts it off
             {
                 _dirty = true;
-                FlushAfterLocked(Batch);
+                var wait = _paidUntil - Allowance - Now;
+                _timer.Change(wait > Batch ? wait : Batch, Timeout.InfiniteTimeSpan);
             }
         }
 
@@ -155,7 +155,10 @@ public sealed class SampleStore : IDisposable
                 _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
             }
 
+            _failures = 0;
+
             Flush();
+            DeleteBroken();
         }
     }
 
@@ -165,9 +168,9 @@ public sealed class SampleStore : IDisposable
     {
         lock (_writeLock)
         {
+            var paidUntil = _paidUntil;
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!); // deleted while the server runs, maybe
                 ReadFile();
                 byte[][]? samples = null;
                 lock (_lock)
@@ -184,13 +187,17 @@ public sealed class SampleStore : IDisposable
                 if (samples is not null)
                 {
                     WriteFile(samples);
+                    _failures = 0;
                 }
-
-                _failing = false;
             }
             catch (Exception ex)
             {
-                Failed(ex, "save");
+                lock (_lock)
+                {
+                    _paidUntil = paidUntil; // what failed isn't paid for: TryAgain has its own waits
+                }
+
+                TryAgain(ex);
             }
         }
     }
@@ -199,6 +206,10 @@ public sealed class SampleStore : IDisposable
     {
         _timer.Dispose();
         Flush();
+        if (_dirty)
+        {
+            _logger.LogWarning("Home Load Probe: the measurements since the last save are lost: {Path} could not be written as Jellyfin stopped", FilePath);
+        }
     }
 
     // A save is paid for with a minute for each MB it writes, and with one at least.
@@ -221,27 +232,22 @@ public sealed class SampleStore : IDisposable
         to.WriteByte((byte)']');
     }
 
-    // Sets the timer for this soon, or for when the saves so far are paid for.
-    private void FlushAfterLocked(TimeSpan soonest)
+    // Tries again by itself, as the sample may be the last for days: after a minute, then twice as long each time, up to an
+    // hour. The log has the first failure to read and the first to save.
+    private void TryAgain(Exception ex)
     {
-        var wait = _paidUntil - Allowance - Now;
-        _timer.Change(wait > soonest ? wait : soonest, Timeout.InfiniteTimeSpan);
-    }
-
-    // Tried again by itself: the sample may be the last for days. Logged once, until a save works again.
-    private void Failed(Exception ex, string what)
-    {
-        if (!_failing)
+        if (_failures == 0)
         {
-            _failing = true;
-            _logger.LogWarning(ex, "Home Load Probe: could not {What} {Path}; trying again until it works", what, FilePath);
+            _logger.LogWarning(ex, "Home Load Probe: could not {What} {Path}; trying again until it works", _read ? "save" : "read", FilePath);
         }
 
         lock (_lock)
         {
             _dirty |= _read; // once the file is read, what failed is a save
-            FlushAfterLocked(Retry);
+            _timer.Change(TimeSpan.FromMinutes(Math.Min(60, 1 << Math.Min(_failures, 6))), Timeout.InfiniteTimeSpan);
         }
+
+        _failures++;
     }
 
     private void TrimLocked(int max)
@@ -253,7 +259,8 @@ public sealed class SampleStore : IDisposable
     }
 
     // The file itself when samples.json is a link to it: a save would put a file in the link's place. LinkTarget is asked
-    // first because ResolveLinkTarget throws when there is no file; for a link it gives one (the "!").
+    // first because ResolveLinkTarget throws when there is no file; for a link it gives one (the "!"). While the link leads
+    // nowhere (its disk isn't there), nothing is read or saved: what the disk holds can't be told, and isn't written over.
     private string RealPath() => new FileInfo(FilePath).LinkTarget is null ? FilePath : File.ResolveLinkTarget(FilePath, true)!.FullName;
 
     private void WriteFile(byte[][] samples)
@@ -285,10 +292,11 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    // Takes in what the file holds, once. One that can't be read now (another program has it open, say) throws: it is left
+    // Makes the folder again when it is gone, and takes in what the file holds, once. A file that can't be read now (another program has it open, say) throws: it is left
     // as it is, and read before the first save.
     private void ReadFile()
     {
+        Directory.CreateDirectory(_directory);
         if (_read)
         {
             return;
@@ -301,6 +309,25 @@ public sealed class SampleStore : IDisposable
             _bytes = _samples.Sum(s => (long)s.Length);
             TrimLocked(int.MaxValue);
             _read = true;
+        }
+
+        _failures = 0;
+    }
+
+    // The files Load put aside hold measurements too.
+    private void DeleteBroken()
+    {
+        try
+        {
+            var path = new FileInfo(RealPath());
+            foreach (var file in path.Directory?.GetFiles(path.Name + ".*.broken") ?? [])
+            {
+                file.Delete();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Home Load Probe: could not delete the unreadable measurements kept beside {Path}", FilePath);
         }
     }
 
@@ -327,6 +354,7 @@ public sealed class SampleStore : IDisposable
                 throw new JsonException("Not a list of measurements");
             }
 
+            var others = false;
             while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
             {
                 var start = (int)reader.TokenStartIndex;
@@ -336,6 +364,13 @@ public sealed class SampleStore : IDisposable
                 {
                     samples.Add(json[start..(int)reader.BytesConsumed].ToArray());
                 }
+
+                others |= !isObject;
+            }
+
+            if (others && samples.Count == 0)
+            {
+                throw new JsonException("A list with no measurements in it");
             }
 
             return samples;
@@ -346,8 +381,8 @@ public sealed class SampleStore : IDisposable
         }
         catch (JsonException ex)
         {
-            var aside = path + ".broken";
-            File.Move(path, aside, true);
+            var aside = path + _time.GetUtcNow().ToString("'.'yyyyMMdd'-'HHmmss'.broken'", CultureInfo.InvariantCulture);
+            File.Move(path, aside);
             _logger.LogWarning(ex, "Home Load Probe: {Path} holds no measurements that can be read; starting fresh, and keeping it as {Aside}", path, aside);
             return new List<byte[]>();
         }

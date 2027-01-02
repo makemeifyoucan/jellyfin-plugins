@@ -152,14 +152,20 @@ AddOne();
 clock.Advance(TimeSpan.FromMinutes(10));
 Check("store: a save that fails is logged once, not at each try", pacedLog.Count == 1 && pacedLog[0].Contains("could not save"), string.Join(" | ", pacedLog));
 Directory.Delete(paced.FilePath + ".tmp");
-Check("store: and tried again by itself, a minute later at most", Saved(60) && OnDisk() == 2);
+Check("store: and tried again by itself", Saved(3600) && OnDisk() == 2);
+AddMb(40);
+Directory.CreateDirectory(paced.FilePath + ".tmp");
+clock.Advance(TimeSpan.FromSeconds(62)); // fails twice
+Directory.Delete(paced.FilePath + ".tmp");
+Check("store: a large file's save that failed is tried again a minute later, then two", pacedLog.Count == 2 && !Saved(119) && Saved(1));
+paced.Clear();
 Directory.Delete(Path.GetDirectoryName(paced.FilePath)!, true);
 AddOne();
 clock.Advance(TimeSpan.FromSeconds(2));
-Check("store: its folder deleted while the server runs is made again", File.Exists(paced.FilePath) && OnDisk() == 3);
+Check("store: its folder deleted while the server runs is made again", File.Exists(paced.FilePath) && OnDisk() == 1);
 AddOne();
 paced.Dispose();
-Check("store: what waits is saved as the server stops", OnDisk() == 4);
+Check("store: what waits is saved as the server stops", OnDisk() == 2 && pacedLog.Count == 2);
 
 // A file that can't be read as the server starts (here a folder with its name) is never written over before it is read.
 SampleStore Unread(List<string> log)
@@ -176,21 +182,43 @@ SampleStore Unread(List<string> log)
 
 var unreadLog = new List<string>();
 var unread = Unread(unreadLog);
-clock.Advance(TimeSpan.FromMinutes(1));
+clock.Advance(TimeSpan.FromMinutes(10));
 var readLate = File.ReadAllText(unread.FilePath);
 Check("store: a file that can't be read at first is read before the first save", readLate == "[{\"old\":1},{\"new\":1}]" && unread.ToJson() == readLate
     && unreadLog.Count == 1 && unreadLog[0].Contains("could not read"), readLate + string.Join(" | ", unreadLog));
 unread = Unread(new List<string>());
 unread.Clear();
 Check("store: clear empties it too", File.ReadAllText(unread.FilePath) == "[]" && unread.Count == 0);
-foreach (var broken in new[] { "{not json", "", "{}" })
+foreach (var broken in new[] { "{not json", "", "{}", "[[{\"old\":1}]]" })
 {
     var folder = TempFolder();
-    var path = Path.Combine(folder, "samples.json");
-    File.WriteAllText(path, broken);
-    Check("store: a file with no measurements to read starts fresh, and is kept beside the new one",
-        new SampleStore(folder, NullLogger<SampleStore>.Instance, clock).Count == 0 && File.ReadAllText(path + ".broken") == broken, broken);
+    File.WriteAllText(Path.Combine(folder, "samples.json"), broken);
+    var fresh = new SampleStore(folder, NullLogger<SampleStore>.Instance, clock);
+    clock.Advance(TimeSpan.FromMinutes(1));
+    File.WriteAllText(fresh.FilePath, broken + " ");
+    _ = new SampleStore(folder, NullLogger<SampleStore>.Instance, clock);
+    var aside = Directory.GetFiles(folder, "*.broken").Order().Select(File.ReadAllText).ToList();
+    Check("store: each file with no measurements to read starts fresh, and is kept", fresh.Count == 0 && aside.SequenceEqual([broken, broken + " "]), broken);
+    fresh.Clear();
+    Check("store: clear deletes those", Directory.GetFiles(folder).SequenceEqual([fresh.FilePath]), string.Join(" ", Directory.GetFiles(folder)));
 }
+
+// A store that can't be read or saved still answers, and says what was lost as the server stops.
+var noFolder = Path.Combine(TempFolder(), "file");
+File.WriteAllText(noFolder, string.Empty);
+var lostLog = new List<string>();
+var lost = new SampleStore(noFolder, new Lines<SampleStore>(lostLog), clock);
+lost.Add(new JsonObject { ["x"] = 1 }, 10);
+lost.Dispose();
+Check("store: with a file where its folder should be, it starts, and logs what a stop loses", lost.Count == 1 && lostLog.Count == 2 && lostLog[0].Contains("could not read") && lostLog[1].Contains("are lost"), string.Join(" | ", lostLog));
+
+// Once a file that couldn't be read is read, a save that fails is logged too.
+var bothLog = new List<string>();
+var both = Unread(bothLog);
+Directory.CreateDirectory(both.FilePath + ".tmp");
+clock.Advance(TimeSpan.FromHours(1));
+Check("store: a save that fails after a read that failed is logged too", bothLog.Count == 2 && bothLog[1].Contains("could not save"), string.Join(" | ", bothLog));
+both.Dispose();
 
 // A samples.json linked to a file elsewhere stays a link.
 var elsewhere = Path.Combine(TempFolder(), "elsewhere.json");
@@ -1028,6 +1056,8 @@ sealed class ManualClock : TimeProvider
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
     public override long GetTimestamp() => _now.Ticks;
+
+    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch + _now;
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
