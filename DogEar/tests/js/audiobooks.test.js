@@ -7286,6 +7286,75 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- ... the connection lost and back, as a phone's is once locked (dogear-bug-remote-silent-after-lock):
+    // Jellyfin ended the session meanwhile, and the playing device forgot this one. status: the SDK's socket
+    // (websocket-service.js 1.0.2), connected or not.
+    const sdk = () => {
+        const fns = [], ws = { socketStatus: 1, onStatusChange: fn => { fns.push(fn); return () => {}; } };
+        return { api: { _sdk: { webSocket: ws } }, status: s => { ws.socketStatus = s; fns.forEach(f => f(s)); } };
+    };
+    {
+        const subs = [], net = sdk();
+        const { w, doc, pm, calls } = await setup('#/home', { __api: calls => Object.assign(castApi(subs, 'devA', 'sessA')(calls), net.api) });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => hellosTo(calls, 'sessB') > 0, 2500);
+        net.status('disconnected');
+        net.status(1);
+        await wait(8000);
+        const unanswered = hellosTo(calls, 'sessB'); // no DogEar has answered there: not asked again
+        const report = r => castSend(subs, 'sessB', 'sessA', 'state', Object.assign({ tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null }, r));
+        report();
+        await openQueue(w);
+        net.status('disconnected');
+        await wait(5000);
+        const down = hellosTo(calls, 'sessB') - unanswered;
+        net.status(1);
+        await wait(100);
+        const back = hellosTo(calls, 'sessB') - unanswered, tab = castSent(calls, 'sessB').pop().tab;
+        await wait(12000);
+        const tried = hellosTo(calls, 'sessB') - unanswered;
+        net.status('disconnected');
+        net.status(1);
+        await wait(4000);
+        report({ rate: 1.75 });
+        await wait(8000);
+        const answered = hellosTo(calls, 'sessB') - unanswered - tried;
+        check('cast: the connection back: a hello to the page followed there, three in all without an answer, none after one',
+            unanswered === 1 && down === 0 && back === 1 && tab === 't1' && tried === 3 && answered === 2, { unanswered, down, back, tab, tried, answered });
+        check('cast: the connection back: its answer shown', doc.querySelector('.abp-player .abp-speed-label').textContent === '1.75×', doc.querySelector('.abp-player .abp-speed-label').textContent);
+        const n = hellosTo(calls, 'sessB');
+        setHidden(doc, true);
+        await wait(5000);
+        const hidden = hellosTo(calls, 'sessB') - n;
+        setHidden(doc, false);
+        await wait(100);
+        report();
+        await wait(8000);
+        check('cast: the page shown again: one hello, as it is answered', hidden === 0 && hellosTo(calls, 'sessB') === n + 1, { hidden, shown: hellosTo(calls, 'sessB') - n });
+        w.close();
+    }
+    {
+        // ... on the playing device: what changed while its connection was down is told once it is back
+        const subs = [], net = sdk(), refuse = {};
+        const { w, calls } = await setup('#/home', { __api: calls => Object.assign(castApi(subs, 'devB', 'sessB', refuse)(calls), net.api) });
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', {});
+        await wait(100);
+        const n = castSent(calls, 'sessA').length;
+        net.status('disconnected');
+        refuse.fail = 500;
+        a.pause();
+        await wait(2000);
+        refuse.fail = 0;
+        const lost = castSent(calls, 'sessA').length - n;
+        net.status(1);
+        await wait(300);
+        const r = castSent(calls, 'sessA').slice(n);
+        check('cast there: the connection back: what changed meanwhile is told', n === 1 && lost === 0 && r.length === 1 && r[0].paused === true, { n, lost, r });
+        w.close();
+    }
+
     // ---------------- ... hidden, it runs no timer: it looks at the device controlled as Jellyfin's session player tells of
     // a change there, and as it shows again
     {

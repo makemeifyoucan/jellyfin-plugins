@@ -4876,7 +4876,8 @@
     // Messages go only when something changes: jellyfin-web takes every command it gets as the listener's input
     // (inputManager.notify), which puts its screensaver off, so messages on a timer would keep it away for good. The
     // remote says hello when Jellyfin starts controlling the device, and again only when Jellyfin shows a book playing
-    // there that DogEar hasn't reported (a page reloaded there forgets its remotes). The playing device reports when the
+    // there that DogEar hasn't reported (a page reloaded there forgets its remotes), and when reports may have been lost:
+    // once its page shows again or its connection is back (helloAgain). The playing device reports when the
     // book, pause, speed, voice boost or the sleep timer change or the position jumps (a seek), and after each action,
     // until the remote says bye (it answers a report with one if it no longer controls that device). In between, the
     // remote moves the position on at the book's speed, and Jellyfin's own session data for the device (its progress
@@ -4908,10 +4909,28 @@
         var c = client();
         if (c && !c.__abpRemote) {
             c.__abpRemote = onServerMessage(['GeneralCommand'], onRemoteMessage);
+            var ws = sdkSocket(c);
+            if (ws && typeof ws.onStatusChange === 'function') {
+                ws.onStatusChange(function (status) {
+                    if (status === 1) { // WebSocket.OPEN
+                        safely('remote', reconnected);
+                    }
+                });
+            }
             if (!pages && typeof window.BroadcastChannel === 'function') {
                 pages = new window.BroadcastChannel('abp.remote');
                 pages.onmessage = onPagesMessage;
             }
+        }
+    }
+
+    // This device's connection to the server was down, on either end. A phone's goes as it is locked: Jellyfin ends its
+    // session, a report to it gets a 404, and the playing device forgets it (reportToWatchers).
+    function reconnected() {
+        helloAgain();
+        if (Object.keys(watchers).length) {
+            reported.owed = true; // what changed here meanwhile may not have gone out
+            tickSoon();
         }
     }
 
@@ -5222,12 +5241,12 @@
         }
         if (!remote) {
             remote = { id: p.id, name: p.name, since: now, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
-                session: null, sessionAt: now, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
+                session: null, sessionAt: now, tries: 0, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
             hookSessionPlayer(currentPlayer(localPlayer()));
         }
         remote.name = p.name || remote.name;
         if (remote.helloDue && now >= remote.helloDue) {
-            hello(remote);
+            hello(remote, remote.tab);
         }
         followSession(now);
         if (remote.last && remote.last.book && !remoteOn() && !remote.loading && elapsed(remote.failedAt) > 5000) {
@@ -5262,13 +5281,25 @@
         });
     }
 
-    function hello(to) {
-        to.helloDue = 0;
-        sendRemote(to.id, 'hello', { held: elapsed(to.since) }).then(function (s) {
+    // tab: the page followed there, to hear when it is gone. None: of whichever pages are there.
+    function hello(to, tab) {
+        to.helloDue = to.tries > 0 ? Date.now() + 3000 : 0;
+        to.tries--;
+        sendRemote(to.id, 'hello', { held: elapsed(to.since), tab: tab }).then(function (s) {
             if (s === 'failed' && !to.last) {
                 to.helloDue = Date.now() + 10000; // this session's id not known yet, or the connection down: again
             }
         });
+    }
+
+    // Reports of the controlled device may have been lost: hello again, up to three times until it answers (the server can
+    // still be taking the connection up again).
+    function helloAgain() {
+        if (remote && remote.last) {
+            remote.helloDue = Date.now();
+            remote.tries = 2;
+            watchRemote();
+        }
     }
 
     // Jellyfin's own data on the controlled device (the session player's state, as the server last sent it): the file
@@ -5375,6 +5406,9 @@
         }
         if (passed) {
             tellPages({ took: n });
+        }
+        if (n) {
+            remote.helloDue = 0; // answered
         }
         if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && !(r.book && !(remote.last && remote.last.book))) {
             return;
@@ -10615,7 +10649,9 @@
         caughtUp = true;
         watchShown();
         if (cfg && remote) {
-            safely('remote', watchRemote); // eachSecond looks for a device only while none is controlled from here
+            // eachSecond looks for a device only while none is controlled from here. A page the browser froze meanwhile
+            // may have been taken for closed, and its device told bye (fromRemote).
+            safely('remote', remote.last ? helloAgain : watchRemote);
         }
         safely('each second', eachSecond);
         pageChecks(); // each of its steps in safely
