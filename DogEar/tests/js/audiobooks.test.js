@@ -7121,9 +7121,8 @@ run(async () => {
             }
         });
         const pageOf = t => open.find(c => c.win === t.w);
-        // old: a device controlled by a tab still on DogEar 0.13 or older, which answers by a key of its own
-        const browser = {
-            old: null, tell,
+        return {
+            tell,
             close: t => { open = open.filter(c => c.win !== t.w); t.w.close(); },
             freeze: t => { pageOf(t).queue = []; },
             thaw: t => { const c = pageOf(t), q = c.queue; c.queue = null; q.forEach(give => give()); },
@@ -7132,18 +7131,11 @@ run(async () => {
                     const win = doc.defaultView, proto = win.Storage.prototype, { setItem, removeItem } = proto;
                     const put = (k, v) => (v === null ? removeItem.call(win.localStorage, k) : setItem.call(win.localStorage, k, v));
                     open.push({ win, put, queue: null });
-                    proto.setItem = function (k, v) {
-                        setItem.call(this, k, v);
-                        tell(win, k, String(v));
-                        if (k === 'abp.remote.ask' && v === browser.old) {
-                            setTimeout(() => tell(null, 'abp.remote.' + v, String(Date.now())), 1);
-                        }
-                    };
+                    proto.setItem = function (k, v) { setItem.call(this, k, v); tell(win, k, String(v)); };
                     proto.removeItem = function (k) { removeItem.call(this, k); tell(win, k, null); };
                 }
             }
         };
-        return browser;
     };
     // The playing device with two tabs: P plays book1, Q nothing. to(tab) gives a remote's message to that tab alone.
     const twoTabs = async () => {
@@ -7302,15 +7294,18 @@ run(async () => {
         const old = ['sessY', 'sessZ'].map(id => !!C.w.localStorage.getItem('abp.remote.' + id));
         check('cast, two tabs, one not loaded since an update: told of the device the other one controls', old.join() === 'true,false', old);
         // ... and it is heard: no bye to a device that only it controls.
-        browser.old = 'sessO';
-        castSend(subs.D, 'sessO', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 0, paused: false, rate: 1 });
+        C.w.addEventListener('storage', e => {
+            if (e.key === 'abp.remote.ask' && e.newValue === 'sessO') {
+                browser.tell(null, 'abp.remote.sessO', String(Date.now()));
+            }
+        });
+        report('D', 'sessO');
         await wait(1500);
-        browser.old = null;
         check('cast, two tabs, one not loaded since an update: no bye to the device it controls', byes('sessO') === 0, byes('sessO'));
         // Signed out there, hidden, its timer stopped: it controls nothing any more, and doesn't say so.
         C.w.ApiClient.isLoggedIn = () => false;
         C.w.ApiClient.accessToken = () => null;
-        castSend(subs.D, 'sessY', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 0, paused: false, rate: 1 });
+        report('D', 'sessY');
         await wait(1500);
         check('cast, two tabs: one signed out since keeps no device from its bye', sentOps(D.calls, 'sessY', 'bye') === 1, sentOps(D.calls, 'sessY', 'bye'));
         browser.close(C);
@@ -7536,7 +7531,11 @@ run(async () => {
         net.status('disconnected');
         net.status(1);
         await wait(8000);
-        const unanswered = hellosTo(calls, 'sessB'); // none has answered: asked once more (its first answer may be what was lost)
+        setHidden(doc, true);
+        await wait(1000);
+        setHidden(doc, false);
+        await wait(2000);
+        const unanswered = hellosTo(calls, 'sessB'); // none has answered: asked once more as the connection is back (its first answer may be what was lost), not as the page shows
         const report = r => castSend(subs, 'sessB', 'sessA', 'state', Object.assign({ tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null }, r));
         report();
         await openQueue(w);

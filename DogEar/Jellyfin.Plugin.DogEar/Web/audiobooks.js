@@ -4900,7 +4900,7 @@
     var watchers = {};   // there, controlled from other devices: their session id -> what they call this one
     var reported = { key: null, at: 0, owed: false }; // the report last sent to them, when, and one held back
     var observed = null; // the position at the last look, to see a jump
-    var byeAt = {};      // devices told bye from here, and when (see fromRemote)
+    var byeAt = {};      // devices told bye from here, or asked about, and when (see byeUnlessHeld)
     var asks = {};       // what this page has asked this browser's others and waits on, by its number (askPages)
     var signInAt = 0;    // the last sign-in without a reload (see pickedByHand)
     var mySession = null; // this session's id, which a remote signs its messages with
@@ -4925,7 +4925,7 @@
     // browser freezes it (Chromium, seen live): Jellyfin ends its session, a report to it gets a 404, and the playing device
     // forgets it (reportToWatchers).
     function reconnected() {
-        helloAgain();
+        helloAgain(true);
         reportToWatchers(true); // what changed here meanwhile may not have gone out
     }
 
@@ -4997,7 +4997,7 @@
         setTimeout(function () {
             if ((remote && remote.id === id) || store(key)) {
                 byeAt[id] -= 50000;
-            } else if (!userChanged() && knownUser === forUser) {
+            } else if (knownUser === forUser) {
                 byeAt[id] = Date.now();
                 sendRemote(id, 'bye');
             }
@@ -5114,11 +5114,11 @@
         if (op === 'hello' && d.picked !== false && remote && remote.id === from && (remote.last || !remote.picked)) {
             playHere();
         }
-        if (how === 'chosen' || (d.tab ? mine && how === 'given' : bid || how === 'given')) {
+        if (how === 'chosen' || (how === 'given' && (mine || !d.tab)) || (!d.tab && bid)) {
             act();
             return 0;
         }
-        return d.tab ? bid : 0;
+        return bid;
 
         // For a page that is gone, only a Play is still done: anything else was meant for the book there.
         function act() {
@@ -5361,14 +5361,16 @@
     }
 
     // Reports of the controlled device may have been lost: hello again, up to three times until it answers (the server can
-    // still be taking the connection up again). Once to one that never has: most have no DogEar, but its first answer may be
-    // what was lost.
-    function helloAgain() {
+    // still be taking the connection up again). Once to one that never has, only when the connection was lost: its first answer
+    // may have gone with it, but most have no DogEar.
+    function helloAgain(lost) {
         if (!remote) {
             return;
         }
-        remote.helloDue = Date.now();
-        remote.tries = remote.last ? 3 : 1;
+        if (remote.last || lost) {
+            remote.helloDue = Date.now();
+            remote.tries = remote.last ? 3 : 1;
+        }
         watchRemote();
     }
 
@@ -5459,10 +5461,9 @@
 
     // A report. how: 'given' to this page, 'passed' on by the one it was given to, or none, what Jellyfin's session data
     // says. From the device controlled here: shown, if it is from the page followed there, or another page there with a
-    // book while that one has none, or that plays while that one is paused, or that says that one is gone, or whose
-    // book is the one Jellyfin shows playing there. From a device no
-    // longer controlled from here (a page here that did closed or reloaded): told bye, at most once a minute, unless another
-    // page here controls it.
+    // book while that one has none, or that plays while that one is paused, or that says that one is gone, or whose book is
+    // the one Jellyfin shows playing there. From a device no longer controlled from here (a page here that did closed or
+    // reloaded): told bye, at most once a minute, unless another page here controls it.
     function fromRemote(from, r, how) {
         if (!remote || from !== remote.id) {
             if (how === 'given' && elapsed(byeAt[from] || 0) > 60000) {
@@ -5482,8 +5483,8 @@
                 bookChanged(r.refused.book); // as this page loaded it, the same tap would fail again
             }
         }
-        var asked = r.book && normId(r.book) === remote.helloFor; // Jellyfin shows it playing there (followSession)
-        if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && !asked && activity(r) <= activity(remote.last)) {
+        var shownThere = r.book && normId(r.book) === remote.helloFor; // Jellyfin shows it playing there (followSession)
+        if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && !shownThere && activity(r) <= activity(remote.last)) {
             return;
         }
         remote.tab = r.tab || remote.tab;
