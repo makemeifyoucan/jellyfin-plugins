@@ -72,6 +72,9 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly Dictionary<string, DateTime> _failingSince; // by task id (HealthRules.FailedTasks); its own lock
     private readonly Dictionary<string, DateTime> _unchecked; // those not looked at yet in this start: until when their runs were followed
     private bool _failingUnsaved; // the last write of it failed: the next check tries again
+    private readonly object _readLock = new();
+    private Task<List<FolderLine>>? _storage; // the last storage check, shared by the looks that overlap it
+    private Task<LogRead>? _log; // the last read of the log no look has had yet, shared so too
     private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
     private int _watching; // 1 while the alerts' check runs
     private Timer? _timer;
@@ -375,13 +378,35 @@ public sealed class HealthService : IHostedService, IDisposable
         report.FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t, report.UnreadTasks))));
 
         // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer; its own
-        // wait runs from here too. Looks that overlap share each (DriveReads).
-        var log = readLog ? _drives.ShareAsync("health log", heard => ReadLog(now, heard), LogWait, LogKept) : null;
+        // wait runs from here too. Looks that overlap share each. A log read done too late for the look that began it is the
+        // next one's; not a storage check, which would tell a share mounted since as missing.
+        Task<LogRead>? log = null;
+        Task<List<FolderLine>> storage;
+        lock (_readLock)
+        {
+            if (readLog)
+            {
+                if (_log is null or { IsCompleted: true, IsCompletedSuccessfully: false } || (_log.IsCompleted && _log.Result.DoneUtc < now - LogKept))
+                {
+                    _log = _drives.ReadAsync("health log", heard => ReadLog(now, heard));
+                }
 
-        // Jellyfin's check is one call, so nothing is heard from the drives until it is done. One done too late isn't kept:
-        // a share mounted since would be told as missing.
-        var (storage, _) = await _drives.ShareAsync("health storage", _ => Folders(), StorageWait, TimeSpan.Zero).ConfigureAwait(false);
-        if (storage is null)
+                log = _log;
+            }
+
+            if (_storage is null or { IsCompleted: true })
+            {
+                _storage = _drives.ReadAsync("health storage", _ => Folders()); // one call of Jellyfin's: nothing is heard until it is done
+            }
+
+            storage = _storage;
+        }
+
+        var logWait = ((Task?)log)?.WaitAsync(LogWait);
+
+        // Neither the wait running out nor the check's own failure throws here: both are read below.
+        await ((Task)storage).WaitAsync(StorageWait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (!storage.IsCompleted || storage.Exception?.InnerException is DriveSilentException)
         {
             report.StorageTimedOut = true;
         }
@@ -398,17 +423,22 @@ public sealed class HealthService : IHostedService, IDisposable
             report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
-        if (log is not null)
+        if (log is not null && logWait is not null)
         {
-            var (done, silent) = await log.ConfigureAwait(false);
-            if (done is null)
+            await logWait.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (!log.IsCompleted || log.Exception?.InnerException is DriveSilentException)
             {
                 report.LogTimedOut = true;
-                report.LogSlow = !silent;
+                report.LogSlow = !log.IsCompleted;
             }
             else
             {
-                var read = await done.ConfigureAwait(false);
+                lock (_readLock)
+                {
+                    _log = _log == log ? null : _log;
+                }
+
+                var read = await log.ConfigureAwait(false);
                 report.LogErrors = read.Groups.Take(50).ToList();
                 report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
                 report.LogNewestUtc = read.NewestUtc;
@@ -593,6 +623,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
         var read = new LogRead();
         read.Groups = HealthRules.ScanLog(LogLines(chosen, read, heard), nowUtc.AddHours(-24));
+        read.DoneUtc = DateTime.UtcNow;
         return read;
     }
 
@@ -686,5 +717,7 @@ public sealed class HealthService : IHostedService, IDisposable
         public List<LogGroup> Groups { get; set; } = new();
 
         public DateTime? NewestUtc { get; set; }
+
+        public DateTime DoneUtc { get; set; }
     }
 }

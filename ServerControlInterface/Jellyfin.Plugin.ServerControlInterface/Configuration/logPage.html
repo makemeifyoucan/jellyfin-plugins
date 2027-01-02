@@ -167,14 +167,14 @@
             var entries = [];
             var more = false;
             var cut = false;
-            var followFrom = null;
+            // The answer the list was read or last followed with, or null with no list: where following goes on from (Last, with its
+            // entry's mark), and the file's size then.
+            var at = null;
             // The list's url (its file and filters), and its filters in words: Show older, following and the summary go by
             // these, not by what was typed or picked since.
             var readWith = null;
             var readFilters = null;
             var readDay = null; // the file's Day, or null
-            var fileSize = null; // the file's size when the list was read or last followed
-            var followMark = null; // the mark of the entry at followFrom: the server says when it is no longer there
             var began = null; // following: the last entry's offset when it began; what is past it was written since
             var answered = 0; // the latest list asked for (asking) that was read, or failed
             var timer = null;
@@ -402,7 +402,7 @@
                 entries = [];
                 more = false;
                 cut = false;
-                followFrom = null;
+                at = null;
                 answered = asking; // the list asked for, if one was, isn't coming: following can ask again
                 q('sciEntries').innerHTML = html;
                 q('sciSummary').textContent = words;
@@ -434,9 +434,7 @@
                     entries = mark(list(r && r.Entries));
                     more = !!(r && r.More);
                     cut = !!(r && r.Cut);
-                    followFrom = r ? r.Last : null;
-                    fileSize = r ? r.Size : null;
-                    followMark = r ? r.LastMark : null;
+                    at = r || null;
                     readWith = asked;
                     readFilters = filtered;
                     readDay = (shownFile() || {}).Day || null;
@@ -466,9 +464,9 @@
                     if (mine === asking) { q('sciOlderFailed').textContent = 'Couldn\'t read older entries. Try again.'; }
                 }).then(done);
             }
-            // With an entry's offset, its mark: the server says (Replaced) when that entry is no longer there, the file cut
-            // back or another put in its place. What is shown of it may be gone: read again, following beginning again in it, as
-            // in a new day's file.
+
+            // Asked with an entry's offset, so the server can tell (Replaced) that it is gone: the file was cut back, or another
+            // put in its place. The list is then read again, and followed anew, as in a new day's file.
             function markOf(mark) { return mark ? '&mark=' + encodeURIComponent(mark) : ''; }
             function again() {
                 began = null;
@@ -485,15 +483,15 @@
                     // Another list being read (a file picked, say): the one shown isn't followed any more, nor is its newest file.
                     if (document.hidden || answered !== asking) { follow(); return; }
                     // No list (its read failed): read it again, then go on from there.
-                    if (followFrom == null) { load().then(follow, follow); return; }
-                    if (began == null) { began = followFrom; }
-                    var mine = asking, from = followFrom, asked = readWith, n = ++followAsked;
-                    ApiClient.getJSON(asked + '&after=' + from + markOf(followMark)).then(function (r) {
-                        // Only onto the list it was asked from, as it was read (a filter set since is read first), and not
-                        // after a newer one's answer: two can be out (one slower than EVERY, a dropped answer scheduling the
-                        // next), and the older, read before, would put back what the newer read. Nor once Follow is off: its marks are gone, and nothing
-                        // more comes in.
-                        if (!visible || !q('sciFollow').checked || mine !== asking || from !== followFrom || asked !== readWith || n < followTaken || !r) {
+                    if (!at) { load().then(follow, follow); return; }
+                    if (began == null) { began = at.Last; }
+                    var mine = asking, from = at.Last, n = ++followAsked;
+                    ApiClient.getJSON(readWith + '&after=' + from + markOf(at.LastMark)).then(function (r) {
+                        // Only onto the list it was asked from (no other asked for since, nor the page left), and not after a
+                        // newer one's answer: two can be out (one slower than EVERY, a dropped answer scheduling the next), and
+                        // the older, read before, would put back what the newer read. Nor once Follow is off: its marks are
+                        // gone, and nothing more comes in.
+                        if (!q('sciFollow').checked || mine !== asking || !at || from !== at.Last || n < followTaken || !r) {
                             return;
                         }
                         followTaken = n;
@@ -504,7 +502,7 @@
                         // The same size and last entry: nothing was written since (LogReader.Read sends the entry at after
                         // again every time), so nothing is drawn. What else draw() shows changes only with the files
                         // listed, and the list read again after a listing (start(), newDay()) draws it.
-                        if (r.Size === fileSize && r.Last === followFrom) { return newDay(mine, r.Newest); }
+                        if (r.Size === at.Size && r.Last === from) { return newDay(mine, r.Newest); }
                         var fresh = list(r.Entries);
                         // Only the entries at from and past it were read again: the newest first, so they lead the list,
                         // and the walk stops at the first older one rather than going through all of them (up to 2,000).
@@ -521,9 +519,7 @@
                         var dropped = kept.length > room; // the oldest: Show older reaches them again
                         if (dropped) { more = true; }
                         entries = kept.slice(0, room);
-                        followFrom = r.Last;
-                        fileSize = r.Size;
-                        followMark = r.LastMark;
+                        at = r;
                         if (fresh.length || dropped) { draw(followRows(old, fresh, reread)); }
                         return newDay(mine, r.Newest);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
@@ -533,8 +529,7 @@
             // A new day's file, or the next part of a full one: each follow answer names the server's newest log
             // (LogController's Newest), so it is noticed at the next follow. The files are listed again, for the list to
             // show it, then it is read. A listing that failed or was dropped is tried again at the next follow, which names
-            // it again. Dropped once a list was read since it was asked (back on the page, the files listed afresh): it may
-            // be older. Dropped too once Follow is off: the file shown stays.
+            // it again. Dropped once a list was asked for since: it may be older. Dropped too once Follow is off: the file shown stays.
             function newDay(mine, newest) {
                 if (!newest || newest === q('sciFile').value) { return; }
                 var n = ++listing;
@@ -579,7 +574,8 @@
             page.addEventListener('pagehide', function () {
                 visible = false;
                 began = null;
-                asking++; // what is still out is of this showing: back on the page, the files and the list are read afresh
+                // What is still out is of this showing: back on the page, the files and the list are read afresh.
+                asking++;
                 clearTimeout(timer);
                 clearTimeout(searchTimer);
             });
@@ -609,7 +605,7 @@
                     clearTimeout(timer);
                     entries.forEach(function (e) { e.fresh = false; });
                     // The list without the marks, when there is one: the words shown instead of one stay.
-                    if (followFrom != null) { draw(unmark()); }
+                    if (at) { draw(unmark()); }
                 }
             });
             q('sciOlder').addEventListener('click', older);

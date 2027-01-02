@@ -88,6 +88,8 @@ async function open(server) {
     return { w, doc, shown, errors, rows: () => [...doc.querySelectorAll('#sciEntries tbody tr')], close: () => { pageEl.dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
 }
 const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/Log')).map(u => u.searchParams.get(name));
+// The messages shown, those marked as new with a star.
+const marked = rows => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
 const follows = server => asked(server, 'after').filter(a => a !== null);
 
 run(async () => {
@@ -236,11 +238,10 @@ run(async () => {
         doc.querySelector('#sciFile').value = 'b.log';
         doc.querySelector('#sciFile').dispatchEvent(new w.Event('change'));
         await until(() => rows().length === 2);
-        const marked = () => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
-        const before = marked();
+        const before = marked(rows);
         logs['b.log'].push(entry(3000, 'Error', 'New in b'));
-        await until(() => /New in b/.test(marked()));
-        check('follow, another file picked (' + slow + ' ms to read): only what is written after that is marked', doc.querySelector('#sciFollow').checked && before === 'Also in b|In b' && marked() === 'New in b*|Also in b|In b' && errors.length === 0, before + ' / ' + marked());
+        await until(() => /New in b/.test(marked(rows)));
+        check('follow, another file picked (' + slow + ' ms to read): only what is written after that is marked', doc.querySelector('#sciFollow').checked && before === 'Also in b|In b' && marked(rows) === 'New in b*|Also in b|In b' && errors.length === 0, before + ' / ' + marked(rows));
         close();
     }
     {
@@ -261,8 +262,7 @@ run(async () => {
         await until(() => /After the cut/.test(texts()));
         doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
         await wait(20);
-        const marked = () => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
-        check('follow, the file cut back: what is written after it marked, also when the list is read again', marked() === 'After the cut*|Slow start', marked());
+        check('follow, the file cut back: what is written after it marked, also when the list is read again', marked(rows) === 'After the cut*|Slow start', marked(rows));
         server.log = [];
         await wait(120);
         check('follow, the file emptied: says so, nothing of the old list, Show older gone', rows().length === 0 && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
@@ -289,23 +289,22 @@ run(async () => {
         // new file is put onto the old one's entries, and following begins again in it.
         const server = makeServer();
         const { w, doc, errors, rows, close } = await open(server);
-        const texts = () => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
         const other = what => [0, 90, 210, 330, 450, 570].map((o, i) => entry(o, 'Information', what + ' ' + i));
         doc.querySelector('#sciFollow').checked = true;
         doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
         await wait(60);
         server.log = other('Second');
-        await until(() => /Second 5/.test(texts()), 500);
-        check('follow, a larger file put in its place: read again, nothing of the first left, nothing marked', texts() === 'Second 5|Second 4' && doc.querySelector('#sciFollow').checked, texts());
+        await until(() => /Second 5/.test(marked(rows)), 500);
+        check('follow, a larger file put in its place: read again, nothing of the first left, nothing marked', marked(rows) === 'Second 5|Second 4' && doc.querySelector('#sciFollow').checked, marked(rows));
         server.log.push(entry(690, 'Error', 'Written since'));
-        await until(() => /Written since/.test(texts()), 500);
-        check('follow, a larger file put in its place: what is written in it since is marked', texts() === 'Written since*|Second 5|Second 4', texts());
+        await until(() => /Written since/.test(marked(rows)), 500);
+        check('follow, a larger file put in its place: what is written in it since is marked', marked(rows) === 'Written since*|Second 5|Second 4', marked(rows));
         doc.querySelector('#sciFollow').checked = false;
         doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
         server.log = other('Third');
         doc.querySelector('#sciOlder').click();
         await wait(20);
-        check('Show older, another file put in its place since: read again rather than added below the first', texts() === 'Third 5|Third 4' && !doc.querySelector('#sciOlder').disabled && errors.length === 0, texts());
+        check('Show older, another file put in its place since: read again rather than added below the first', marked(rows) === 'Third 5|Third 4' && !doc.querySelector('#sciOlder').disabled && errors.length === 0, marked(rows));
         close();
     }
     {
@@ -324,7 +323,6 @@ run(async () => {
         server.delay = () => 60;
         doc.querySelector('#sciLevel').value = 'Error';
         doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
-        doc.querySelector('#sciFollow').checked = true;
         doc.querySelector('#sciFollow').checked = false;
         doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
         check('summary: by the filters of the list shown, not by words typed or a level picked since', pause === '4 The newest 4 entries.' && then === '1 1 entry: matching "image".' && said() === then &&

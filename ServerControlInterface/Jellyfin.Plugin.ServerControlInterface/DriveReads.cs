@@ -18,154 +18,87 @@ namespace Jellyfin.Plugin.ServerControlInterface;
 public sealed class DriveReads
 {
     private readonly object _lock = new();
-    private readonly List<Read> _reads = new(); // those under way, and the shared ones done that no look has taken
+    private readonly List<Read> _reads = new(); // those under way
 
-    /// <summary>Gets or sets how long a drive may say nothing before it is taken as not answering. Set by tests alone.</summary>
-    public TimeSpan Silence { get; set; } = TimeSpan.FromSeconds(15);
+    /// <summary>Gets how long a drive may say nothing before it is taken as not answering. Set by tests alone.</summary>
+    public TimeSpan Silence { get; init; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>Reads something for this caller alone. Throws <see cref="DriveSilentException"/> when the drive doesn't answer.</summary>
+    /// <summary>Reads something. Throws <see cref="DriveSilentException"/> when the drive doesn't answer.</summary>
     /// <param name="what">What is read: reads of the same thing make way for each other while the drive is silent.</param>
-    /// <param name="work">The read, given what to call whenever it hears from the drive.</param>
+    /// <param name="work">The read, given what to call whenever it hears from the drive. A silent drive keeps what it holds on to.</param>
     public async Task<T> ReadAsync<T>(string what, Func<Action, T> work)
     {
-        Read? read;
-        lock (_lock)
-        {
-            read = Begin(what, work, false);
-        }
-
-        while (read is { Work.IsCompleted: false })
+        var (read, done) = Begin(what, work);
+        while (!done.IsCompleted)
         {
             var left = Silence - read.Quiet;
             if (left <= TimeSpan.Zero)
             {
-                break;
+                throw new DriveSilentException();
             }
 
-            await read.Work.WaitAsync(left).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await ((Task)done).WaitAsync(left).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
-        return read is { Work.IsCompleted: true } ? await ((Task<T>)read.Work).ConfigureAwait(false) : throw new DriveSilentException();
+        return await done.ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Reads something once for everyone who asks meanwhile, also for a caller after one that gave up on it. Answers the
-    /// read, done or failed; or null when it isn't done in time, and whether the drive is silent rather than slow.
-    /// </summary>
-    /// <param name="what">What is read.</param>
-    /// <param name="work">The read, given what to call whenever it hears from the drive.</param>
-    /// <param name="wait">The longest this caller waits.</param>
-    /// <param name="keep">
-    /// How long a read that was done too late for the callers that waited is kept for the next. Not one that failed, or whose
-    /// drive was silent on the way: what it has may be from before the drive was mounted anew, or cut short by its end.
-    /// </param>
-    public async Task<(Task<T>? Done, bool Silent)> ShareAsync<T>(string what, Func<Action, T> work, TimeSpan wait, TimeSpan keep)
+    private (Read Read, Task<T> Done) Begin<T>(string what, Func<Action, T> work)
     {
-        var asked = Stopwatch.GetTimestamp();
-        List<Read> reads;
         lock (_lock)
         {
-            _reads.RemoveAll(r => r.What == what && r.Work.IsCompleted && (r.Quiet > keep || r.WasSilent || !r.Work.IsCompletedSuccessfully));
-            if (!_reads.Exists(r => r.What == what && (r.Work.IsCompleted || r.Quiet < Silence)))
+            var waiting = _reads.FindAll(r => r.What == what);
+            var silent = waiting.FindAll(r => r.Quiet >= Silence);
+            if (silent.Count > 0)
             {
-                Begin(what, work, true);
-            }
-
-            reads = _reads.FindAll(r => r.What == what);
-        }
-
-        while (true)
-        {
-            if (reads.FindLast(r => r.Work.IsCompleted) is { } done)
-            {
-                lock (_lock)
+                var last = waiting.Max(r => r.Began);
+                if (Stopwatch.GetElapsedTime(last) < Stopwatch.GetElapsedTime(silent.Min(r => r.Heard), last))
                 {
-                    _reads.Remove(done);
+                    throw new DriveSilentException();
                 }
-
-                return ((Task<T>)done.Work, false);
             }
 
-            var left = new[] { wait - Stopwatch.GetElapsedTime(asked), Silence - reads.Min(r => r.Quiet) }.Min();
-            if (left <= TimeSpan.Zero)
-            {
-                return (null, reads.TrueForAll(r => r.Quiet >= Silence));
-            }
-
-            await ((Task)Task.WhenAny(reads.Select(r => r.Work))).WaitAsync(left).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            var read = new Read(what);
+            _reads.Add(read);
+            return (read, Task.Factory.StartNew(() => Run(read, work), CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default));
         }
     }
 
-    // Under the lock. Null while the drive is silent and it isn't time to try it again.
-    private Read? Begin<T>(string what, Func<Action, T> work, bool shared)
+    private T Run<T>(Read read, Func<Action, T> work)
     {
-        var waiting = _reads.FindAll(r => r.What == what && !r.Work.IsCompleted);
-        var silent = waiting.FindAll(r => r.Quiet >= Silence);
-        if (silent.Count > 0)
+        try
         {
-            var last = waiting.Max(r => r.Began);
-            if (Stopwatch.GetElapsedTime(last) < Stopwatch.GetElapsedTime(silent.Min(r => r.Heard), last))
+            var result = work(read.Hear);
+            lock (_lock)
             {
-                return null;
+                // It answers again: those still waiting on it from before (a share since mounted anew) hold up no more.
+                _reads.RemoveAll(r => r.What == read.What && r.Began < read.Began && r.Quiet >= Silence);
+            }
+
+            return result;
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _reads.Remove(read);
             }
         }
-
-        var read = new Read { What = what, Silence = Silence };
-        T Run()
-        {
-            try
-            {
-                var result = work(read.Hear);
-                lock (_lock)
-                {
-                    // It answers again: those still waiting on it from before (a share since mounted anew) hold up no more.
-                    _reads.RemoveAll(r => r.What == what && r.Began < read.Began && r.Quiet >= Silence && !r.Work.IsCompleted);
-                }
-
-                return result;
-            }
-            finally
-            {
-                read.Hear();
-                if (!shared)
-                {
-                    lock (_lock)
-                    {
-                        _reads.Remove(read);
-                    }
-                }
-            }
-        }
-
-        read.Work = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
-        _reads.Add(read);
-        return read;
     }
 
-    private sealed class Read
+    private sealed class Read(string what)
     {
         private long _heard = Stopwatch.GetTimestamp();
 
-        public required string What { get; init; }
-
-        public required TimeSpan Silence { get; init; }
-
-        // Whether the drive was ever silent while it read.
-        public bool WasSilent { get; private set; }
+        public string What { get; } = what;
 
         public long Began { get; } = Stopwatch.GetTimestamp();
 
-        public Task Work { get; set; } = Task.CompletedTask;
-
-        // When it last heard from the drive; once done, when that was.
+        // When it last heard from the drive.
         public long Heard => Volatile.Read(ref _heard);
 
         public TimeSpan Quiet => Stopwatch.GetElapsedTime(Heard);
 
-        public void Hear()
-        {
-            WasSilent |= Quiet >= Silence;
-            Volatile.Write(ref _heard, Stopwatch.GetTimestamp());
-        }
+        public void Hear() => Volatile.Write(ref _heard, Stopwatch.GetTimestamp());
     }
 }

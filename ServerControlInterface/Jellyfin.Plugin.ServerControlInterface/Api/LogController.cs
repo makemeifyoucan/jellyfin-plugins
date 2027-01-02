@@ -36,9 +36,10 @@ public sealed class LogController : ControllerBase
     public async Task<ActionResult<LogFileLine[]>> Files()
     {
         Response.Headers.CacheControl = "no-store";
+        var paths = _paths; // the read holds on to these alone: one on a silent drive would keep this request's controller
         try
         {
-            return await _drives.ReadAsync("log files", heard => LogReader.Ordered(LogReader.Files(_paths.LogDirectoryPath, _ => true, heard)).ToArray()).ConfigureAwait(false);
+            return await _drives.ReadAsync("log files", heard => LogReader.Ordered(LogReader.Files(paths.LogDirectoryPath, _ => true, heard)).ToArray()).ConfigureAwait(false);
         }
         catch (DriveSilentException ex)
         {
@@ -65,12 +66,36 @@ public sealed class LogController : ControllerBase
             q = q[..200];
         }
 
+        var paths = _paths; // as in Files
+        LogPage? ReadFile(Action heard) // null when the file isn't there
+        {
+            var name = string.IsNullOrEmpty(file) ? NewestServerLog(paths, heard) : file;
+            if (name is null)
+            {
+                return new LogPage();
+            }
+
+            var path = Path.Combine(paths.LogDirectoryPath, name);
+            if (!System.IO.File.Exists(path))
+            {
+                return null;
+            }
+
+            heard();
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            heard();
+            var read = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit), mark, heard);
+            if (after is not null)
+            {
+                read.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog(paths, heard, name);
+            }
+
+            return read;
+        }
+
         try
         {
-            var page = await _drives.ReadAsync(
-                "log " + file,
-                heard => ReadFile(file, heard, (stream, name) => LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit), mark, heard), after is not null))
-                .ConfigureAwait(false);
+            var page = await _drives.ReadAsync("log " + file, ReadFile).ConfigureAwait(false);
             return page is null ? NotFound() : page;
         }
         catch (DriveSilentException ex)
@@ -84,33 +109,6 @@ public sealed class LogController : ControllerBase
         }
     }
 
-    // On the thread of the read. Null when the file isn't there.
-    private LogPage? ReadFile(string? file, Action heard, Func<Stream, string, LogPage> read, bool following)
-    {
-        var name = string.IsNullOrEmpty(file) ? NewestServerLog(heard) : file;
-        if (name is null)
-        {
-            return new LogPage();
-        }
-
-        var path = Path.Combine(_paths.LogDirectoryPath, name);
-        if (!System.IO.File.Exists(path))
-        {
-            return null;
-        }
-
-        heard();
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        heard();
-        var page = read(stream, name);
-        if (following)
-        {
-            page.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog(heard, name);
-        }
-
-        return page;
-    }
-
     // As a proxy in front of Jellyfin answers a request that takes too long: the page says the same of both.
     private ObjectResult Silent(DriveSilentException ex) => Problem(ex.Message, statusCode: 504);
 
@@ -119,6 +117,6 @@ public sealed class LogController : ControllerBase
     /// are sorted out first: only the server's few logs have their size and write time read, not every conversion's
     /// (FFmpeg) log as <see cref="Files"/> does.
     /// </summary>
-    private string? NewestServerLog(Action heard, string? followed = null)
-        => LogReader.Newest(LogReader.Files(_paths.LogDirectoryPath, name => LogReader.KindOf(name) == "server", heard), followed);
+    private static string? NewestServerLog(IApplicationPaths paths, Action heard, string? followed = null)
+        => LogReader.Newest(LogReader.Files(paths.LogDirectoryPath, name => LogReader.KindOf(name) == "server", heard), followed);
 }

@@ -51,13 +51,11 @@ public sealed class LogPage
 /// <summary>One entry of a log: its first line, and the lines that follow it (an exception and its stack).</summary>
 public sealed class LogEntry
 {
-    private string? _mark;
-
     /// <summary>Gets or sets where the entry starts in the file, in bytes: its id, and where to read on from.</summary>
     public long Offset { get; set; }
 
     /// <summary>Gets what tells the entry from another at the same offset: a short hash of its first line, which never changes.</summary>
-    public string Mark => _mark ??= Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Line)), 0, 8);
+    public string Mark => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Line)), 0, 8);
 
     /// <summary>Gets or sets its first line as the file has it.</summary>
     [JsonIgnore]

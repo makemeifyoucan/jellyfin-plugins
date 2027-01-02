@@ -529,15 +529,13 @@
                 if (form.contains(document.activeElement)) { lost = id; } // before disabling Stop playback takes the focus from it
                 send.disabled = true;
                 var message = form.querySelector('[data-stopmessage]').value.trim();
-                var settled = function () {
-                    if (q('sciPlaying').contains(form)) { stopping = null; }
-                    return refresh();
-                };
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
-                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function (r) {
+                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(null, function (r) {
                     Dashboard.alert(noAnswer(r) ? 'The server didn\'t answer, so that device may or may not have stopped. The list shows whether it still plays.'
                         : 'That device didn\'t stop: it may have stopped already, or it takes no commands.');
-                    settled();
+                }).then(function () {
+                    if (q('sciPlaying').contains(form)) { stopping = null; }
+                    refresh();
                 });
             });
 

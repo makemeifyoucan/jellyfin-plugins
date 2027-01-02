@@ -275,7 +275,6 @@ public static partial class LogReader
 
         var found = new Queue<LogEntry>();
         var older = skipped;
-        var last = start;
         LogEntry? end = null; // the last entry read
         LogEntry? known = null; // the one at the offset asked with
         foreach (var e in Entries(lines, query))
@@ -290,7 +289,6 @@ public static partial class LogReader
                 break;
             }
 
-            last = e.Offset;
             end = e;
 
             if (!e.Found || !AtLeast(e, minLevel))
@@ -308,7 +306,7 @@ public static partial class LogReader
 
         page.Entries = found.Reverse().ToList();
         page.More = older;
-        page.Last = last;
+        page.Last = end?.Offset ?? start;
         page.LastMark = end?.Mark;
         // Not told of an offset before what is read of a very large file.
         page.Replaced = mark is not null && !skipped && !(page.Cut && before <= start) && known?.Mark != mark;
