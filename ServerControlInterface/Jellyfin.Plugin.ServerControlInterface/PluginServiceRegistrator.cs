@@ -23,6 +23,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<RestartService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<RestartService>());
         serviceCollection.AddSingleton<SessionsService>(); // keeps the last CPU sample between looks
+        serviceCollection.AddSingleton<DriveReads>(); // the log page's and the health checks'
         serviceCollection.AddSingleton<HealthService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<HealthService>()); // the alerts' check every few minutes
         serviceCollection.AddSingleton<MaintenanceService>();

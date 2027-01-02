@@ -721,8 +721,8 @@ const string LogText =
     "[2026-12-07 08:02:00.000 +00:00] [WRN] [13] Jellyfin.Server.Startup: Slow start\r\n" +
     "[2026-12-07 08:03:00.000 +00:00] [FTL] [1] Main: Database is locked\n" +
     "[2026-12-07 08:04:00.000 +00:00] [INF] [1] Main: still writ";
-LogPage ReadLog(string text, string? level = null, string? q = null, long? before = null, long? after = null, int limit = 100)
-    => LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)), "log_20261207.log", level, q, before, after, limit);
+LogPage ReadLog(string text, string? level = null, string? q = null, long? before = null, long? after = null, int limit = 100, string? mark = null, long? last = null)
+    => LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)), "log_20261207.log", level, q, before, after, limit, mark, last: last);
 var all = ReadLog(LogText);
 Check("log: entries newest first, an unfinished last line left out", all.Entries.Count == 5 && all.Entries[0].Message == "Database is locked" && all.Entries[^1].Message.StartsWith("Jellyfin version", StringComparison.Ordinal),
     string.Join(" | ", all.Entries.Select(e => e.Message)));
@@ -744,6 +744,15 @@ Check("log: following from the last entry read: it again (finished now), and the
     && followed.Entries[2].Offset == all.Last && followed.Entries[2].Level == "Fatal", string.Join(" | ", followed.Entries.Select(e => e.Message)));
 var quiet = ReadLog(grown, "Fatal", after: all.Last);
 Check("log: a quiet filter still moves on to the last entry read", quiet.Entries.Single().Level == "Fatal" && quiet.Last == grown.IndexOf("[2026-12-07 08:05", StringComparison.Ordinal));
+// The entry asked from is told by its mark: there still, also once it has grown, or another (or none) in its place.
+var errorNow = all.Entries.Single(e => e.Level == "Error");
+bool Gone(string text, string? mark, long? before = null, long? after = null, long? last = null) => ReadLog(text, "Fatal", before: before, after: after, mark: mark, last: last).Replaced;
+var otherFile = LogText.Replace("Database is locked", "Database is closed", StringComparison.Ordinal) + "and a good deal longer\n";
+Check("log: an entry asked from with its mark: still there, grown or hidden by a filter; replaced by another at the same place, in a larger file, cut off, or asked without a mark",
+    all.LastMark == all.Entries[0].Mark && !Gone(grown, all.LastMark, after: all.Last) && !Gone(LogText, errorNow.Mark, before: errorNow.Offset)
+    && Gone(otherFile, all.LastMark, after: all.Last) && Gone("short\n" + LogText, all.LastMark, after: all.Last) && Gone(LogText[..100], all.LastMark, after: all.Last)
+    && Gone("short\n" + LogText, errorNow.Mark, before: errorNow.Offset) && !Gone(otherFile, null, after: all.Last) && Gone(string.Empty, all.LastMark, after: all.Last)
+    && !Gone(grown, all.LastMark, last: all.Last) && Gone(otherFile, all.LastMark, last: all.Last));
 var followedFew = ReadLog(grown, after: all.Last, limit: 1);
 Check("log: following keeps the newest entries up to the limit, saying some were left out; it still moves on to the last entry read",
     followedFew.Entries.Count == 1 && followedFew.Entries[0].Message == "New error" && followedFew.More && followedFew.Last == followed.Last && !followed.More,
@@ -764,9 +773,12 @@ for (var i = 0; i <= LogReader.MaxRead / fillerBytes.Length; i++)
 hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(newEntry));
 var newAt = hugeLog.Length - System.Text.Encoding.UTF8.GetByteCount(newEntry);
 var acrossTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100);
+var oldMark = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(oldEntry)), "log_20261207.log", null, null, null, null, 1).LastMark;
+bool[] ReplacedFar(string? mark) => [LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100, mark).Replaced, LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, null, 100, mark, last: 0).Replaced];
+var (farStays, farGone) = (ReplacedFar(oldMark).All(r => !r), ReplacedFar("another").All(r => r));
 hugeLog.Dispose();
-Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out",
-    acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
+Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out, and still whether the entry followed from is there",
+    farStays && farGone && acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
     string.Join(" | ", acrossTheGap.Entries.Select(e => e.Message)) + $" more={acrossTheGap.More} last={acrossTheGap.Last}/{newAt}");
 Check("log: size for following on", all.Size == System.Text.Encoding.UTF8.GetByteCount(LogText));
 var ffmpegLog = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ffmpeg version 7.1\n\nStream #0:0: Video: h264\n")), "FFmpeg.Transcode-x.log", "Error", null, null, null, 100);
@@ -832,6 +844,23 @@ LogFileLine[] logFiles =
 var orderedLogs = string.Join(",", LogReader.Ordered(logFiles).Select(f => f.Name));
 Check("log: files newest first by write time, then by name (one write time, a copy or a restore: a day's later part first), the newest picked the same way",
     orderedLogs == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261206.log" && LogReader.Newest(logFiles.Where(f => f.ModifiedUtc == t0)) == "log_20261207_002.log", orderedLogs);
+// The server's clock put back (its time zone changed, say): the day's log still written is the newest, whatever its name. And one
+// whose write time can't be read comes where its name puts it: yesterday's not before today's, nor part 0 before part 1.
+string OrderOf(params (string Name, DateTime? At)[] those)
+{
+    var lines = those.Select(f => LogReader.FileLine(f.Name, 1, f.At)).ToArray();
+    return string.Join(",", LogReader.Ordered(lines).Select(f => f.Name["log_2026".Length..^4])) + " " + LogReader.Newest(lines);
+}
+
+string[] orders =
+[
+    OrderOf(("log_20261208.log", t0.AddHours(-3)), ("log_20261207.log", t0)),
+    OrderOf(("log_20261206.log", t0.AddDays(-1)), ("log_20261207.log", null)),
+    OrderOf(("log_20261206.log", null), ("log_20261205.log", t0.AddDays(-2)), ("log_20261207.log", t0)),
+    OrderOf(("log_20261207.log", null), ("log_20261206.log", t0.AddDays(-1)), ("log_20261207_001.log", t0))
+];
+Check("log: the newest day's log is the one written last, and one whose write time isn't known goes by its name",
+    orders.SequenceEqual(["1207,1208 log_20261207.log", "1207,1206 log_20261207.log", "1207,1206,1205 log_20261207.log", "1207_001,1207,1206 log_20261207_001.log"]), string.Join(" | ", orders));
 
 // ---------------- AtomicFile
 var atomicDir = Directory.CreateTempSubdirectory("sci-atomic-").FullName;

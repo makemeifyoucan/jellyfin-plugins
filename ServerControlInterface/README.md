@@ -192,16 +192,17 @@ worst first, each with what to do about it; then the detail:
   5% (for conversions on a Linux RAM disk, tmpfs: under a tenth and a quarter of its size where those are less): the
   database, images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look
   under 5 GB. A library folder that isn't there is a problem (in Docker, usually a volume that didn't mount), and a
-  drive or share that doesn't answer within 10 seconds is said so. A folder whose free space the system doesn't give is
-  named.
+  drive or share that doesn't answer within 10 seconds is said so (one that stays silent is asked again
+  at least once an hour). A folder whose free space the system doesn't give is named.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
   asking for.
 - **Scheduled tasks that failed** the last time they ran, with the error. A task whose last result Jellyfin
   can't open is named too; the server's log says why.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It reads the end
-  of long logs only, and says how much, and when the newest entry it read was written. When that takes over 30
-  seconds, on a drive or share that is slow or doesn't answer, it says that the log wasn't read.
+  of long logs only, and says how much, and when the newest entry it read was written. On a slow drive or share it can
+  take over 30 seconds: the page then says that the log is still being read, and has it when you check again. When the
+  drive or share says nothing for 15 seconds, the page says that it isn't answering.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
@@ -363,6 +364,10 @@ kept together under **Details** rather than spread over many lines.
   limit); with logs named your own way, once another was written a minute later than the one followed. It asks only while
   the page is open and the tab is in front.
 - A file over 64 MB is read from its end. *Dashboard › Logs* (the link in the intro) has the file as it is.
+- When the drive or share the log is on says nothing for 15 seconds, the page says so instead of loading for good. While it
+  is silent it is asked again only now and then, less often the longer it lasts, but at least once an hour: a
+  share mounted anew can take that long to show here. One that only comes back is read again at once.
+- A file that was cut back, or replaced by another, is read afresh as soon as following or **Show older** meets it.
 
 ## Maintenance mode
 
@@ -394,7 +399,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Shutdown` (POST), `Sessions`,
   `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Updates`, `Backups` (GET, POST),
   `Backups/{id}` (DELETE), `Backups/{id}/File`, `Backups/Upload` (POST, a copy's zip as base64 text), `Log/Files`, `Log` (`file`, `level`, `q`,
-  `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
+  `before`, `after`, `limit`; `last` and `mark`, an entry known from before, to be told when the file was replaced), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Playback through a restart (*Playback during a restart*) is a check in front of Jellyfin's own request handling too:
   the start of each request's path. A stream (`/Videos/{id}/`, `/Audio/{id}/`) or a file (`/Items/{id}/Download` or

@@ -21,6 +21,8 @@ public static partial class LogReader
     /// <summary>How much later than the log followed another must be written to be followed in its place, where neither is a day's.</summary>
     public static readonly TimeSpan TakesOver = TimeSpan.FromMinutes(1);
 
+    private static readonly char[] InvalidChars = Path.GetInvalidFileNameChars();
+
     private static readonly string[] Levels = { "Verbose", "Debug", "Information", "Warning", "Error", "Fatal" };
 
     private static readonly Dictionary<string, string> Short = new(StringComparer.Ordinal)
@@ -42,14 +44,62 @@ public static partial class LogReader
     /// <summary>
     /// The files in the log folder whose names pass <paramref name="keep"/>, each one's size and write time read only then:
     /// from names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed
-    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing.
+    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing; one whose size can't be read is listed
+    /// without it. A folder that isn't there has none; one that can't be read throws. <paramref name="heard"/> is called with
+    /// each answer of the drive's (<see cref="DriveReads"/>); <paramref name="infoOf"/> is given by tests alone.
     /// </summary>
-    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep)
-        => Directory.Exists(dir)
-            ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)).Where(n => SafeName(n) && keep(n))
-                .Select(n => new FileInfo(Path.Combine(dir, n))).Where(f => f.Exists) // one read: Exists, Length and the time
-                .Select(f => FileLine(f.Name, f.Length, f.LastWriteTimeUtc))
-            : Array.Empty<LogFileLine>();
+    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep, Action heard, Func<string, (long Size, DateTime ModifiedUtc)>? infoOf = null)
+    {
+        IEnumerable<string> paths;
+        try
+        {
+            paths = Directory.EnumerateFiles(dir); // opens the folder; Directory.Exists would say no to one that fails to answer
+        }
+        catch (DirectoryNotFoundException)
+        {
+            yield break;
+        }
+
+        foreach (var path in paths)
+        {
+            heard();
+            var name = Path.GetFileName(path);
+            if (!SafeName(name) || !keep(name))
+            {
+                continue;
+            }
+
+            var line = LineOf(path, name, infoOf ?? InfoOf);
+            heard();
+            if (line is not null)
+            {
+                yield return line;
+            }
+        }
+    }
+
+    private static LogFileLine? LineOf(string path, string name, Func<string, (long Size, DateTime ModifiedUtc)> infoOf)
+    {
+        try
+        {
+            var (size, modifiedUtc) = infoOf(path);
+            return FileLine(name, size, modifiedUtc);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return FileLine(name, null, null);
+        }
+    }
+
+    private static (long Size, DateTime ModifiedUtc) InfoOf(string path)
+    {
+        var file = new FileInfo(path);
+        return (file.Length, file.LastWriteTimeUtc); // one read
+    }
 
     /// <summary>When the entry a line starts was written, in UTC, or null for a line that starts none.</summary>
     internal static DateTime? TimeOf(string line) => TimeOf(EntryLine().Match(line));
@@ -67,7 +117,7 @@ public static partial class LogReader
 
     /// <summary>A file name the page may ask for: a bare name of a log in the folder, never a path.</summary>
     public static bool SafeName(string? name)
-        => !string.IsNullOrEmpty(name) && name == Path.GetFileName(name) && !name.StartsWith('.')
+        => !string.IsNullOrEmpty(name) && name == Path.GetFileName(name) && name.IndexOfAny(InvalidChars) < 0 && !name.StartsWith('.')
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
@@ -90,7 +140,7 @@ public static partial class LogReader
     }
 
     /// <summary>A file of the log folder as the Server log page lists it: its kind, and a day's log's day and part.</summary>
-    public static LogFileLine FileLine(string name, long size, DateTime modifiedUtc)
+    public static LogFileLine FileLine(string name, long? size, DateTime? modifiedUtc)
     {
         var day = DayLog(name);
         return new LogFileLine { Name = name, Size = size, ModifiedUtc = modifiedUtc, Kind = KindOf(name), Day = day?.Day, Part = day?.Part };
@@ -111,9 +161,10 @@ public static partial class LogReader
 
     /// <summary>
     /// The lines of a stream from its position, each with the byte offset it starts at. A last line without its end
-    /// is left out (still being written), but for a file that is <paramref name="complete"/>.
+    /// is left out (still being written), but for a file that is <paramref name="complete"/>. <paramref name="heard"/> is
+    /// called with each part read.
     /// </summary>
-    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream, bool complete = false)
+    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream, bool complete = false, Action? heard = null)
     {
         var start = stream.Position;
         var buffer = new byte[64 * 1024];
@@ -123,6 +174,7 @@ public static partial class LogReader
         int read;
         while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
         {
+            heard?.Invoke();
             var from = 0;
             for (var i = 0; i < read; i++)
             {
@@ -175,6 +227,7 @@ public static partial class LogReader
                 current = new LogEntry
                 {
                     Offset = offset,
+                    Line = text,
                     Time = m.Groups["at"].Value,
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
@@ -200,7 +253,7 @@ public static partial class LogReader
                     yield return Finish(current, detail);
                 }
 
-                current = text.Length == 0 ? null : new LogEntry { Offset = offset, Message = Cut(text, MaxMessage), Found = Has(text) };
+                current = text.Length == 0 ? null : new LogEntry { Offset = offset, Line = text, Message = Cut(text, MaxMessage), Found = Has(text) };
                 detail = null;
             }
         }
@@ -217,10 +270,13 @@ public static partial class LogReader
     /// <summary>
     /// A page of a file, newest first: up to <paramref name="limit"/> matching entries before the offset
     /// <paramref name="before"/> (from the end when null), or the newest <paramref name="limit"/> from
-    /// <paramref name="after"/> on (following; the entry at that offset again, as it may have grown). Either way no more
-    /// than <see cref="MaxRead"/> bytes from the end are read.
+    /// <paramref name="after"/> on (following; the entry at that offset again, as it may have grown). Either way they are
+    /// among the last <see cref="MaxRead"/> bytes. <paramref name="mark"/> is the <see cref="LogEntry.Mark"/> of the entry at
+    /// that offset, or with neither at <paramref name="last"/>, as it was read before. It is read again at its place: with
+    /// another there now, or none, the page says <see cref="LogPage.Replaced"/>. <paramref name="heard"/> is called with
+    /// each part read.
     /// </summary>
-    public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit)
+    public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit, string? mark = null, Action? heard = null, long? last = null)
     {
         var size = stream.Length;
         var page = new LogPage { File = name, Size = size };
@@ -242,7 +298,7 @@ public static partial class LogReader
         }
 
         stream.Position = start;
-        var lines = Lines(stream, KindOf(name) == "other"); // an app's uploaded log, as it was sent
+        var lines = Lines(stream, KindOf(name) == "other", heard); // an app's uploaded log, as it was sent
         if (start > 0 && (after is null || skipped))
         {
             lines = lines.Skip(1); // the first line read is most likely cut
@@ -250,7 +306,7 @@ public static partial class LogReader
 
         var found = new Queue<LogEntry>();
         var older = skipped;
-        var last = start;
+        LogEntry? end = null; // the last entry read
         foreach (var e in Entries(lines, query))
         {
             if (before is { } b && e.Offset >= b)
@@ -258,7 +314,7 @@ public static partial class LogReader
                 break;
             }
 
-            last = e.Offset;
+            end = e;
 
             if (!e.Found || !AtLeast(e, minLevel))
             {
@@ -275,8 +331,17 @@ public static partial class LogReader
 
         page.Entries = found.Reverse().ToList();
         page.More = older;
-        page.Last = last;
+        page.Last = end?.Offset ?? start;
+        page.LastMark = end?.Mark;
+        page.Replaced = mark is not null && MarkAt(stream, before ?? after ?? last ?? 0, KindOf(name) == "other", heard) != mark;
         return page;
+    }
+
+    // The mark of the entry whose first line is at the offset, wherever that is in a very large file.
+    private static string? MarkAt(Stream stream, long offset, bool complete, Action? heard)
+    {
+        stream.Position = Math.Max(0, offset);
+        return Entries(Lines(stream, complete, heard).Take(1)).FirstOrDefault()?.Mark;
     }
 
     /// <summary>An <see cref="EntryLine"/> match's source, in full and its last part ("ProviderManager"); nulls for none.</summary>
@@ -306,10 +371,17 @@ public static partial class LogReader
 
     /// <summary>
     /// Log files newest first: by write time, then by name (files with one write time, a copy or a restore, in one order
-    /// whatever the folder lists them in; a day's later part, log_yyyyMMdd_001.log, first).
+    /// whatever the folder lists them in; a day's later part, log_yyyyMMdd_001.log, first). A day's log whose write time isn't
+    /// known comes just before the days' logs its name puts it after.
     /// </summary>
     public static IOrderedEnumerable<LogFileLine> Ordered(IEnumerable<LogFileLine> files)
-        => files.OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
+    {
+        var all = files.ToList();
+        var days = all.Where(f => f.Day is not null).ToList();
+        DateTime? Written(LogFileLine f) => f.ModifiedUtc is not null || f.Day is null ? f.ModifiedUtc
+            : days.Where(o => string.CompareOrdinal(o.Name, f.Name) < 0).Max(o => o.ModifiedUtc);
+        return all.OrderByDescending(Written).ThenByDescending(f => f.Name, StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// The file a page shows first and follows: the newest of Jellyfin's own logs, a day's log (<see cref="DayLog"/>)
@@ -320,15 +392,14 @@ public static partial class LogReader
     /// </summary>
     public static string? Newest(IEnumerable<LogFileLine> files, string? followed = null)
     {
-        var server = files.Where(f => f.Kind == "server").ToList();
-        var days = server.Where(f => f.Day is not null).ToList();
-        if (days.Count > 0)
+        var server = Ordered(files.Where(f => f.Kind == "server")).ToList();
+        if (server.Find(f => f.Day is not null) is { } day)
         {
-            return Ordered(days).First().Name;
+            return day.Name;
         }
 
-        var newest = Ordered(server).FirstOrDefault();
+        var newest = server.FirstOrDefault();
         var still = server.FirstOrDefault(f => f.Name == followed);
-        return newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
+        return still is { ModifiedUtc: null } || newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
     }
 }
