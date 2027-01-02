@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Http;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
@@ -102,27 +103,45 @@ public static class MaintenanceRules
     internal static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
 
     /// <summary>
-    /// Whether a request passes: administrators' and API keys' always, one with the sign-in that a device let finish plays
+    /// Whether a request passes: administrators' and API keys' always, one with a sign-in that a device let finish plays
     /// with, nobody else's. That sign-in passes from the device itself, or for the stream of the item
     /// (<see cref="StreamItem"/>), which names no device: a Chromecast's comes with the token alone, that of the phone that
     /// started it, and Jellyfin takes it for the phone (its AuthorizationContext.cs:146-148 in 12.4). So the phone itself
-    /// passes for that stream alone. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone.
+    /// passes for that stream alone. While the device's sign-in isn't known (<see cref="FinishingDevice.Tokens"/>), its
+    /// user's pass so. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone.
     /// That includes a stream asked for without a sign-in, as Android's external players ask (jellyfin-android's
     /// ExternalPlayer.kt:121 in 2.7.3), administrators' too: nothing in it tells whose it is.
+    /// <para>
+    /// The device's progress reports pass with any sign-in of its user's. A Chromecast takes the token of whatever phone or
+    /// browser spoke to it last (jellyfin-chromecast's maincontroller.ts:311), and a browser speaks to it as it opens
+    /// Jellyfin. Refused, its reports would lose the place, and Jellyfin would take the item as ended. They only write that
+    /// user's own places.
+    /// </para>
     /// </summary>
-    /// <param name="signedIn">Whether Jellyfin takes the request's sign-in.</param>
-    /// <param name="privileged">Whether it is an administrator's or an API key.</param>
-    /// <param name="token">The request's token.</param>
-    /// <param name="deviceId">The device it names.</param>
-    /// <param name="streamItem">The item whose stream it asks for, or null.</param>
-    /// <param name="finishing">
-    /// The devices let finish. One's token is null until its first report is through Jellyfin, a moment after its item shows
-    /// as playing: nobody passes for it until then.
-    /// </param>
-    public static bool Passes(bool signedIn, bool privileged, string? token, string? deviceId, Guid? streamItem, IEnumerable<(string? Token, string DeviceId, string ItemId)> finishing)
-        => !signedIn || privileged
-            || (!string.IsNullOrEmpty(token) && finishing.Any(f => f.Token == token
-                && (f.DeviceId == deviceId || (streamItem is { } item && f.ItemId == item.ToString("N")))));
+    public static bool Passes(AuthorizationInfo who, bool privileged, string method, string relativePath, IReadOnlyCollection<FinishingDevice> finishing)
+    {
+        if (!who.IsAuthenticated || privileged)
+        {
+            return true;
+        }
+
+        var item = StreamItem(method, relativePath)?.ToString("N");
+        var report = IsProgress(method, relativePath);
+        return finishing.Any(f =>
+        {
+            var own = f.DeviceId == who.DeviceId;
+            var users = f.UserId == who.UserId;
+            var its = f.Tokens.Count == 0 ? users : who.Token is { } token && f.Tokens.Contains(token);
+            return (its && (own || f.ItemId == item)) || (report && own && users);
+        });
+    }
+
+    // What a player tells while it plays (PlaystateController's ReportPlaybackProgress and PingPlaybackSession): not a start.
+    private static bool IsProgress(string method, string relativePath)
+    {
+        var p = WithoutEndSlash(relativePath);
+        return HttpMethods.IsPost(method) && (p.Equals("/Sessions/Playing/Progress", StringComparison.OrdinalIgnoreCase) || p.Equals("/Sessions/Playing/Ping", StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// The item whose stream, its parts or its subtitles a request reads (/Videos/{id}/… or /Audio/{id}/…), or null for any

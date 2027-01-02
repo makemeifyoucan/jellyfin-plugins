@@ -220,7 +220,7 @@ does a task that goes on failing, through a restart of Jellyfin too (unless Jell
 whether it succeeded meanwhile isn't known, so its next failure is told). While a drive or share doesn't answer, the card
 keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin waiting for a
 restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own, but a change to it
-that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the settings: no check
+that couldn't be saved, or whose save takes long, is a finding here) and the log's errors (only on the page). Turned off in the settings: no check
 in the background, and no card. Each check asks every library folder whether it is there and how much room is left, as
 Jellyfin's dashboard does when it opens: if disks or a NAS set to sleep stop sleeping once the alerts are on, turn them
 off.
@@ -377,7 +377,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - **What's playing** either stops at once, with the message on the viewer's screen, or **can finish**: each device
   playing keeps going until that item ends (a pause is fine), told it can finish; the next item is refused. Only the
   sign-in that is playing gets through: the same viewer's other devices are refused. A Chromecast finishes too, with the
-  sign-in of the phone that started it, so that phone can stream the same item, and nothing else.
+  sign-in of the phone that started it, so that phone can stream the same item, and nothing else. (Changing its audio or
+  subtitles, or seeking in a converted stream, from a phone or browser that wasn't on it before maintenance is refused.)
 - **While it's on**, only administrators can use Jellyfin. Everyone else's apps get Jellyfin's own "access is
   restricted" answer (the one a parental access schedule gives), and signing in says "You are not authorized to access
   the server at this time" (Quick Connect is refused too). Nobody is signed out. A wrong password gets Jellyfin's usual
@@ -392,6 +393,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
   Dashboard › Activity records when it went on and off, and who did it. When a change to it couldn't be saved (a full
   disk, say), the settings page and the health alerts say what a restart would undo, and it is tried again every minute.
+  They say so too while a save takes long (a slow drive).
 
 ## How it works
 
@@ -412,9 +414,10 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, who asks is looked up in Jellyfin for each request, and one with a sign-in is refused (403,
   `X-Application-Error-Code: ParentalControl`, marked `X-Sci-Maintenance`, with when maintenance began) unless it is an
-  administrator's, an API key's, or the one a finishing device plays with: from that device, or for its item's stream
+  administrator's, an API key's, or one a finishing device plays with: from that device, or for its item's stream
   (`/Videos/{id}/`, `/Audio/{id}/`). Jellyfin's sessions don't hold their sign-in, so the plugin notes it from each
-  playback report, with maintenance mode off too (in memory only). When Jellyfin can't look a sign-in up, the answer is
+  playback report, with maintenance mode off too (in memory only). That device's progress reports pass with any sign-in
+  of its user's: a Chromecast reports with that of the phone or browser that spoke to it last. When Jellyfin can't look a sign-in up, the answer is
   503. Always let through: the web client's files, the plugin's own endpoints, the public server info and branding, asking
   for a Quick Connect code, signing out, and `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them
   as it loads, and would forget the sign-in if refused). Signing in is checked by a filter on Jellyfin's own sign-in

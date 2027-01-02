@@ -122,6 +122,7 @@ static class Services
 
         await UnsavedChecks(check, Path.Combine(root, "unsaved"));
         await SlowSaveChecks(check, Path.Combine(root, "slow-save"));
+        await SlowFilesChecks(check, Path.Combine(root, "slow-files"));
 
         TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
         MaintenanceService? maintenance = null;
@@ -228,7 +229,20 @@ static class Services
         Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
         using var ends = new ManualResetEventSlim();
         using var writing = new SemaphoreSlim(0);
-        var maintenance = Maintenance(paths, seen: line =>
+        var told = new List<string>();
+        var viewers = new[] { Playing("one"), Playing("two") };
+        Action? telling = null;
+        var sessions = Fake<ISessionManager>.Of((m, args) =>
+        {
+            if (m.Name == nameof(ISessionManager.SendMessageCommand))
+            {
+                told.Add((string)args![1]!);
+                telling?.Invoke();
+            }
+
+            return m.Name == "get_Sessions" ? viewers : null;
+        });
+        var maintenance = Maintenance(paths, sessions, seen: line =>
         {
             if (line.Contains("couldn't save", StringComparison.Ordinal))
             {
@@ -238,15 +252,19 @@ static class Services
         });
         var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
         await writing.WaitAsync();
-        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, null), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
+        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews"), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
         var answered = await Task.WhenAny(asked, Task.Delay(5000)) == asked;
         string? late = null;
+        HealthReport? saving = null;
         if (answered)
         {
             SaveTried(maintenance, TimeSpan.FromSeconds(20));
             late = maintenance.Line().Unsaved;
+            saving = await Health(paths, NoPlugins, NoStorage, maintenance: maintenance).CheckAsync(false);
+            await TwoCopies.Until(() => told.Count == 2);
         }
 
+        var toldMeanwhile = string.Join(",", told);
         ends.Set();
         var line = await on;
         var seen = await asked;
@@ -254,6 +272,12 @@ static class Services
         check("maint: a save under way isn't told as one that failed, and is told as under way once it takes long",
             seen.Unsaved is null && late?.Contains("is still being saved: until it is, a restart turns it off", StringComparison.Ordinal) == true && line.Unsaved?.Contains("couldn't be saved: a restart turns it off", StringComparison.Ordinal) == true,
             $"{seen.Unsaved} / {late} / {line.Unsaved}");
+
+        check("maint: ...and the viewers, refused from then on, are told at once", toldMeanwhile == "one,two", toldMeanwhile);
+        string? AlertKey(HealthReport? report) => report?.Findings.SingleOrDefault(f => f.Key?.StartsWith("maintenance:", StringComparison.Ordinal) == true)?.Key;
+        var failedKey = AlertKey(await Health(paths, NoPlugins, NoStorage, maintenance: maintenance).CheckAsync(false));
+        check("maint: an alert of a save under way and one of a save that failed are two (the first dismissed, the second still shows)",
+            AlertKey(saving) is { } savingKey && failedKey is not null && savingKey != failedKey, $"{AlertKey(saving)} {failedKey}");
 
         // The try a minute later: one at a time, and the check goes on without waiting for one under way.
         ends.Reset();
@@ -268,12 +292,72 @@ static class Services
         await Task.WhenAll(first, second);
         check("maint: the check every 5 seconds doesn't wait for a save under way (a thread each time)", passed && writing.CurrentCount == 0, $"{passed} {writing.CurrentCount}");
 
+        // Turned off while the viewers are being told.
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
+        told.Clear();
+        telling = () => maintenance.TurnOffAsync("admin", Guid.Empty).GetAwaiter().GetResult();
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+        telling = null;
+        check("maint: turned off while it is coming on, no more viewers are told or stopped", !maintenance.IsOn && told.Count == 1, $"{maintenance.IsOn} {string.Join(",", told)}");
+
         // Changed while a save is under way: the state last asked for is the one the file ends with.
         Directory.Delete(Path.Combine(Plugin.StateFolder(paths), "maintenance.json"));
         await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(() => i % 2 == 0 ? maintenance.TurnOnAsync("admin", Guid.Empty, "Number " + i, "now", null) : maintenance.TurnOffAsync("admin", Guid.Empty))));
         var now = maintenance.Line();
         var again = Maintenance(paths).Line();
         check("maint: changed from several pages at once, the file holds the state it ended in", now.Unsaved is null && again.On == now.On && again.Message == now.Message, $"{now.On} {now.Message} / {again.On} {again.Message} / {now.Unsaved}");
+    }
+
+    // The restarts' history and the tasks' failures, their files held up as in SlowSaveChecks: neither is waited for by
+    // what only looks at them, or by the task that ends.
+    private static async Task SlowFilesChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        foreach (var file in new[] { "history.json", "failing-tasks.json" })
+        {
+            Directory.CreateDirectory(Path.Combine(Plugin.StateFolder(paths), file));
+        }
+
+        using var ends = new ManualResetEventSlim();
+        using var writing = new SemaphoreSlim(0);
+        void Hold(string line)
+        {
+            if (line.Contains("couldn't save", StringComparison.Ordinal))
+            {
+                writing.Release();
+                ends.Wait();
+            }
+        }
+
+        var history = new RestartHistory(Plugin.StateFolder(paths), new Lines<RestartHistory>([], Hold));
+        var adding = Task.Run(() => history.Add(new RestartEntry { StartedUtc = DateTime.UtcNow, ReadyUtc = DateTime.UtcNow, Kind = "first" }));
+        await writing.WaitAsync();
+        var looked = Task.Run(() => history.Entries.Count);
+        var seen = await Task.WhenAny(looked, Task.Delay(5000)) == looked;
+        ends.Set();
+        await adding;
+        check("history: while its file is being written, the history can be read", seen && await looked == 1, $"{seen}");
+
+        ends.Reset();
+        EventHandler<TaskCompletionEventArgs>? completed = null;
+        var result = new TaskResult { Status = TaskCompletionStatus.Failed, StartTimeUtc = DateTime.UtcNow, EndTimeUtc = DateTime.UtcNow };
+        var scan = Fake<IScheduledTaskWorker>.Of((m, _) => m.Name switch { "get_Id" => "scan", "get_Name" => "Scan", "get_LastExecutionResult" => result, _ => null });
+        var health = Health(paths, NoPlugins, NoStorage, seen: Hold, tasks: Fake<ITaskManager>.Of((m, args) =>
+        {
+            completed = m.Name == "add_TaskCompleted" ? (EventHandler<TaskCompletionEventArgs>)args![0]! : completed;
+            return m.Name == "get_ScheduledTasks" ? new[] { scan } : null;
+        }));
+        await health.StartAsync(CancellationToken.None);
+        var ending = Task.Run(() => completed!(null, new TaskCompletionEventArgs(scan, result)));
+        await writing.WaitAsync();
+        var checking = Task.Run(() => health.CheckAsync(false));
+        var both = Task.WhenAll(ending, checking);
+        var ended = await Task.WhenAny(both, Task.Delay(5000)) == both;
+        ends.Set();
+        await both;
+        await health.StopAsync(CancellationToken.None);
+        health.Dispose();
+        check("health: while the failing tasks' file is being written, a task ends and the health check goes on", ended && (await checking).FailedTasks.Count == 1, $"{ended}");
     }
 
     // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
@@ -1822,7 +1906,7 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, DriveReads? drives = null) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null, ITaskManager? tasks = null, DriveReads? drives = null, Action<string>? seen = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
@@ -1833,7 +1917,7 @@ static class Services
         Restart(paths, plugins, false),
         maintenance ?? Maintenance(paths),
         drives ?? new DriveReads(),
-        NullLogger<HealthService>.Instance);
+        seen is null ? NullLogger<HealthService>.Instance : new Lines<HealthService>([], seen));
 
     // Its log lines go to `logged` when given.
     private static LogController LogApi(IApplicationPaths paths, DriveReads? drives = null, List<string>? logged = null)

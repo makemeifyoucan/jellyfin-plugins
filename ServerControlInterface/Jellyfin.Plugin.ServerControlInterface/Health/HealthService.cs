@@ -77,7 +77,8 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly string _failingPath;
     private readonly Dictionary<string, DateTime> _failingSince; // by task id (HealthRules.FailedTasks); its own lock
     private readonly Dictionary<string, DateTime> _unchecked; // those not looked at yet in this start: until when their runs were followed
-    private bool _failingUnsaved; // the last write of it failed: the next check tries again
+    private bool _failingUnsaved; // not in its file yet: the next check tries again
+    private readonly object _failingSaving = new(); // a write's turn: taken before the _failingSince lock, never under it
     private readonly object _readLock = new();
     private Task<List<FolderLine>>? _storage; // the last storage check, shared by the looks that overlap it
     private Task<LogRead>? _log; // the last read of the log no look has had yet, shared so too
@@ -142,12 +143,15 @@ public sealed class HealthService : IHostedService, IDisposable
         _tasks.TaskExecuting -= OnTaskExecuting;
         _tasks.TaskCompleted -= OnTaskCompleted;
         Timers.Stop(_timer);
+        bool failing;
         lock (_failingSince)
         {
-            if (_failingSince.Count > 0 && !Plugin.StandsAside)
-            {
-                SaveFailing();
-            }
+            failing = _failingSince.Count > 0;
+        }
+
+        if (failing && !Plugin.StandsAside)
+        {
+            SaveFailing(true);
         }
 
         return Task.CompletedTask;
@@ -326,7 +330,8 @@ public sealed class HealthService : IHostedService, IDisposable
 
         if (r.MaintenanceUnsaved is { } unsaved)
         {
-            yield return new Finding { Level = Level.Error, Area = "Maintenance", Key = $"maintenance:unsaved:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
+            // Two alerts: one that is dismissed while the save is under way still tells when it then fails.
+            yield return new Finding { Level = r.MaintenanceSaving ? Level.Warning : Level.Error, Area = "Maintenance", Key = $"maintenance:{(r.MaintenanceSaving ? "saving" : "unsaved")}:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
         }
 
         if (r.LogTimedOut)
@@ -379,7 +384,8 @@ public sealed class HealthService : IHostedService, IDisposable
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
-            MaintenanceUnsaved = maintenance.Unsaved
+            MaintenanceUnsaved = maintenance.Unsaved,
+            MaintenanceSaving = maintenance.Saving
         };
         report.FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t, report.UnreadTasks))));
 
@@ -519,6 +525,8 @@ public sealed class HealthService : IHostedService, IDisposable
     // the time it was followed until, should Jellyfin crash), or when the last write failed.
     private List<TaskFailure> FailedTasks(IEnumerable<(string Id, string Name, TaskResult? Last)> tasks, bool ended = false)
     {
+        List<TaskFailure> failed;
+        bool save;
         lock (_failingSince)
         {
             var before = _failingSince.ToHashSet();
@@ -533,24 +541,50 @@ public sealed class HealthService : IHostedService, IDisposable
                 }
             }
 
-            var failed = HealthRules.FailedTasks(runs, _failingSince);
-            if (_failingUnsaved || !before.SetEquals(_failingSince) || (ended && runs.Exists(r => _failingSince.ContainsKey(r.Id))))
-            {
-                SaveFailing();
-            }
-
-            return failed;
+            failed = HealthRules.FailedTasks(runs, _failingSince);
+            _failingUnsaved |= !before.SetEquals(_failingSince) || (ended && runs.Exists(r => _failingSince.ContainsKey(r.Id)));
+            save = _failingUnsaved;
         }
+
+        if (save)
+        {
+            _ = Task.Run(() => SaveFailing(false)); // a drive can hold it up: not the task that starts or ends, nor the check
+        }
+
+        return failed;
     }
 
-    // Under the lock. A task not looked at yet keeps its time, for the next start to compare.
-    private void SaveFailing()
+    // Never under the lock. A task not looked at yet keeps its time, for the next start to compare. Without waiting, one that
+    // finds a write under way leaves the change to the next check.
+    private void SaveFailing(bool wait)
     {
-        var now = DateTime.UtcNow;
-        _failingUnsaved = !JsonStateFile.Write(
-            _failingPath,
-            _failingSince.ToDictionary(t => t.Key, t => new FailingTask { SinceUtc = t.Value, FollowedUntilUtc = _unchecked.GetValueOrDefault(t.Key, now) }),
-            _logger);
+        if (!Monitor.TryEnter(_failingSaving, wait ? Timeout.Infinite : 0))
+        {
+            return;
+        }
+
+        try
+        {
+            Dictionary<string, FailingTask> failing;
+            lock (_failingSince)
+            {
+                var now = DateTime.UtcNow;
+                failing = _failingSince.ToDictionary(t => t.Key, t => new FailingTask { SinceUtc = t.Value, FollowedUntilUtc = _unchecked.GetValueOrDefault(t.Key, now) });
+                _failingUnsaved = false; // what changes from here on isn't in this write
+            }
+
+            if (!JsonStateFile.Write(_failingPath, failing, _logger))
+            {
+                lock (_failingSince)
+                {
+                    _failingUnsaved = true;
+                }
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_failingSaving);
+        }
     }
 
     private string? HardwareAcceleration()

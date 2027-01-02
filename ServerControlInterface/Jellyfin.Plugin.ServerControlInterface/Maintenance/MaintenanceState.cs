@@ -38,8 +38,15 @@ public sealed class FinishingDevice
 
     public Guid UserId { get; set; }
 
-    /// <summary>Gets or sets its session in Jellyfin: only requests with the token it reports with pass (<see cref="MaintenanceService.NoteSignIn"/>).</summary>
+    /// <summary>Gets or sets its session in Jellyfin.</summary>
     public SessionInfo? Session { get; set; }
+
+    /// <summary>
+    /// Gets or sets the tokens it reported this item with before maintenance mode came on, for <see cref="MaintenanceRules.Passes"/>.
+    /// More than one on a Chromecast that several phones or browsers spoke to: its stream keeps the token it began with.
+    /// Empty until its first report is through Jellyfin, a moment after the item shows as playing.
+    /// </summary>
+    public IReadOnlyCollection<string> Tokens { get; set; } = [];
 
     /// <summary>Gets or sets the item it may finish; another item ends its pass.</summary>
     public string ItemId { get; set; } = string.Empty;

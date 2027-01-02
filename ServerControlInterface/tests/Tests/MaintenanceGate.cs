@@ -2,7 +2,8 @@
 // The plugin registered as Jellyfin registers it, with Jellyfin's sign-in faked by token: "viewer" is a viewer's,
 // "key" an API key's, "finishing" a viewer's on the device finishing its item, "copied" the same viewer's on another
 // device that names that one (Jellyfin takes the device's id from the request's own header), "borrowed" another viewer's
-// that does, "stranger" a token Jellyfin doesn't take, "broken" one whose lookup throws. No route answers but the
+// that does, "stranger" a token Jellyfin doesn't take, "broken" one whose lookup throws, "shaky" an administrator's whose
+// lookup throws the first time. No route answers but the
 // sign-ins' (SignInActions, below): another request the gate lets by gets ASP.NET Core's 404. Around the gate, a
 // middleware outside it catches what comes up through it (as Jellyfin's own exception middleware would), and one inside it
 // throws for /Throws; the server has a CORS policy that allows any origin.
@@ -53,8 +54,9 @@ static class MaintenanceGate
         var admin = Administrator("admin");
         var viewer = new User("viewer", "provider", "reset");
         var other = new User("other", "provider", "reset");
-        User[] everyone = [admin, viewer, other];
+        User[] everyone = [admin, viewer, other, new User("promoted", "provider", "reset"), Administrator("demoted")];
         var lookups = 0;
+        var shaken = false;
         var auth = Fake<IAuthorizationContext>.Of((_, args) =>
         {
             Interlocked.Increment(ref lookups);
@@ -68,9 +70,10 @@ static class MaintenanceGate
                 "borrowed" => Task.FromResult(As(other, "finishing-tv")),
                 // A phone's token: the phone's own requests and, naming no device, a Chromecast's for its stream, which
                 // Jellyfin takes for the phone's (AuthorizationContext.cs:146-148 in 12.4). Its reports name the Chromecast.
-                "phone" => Task.FromResult(request.Headers["X-Cast"].Count > 0 ? As(viewer, "cast", "Chromecast") : As(viewer, "phone")),
+                "phone" or "browser" => Task.FromResult(request.Headers["X-Cast"].Count > 0 ? As(viewer, "cast", "Chromecast") : As(viewer, "phone")),
                 "stranger" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = false, Token = "stranger" }),
                 "broken" => Task.FromException<AuthorizationInfo>(new InvalidOperationException("database is locked")),
+                "shaky" => (shaken = !shaken) ? Task.FromException<AuthorizationInfo>(new InvalidOperationException("database is locked")) : Task.FromResult(As(admin, "desk")),
                 "" => Task.FromResult(app.Length == 0 ? new AuthorizationInfo() : new AuthorizationInfo { Client = app, DeviceId = app, Device = app, Version = "1" }),
                 _ => Task.FromResult(As(other, "viewer-tv"))
             };
@@ -214,7 +217,8 @@ static class MaintenanceGate
         await starts.OnEvent(new PlaybackStartEventArgs { Session = playing });
         request.HttpContext = null;
         var through = await Send("/UserViews", "finishing");
-        check("gate: \"finish\": a device that was starting passes once its start is reported", Refused(early) && LetBy(through), $"{Seen(early)} {Seen(through)}");
+        var others = await Send("/UserViews", "copied");
+        check("gate: \"finish\": a device that was starting passes at once, and by the sign-in of its start's report once that is through", LetBy(early) && LetBy(through) && Refused(others), $"{Seen(early)} {Seen(through)} {Seen(others)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
         // Reports that tell nothing of a session's own sign-in: Jellyfin's own between two, one made in another's request.
@@ -236,18 +240,32 @@ static class MaintenanceGate
         var castReport = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", "phone" }, { "X-Cast", "1" } } });
         var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "phone");
         var phone = await Send("/UserViews", "phone");
+
+        // A browser that opens Jellyfin now speaks to the Chromecast, whose reports come with its token from then on.
+        var browserReport = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/Sessions/Playing/Progress") { Headers = { { "X-Emby-Token", "browser" }, { "X-Cast", "1" } } };
+        var browsers = await http.SendAsync(browserReport);
+        await Progress(cast, "browser", casting: true);
+        var browser = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "browser");
+        var castStill = await Send($"/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts", "phone");
+        check("gate: \"finish\": a Chromecast's reports pass with the sign-in of a browser that spoke to it since, which gets nothing else by that; its stream goes on",
+            LetBy(browsers) && Refused(browser) && LetBy(castStill), $"{Seen(browsers)} {Seen(browser)} {Seen(castStill)}");
         check("gate: \"finish\": a Chromecast's stream, asked for with its phone's token alone, goes by, and its reports; another item's, or anything else of the phone's, doesn't",
             LetBy(castStream) && LetBy(castReport) && Refused(castNew) && Refused(phone), $"{Seen(castStream)} {Seen(castReport)} {Seen(castNew)} {Seen(phone)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
-        // Signed in again since: the sign-in it reports with now.
+        // Two sign-ins reported the same item (two phones on a Chromecast: its stream keeps the first's), then one the next.
         await Progress(playing, "copied");
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
-        var before = await Send("/UserViews", "finishing");
-        var now = await Send("/UserViews", "copied");
-        check("gate: \"finish\": the last report's sign-in counts", Refused(before) && LetBy(now), $"{Seen(before)} {Seen(now)}");
+        var first = await Send("/UserViews", "finishing");
+        var second = await Send("/UserViews", "copied");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
+        playing.NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Next" };
         await Progress(playing, "finishing");
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
+        var next = await Send("/UserViews", "finishing");
+        var gone = await Send("/UserViews", "copied");
+        check("gate: \"finish\": every sign-in that reported the item counts, none from the item before", LetBy(first) && LetBy(second) && LetBy(next) && Refused(gone), $"{Seen(first)} {Seen(second)} {Seen(next)} {Seen(gone)}");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
     }
 
     // On ("now"): a lookup that fails, the gate beside the rest of the pipeline, and its refusal's CORS headers.
@@ -257,6 +275,9 @@ static class MaintenanceGate
         check("gate: a request whose sign-in can't be looked up for now isn't let by, nor told as maintenance: 503, readable from another origin, a warning in the log",
             broken.StatusCode == HttpStatusCode.ServiceUnavailable && !broken.Headers.Contains(MaintenanceStartupFilter.MarkHeader) && Header(broken, "Access-Control-Allow-Origin") == "*" && gateLog.Count == 1 && gateLog[0].Contains("couldn't tell who asks", StringComparison.Ordinal),
             $"{Seen(broken)} {string.Join(" | ", gateLog)}");
+
+        var shaky = await Request(http, HttpMethod.Get, baseUrl + "/UserViews", "shaky");
+        check("gate: one that can be looked up the second time goes by, as it would have from Jellyfin's own lookup", LetBy(shaky) && gateLog.Count == 1, $"{Seen(shaky)} {gateLog.Count}");
 
         var throws = await Request(http, HttpMethod.Get, baseUrl + "/Throws", "key");
         check("gate: what the rest of the pipeline throws runs once and goes on up (not taken for the gate's own failure and run again)",
@@ -328,8 +349,13 @@ static class MaintenanceGate
         var quickUnknown = await Post("/Users/AuthenticateWithQuickConnect", Json("{\"Secret\":\"no such\"}"));
         check("sign-in: with Quick Connect, a viewer's is refused, with no token in the answer; an administrator's, and a code Jellyfin doesn't know, go by",
             SignInRefused(quickViewer) && quickText == "Back soon" && In(quickAdmin) && quickUnknown.StatusCode == HttpStatusCode.NotFound, $"{Seen(quickViewer)} {quickText} {Seen(quickAdmin)} {Seen(quickUnknown)}");
+        signIns.Clear();
         var newcomer = await ByName("newcomer");
-        check("sign-in: a name new to Jellyfin that a sign-in plugin knows is refused once Jellyfin has made the user", SignInRefused(newcomer), Seen(newcomer));
+        var mail = await ByName("viewer@mail");
+        check("sign-in: with a name only a sign-in plugin knows (a new user's, or a viewer's e-mail), a viewer's is refused before Jellyfin gives it a token", SignInRefused(newcomer) && SignInRefused(mail) && signIns.Said() == "newcomer/check viewer@mail/check", $"{Seen(newcomer)} {Seen(mail)} {signIns.Said()}");
+        var promoted = await ByName("promoted");
+        var demoted = await ByName("demoted");
+        check("sign-in: whom a sign-in plugin makes an administrator as they sign in goes by; whom it no longer makes one is refused", In(promoted) && SignInRefused(demoted), $"{Seen(promoted)} {Seen(demoted)}");
     }
 
     // A sign-in whose device leaves before its body is whole: Jellyfin's to answer, not the gate's check failing.
@@ -484,11 +510,17 @@ public sealed class SignIns
 
     public string Said() => string.Join(" ", _checked);
 
-    // As Jellyfin's UserManager.AuthenticateUser (12.4's UserManager.cs:536): no such name throws, a wrong password is null.
+    // As Jellyfin's UserManager.AuthenticateUser (12.4's UserManager.cs:536): no such name throws, a wrong password is null;
+    // what a sign-in plugin knows and changes counts ("newcomer", "viewer@mail", "promoted", "demoted").
     public Task<User?> Check(string name, string? password, bool session, User[] everyone)
     {
         _checked.Add(name + (session ? "/session" : "/check"));
-        var user = name == "newcomer" && session ? new User(name, "provider", "reset") : everyone.FirstOrDefault(u => u.Username == name);
+        var user = name == "newcomer" ? new User(name, "provider", "reset") : everyone.FirstOrDefault(u => u.Username == (name == "viewer@mail" ? "viewer" : name));
+        if (name is "promoted" or "demoted")
+        {
+            user!.SetPermission(PermissionKind.IsAdministrator, name == "promoted");
+        }
+
         return user is null ? throw new AuthenticationException("Invalid username or password entered.") : Task.FromResult(password == Right ? user : null);
     }
 }

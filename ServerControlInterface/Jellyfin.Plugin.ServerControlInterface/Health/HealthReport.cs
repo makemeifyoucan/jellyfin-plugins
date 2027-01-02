@@ -67,8 +67,11 @@ public sealed class HealthReport
     /// <summary>Gets or sets since when maintenance mode is on, or null when off.</summary>
     public DateTime? MaintenanceSinceUtc { get; set; }
 
-    /// <summary>Gets or sets what a restart would undo when maintenance mode's last change couldn't be saved, or null.</summary>
+    /// <summary>Gets or sets what a restart would undo when maintenance mode's last change couldn't be saved, or isn't yet; or null.</summary>
     public string? MaintenanceUnsaved { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether that save is still under way.</summary>
+    public bool MaintenanceSaving { get; set; }
 }
 
 /// <summary>A sentence for the top of the health page, with how serious it is.</summary>

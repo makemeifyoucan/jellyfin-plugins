@@ -21,6 +21,7 @@ public sealed class RestartHistory
     public static readonly TimeSpan LongestRestart = TimeSpan.FromMinutes(15);
 
     private readonly object _lock = new();
+    private readonly object _writing = new(); // a write's turn: never taken under _lock, which every look at the history takes
     private readonly ILogger _logger;
     private readonly List<RestartEntry> _entries;
 
@@ -77,10 +78,7 @@ public sealed class RestartHistory
         }
     }
 
-    public void WriteStopping(StopRecord record)
-    {
-        Write(StopPath, record);
-    }
+    public void WriteStopping(StopRecord record) => JsonStateFile.Write(StopPath, record, _logger);
 
     /// <summary>Reads and removes the record of the last stop, or null when the server didn't stop cleanly.</summary>
     public StopRecord? TakeStopping()
@@ -105,7 +103,6 @@ public sealed class RestartHistory
 
     public void Add(RestartEntry entry)
     {
-        List<RestartEntry> copy;
         lock (_lock)
         {
             _entries.Add(entry);
@@ -113,18 +110,11 @@ public sealed class RestartHistory
             {
                 _entries.RemoveRange(0, _entries.Count - MaxEntries);
             }
-
-            copy = _entries.ToList();
         }
 
-        Write(FilePath, copy);
-    }
-
-    private void Write<T>(string path, T value)
-    {
-        lock (_lock)
+        lock (_writing)
         {
-            JsonStateFile.Write(path, value, _logger);
+            JsonStateFile.Write(FilePath, Entries, _logger); // as it is now: the last write is the newest
         }
     }
 }

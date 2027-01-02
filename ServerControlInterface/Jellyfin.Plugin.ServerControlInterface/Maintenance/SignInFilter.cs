@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Authentication;
 using MediaBrowser.Controller.Events;
@@ -52,7 +51,7 @@ public sealed class SignInFilter : IAsyncActionFilter
             return;
         }
 
-        // Quick Connect, whose request names nobody, and a name new to Jellyfin that a sign-in plugin knows.
+        // Quick Connect, whose request names nobody, and an administrator whom a sign-in plugin no longer makes one.
         var done = await next().ConfigureAwait(false);
         if (done.Result is ObjectResult { Value: AuthenticationResult { User: { } user } } && !MaintenanceService.IsAdministrator(_users.GetUserById(user.Id)))
         {
@@ -60,54 +59,57 @@ public sealed class SignInFilter : IAsyncActionFilter
         }
     }
 
-    // A viewer's own sign-in, with the right password: refused before Jellyfin gives it a new token, which would end the one
-    // the device has (12.4's SessionManager.cs:1786-1807) and leave it signed out. With a wrong password it gets what
-    // Jellyfin answers for a name it doesn't know, and is counted and recorded as a failed sign-in, as with maintenance off.
+    // Whether a sign-in with a password is a viewer's, asked of Jellyfin's own password check: the name alone doesn't tell (a
+    // sign-in plugin can know a user by another name, or make one an administrator as they sign in). It is refused before
+    // Jellyfin gives it a new token, which would end the one the device has (12.4's SessionManager.cs:1786-1807) and leave it
+    // signed out. With a wrong password it gets the answer Jellyfin gives, and is counted and recorded as a failed sign-in,
+    // as with maintenance off.
     private async Task<bool> IsViewersAsync(ActionExecutingContext context)
     {
-        var (user, password) = Asked(context.ActionArguments);
-        if (user is null || MaintenanceService.IsAdministrator(user))
+        var (name, password) = Asked(context.ActionArguments);
+        if (string.IsNullOrWhiteSpace(name) || MaintenanceService.IsAdministrator(_users.GetUserByName(name)))
         {
-            return false;
+            return false; // (Jellyfin's lookup throws on a blank name: 12.4's UserManager.cs:156)
         }
 
         var app = await _auth.GetAuthorizationInfo(context.HttpContext.Request).ConfigureAwait(false);
         if (string.IsNullOrEmpty(app.Client) || string.IsNullOrEmpty(app.DeviceId) || string.IsNullOrEmpty(app.Device) || string.IsNullOrEmpty(app.Version))
         {
-            return false; // Jellyfin refuses it before it looks at who it is (SessionManager.cs:1725-1728)
+            return false; // Jellyfin refuses it before it looks at who it is (SessionManager.cs:1720-1723)
         }
 
+        // The password null too, as Jellyfin passes it. A name nobody has throws, as it would from Jellyfin's sign-in.
         var address = context.HttpContext.GetNormalizedRemoteIP().ToString();
-        if (await _users.AuthenticateUser(user.Username, password!, address, false).ConfigureAwait(false) is not null) // null too, as Jellyfin passes it
+        if (await _users.AuthenticateUser(name, password!, address, false).ConfigureAwait(false) is { } user)
         {
-            return true;
+            return !MaintenanceService.IsAdministrator(user);
         }
 
         await _events.PublishAsync(new AuthenticationRequestEventArgs(new AuthenticationRequest
         {
-            Username = user.Username,
+            Username = name,
             App = app.Client,
             AppVersion = app.Version,
             DeviceId = app.DeviceId,
             DeviceName = app.Device,
             RemoteEndPoint = address
         })).ConfigureAwait(false);
-        throw new AuthenticationException("Invalid username or password entered."); // Jellyfin's own (SessionManager.cs:1752)
+        throw new AuthenticationException("Invalid username or password entered."); // Jellyfin's own (SessionManager.cs:1745)
     }
 
-    // Who a sign-in with a password is for, or nobody: by the user's id (UserController's AuthenticateUser) or by name
-    // (AuthenticateUserByName, whose request is a type no package of Jellyfin's has). The empty id and a blank name are
-    // nobody: Jellyfin's lookups throw on them (12.4's UserManager.cs:125 and :156).
-    private (User? User, string? Password) Asked(IDictionary<string, object?> arguments)
+    // The name and password a sign-in is asked with: by the user's id (UserController's AuthenticateUser, which goes on with
+    // that user's name; its lookup throws on the empty id: 12.4's UserManager.cs:125), or by name (AuthenticateUserByName,
+    // whose request is a type no package of Jellyfin's has).
+    private (string? Name, string? Password) Asked(IDictionary<string, object?> arguments)
     {
         if (arguments.TryGetValue("userId", out var id) && id is Guid userId)
         {
-            return (userId == Guid.Empty ? null : _users.GetUserById(userId), arguments.TryGetValue("pw", out var pw) ? pw as string : null);
+            return (userId == Guid.Empty ? null : _users.GetUserById(userId)?.Username, arguments.TryGetValue("pw", out var pw) ? pw as string : null);
         }
 
         var request = arguments.Values.FirstOrDefault(a => a?.GetType().GetProperty("Username") is not null);
         string? Of(string property) => request?.GetType().GetProperty(property)?.GetValue(request) as string;
-        return Of("Username") is { } name && !string.IsNullOrWhiteSpace(name) ? (_users.GetUserByName(name), Of("Pw")) : (null, null);
+        return (Of("Username"), Of("Pw"));
     }
 
     // A plain 403: no ParentalControl, which is for the requests of someone signed in.

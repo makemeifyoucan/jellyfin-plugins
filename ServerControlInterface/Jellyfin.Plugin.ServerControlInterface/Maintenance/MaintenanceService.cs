@@ -42,8 +42,8 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     private readonly object _saving = new();
     private readonly string _path;
 
-    // The token each session last reported its playback with. Jellyfin keeps the sessions: a token goes with its session.
-    private readonly ConditionalWeakTable<SessionInfo, string> _signIns = new();
+    // The tokens each session has reported the item it plays with. Jellyfin keeps the sessions: these go with their session.
+    private readonly ConditionalWeakTable<SessionInfo, SignIns> _signIns = new();
 
     private MaintenanceState _state;
     private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept as maintenance.json holds it
@@ -101,28 +101,46 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     /// <summary>Whether a request passes while maintenance mode is on: <see cref="MaintenanceRules.Passes"/>, with the devices finishing now.</summary>
     /// <param name="who">Who asks, as Jellyfin says.</param>
-    /// <param name="streamItem">The item whose stream is asked for (<see cref="MaintenanceRules.StreamItem"/>), or null.</param>
-    public bool Passes(AuthorizationInfo who, Guid? streamItem)
+    /// <param name="method">The request's method.</param>
+    /// <param name="relativePath">Its path (<see cref="MaintenanceRules.Relative(string, string?)"/>).</param>
+    public bool Passes(AuthorizationInfo who, string method, string relativePath)
     {
         var privileged = who.IsApiKey || IsAdministrator(who.User);
         lock (_lock)
         {
-            return MaintenanceRules.Passes(who.IsAuthenticated, privileged, who.Token, who.DeviceId, streamItem, _state.Finishing.Select(f => (SignInOf(f.Session), f.DeviceId, f.ItemId)));
+            return MaintenanceRules.Passes(who, privileged, method, relativePath, _state.Finishing);
         }
     }
 
     /// <summary>A session reported its playback with this token: the sign-in it plays with (<see cref="PlayingSignIns"/>).</summary>
     public void NoteSignIn(SessionInfo session, string token)
     {
-        _signIns.AddOrUpdate(session, token);
-    }
+        lock (_lock)
+        {
+            var f = _state.Finishing.Find(f => f.Session == session);
+            if (session.NowPlayingItem is not { } item || f is { Tokens.Count: > 0 })
+            {
+                return; // let finish, and its reports pass with any sign-in of its user's: this one may be another's
+            }
 
-    private string? SignInOf(SessionInfo? session) => session is not null && _signIns.TryGetValue(session, out var token) ? token : null;
+            if (!_signIns.TryGetValue(session, out var signIns) || signIns.ItemId != item.Id)
+            {
+                _signIns.AddOrUpdate(session, signIns = new SignIns(item.Id, []));
+            }
+
+            signIns.Tokens.Add(token);
+            if (f is not null)
+            {
+                f.Tokens = [token]; // it was starting as maintenance mode came on
+            }
+        }
+    }
 
     public MaintenanceLine Line()
     {
         lock (_lock)
         {
+            var unsaved = Unsaved();
             return new MaintenanceLine
             {
                 On = _state.On,
@@ -132,7 +150,8 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 By = _state.On ? _state.By : null,
                 UntilUtc = _state.On ? _state.UntilUtc : null,
                 Finishing = _state.Finishing.Select(f => f.Name).ToList(),
-                Unsaved = Unsaved(),
+                Unsaved = unsaved,
+                Saving = unsaved is not null && !_saveFailed,
                 Refused = Interlocked.Read(ref _refused)
             };
         }
@@ -190,6 +209,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                         DeviceId = s.DeviceId,
                         UserId = s.UserId,
                         Session = s,
+                        Tokens = _signIns.TryGetValue(s, out var signIns) && signIns.ItemId == s.NowPlayingItem.Id ? signIns.Tokens.ToList() : [],
                         ItemId = s.NowPlayingItem.Id.ToString("N"),
                         Name = $"{s.UserName} on {s.DeviceName}: {s.NowPlayingItem.Name}",
                         LastSeenUtc = now
@@ -198,9 +218,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             }
 
             _on = true;
+            _saveTriedUtc = now; // about to be
         }
 
-        Save();
+        // Beside the rest: the viewers are refused from now on, so each is told, and stopped, now.
+        var saving = Task.Run(() => Save());
         if (!wasOn)
         {
             _logger.LogInformation("Server Control Interface: maintenance mode on, by {By} ({Mode}): only administrators can use Jellyfin", by ?? "an administrator", finish ? "finish" : "now");
@@ -210,6 +232,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             // would be skipped (telling and stopping each go on past a failure, failing at once).
             foreach (var s in viewers)
             {
+                if (!IsOnSince(now))
+                {
+                    break; // turned off meanwhile
+                }
+
                 await SessionMessages.SendAsync(_sessions, s, "Maintenance", finish && s.NowPlayingItem is not null ? text + " You can finish what you're watching." : text, 20000, _logger).ConfigureAwait(false);
                 if (!finish && s.NowPlayingItem is not null)
                 {
@@ -225,7 +252,16 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             }
         }
 
+        await saving.ConfigureAwait(false);
         return Line();
+    }
+
+    private bool IsOnSince(DateTime sinceUtc)
+    {
+        lock (_lock)
+        {
+            return _state.On && _state.SinceUtc == sinceUtc;
+        }
     }
 
     public async Task<MaintenanceLine> TurnOffAsync(string? by, Guid byUserId)
@@ -252,6 +288,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _state.Finishing.Clear();
         _state.UntilUtc = null;
         _on = false;
+        _saveTriedUtc = DateTime.UtcNow; // about to be
     }
 
     private async Task NoteOffAsync(string? by, Guid byUserId)
@@ -384,4 +421,6 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             Monitor.Exit(_saving);
         }
     }
+
+    private sealed record SignIns(Guid ItemId, HashSet<string> Tokens);
 }
