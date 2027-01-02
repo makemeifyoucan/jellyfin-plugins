@@ -37,8 +37,12 @@ public sealed class SampleStore : IDisposable
     private static readonly TimeSpan Batch = TimeSpan.FromSeconds(2);
 
     // Saves are paid for with time (Cost), and may be this far ahead: 60 of them or 60 MB at once, whichever comes first,
-    // and one or 1 MB a minute after that. Home screens loaded one after another stay well within it.
+    // and one or 1 MB a minute after that, but never with a longer wait than LongestWait, since a server that is killed
+    // loses what waits. Home screens loaded one after another stay within it, with a file up to a few MB.
     private static readonly TimeSpan Allowance = TimeSpan.FromHours(1);
+
+    // Between two saves, and between two tries of one that fails.
+    private static readonly TimeSpan LongestWait = TimeSpan.FromMinutes(10);
 
     private readonly object _lock = new();
     private readonly object _writeLock = new();
@@ -167,27 +171,49 @@ public sealed class SampleStore : IDisposable
 
     /// <summary>Deletes every sample, and every file a save put aside.</summary>
     /// <returns>
-    /// Whether the disk has none left either. If not, the log says why; a save that failed is tried again, a file put aside
-    /// that stays isn't.
+    /// Whether the disk has none left either. If not, the log says why, and while the file still has the samples, so has the
+    /// store.
     /// </returns>
     public bool Clear()
     {
         lock (_writeLock)
         {
+            Queue<byte[]> deleted;
             lock (_lock)
             {
-                _samples.Clear();
+                deleted = _samples;
+                _samples = new Queue<byte[]>(); // for what comes meanwhile
                 _bytes = 0;
-                _dirty = true;
-                _known = true; // whatever the file holds goes too
-                _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
             }
 
-            _keepAside = false;
-            _length = null; // it goes, whichever file it is
-            ForgetFailures(); // what fails now is logged for whoever pressed Clear
-            Flush();
-            return DeleteBroken() && _failures == 0;
+            try
+            {
+                WriteFile([], false); // whatever the file holds goes, read or not
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Home Load Probe: could not clear {Path}", FilePath);
+                lock (_lock)
+                {
+                    PutBeforeLocked(deleted);
+                }
+
+                return false;
+            }
+
+            lock (_lock)
+            {
+                _known = true;
+                _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
+                _dirty = false;
+                if (_samples.Count > 0)
+                {
+                    SaveSoonLocked();
+                }
+            }
+
+            ForgetFailures();
+            return DeleteBroken();
         }
     }
 
@@ -216,10 +242,12 @@ public sealed class SampleStore : IDisposable
                     _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 
                     // Before the write: a sample that comes during it sets its save by this.
-                    _paidUntil = (_paidUntil > Now ? _paidUntil : Now) + Cost(_bytes);
+                    var paid = (_paidUntil > Now ? _paidUntil : Now) + Cost(_bytes);
+                    var most = Now + Allowance + LongestWait;
+                    _paidUntil = paid < most ? paid : most;
                 }
 
-                WriteFile(samples);
+                WriteFile(samples, true);
                 _known = true;
                 ForgetFailures();
             }
@@ -278,13 +306,13 @@ public sealed class SampleStore : IDisposable
     }
 
     // Tries again by itself, as the sample may be the last for days: after a minute, then twice as long each time, up to
-    // ten minutes.
+    // LongestWait.
     private void TryAgain(Exception ex, string what)
     {
         LogFirst(ex, what);
         lock (_lock)
         {
-            _timer.Change(TimeSpan.FromMinutes(Math.Min(10, Math.Pow(2, _failures))), Timeout.InfiniteTimeSpan);
+            _timer.Change(TimeSpan.FromMinutes(Math.Min(LongestWait.TotalMinutes, Math.Pow(2, _failures))), Timeout.InfiniteTimeSpan);
         }
 
         _failures++;
@@ -304,6 +332,13 @@ public sealed class SampleStore : IDisposable
     {
         _failures = 0;
         _failing = null;
+    }
+
+    private void PutBeforeLocked(IEnumerable<byte[]> older)
+    {
+        _samples = new Queue<byte[]>(older.Concat(_samples));
+        _bytes = _samples.Sum(s => (long)s.Length);
+        TrimLocked(int.MaxValue); // the next sample brings the number to keep
     }
 
     private void TrimLocked(int max)
@@ -349,14 +384,15 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    private void WriteFile(byte[][] samples)
+    // keep: whether an old file with more in it than the samples stays, beside the new one.
+    private void WriteFile(byte[][] samples, bool keep)
     {
         ThrowIfLink();
         Directory.CreateDirectory(_directory); // deleted while the server runs, maybe
         var tmp = FilePath + ".tmp";
         var old = new FileInfo(FilePath);
         // Another length: not the one read or written here, but of a disk mounted over the folder since, or a copy put back.
-        var aside = old.Exists && (_keepAside || (_length is { } length && old.Length != length)) ? FreeAside() : null;
+        var aside = keep && old.Exists && (_keepAside || (_length is { } length && old.Length != length)) ? FreeAside() : null;
         try
         {
             File.Delete(tmp);
@@ -371,6 +407,7 @@ public sealed class SampleStore : IDisposable
             if (aside is not null)
             {
                 File.Replace(tmp, FilePath, aside);
+                _logger.LogWarning("Home Load Probe: kept as {Aside}: a {Path} that couldn't be read in full, or that was put there since the last save", aside, FilePath);
             }
             else
             {
@@ -392,7 +429,8 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    // With the permissions the old file has, from the start: it may be kept from other accounts.
+    // With the permissions the old file has, from the start: it may be kept from other accounts. Its group and access list
+    // can't be given to it here: in a folder of another group's, they are the folder's.
     private FileStream CreateLikeTheOld(string path)
     {
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
@@ -439,9 +477,7 @@ public sealed class SampleStore : IDisposable
 
         lock (_lock)
         {
-            _samples = new Queue<byte[]>(kept.Concat(_samples));
-            _bytes = _samples.Sum(s => (long)s.Length);
-            TrimLocked(int.MaxValue); // the next sample brings the number to keep
+            PutBeforeLocked(kept);
             _known = true;
             if (_keepAside)
             {
@@ -539,7 +575,7 @@ public sealed class SampleStore : IDisposable
         if (odd is not null)
         {
             _keepAside = true;
-            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one, as .broken", samples.Count, FilePath);
+            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one", samples.Count, FilePath);
         }
 
         return samples;

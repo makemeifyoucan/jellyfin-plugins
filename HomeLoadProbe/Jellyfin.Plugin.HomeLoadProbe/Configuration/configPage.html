@@ -21,7 +21,8 @@
         #HomeLoadProbePage .hlpHead > h3.sectionTitle { margin: 0; }
         #HomeLoadProbePage .hlpHead .raised { margin: 0; padding: .6em 1em; }
         #HomeLoadProbePage .hlpHead .button-flat { margin: 0; padding: .6em .7em; font-weight: 400; }
-        #HomeLoadProbePage .hlpHead .button-flat:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
+        #HomeLoadProbePage .hlpHead .button-flat:disabled { opacity: .5; cursor: default; }
+        #HomeLoadProbePage .hlpHead .button-flat:enabled:hover { background: var(--jf-palette-action-hover, rgba(255, 255, 255, .08)); }
         /* Jellyfin takes every button's outline (emby-button.scss line 13, v12.4) and gives only the raised ones a look with the focus. */
         #HomeLoadProbePage .hlpHead .button-flat:focus { background: var(--jf-palette-secondary-main, #00a4dc); color: var(--jf-palette-secondary-contrastText, #ffffff); }
         #HomeLoadProbePage .hlpIntro { max-width: 62em; margin: 0 0 1.75em; }

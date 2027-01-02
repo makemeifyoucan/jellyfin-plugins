@@ -163,6 +163,8 @@ Directory.Delete(paced.FilePath + ".tmp");
 Check("store: a large file's save that failed is tried again a minute later, then two", pacedLog.Count == 2 && !Saved(119) && Saved(1));
 AddOne();
 Check("store: what failed doesn't count as written", Saved(2));
+AddOne();
+Check("store: with a large file, no save waits longer than ten minutes", !Saved(540) && Saved(60));
 Directory.CreateDirectory(paced.FilePath + ".tmp");
 AddOne();
 clock.Advance(TimeSpan.FromHours(5));
@@ -227,7 +229,7 @@ foreach (var (broken, read) in new[]
 }
 
 // Samples, waits, a disk that refuses saves for a while, Clear, a stop and a kill, in orders of every kind (the seed is
-// the run's number): what the store holds is what was sent since the last Clear, and the file has it all in ten minutes.
+// the run's number): what the store holds is what was sent since the last Clear that worked, and the file has it all in ten minutes.
 string? RandomRun(int seed)
 {
     var random = new Random(seed);
@@ -267,10 +269,14 @@ string? RandomRun(int seed)
                 Directory.CreateDirectory(tmp);
                 break;
             case 9:
-                sent.Clear();
                 if (s.Clear() == refused)
                 {
                     return steps + "clear said " + !refused;
+                }
+
+                if (!refused)
+                {
+                    sent.Clear();
                 }
 
                 break;
@@ -316,7 +322,7 @@ var goneStore = new SampleStore(goneFolder, new Lines<SampleStore>(gone), clock)
 Directory.Delete(goneFolder);
 File.WriteAllText(goneFolder, string.Empty);
 goneStore.Dispose();
-Check("store: nothing to save, nothing said to be lost", !gone.Any(l => l.Contains("is lost")) && !goneStore.Clear() && gone.Any(l => l.Contains("could not look for")), string.Join(" | ", gone));
+Check("store: nothing to save, nothing said to be lost", !gone.Any(l => l.Contains("is lost")) && !goneStore.Clear() && gone.Any(l => l.Contains("could not clear")), string.Join(" | ", gone));
 
 // Once a file that couldn't be read is read, a save that fails is logged too.
 var bothLog = new List<string>();
@@ -392,7 +398,8 @@ using (var held = new ManualResetEventSlim())
 
 // A file put in the saved one's place meanwhile (a disk mounted over the folder, a copy put back) is kept beside the new one.
 var swappedFolder = TempFolder();
-var swapped = StoreIn(swappedFolder);
+var swappedLog = new List<string>();
+var swapped = new SampleStore(swappedFolder, new Lines<SampleStore>(swappedLog), clock);
 swapped.Add(new JsonObject { ["mine"] = 1 }, 1000);
 swapped.Flush();
 File.WriteAllText(swapped.FilePath, "[{\"other\":1},{\"other\":2}]");
@@ -402,6 +409,7 @@ swapped.Add(new JsonObject { ["mine"] = 3 }, 1000);
 swapped.Flush();
 Check("store: a file that isn't the one it saved is kept, not written over", File.ReadAllText(swapped.FilePath) == "[{\"mine\":1},{\"mine\":2},{\"mine\":3}]"
     && Directory.GetFiles(swappedFolder, "*.broken").Select(File.ReadAllText).SequenceEqual(["[{\"other\":1},{\"other\":2}]"]));
+Check("store: and the log says so, once", swappedLog.Count == 1 && swappedLog[0].Contains(".broken"), string.Join(" | ", swappedLog));
 swapped.Dispose();
 
 // A samples.json that is a link is left alone, whether or not its file is there, until it isn't a link any more.
@@ -435,7 +443,7 @@ Check("store: while the file can't be opened, there are no results to show", shu
 Directory.Delete(shut.FilePath);
 Check("store: once it is gone, another that can't be is logged too", shut.ToJson() == "[]" && Directory.CreateDirectory(shut.FilePath).Exists && shut.ToJson() is null
     && shutLog.Count(l => l.Contains("could not read")) == 2, string.Join(" | ", shutLog));
-Check("store: a clear that fails says why, each time", !shut.Clear() && !shut.Clear() && shutLog.Count(l => l.Contains("could not save")) == 2, string.Join(" | ", shutLog));
+Check("store: a clear that fails says why, each time", !shut.Clear() && !shut.Clear() && shutLog.Count(l => l.Contains("could not clear")) == 2 && shut.ToJson() is null, string.Join(" | ", shutLog));
 shut.Dispose();
 
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
