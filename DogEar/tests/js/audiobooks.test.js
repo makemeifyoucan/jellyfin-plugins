@@ -7532,6 +7532,16 @@ run(async () => {
         castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { error: null, book: 'book2' } });
         await wait(16000);
         check('cast: a refusal of another book\'s start: the one asked for since is still told when it doesn\'t start', said('didn\'t start') === 1, said('didn\'t start'));
+        // Refused at once, then pressed again 14 s on: the first press's 15 s aren't the second's.
+        await wait(10000);
+        const gone = said('didn\'t start');
+        doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await wait(500);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { error: null, book: 'book1' } });
+        await wait(13500);
+        doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await wait(3000);
+        check('cast: a book asked for again after a refusal: no "didn\'t start" from the first press', said('didn\'t start') === gone, [gone, said('didn\'t start')]);
         w.close();
     }
 
@@ -7562,6 +7572,21 @@ run(async () => {
         await wait(500);
         check('cast: another book in a page loaded again there: asked about each time it plays, and shown, not the one of the page that is gone', hellosTo(calls, 'sessB') === n + 2 && title() !== before, [hellosTo(calls, 'sessB') - n, before, title()]);
         w.close();
+    }
+
+    {
+        // ... the book of the file playing there couldn't be looked up: again as long after
+        const subs = [];
+        const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        let looks = 0;
+        interceptGet(t, /\/Resolve/, go => (looks++ ? go() : REFUSED()));
+        t.pm.setActivePlayer(sessionPlayer(() => ({ Id: 'sessB', NowPlayingItem: { Id: A1 }, LastPlaybackCheckIn: 'x', PlayState: { PositionTicks: MIN, IsPaused: false } })), sessionTarget('sessB'));
+        await wait(1300);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
+        const n = hellosTo(t.calls, 'sessB');
+        await wait(20000);
+        check('cast: a book playing there, its look-up refused once: looked up again, and a hello', looks === 2 && hellosTo(t.calls, 'sessB') === n + 1, { looks, hellos: hellosTo(t.calls, 'sessB') - n });
+        t.w.close();
     }
 
     // ---------------- ... the connection lost and back, as a phone's is once locked (dogear-bug-remote-silent-after-lock):
@@ -7716,6 +7741,39 @@ run(async () => {
         await wait(1000);
         const told = castSent(calls, 'sessA').filter(m => m.refused);
         check('cast there: a start pressed there and refused: told', told.length === 1 && told[0].refused.book === 'book2', told);
+        w.close();
+    }
+    {
+        // ... refused once another user has signed in, or as this device plays on a third one: nobody is told, and the start
+        // ends as any refused one
+        const subs = [];
+        let user = 'user1', answer = null;
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __play: () => new Promise((resolve, reject) => { answer = reject; }) });
+        w.ApiClient.getCurrentUserId = () => user;
+        const thrown = [];
+        w.addEventListener('unhandledrejection', e => thrown.push(String(e.reason)));
+        ['sessA', 'sessC'].forEach(id => castSend(subs, id, 'sessB', 'hello', {}));
+        await wait(500);
+        pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' }, { id: 'cc', name: 'TV', supportedCommands: [] });
+        await playFromLibrary(doc, 'book2');
+        await wait(300);
+        if (answer) {
+            answer({ status: 500 });
+        }
+        await wait(500);
+        const third = castSent(calls, 'sessA').filter(m => m.refused).length;
+        pm.setActivePlayer('localplayer');
+        await wait(500);
+        ['sessA', 'sessC'].forEach(id => castSend(subs, id, 'sessB', 'hello', {}));
+        answer = null;
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book1', opts: { fromStart: true } });
+        await wait(300);
+        const asked = !!answer;
+        user = 'user2';
+        answer({ status: 500 });
+        await wait(500);
+        check('cast there: a start for a third device refused, or one as another user has signed in: no remote told, and no error', asked && third === 0 && thrown.length === 0
+            && !castSent(calls, 'sessC').some(m => m.refused), { asked, third, thrown });
         w.close();
     }
     {

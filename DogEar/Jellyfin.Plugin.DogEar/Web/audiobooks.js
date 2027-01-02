@@ -2415,7 +2415,7 @@
         if (remoteDogEar()) {
             state.pickedBook = null; // the device controlled from here has it
             // DogEar on the device controlled from here starts it, as it would from its own player, and reports it.
-            var to = remote, name = to.name || 'the other device', asked = to.asked = normId(bookId);
+            var to = remote, name = to.name || 'the other device', asked = to.asked = { book: normId(bookId) }; // this press's own
             var sent = sendRemote(to.id, 'play', { tab: to.tab, book: bookId, opts: opts }).then(function (s) {
                 if (s !== 'sent') {
                     if (remote === to) {
@@ -2424,7 +2424,7 @@
                     return false;
                 }
                 setTimeout(function () {
-                    if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked)) {
+                    if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked.book)) {
                         toast('The book didn\'t start on ' + name);
                         bookChanged(bookId); // it may have changed since this page loaded it (a chapter gone)
                     }
@@ -5189,6 +5189,9 @@
     // asked for it: a start can come long after the press that led to it (a Play after a long pause, the next book at the
     // end of one), or with no press at all, and a remote's listener waits for what plays here.
     function tellRefused(bookId, error, changed) {
+        if (userChanged() || !playingHere()) {
+            return; // the last user's remotes, or a start meant for a third device (a Chromecast)
+        }
         Object.keys(watchers).forEach(function (id) {
             tellRemote(id, { refused: { error: error, changed: changed, book: bookId } });
         });
@@ -5447,7 +5450,13 @@
                         to.helloFor = b;
                         hello(to);
                     }
-                }, function () { /* not a book */ });
+                    return book;
+                }).catch(function () { return null; }).then(function (book) {
+                    if (book === null && to.checked === s.item) { // not known: the request failed
+                        to.checked = null;
+                        to.itemAt = Date.now(); // asked again as long from now
+                    }
+                });
             }
         } else if (remoteOn() && remote.sawItem && waited(remote, 'sessionAt') >= REMOTE_GONE_MS && settled) {
             fromRemote(remote.id, { tab: remote.tab, book: null });
@@ -5494,7 +5503,7 @@
             remote.helloDue = 0; // answered
         }
         if (r.refused) {
-            if (remote.asked === normId(r.refused.book)) {
+            if (remote.asked && remote.asked.book === normId(r.refused.book)) {
                 remote.asked = null; // told now, not by playBook 15 s after the press
             }
             toast(refusalText(r.refused.error, remote.name || 'the other device'));
