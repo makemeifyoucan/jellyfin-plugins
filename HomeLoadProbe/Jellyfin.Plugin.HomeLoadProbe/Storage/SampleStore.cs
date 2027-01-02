@@ -15,9 +15,10 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
 
 /// <summary>
 /// The measurements, newest last, kept in samples.json in the plugin's data folder. Every save writes the whole file, to
-/// a temporary one that then replaces it. A sample is on disk 2 s after it came, unless the saves wrote much lately
-/// (<see cref="Allowance"/>). A stop saves what waits; a server that is killed loses it, and the Windows tray's Stop kills
-/// (jellyfin-server-windows v12.4-202610261649, Jellyfin.Windows.Tray/TrayApplicationContext.cs:329-331).
+/// a temporary one that then replaces it, or in place where it is a link. A sample is on disk 2 s after it came, unless
+/// the saves wrote much lately (<see cref="Allowance"/>). A stop saves what waits; a server that is killed loses it, and
+/// the Windows tray's Stop kills (jellyfin-server-windows v12.4-202610261649,
+/// Jellyfin.Windows.Tray/TrayApplicationContext.cs:329-331).
 /// </summary>
 public sealed class SampleStore : IDisposable
 {
@@ -48,7 +49,7 @@ public sealed class SampleStore : IDisposable
     private readonly ITimer _timer;
     private long _bytes;
     private bool _dirty; // a save waits, on the timer
-    private bool _known; // what the file holds is in _samples or was: until it has been read, or made here, it isn't written over
+    private volatile bool _known; // what the file holds is in _samples or was: until it has been read, or made here, it isn't written over
     private bool _keepAside; // the file holds something that isn't in _samples: the next save keeps it beside the new one
     private int _failures; // tries in a row that failed
     private string? _failing; // what they failed at, once the log has it
@@ -129,9 +130,26 @@ public sealed class SampleStore : IDisposable
         return true;
     }
 
-    /// <summary>A snapshot of the samples as one JSON array.</summary>
-    public string ToJson()
+    /// <summary>
+    /// A snapshot of the samples as one JSON array; null while the file can't be read, as it may hold more (the log says why).
+    /// </summary>
+    public string? ToJson()
     {
+        if (!_known)
+        {
+            lock (_writeLock)
+            {
+                try
+                {
+                    ReadFile();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return null; // logged when it first failed, and tried again on the timer
+                }
+            }
+        }
+
         byte[][] samples;
         lock (_lock)
         {
@@ -141,24 +159,6 @@ public sealed class SampleStore : IDisposable
         using var json = new MemoryStream();
         Write(json, samples);
         return Encoding.UTF8.GetString(json.GetBuffer(), 0, (int)json.Length);
-    }
-
-    /// <summary>Reads the file, if it couldn't be read before.</summary>
-    /// <returns>Whether the samples are all there; if not, the log says why.</returns>
-    public bool TryRead()
-    {
-        lock (_writeLock)
-        {
-            try
-            {
-                ReadFile();
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return false; // logged when it first failed, and tried again on the timer
-            }
-        }
     }
 
     /// <summary>Deletes every sample, and every file a save put aside.</summary>
@@ -386,21 +386,25 @@ public sealed class SampleStore : IDisposable
     // would be hidden once it is back. A kill meanwhile can cut the file short: Load reads it up to there.
     private void WriteThroughLink(byte[][] samples, string? aside)
     {
+        using var file = new FileStream(FilePath, FileMode.Open, FileAccess.ReadWrite);
         if (aside is not null)
         {
             try
             {
-                File.Copy(FilePath, aside);
-                _keepAside = false; // done, whatever becomes of the save
+                using var copy = File.Create(aside);
+                file.CopyTo(copy);
+                copy.Flush(true);
             }
             catch
             {
                 TryDelete(aside);
                 throw;
             }
+
+            _keepAside = false; // done, whatever becomes of the save
+            file.Position = 0;
         }
 
-        using var file = new FileStream(FilePath, FileMode.Open, FileAccess.Write);
         Write(file, samples);
         file.SetLength(file.Position);
         file.Flush(true);
@@ -442,9 +446,8 @@ public sealed class SampleStore : IDisposable
         FileInfo[] files;
         try
         {
-            var name = Path.GetFileName(FilePath) + ".";
-            files = new DirectoryInfo(_directory).GetFiles(name + "*.broken")
-                .Where(f => int.TryParse(f.Name[name.Length..^".broken".Length], NumberStyles.None, CultureInfo.InvariantCulture, out _)).ToArray();
+            files = new DirectoryInfo(_directory).GetFiles(Path.GetFileName(FilePath) + ".*.broken")
+                .Where(f => f.Name.Split('.') is [_, _, var number, _] && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out _)).ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

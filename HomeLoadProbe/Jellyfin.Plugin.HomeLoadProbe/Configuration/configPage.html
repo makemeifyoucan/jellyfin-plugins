@@ -204,7 +204,7 @@
                     }).join('') + '</tbody></table></div></div>';
             }
 
-            function render() {
+            function render(nothing) {
                 var groups = {}, order = [];
                 samples.forEach(function (s) {
                     var key = clientLabel(s) + '|' + (s.audiobooks.active ? 'with' : 'without') + '|' + (s.cache || '?');
@@ -213,7 +213,7 @@
                 });
                 order.sort();
                 if (!order.length) {
-                    q('hlpSummary').innerHTML = '<div class="paperList hlpPanel"><p class="hlpNothing">No measurements yet.</p></div>';
+                    q('hlpSummary').innerHTML = '<div class="paperList hlpPanel"><p class="hlpNothing">' + (nothing || 'No measurements yet.') + '</p></div>';
                     q('hlpDiff').innerHTML = '';
                     q('hlpRecent').innerHTML = '';
                     return;
@@ -297,8 +297,7 @@
                     render();
                 }, function () {
                     samples = [];
-                    render();
-                    q('hlpSummary').querySelector('p').textContent = 'The measurements could not be loaded. Press Refresh to try again; the server log may say why.';
+                    render('The measurements could not be loaded. Press Refresh to try again; the server log may say why.');
                 });
             }
 

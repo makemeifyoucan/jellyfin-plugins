@@ -122,7 +122,7 @@ public sealed class ProbeController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult GetSamples()
     {
-        return _store.TryRead() ? Content(_store.ToJson(), "application/json; charset=utf-8") : StatusCode(StatusCodes.Status503ServiceUnavailable);
+        return _store.ToJson() is { } json ? Content(json, "application/json; charset=utf-8") : StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     [HttpDelete("Samples")]

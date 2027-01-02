@@ -25,6 +25,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -200,7 +201,7 @@ unread.Add(new JsonObject { ["new"] = 2 }, 2);
 clock.Advance(TimeSpan.FromMinutes(10));
 Check("store: what it held is kept whole: the number to keep may have changed since the last sample", unread.Count == 3, unread.ToJson());
 unread = Unread(new List<string>());
-Check("store: a look at the results reads it at once", unread.TryRead() && unread.Count == 2);
+Check("store: a look at the results reads it at once", unread.ToJson() is not null && unread.Count == 2);
 unread = Unread(new List<string>());
 unread.Clear();
 Check("store: clear empties it too", File.ReadAllText(unread.FilePath) == "[]" && unread.Count == 0);
@@ -362,7 +363,7 @@ late.Dispose();
 
 // Jellyfin tells it is stopping before it waits for the responses still open, and disposes the store after them.
 var stopPaths = PathsIn(TempFolder());
-var lifetime = new Lifetime();
+var lifetime = new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance);
 var stopping = new SampleStore(stopPaths, NullLogger<SampleStore>.Instance, lifetime);
 stopping.Add(new JsonObject { ["x"] = 1 }, 1000);
 lifetime.StopApplication();
@@ -1228,20 +1229,6 @@ sealed class JellyfinXmlSerializer : IXmlSerializer
         Interlocked.Increment(ref _uses);
         return _serializers.GetOrAdd(type.FullName!, _ => new XmlSerializer(type));
     }
-}
-
-// The server's own start and stop, as the store sees it.
-sealed class Lifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime
-{
-    private readonly CancellationTokenSource _stopping = new();
-
-    public CancellationToken ApplicationStarted => CancellationToken.None;
-
-    public CancellationToken ApplicationStopping => _stopping.Token;
-
-    public CancellationToken ApplicationStopped => CancellationToken.None;
-
-    public void StopApplication() => _stopping.Cancel();
 }
 
 // A clock that moves only when told to, its timers with it, each run once each time it is set.
