@@ -181,8 +181,8 @@ changes):
 limit a review finds). Say the smallest fix in one sentence: "when this happens, the code goes by that". If you can't,
 simplify the place first. Then ask:
 1. **Told?** Does the code read "that", at that moment, from what knows it (the player, the server, the file, the
-   request being handled)? No when it works it out from a time, a name, a size or the order of events, or takes something
-   asked for as done (a Play sent isn't a play started).
+   request being handled)? No when it works it out from a time, a name, a size or the order of events, or takes
+   something asked for as done (a Play sent isn't a play started).
 2. **At once?** Is it decided and done in one step? No when anything waits or is kept for later, unless the late answer
    carries its own request's number or id.
 3. **Alone?** Does it leave alone the players, reports, requests and objects that Jellyfin or another fix also uses? No
