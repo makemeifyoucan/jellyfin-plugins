@@ -4875,7 +4875,8 @@
     // (inputManager.notify), which puts its screensaver off, so messages on a timer would keep it away for good. The
     // remote says hello when Jellyfin starts controlling the device, and again only when Jellyfin shows a book playing
     // there that DogEar hasn't reported (a page reloaded there forgets its remotes), and when reports may have been lost:
-    // once its page shows again or its connection is back (helloAgain). The playing device reports when the
+    // once its page shows again or its connection is back (helloAgain); and when that device says it controls this one
+    // (settleControl). The playing device reports when the
     // book, pause, speed, voice boost or the sleep timer change or the position jumps (a seek), and after each action,
     // until the remote says bye (it answers a report with one if it no longer controls that device). In between, the
     // remote moves the position on at the book's speed, and Jellyfin's own session data for the device (its progress
@@ -4901,7 +4902,7 @@
     var observed = null; // the position at the last look, to see a jump
     var byeAt = {};      // devices told bye from here, or asked about, and when (see byeUnlessHeld)
     var asks = {};       // what this page has asked this browser's others and waits on, by its number (askPages)
-    var signInAt = Date.now(); // this page loaded, or the last sign-in since (see pickedByHand)
+    var autoCastAt = Date.now(); // when jellyfin-web's auto cast last ran: this page's load, or a sign-in since (see pickedByHand)
     var mySession = null; // this session's id, which a remote signs its messages with
 
     function hookRemote() {
@@ -5134,10 +5135,11 @@
         return !r || !r.book ? 0 : r.paused ? 1 : 2;
     }
 
-    // A hello from the very device controlled from here. The listener picked this one there just now, and it hasn't answered
-    // yet (picked; an older DogEar doesn't say, and says hello mostly then): this page lets go. Otherwise the control taken
-    // here is the newer: had it been there first, that hello would have had it let go. So that device is told the same, and
-    // lets go. Two picked in the same moment both let go: nothing tells which was first, and a pick is made again at once.
+    // A hello from the very device controlled from here (that one). picked: its listener picked this device just now, and
+    // this one hasn't answered yet (an older DogEar doesn't say, and says hello mostly then): this page lets go. Not
+    // picked: this page's control is the newer, as that one's pick would have ended an older one. So that one is told of a
+    // pick here, and lets go. Two picked in the same moment both let go: nothing tells which was first, and a pick is made
+    // again at once.
     function settleControl(picked) {
         if (picked === false) {
             hello(remote, remote.tab, true);
@@ -5352,11 +5354,12 @@
 
     // Whether the listener picked this device just now, or jellyfin-web took up an old choice: its "auto cast" keeps the last
     // one, and picks it again as the page loads and at each sign-in (autocast.js 12.4). For that one it takes a press a
-    // moment ago, where the browser tells, and not within 10 s of that, when auto cast may still be waiting for the server's
-    // devices. Taken for the old choice by mistake, a pick is undone when that device controls this one, no more.
+    // moment ago (where the browser tells), and a page load or sign-in over 10 s ago: until then auto cast may still be
+    // waiting for the server's devices. Taken for the old choice by mistake, a pick is undone when that device controls
+    // this one, no more.
     function pickedByHand(id) {
         var auto = safely('remote', function () { return window.localStorage.getItem('autocastPlayerId'); }), press = window.navigator.userActivation;
-        return auto !== id || ((!press || press.isActive) && elapsed(signInAt) > 10000);
+        return auto !== id || ((!press || press.isActive) && elapsed(autoCastAt) > 10000);
     }
 
     // tab: the page followed there, to hear when it is gone. picked: see settleControl; said until the device answers, or is
@@ -10466,7 +10469,7 @@
         }
         sc.__abpSignIn = true;
         events.on(sc, 'localusersignedin', function () {
-            signInAt = Date.now();
+            autoCastAt = Date.now();
             startOrRetry();
         });
         events.on(sc, 'connected', startOrRetry); // all it sends when the user's own details fail to load (616-627)

@@ -6564,6 +6564,7 @@ run(async () => {
         .map(c => Object.assign({ op: c.body.Arguments.Abp, from: c.body.Arguments.From }, JSON.parse(c.body.Arguments.Json)));
     const sentOps = (calls, to, op) => castSent(calls, to).filter(m => m.op === op).length;
     const hellosTo = (calls, to) => sentOps(calls, to, 'hello');
+    const helloMsgs = (calls, to) => castSent(calls, to).filter(m => m.op === 'hello');
     // Two devices' pages linked as Jellyfin links their sessions: a command sent to a session reaches the page on it, a
     // moment later. subsOf: each session's subscriptions.
     const linkedApi = (subsOf, device, session) => calls => {
@@ -7368,7 +7369,7 @@ run(async () => {
         // that device never answered this page's own pick. Nobody did: this page's control is the newer, and says so
         const subs = [];
         const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
-        const last = () => castSent(t.calls, 'sessB').filter(m => m.op === 'hello').pop().picked;
+        const last = () => helloMsgs(t.calls, 'sessB').pop().picked;
         control(t, 'sessB');
         await wait(1500);
         const first = last();
@@ -7399,7 +7400,7 @@ run(async () => {
         await wait(300);
         setHidden(t.doc, false);
         await wait(1500);
-        const said = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').map(m => m.picked);
+        const said = helloMsgs(t.calls, 'sessB').map(m => m.picked);
         check('cast: a device picked while it was gone: its later hellos are no new pick', said.length > 0 && said.every(p => p === false), said);
         t.w.close();
     }
@@ -7440,7 +7441,7 @@ run(async () => {
         const picked = async id => {
             control(t, id);
             await wait(1300);
-            const m = castSent(t.calls, id).filter(c => c.op === 'hello').pop();
+            const m = helloMsgs(t.calls, id).pop();
             t.pm.setActivePlayer('localplayer');
             await wait(1300);
             return m && m.picked;
@@ -7455,7 +7456,7 @@ run(async () => {
         t.pm.getPlayerInfo = () => sessionTarget('sessD');
         t.pm.getCurrentPlayer = () => sessionPlayer();
         await wait(2500);
-        said.push(castSent(t.calls, 'sessD').filter(c => c.op === 'hello').pop());
+        said.push(helloMsgs(t.calls, 'sessD').pop());
         check('cast: a device the listener picked says so; one taken up by auto cast, or held already, doesn\'t', said.slice(0, 4).join() === 'false,true,true,false' && said[4] && said[4].picked === false, said);
         t.w.close();
     }
@@ -7866,15 +7867,15 @@ run(async () => {
         const before = title();
         user = 'user2';
         sessions.push({ Id: 'sessA2', UserId: 'user2' });
-        const hellosBefore = castSent(calls, 'sessB').filter(m => m.op === 'hello').length;
+        const hellosBefore = helloMsgs(calls, 'sessB').length;
         await wait(1100);
         const after = title();
         await wait(2200);
         check('cast: the device that controls, another user signed in between two looks: the last user\'s book there no longer shown',
             !!before && /Well|Hero|Ascension|Empire/.test(before) && after !== before && title() !== before, { before, after, later: title() });
         check('... and no bye sent under the new user\'s token', !castSent(calls, 'sessB').some(m => m.op === 'bye'), JSON.stringify(castSent(calls, 'sessB').map(m => m.op)));
-        await waitFor(() => castSent(calls, 'sessB').filter(m => m.op === 'hello').length > 1, 3000);
-        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello').map(m => m.from);
+        await waitFor(() => helloMsgs(calls, 'sessB').length > 1, 3000);
+        const hellos = helloMsgs(calls, 'sessB').map(m => m.from);
         check('... and the new user\'s hellos are signed with their own session', hellosBefore > 0 && hellos.length > hellosBefore
             && hellos.slice(0, hellosBefore).every(f => f === 'sessA') && hellos.slice(hellosBefore).every(f => f === 'sessA2'), JSON.stringify(hellos));
         w.close();
@@ -7917,7 +7918,7 @@ run(async () => {
         await wait(1100);
         answer();
         await waitFor(() => castSent(calls, 'sessB').some(m => m.op === 'hello'), 12000);
-        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello').map(m => m.from);
+        const hellos = helloMsgs(calls, 'sessB').map(m => m.from);
         check('cast: this session\'s id answered for the last user after another signed in: not used', hellos.length > 0
             && hellos.every(f => f === 'sessA2'), JSON.stringify(hellos));
         w.close();
