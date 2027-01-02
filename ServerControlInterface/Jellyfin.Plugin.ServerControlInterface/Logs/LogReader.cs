@@ -270,10 +270,11 @@ public static partial class LogReader
     /// <summary>
     /// A page of a file, newest first: up to <paramref name="limit"/> matching entries before the offset
     /// <paramref name="before"/> (from the end when null), or the newest <paramref name="limit"/> from
-    /// <paramref name="after"/> on (following; the entry at that offset again, as it may have grown). Either way no more
-    /// than <see cref="MaxRead"/> bytes from the end are read. <paramref name="mark"/> is the <see cref="LogEntry.Mark"/> of
-    /// the entry at that offset, or with neither at <paramref name="last"/>, as it was read before: another there now, or none, and the page says
-    /// <see cref="LogPage.Replaced"/>. <paramref name="heard"/> is called with each part read.
+    /// <paramref name="after"/> on (following; the entry at that offset again, as it may have grown). Either way they are
+    /// among the last <see cref="MaxRead"/> bytes. <paramref name="mark"/> is the <see cref="LogEntry.Mark"/> of the entry at
+    /// that offset, or with neither at <paramref name="last"/>, as it was read before. It is read again at its place: with
+    /// another there now, or none, the page says <see cref="LogPage.Replaced"/>. <paramref name="heard"/> is called with
+    /// each part read.
     /// </summary>
     public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit, string? mark = null, Action? heard = null, long? last = null)
     {
