@@ -228,6 +228,7 @@ public sealed class FixesController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<IReadOnlyList<FixStatus>> Status()
     {
+        Plugin.ReadUnread();
         return Ok(Combine(_log.Status(), _retirement));
     }
 
@@ -240,7 +241,7 @@ public sealed class FixesController : ControllerBase
         var allOff = retirement.OffSince;
         return log.Select(f =>
         {
-            f = f with { JellyfinVersion = version, AutoRetire = auto, AllOffSince = allOff, SettingsUnread = !Plugin.SettingsRead };
+            f = f with { JellyfinVersion = version, AutoRetire = auto, AllOffSince = allOff };
             return states.TryGetValue(f.Id, out var s)
                 ? f with
                 {

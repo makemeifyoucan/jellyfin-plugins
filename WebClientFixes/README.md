@@ -21,8 +21,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
    copy's folder (in `plugins`; the server log's warning names it) before starting it again: Dashboard › Plugins shows
    and uninstalls only the copy that runs (jellyfin-web keeps one card a plugin). The plugin
    reads and writes its settings file (`plugins/configurations/Jellyfin.Plugin.WebClientFixes.xml`) itself: one it can't
-   read is left as it is, with the defaults in force (the log says so) until it reads, tried again every minute, or the
-   settings are saved.
+   read is left as it is, with the defaults in force (the log says so) until it reads, tried again every minute and
+   whenever the settings page opens or saves, or the settings are saved over it. The page says so meanwhile.
 2. The fixes are on by default. Reload the web client; in the Android app, close it from the recent apps screen and
    open it again.
 3. Dashboard › Web Client Fixes lists the fixes by device, each with its switch and, once it was needed, how often it

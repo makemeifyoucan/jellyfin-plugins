@@ -123,48 +123,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>
     public static bool? IsCurrentCopy(LocalPlugin? running, IPlugin self) => running?.Instance is { } instance ? ReferenceEquals(instance, self) : null;
 
-    /// <summary>
-    /// Writes a file in place (it may be a link, or mounted on its own, so nothing is moved over it). When that fails, which
-    /// throws, what it held is put back: a full disk has room for that again. Pure, for tests.
-    /// </summary>
-    public static void WriteOrKeep(string path, byte[] contents, Action<string, byte[]> write)
-    {
-        var existed = File.Exists(path);
-        byte[]? before = null;
-        try
-        {
-            before = existed ? File.ReadAllBytes(path) : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Can't be read, and may be written all the same: nothing to put back then.
-        }
-
-        try
-        {
-            write(path, contents);
-        }
-        catch (Exception)
-        {
-            try
-            {
-                if (before is not null)
-                {
-                    write(path, before);
-                }
-                else if (!existed)
-                {
-                    File.Delete(path);
-                }
-            }
-            catch (Exception)
-            {
-                // The first failure is the one to tell.
-            }
-
-            throw;
-        }
-    }
+    /// <summary>Reads a settings file that couldn't be read once more, for someone about to look at the settings.</summary>
+    public static void ReadUnread() => Instance?.ReadAgain(0);
 
     // A copy that stands aside offers no page: the dashboard would list both copies' pages.
     public IEnumerable<PluginPageInfo> GetPages()
@@ -262,6 +222,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
     {
         ArgumentNullException.ThrowIfNull(configuration);
         var settings = (PluginConfiguration)configuration;
+        settings.UnreadSince = null; // the page sends back what it was given
         lock (_settingsLock)
         {
             // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
@@ -289,8 +250,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
 
         lock (_settingsLock)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            WriteOrKeep(ConfigurationFilePath, buffer.ToArray(), File.WriteAllBytes);
+            SettingsFile.Write(ConfigurationFilePath, buffer.ToArray());
         }
     }
 
@@ -311,7 +271,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
 
         _unreadAt = Environment.TickCount64;
         _logger.LogError(error, "Web Client Fixes couldn't read its settings file {Path}: using the defaults until it reads (it is read again every minute, and left as it is) or the settings are saved", path);
-        return new PluginConfiguration();
+        return new PluginConfiguration { UnreadSince = DateTime.UtcNow };
     }
 
     // Reads the file again if it couldn't be read, at least so long ago.
@@ -325,7 +285,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginC
                 return; // read or saved meanwhile, or tried just now
             }
 
-            if (!TryRead(ConfigurationFilePath, out settings, out _))
+            if (!File.Exists(ConfigurationFilePath))
+            {
+                settings = new PluginConfiguration(); // deleted, to start afresh: as with no file at start-up
+            }
+            else if (!TryRead(ConfigurationFilePath, out settings, out _))
             {
                 Volatile.Write(ref _unreadAt, Environment.TickCount64);
                 return;

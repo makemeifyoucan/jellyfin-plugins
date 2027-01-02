@@ -174,17 +174,28 @@ run(async () => {
         come({ FixPauseKey: true, FixHomeRows: false });
         await wait(5);
         check('page: a switch changed before the settings came stays changed, and says it isn\'t saved', !s.q('FixPauseKey').checked && /Turns off when you save/.test(s.said('pause-key')) && !s.q('FixHomeRows').checked, s.said('pause-key'));
+        s.show();
+        for (const on of [true, false]) {
+            s.q('FixPauseKey').checked = on;
+            s.change('FixPauseKey');
+        }
+        come({ FixPauseKey: true });
+        await wait(5);
+        check('page: a switch changed and put back before the settings came goes by them', s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), s.said('pause-key'));
         const problem = () => s.q('wcfProblem') ? s.q('wcfProblem').textContent : '';
         const fine = problem();
         s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('503'));
         s.show();
         await wait(5);
         check('page: the settings failed to load: it says so', fine === '' && /couldn't be loaded/.test(problem()), problem());
-        s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({});
-        s.w.ApiClient.getJSON = () => Promise.resolve(STATUS.map(f => ({ ...f, SettingsUnread: true })));
+        const red = s.q('wcfProblem').classList.contains('wcfError');
+        s.w.ApiClient.getPluginConfiguration = () => Promise.resolve({ UnreadSince: '2027-01-02T08:00:00Z' });
+        s.w.ApiClient.getJSON = () => Promise.reject(new Error('500'));
         s.show();
         await wait(5);
-        check('page: the settings file can\'t be read: it says that these are the defaults, and what saving does', /can't read the file/.test(problem()) && /replaces/.test(problem()), problem());
+        check('page: the settings file can\'t be read: it says that these are the defaults, and what saving does', red && /can't read the file/.test(problem()) && /replaces/.test(problem()) && !s.q('wcfProblem').classList.contains('wcfError'), problem());
+        await s.save();
+        check('page: ...and once saved, nothing', problem() === '' && !s.saved[0].UnreadSince, problem());
         s.w.close();
     }
     // ---------------- Use the fixes: every fix off at once
