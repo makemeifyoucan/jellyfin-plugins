@@ -172,23 +172,24 @@ public sealed class SampleStore : IDisposable
             try
             {
                 ReadFile();
-                byte[][]? samples = null;
+                byte[][] samples;
                 lock (_lock)
                 {
-                    if (_dirty)
+                    if (!_dirty)
                     {
-                        samples = _samples.ToArray();
-                        _dirty = false;
-                        _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-                        _paidUntil = (_paidUntil > Now ? _paidUntil : Now) + Cost(_bytes);
+                        return;
                     }
+
+                    samples = _samples.ToArray();
+                    _dirty = false;
+                    _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+                    // Before the write: a sample that comes during it sets its save by this.
+                    _paidUntil = (_paidUntil > Now ? _paidUntil : Now) + Cost(_bytes);
                 }
 
-                if (samples is not null)
-                {
-                    WriteFile(samples);
-                    _failures = 0;
-                }
+                WriteFile(samples);
+                _failures = 0;
             }
             catch (Exception ex)
             {
@@ -244,7 +245,7 @@ public sealed class SampleStore : IDisposable
         lock (_lock)
         {
             _dirty |= _read; // once the file is read, what failed is a save
-            _timer.Change(TimeSpan.FromMinutes(Math.Min(60, 1 << Math.Min(_failures, 6))), Timeout.InfiniteTimeSpan);
+            _timer.Change(TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, _failures))), Timeout.InfiniteTimeSpan);
         }
 
         _failures++;
@@ -292,11 +293,11 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    // Makes the folder again when it is gone, and takes in what the file holds, once. A file that can't be read now (another program has it open, say) throws: it is left
-    // as it is, and read before the first save.
+    // Takes in what the file holds, once. A file that can't be read now (another program has it open, say) throws: it is
+    // left as it is, and read before the first save.
     private void ReadFile()
     {
-        Directory.CreateDirectory(_directory);
+        Directory.CreateDirectory(_directory); // gone, when it was deleted while the server runs
         if (_read)
         {
             return;
@@ -364,8 +365,10 @@ public sealed class SampleStore : IDisposable
                 {
                     samples.Add(json[start..(int)reader.BytesConsumed].ToArray());
                 }
-
-                others |= !isObject;
+                else
+                {
+                    others = true;
+                }
             }
 
             if (others && samples.Count == 0)
