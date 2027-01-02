@@ -21,9 +21,9 @@ var LIST_BEFORE = 50; // for a pick past them, how many before it are asked for:
 
 // A play of a list's ids from a place past the first, in one of this device's players: its options, copied, with the
 // ids to ask for and the picked one's place among them; null for any other play.
-function pickedInList(pm, options) {
+function pickedInList(options) {
     var ids = options && options.ids, at = options && options.startIndex;
-    if (!Array.isArray(ids) || options.items || !(at > 0 && at < ids.length) || !playsHere(pm)) {
+    if (!Array.isArray(ids) || options.items || !(at > 0 && at < ids.length)) {
         return null;
     }
     // The first 300 for a pick among them, whichever it is: the same queue, which keeps Repeat (repeat-mode).
@@ -114,9 +114,9 @@ function notePick(row, result) {
 
 // A play of a list fetched for a pick: its options, copied, with the picked item's place. Null for any other play, or
 // where that is the place it has.
-function pickedAgain(pm, options) {
+function pickedAgain(options) {
     var pick = options && rowPicks.get(options.items), at = pick && pick.at;
-    if (!pick || !playsHere(pm) || !options.items.length || options.startIndex !== at || (options.items[at] && options.items[at].Id === pick.ids[at])) {
+    if (!pick || !options.items.length || options.startIndex !== at || (options.items[at] && options.items[at].Id === pick.ids[at])) {
         return null;
     }
     return copyOf(options, { startIndex: placeAmong(options.items.map(function (i) { return i.Id; }), pick.ids, at) });
@@ -125,12 +125,15 @@ function pickedAgain(pm, options) {
 function hookListPicks(pm) {
     chainMethod(pm, 'play', function (play) {
         return function (options) {
-            var again = attempt('playbackManager.play', pickedAgain, [pm, options]);
+            if (!playsHere(pm)) {
+                return play.apply(this, arguments);
+            }
+            var again = attempt('playbackManager.play', pickedAgain, [options]);
             if (again) {
                 applied('list-pick', 'started the item picked in a list that had changed since it was shown');
                 return play.call(this, again);
             }
-            var list = attempt('playbackManager.play', pickedInList, [pm, options]), api = window.ApiClient;
+            var list = attempt('playbackManager.play', pickedInList, [options]), api = window.ApiClient;
             if (!list || !api || typeof api.getItems !== 'function') {
                 return play.apply(this, arguments);
             }

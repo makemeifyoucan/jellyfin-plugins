@@ -104,7 +104,6 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
                 const ids = (opts.fixed ? holds : [...new Set(holds)]).filter(id => !(opts.lacks || []).includes(id));
                 return { Items: (query.SortBy === 'Random' ? ids.slice().reverse() : ids).slice(0, query.Limit).map(Id => ({ Id, MediaSources: [Id] })) };
             },
-            getUrl: (path, query) => 'http://srv/' + path + '?' + Object.keys(query).filter(k => query[k] !== undefined).map(k => k + '=' + query[k]).join('&'),
             getJSON: async url => {
                 asked.push(url);
                 given(held);

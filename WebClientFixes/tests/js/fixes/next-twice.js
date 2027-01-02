@@ -7,7 +7,7 @@ const { appliedCount, checksOf, filmItem, modeOf, nextTwices, quiet, songItem, t
 const pressed = async (fixes, keys, from = 2, opts = {}) => {
     const t = await nextTwices(fixes, opts);
     await t.playing(opts.items ? opts.items(t) : t.songs(5), from);
-    for (const key of keys) { (key === 'N' ? t.next : t.previous)(); await wait(20); }
+    await t.press(keys);
     await t.settle();
     return t;
 };
@@ -202,7 +202,7 @@ test('next-twice', async check => {
             const t = await nextTwices(fixes);
             await t.playing(t.songs(5), from);
             await t.ends();
-            for (const key of keys) { (key === 'N' ? t.next : key === 'P' ? t.previous : () => t.pm.nextTrack())(); await wait(20); }
+            await t.press(keys);
             await t.settle();
             return t;
         };
@@ -242,7 +242,7 @@ test('next-twice', async check => {
         const t = await nextTwices('f=next-stop,skipped-load,next-twice');
         await t.playing(t.songs(5), 2);
         await t.ends();
-        for (const key of keys) { key === 'P' ? t.previous() : key === 'N' ? t.next() : t.pm[key === 'p' ? 'previousTrack' : 'nextTrack'](); await wait(20); }
+        await t.press(keys);
         await t.settle();
         check('next-twice: ' + keys + ' there: every press counts', t.place() === place && quiet(t), t.detail());
     }
@@ -268,10 +268,10 @@ test('next-twice', async check => {
         const picked = async (keys, n = 4, opts = {}) => {
             const t = await nextTwices(fixes);
             await t.playing(t.songs(6), 1);
-            if (opts.after) { t.next(); await wait(20); t.next(); await wait(20); }
+            if (opts.after) { await t.press('NN'); }
             t.pm.setCurrentPlaylistItem(t.pm._playQueueManager.getPlaylist()[n].PlaylistItemId, t.pm.getCurrentPlayer());
             await wait(20);
-            for (const key of keys) { (key === 'N' ? t.next : t.previous)(); await wait(20); }
+            await t.press(keys);
             await t.settle();
             return t;
         };

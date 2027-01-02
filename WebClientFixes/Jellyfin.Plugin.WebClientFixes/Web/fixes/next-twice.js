@@ -16,18 +16,19 @@
 //    Jellyfin's own players whose queue playbackManager runs, with a song it started in hand or such a load under way, and
 //    another queue entry to go to that is a song (not the one playing, as with Repeat One). The call goes on unchanged;
 //    the entry, the place it is asked from, the player and the time are kept.
-// 2. A Next or Previous during that load (30 s at most), for that player or, as it may have been let go (skipped-load),
-//    for none, isn't passed on to Jellyfin: it is counted in what is owed, Next one way and Previous the other, never past either end of the queue. The fixes that stepped into these
-//    two after this one (next-stop, early-pause) still see it, as they do without this fix: a press is an ask to play
-//    to them, kept back or not.
+// 2. A Next or Previous during that load (30 s at most), for such a player or, as it may have been let go
+//    (skipped-load), for none, isn't passed on to Jellyfin: it is counted in what is owed, Next one way and Previous the
+//    other, never past either end of the queue. The fixes that stepped into these two after this one (next-stop,
+//    early-pause) still see it, as they do without this fix: a press is an ask to play to them, kept back or not.
 // 3. When that entry starts in that player (playbackstart, the queue's place at the entry) and the player isn't
 //    paused, nextTrack or previousTrack is called once, a microtask after the start is announced (onPlaybackStarted
 //    has returned, 3398; no timer, so with the page hidden too). That call is a pressed one as any (rule 1), and what
 //    is still owed goes with its load. Jellyfin stops the song passed over as that call's play begins
 //    (onPlaybackChanging, 2646): 2 to 13 ms after its start, seen live. Paused by early-pause, for a Pause pressed
 //    meanwhile: the same, and the last song comes paused. Paused otherwise, what is owed is dropped.
-// 4. The load and what is owed are forgotten at playbackManager's play or stop, at the next load, at
-//    playbackcancelled or playbackerror, at a playbackstop naming no next item, and at any other start.
+// 4. The load and what is owed are forgotten at playbackManager's play or stop, at a Next, Previous or pick that is passed
+//    on (a load of its own, or none), at playbackcancelled or playbackerror, at a playbackstop naming no next item, and
+//    at any other start.
 // 5. As a song ends by itself, Jellyfin goes on with a nextTrack of its own (3599; told from a press by ownNext,
 //    play-numbers.js). That is a load too, and the first Next pressed during it asks for the song already on its way:
 //    dropped, not owed. Pressed before Jellyfin's own has come, the press is the load and Jellyfin's own is dropped. A
@@ -90,18 +91,19 @@ function keepNext(queue, loading, step, own) {
 
 // The player a press naming player, or none, is for: with none current, the one the song loads for.
 function pressedPlayer(pm, player) {
-    return player || pm.getCurrentPlayer() || (placeLoading(pm._playQueueManager) >= 0 ? nextLoad.player : null);
+    return player || currentPlayer(pm) || (placeLoading(pm._playQueueManager) >= 0 ? nextLoad.player : null);
 }
 
 // Rules 1, 2 and 5, at a nextTrack, previousTrack or setCurrentPlaylistItem (name; args: its arguments): whether it is kept
 // back.
 function nextTwiceAsk(pm, name, args) {
-    var step = { nextTrack: 1, previousTrack: -1 }[name], p = pressedPlayer(pm, args[step ? 0 : 1]), own = !!ownNextAsked(name, args[0]);
+    var pick = name === 'setCurrentPlaylistItem', step = name === 'nextTrack' ? 1 : -1;
+    var p = pressedPlayer(pm, args[pick ? 1 : 0]), own = !!ownNextAsked(name, args[0]);
     if (pm.syncPlayEnabled || !queuedPlayer(p)) {
         return false;
     }
     var queue = pm._playQueueManager, loading = placeLoading(queue), from = queue.getCurrentPlaylistItemId();
-    if (loading >= 0 && step && !(nextLoad.own && step < 0)) {
+    if (loading >= 0 && !pick && !(nextLoad.own && step < 0)) {
         if (from === nextLoad.from) {
             var kept = bug('next-twice', 'a press while the next song loaded would have counted from the song before');
             if (kept) {
