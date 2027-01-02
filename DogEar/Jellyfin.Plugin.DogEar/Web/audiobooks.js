@@ -1373,7 +1373,7 @@
         // gone): the device controlled from here follows at once, hidden page or not.
         onEvents(pm, ['playerchange'], function () {
             if (cfg) {
-                watchRemote();
+                watchRemote(true);
             }
         });
         onEvents(pm, ['playbackstop'], function (e, info) {
@@ -4886,8 +4886,10 @@
     // page hands it to this browser's others (tellPages). Who acts on one for a single page is that page's to say, by what
     // the others answer (askPages).
     //
-    // A device can control another and be controlled itself. What it is asked to play, it plays itself, and two devices
-    // never control each other: the newer control stays (settleControl). Passed on, a Play between the two never ended.
+    // A device can control another and be controlled itself. What it is asked to play, it plays itself: passed on, a Play
+    // between two devices that control each other never ended. When the listener picks a device that controls this one, that
+    // one lets go, as Jellyfin's own Play (it moves what plays here to the device picked) would go round too. Where nobody
+    // picked just now, both may keep their control: the next book played settles it.
     var JUMP_TICKS = 3 * TICKS;    // a position this far off where it was heading has jumped (a seek)
     var SESSION_SETTLE_MS = 3000;  // Jellyfin's session data this soon after a report or an action can be from before it
     var HELLO_WAIT_MS = 8000;      // a book playing there this long that DogEar hasn't reported: hello again
@@ -4900,7 +4902,7 @@
     var observed = null; // the position at the last look, to see a jump
     var byeAt = {};      // devices told bye from here, and when (see fromRemote)
     var asks = {};       // what this page has asked this browser's others and waits on, by its number (askPages)
-    var controlled = false; // this page has controlled a device before
+    var signInAt = 0;    // the last sign-in without a reload (see pickedByHand)
     var mySession = null; // this session's id, which a remote signs its messages with
 
     function hookRemote() {
@@ -4934,37 +4936,37 @@
         store('remote.pages', null);
     }
 
-    // From another page: a message the server gave to that page (msg), a device it asks about (held), a page's bid for what
-    // this one asked (bid, tab), or its choice of the page that acts on a message (act). What has a number (n) is asked.
+    // From another page: a message the server gave to that page (msg, with a number when it asks who acts on it), a page's
+    // bid for what this one asked (bid, tab), or its choice of the page that acts (act). By keys of their own, which pages
+    // of an older DogEar know too: whether this page controls a device (byeUnlessHeld).
     function onPagesMessage(e) {
-        if (e.key === 'abp.remote.ask' && remote && e.newValue === remote.id) {
-            store('remote.' + remote.id, Date.now()); // a page still on a DogEar before 0.14 asks by these keys, until it is loaded again
+        if (e.key === 'abp.remote.ask' && e.newValue) {
+            var p = signedIn() && remotePlayer(); // not remote: a hidden page keeps that one when it is signed out
+            if (p && p.id === e.newValue) {
+                store('remote.' + p.id, Date.now()); // an older DogEar goes by its time
+            }
         }
         if (e.key !== 'abp.remote.pages' || !e.newValue) {
             return;
         }
-        var m = JSON.parse(e.newValue), bid = 0;
+        var m = JSON.parse(e.newValue);
         if (m.bid) {
             if (asks[m.n]) {
                 asks[m.n](m.bid, m.tab);
             }
-        } else if (m.held) {
-            var p = signedIn() && remotePlayer();
-            bid = p && p.id === m.held ? 3 : 0;
         } else if (!m.act || m.act === TAB) {
-            bid = onRemoteMessage(m.msg, m.act ? 'chosen' : 'passed');
-        }
-        if (bid && m.n) {
-            tellPages({ n: m.n, bid: bid, tab: TAB });
+            var bid = onRemoteMessage(m.msg, m.act ? 'chosen' : 'passed');
+            if (bid && m.n) {
+                tellPages({ n: m.n, bid: bid, tab: TAB });
+            }
         }
     }
 
-    // Asks this browser's other pages q, numbered n, and gives the best bid and its page (0 when none bids): 3, the page
-    // meant, at once; less, once all have had ms to answer. That a page is gone can't be told (a closed one says nothing),
-    // so the one that asks goes by who answers, and it alone chooses who acts: one that answers too late does nothing.
-    function askPages(n, q, ms, then) {
-        var forUser = knownUser, best = 0, tab = null;
-        var timer = setTimeout(done, ms);
+    // Asks this browser's other pages who acts on msg, and gives the best bid and its page (0 when none bids): 3, the page
+    // meant, at once; less, once all have had 0.8 s to answer. That a page is gone can't be told (a closed one says
+    // nothing), so the one that asks goes by who answers, and it alone chooses: one that answers too late does nothing.
+    function askPages(msg, then) {
+        var n = TAB + Date.now() + Math.random(), best = 0, tab = null, timer = setTimeout(done, 800);
         asks[n] = function (bid, from) {
             if (bid > best) {
                 best = bid;
@@ -4974,31 +4976,32 @@
                 done();
             }
         };
-        tellPages(Object.assign({ n: n }, q));
+        tellPages({ n: n, msg: msg });
 
         function done() {
             clearTimeout(timer);
             delete asks[n];
-            if (!userChanged() && knownUser === forUser) {
-                then(best, tab);
-            }
+            then(best, tab);
         }
     }
 
     // A device no longer controlled from here, whose reports go to all this browser's pages: told bye when none of them
-    // controls it. At most once a minute; one that another page controls is asked about again after 10 s.
+    // says within a second that it controls it. At most once a minute; one that another page controls is asked about again
+    // after 10 s.
     function byeUnlessHeld(id) {
-        var n = 'bye ' + id;
-        if (asks[n]) {
-            return;
-        }
-        askPages(n, { held: id }, 1000, function (held) {
-            held = held || (remote && remote.id === id);
-            byeAt[id] = Date.now() - (held ? 50000 : 0);
-            if (!held) {
+        var forUser = knownUser, key = 'remote.' + id;
+        byeAt[id] = Date.now();
+        store(key, null);
+        store('remote.ask', id);
+        store('remote.ask', null); // so that the next ask is a change again
+        setTimeout(function () {
+            if ((remote && remote.id === id) || store(key)) {
+                byeAt[id] -= 50000;
+            } else if (!userChanged() && knownUser === forUser) {
+                byeAt[id] = Date.now();
                 sendRemote(id, 'bye');
             }
-        });
+        }, 1000);
     }
 
     // Another user signed in since start() last looked (each second, or at jellyfin-web's localusersignedin, which comes
@@ -5011,29 +5014,42 @@
         }
     }
 
-    // how: 'given' to this page by the server, or by another page here (onPagesMessage): 'passed' on to them all, which
-    // gives this page's bid for it, or 'chosen', for this page to act on.
+    // how: 'given' to this page by the server, or by another page here (onPagesMessage): 'passed' on to them all, or
+    // 'chosen', for this page to act on. Gives this page's bid for one that another page is meant for. The page it was given
+    // to asks the others about such a one, also when it isn't for the user signed in there.
     function onRemoteMessage(msg, how) {
-        var cmd = msg && msg.Data, args = cmd && cmd.Arguments, op = args && args.Abp, data = null;
+        var cmd = msg && msg.Data, args = cmd && cmd.Arguments, op = args && args.Abp, data = null, bid = 0;
         if (!op || cmd.Name !== 'SendKey' || !args.From) {
             return 0;
         }
         try {
             data = JSON.parse(args.Json || '{}');
         } catch (e) { /* not DogEar's */ }
-        var mine = !userChanged() && normId(cmd.ControllingUserId) === knownUser;
+        if (!data || typeof data !== 'object') {
+            return 0;
+        }
         how = how || 'given';
-        if (how === 'given' && !(mine && data && data.tab && data.tab !== TAB && op !== 'state')) {
-            tellPages({ msg: msg }); // one for another page is asked about (remoteOp)
+        var other = how === 'given' && op !== 'state' && data.tab && data.tab !== TAB;
+        if (how === 'given' && !other) {
+            tellPages({ msg: msg });
         }
-        if (!mine || !data || typeof data !== 'object') {
-            return 0;
+        if (!userChanged() && normId(cmd.ControllingUserId) === knownUser) {
+            if (op === 'state') {
+                fromRemote(args.From, data, how);
+            } else {
+                bid = remoteOp(args.From, args.To, op, data, how);
+            }
         }
-        if (op === 'state') {
-            fromRemote(args.From, data, how);
-            return 0;
+        if (other) {
+            askPages(msg, function (best, tab) {
+                if (best > bid) {
+                    tellPages({ act: tab, msg: msg });
+                } else {
+                    onRemoteMessage(msg, 'chosen');
+                }
+            });
         }
-        return remoteOp(msg, op, data, how);
+        return bid;
     }
 
     // A message for DogEar on another session, signed with this session's id, or on the playing device with the id the
@@ -5082,34 +5098,27 @@
 
     // ---- on the playing device
 
-    // A remote's message (how: see onRemoteMessage): every page here listens to that remote from then on (until its bye).
-    // One for no page in particular (a hello) is answered by each with a book, and by the page it was given to. One for
-    // another page, by the page it was given to asking the others: that page, or when it is gone (closed, or loaded again
-    // since) the one a book plays in, else one with a paused book, else itself. The remote follows that one from then on.
-    function remoteOp(msg, op, d, how) {
-        var from = msg.Data.Arguments.From, me = msg.Data.Arguments.To, mine = d.tab === TAB;
+    // A remote's message (how, and the bid it gives: see onRemoteMessage): every page here listens to that remote from then
+    // on (until its bye). One for no page in particular (a hello) is answered by each with a book, and by the page it was
+    // given to. One for a page that is gone (closed, or loaded again since) goes to the one a book plays in, else one with a
+    // paused book, else the one it was given to. The remote follows that one from then on.
+    function remoteOp(from, me, op, d, how) {
+        var mine = d.tab === TAB, bid = mine ? 3 : activity(remoteReport());
         if (op === 'bye') {
             delete watchers[from];
             return 0;
         }
         watchers[from] = me;
-        if (op === 'hello' && how !== 'chosen') {
-            settleControl(from, me, d);
+        // The listener picked this device there, and it is the one controlled from here: let go. Not when it was picked here
+        // in the same moment (no answer yet): both would. An older DogEar doesn't say, and says hello mostly as it is picked.
+        if (op === 'hello' && d.picked !== false && remote && remote.id === from && (remote.last || !remote.picked)) {
+            playHere();
         }
-        if (how === 'chosen' || (how === 'given' && (mine || !d.tab)) || (!d.tab && activity(remoteReport()))) {
+        if (how === 'chosen' || (d.tab ? mine && how === 'given' : bid || how === 'given')) {
             act();
-        } else if (how === 'passed') {
-            return !d.tab ? 0 : mine ? 3 : activity(remoteReport());
-        } else {
-            askPages(TAB + Date.now() + Math.random(), { msg: msg }, 800, function (bid, tab) {
-                if (bid > activity(remoteReport())) {
-                    tellPages({ act: tab, msg: msg });
-                } else {
-                    act();
-                }
-            });
+            return 0;
         }
-        return 0;
+        return d.tab ? bid : 0;
 
         // For a page that is gone, only a Play is still done: anything else was meant for the book there.
         function act() {
@@ -5126,27 +5135,6 @@
     // What a page does, by its report: a book playing there goes before one paused, and that before none.
     function activity(r) {
         return !r || !r.book ? 0 : r.paused ? 1 : 2;
-    }
-
-    // A hello from the very device controlled from here: the newer control stays (controlRank), and the session ids settle
-    // two alike, the same on both devices. The one that stays says so, for the other to let go.
-    function settleControl(from, me, d) {
-        if (!remote || remote.id !== from) {
-            return;
-        }
-        var theirs = d.rank === undefined ? 2 : d.rank, mine = controlRank(); // an older DogEar says hello once, as it begins
-        if (theirs > mine || (theirs === mine && me > from)) {
-            playHere();
-        } else {
-            hello(remote);
-        }
-    }
-
-    // How new this page's control is: 2 just picked, 1 known to the other device (it answered, or has had time to), 0
-    // picked by jellyfin-web itself as the page loaded, until it answers (autocast.js 12.4: its "auto cast" keeps the last
-    // device): an old choice. No times are compared, as the two devices' clocks, or one set back, could differ.
-    function controlRank() {
-        return remote.last ? 1 : remote.auto ? 0 : elapsed(remote.since) < 10000 ? 2 : 1;
     }
 
     // Jellyfin plays on this device again, whatever it controls from here.
@@ -5283,10 +5271,10 @@
     // its position by Jellyfin's session data and a credits pick by it. While it controls a device it runs each second
     // on a shown page, on a timer of its own (a run that throws doesn't end it), and on a hidden one as Jellyfin's data
     // on that device changes (hookSessionPlayer). Signed out (Jellyfin keeps its choice of device then), it lets the
-    // device go.
-    function watchRemote() {
+    // device go. changed: run by playerchange.
+    function watchRemote(changed) {
         try {
-            followRemote();
+            followRemote(changed);
         } finally {
             clearTimeout(remoteTimer); // this run's own, or one set by a run within this one
             if (remote && !document.hidden) {
@@ -5295,7 +5283,7 @@
         }
     }
 
-    function followRemote() {
+    function followRemote(changed) {
         var p = signedIn() ? remotePlayer() : null, now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
             leaveRemote();
@@ -5304,9 +5292,8 @@
             return;
         }
         if (!remote) {
-            remote = { id: p.id, name: p.name, since: now, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
-                session: null, sessionAt: now, auto: !controlled && autoPicked(p.id), tries: 0, dialedAt: 0, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
-            controlled = true;
+            remote = { id: p.id, name: p.name, picked: !!changed && pickedByHand(p.id), told: false, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
+                session: null, sessionAt: now, tries: 0, dialedAt: 0, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
             hookSessionPlayer(currentPlayer(localPlayer()));
         }
         remote.name = p.name || remote.name;
@@ -5354,14 +5341,19 @@
         });
     }
 
-    // Whether jellyfin-web picked this device itself (see controlRank), for the first one of a page.
-    function autoPicked(id) {
-        return safely('remote', function () { return window.localStorage.getItem('autocastPlayerId') === id; });
+    // Whether the listener picked this device just now, or jellyfin-web took up an old choice: its "auto cast" keeps the last
+    // one, and picks it again as the page loads and at each sign-in (autocast.js 12.4). For that one it takes a press a
+    // moment ago, which a page just loaded hasn't had, and a browser may not tell: then it counts as the old choice, which
+    // only leaves both devices their control.
+    function pickedByHand(id) {
+        var auto = safely('remote', function () { return window.localStorage.getItem('autocastPlayerId'); }), press = window.navigator.userActivation;
+        return auto !== id || !!(press && press.isActive && elapsed(signInAt) > 10000);
     }
 
     // tab: the page followed there, to hear when it is gone.
     function hello(to, tab) {
-        sendRemote(to.id, 'hello', { rank: controlRank(), tab: tab }).then(function (s) {
+        sendRemote(to.id, 'hello', { picked: to.picked && !to.told, tab: tab }).then(function (s) {
+            to.told = to.told || s === 'sent';
             if (s === 'failed' && !to.last) {
                 to.helloDue = Date.now() + 10000; // this session's id not known yet, or the connection down: again
             }
@@ -5369,15 +5361,14 @@
     }
 
     // Reports of the controlled device may have been lost: hello again, up to three times until it answers (the server can
-    // still be taking the connection up again).
+    // still be taking the connection up again). Once to one that never has: most have no DogEar, but its first answer may be
+    // what was lost.
     function helloAgain() {
         if (!remote) {
             return;
         }
-        if (remote.last) {
-            remote.helloDue = Date.now();
-            remote.tries = 3;
-        }
+        remote.helloDue = Date.now();
+        remote.tries = remote.last ? 3 : 1;
         watchRemote();
     }
 
@@ -5446,7 +5437,6 @@
     function leaveRemote(quiet) {
         var id = remote.id;
         remote = null;
-        store('remote.' + id, null); // see onPagesMessage
         clearTimeout(remoteTimer);
         remoteStopped();
         if (!quiet) {
@@ -5469,7 +5459,8 @@
 
     // A report. how: 'given' to this page, 'passed' on by the one it was given to, or none, what Jellyfin's session data
     // says. From the device controlled here: shown, if it is from the page followed there, or another page there with a
-    // book while that one has none, or that plays while that one is paused, or that says that one is gone. From a device no
+    // book while that one has none, or that plays while that one is paused, or that says that one is gone, or whose
+    // book is the one Jellyfin shows playing there. From a device no
     // longer controlled from here (a page here that did closed or reloaded): told bye, at most once a minute, unless another
     // page here controls it.
     function fromRemote(from, r, how) {
@@ -5491,7 +5482,8 @@
                 bookChanged(r.refused.book); // as this page loaded it, the same tap would fail again
             }
         }
-        if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && activity(r) <= activity(remote.last)) {
+        var asked = r.book && normId(r.book) === remote.helloFor; // Jellyfin shows it playing there (followSession)
+        if (remote.tab && r.tab !== remote.tab && r.gone !== remote.tab && !asked && activity(r) <= activity(remote.last)) {
             return;
         }
         remote.tab = r.tab || remote.tab;
@@ -10461,7 +10453,10 @@
             return;
         }
         sc.__abpSignIn = true;
-        events.on(sc, 'localusersignedin', startOrRetry);
+        events.on(sc, 'localusersignedin', function () {
+            signInAt = Date.now();
+            startOrRetry();
+        });
         events.on(sc, 'connected', startOrRetry); // all it sends when the user's own details fail to load (616-627)
     }
 

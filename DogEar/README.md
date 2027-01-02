@@ -185,7 +185,7 @@ or Custom CSS that restyles Jellyfin restyles them too.
   - Nothing is sent on a timer, so the playing device's screensaver can still start.
   - A phone that was locked, or lost its connection, asks the playing device how things stand once it is back.
   - With several Jellyfin tabs open on a device, an action reaches the tab the book plays in.
-  - A device plays what it is asked to play itself, also while it controls another one: it lets that one go first. Of two devices that each control the other, the one that began last stays in control.
+  - A device plays what it is asked to play itself, also while it controls another one: it lets that one go first. When you pick a device that controls this one, that one lets go.
   - Both devices must be signed in as the same user.
   - A browser may need one tap before it plays sound, as with Jellyfin's own remote control. Voice boost can be switched remotely only after it has been turned on once on that device.
 - **An uploaded cover is sent once.** The edit dialog sends the file itself with the browser's `fetch`, as Jellyfin's `ApiClient` can't send a file. So it has none of `ApiClient`'s handling of a failed request: no second try on the server's other address, and no sign-in page when the session has ended. When the upload fails the dialog says the cover wasn't saved and stays open, with the file still picked: press Save again.

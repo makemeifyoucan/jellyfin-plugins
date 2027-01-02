@@ -7107,11 +7107,12 @@ run(async () => {
 
     // ---------------- ... two pages (tabs) of one browser on one session: Jellyfin's server gives each message to one of
     // them, whichever spoke to it last (WebSocketController.cs 12.4 lines 98-128)
-    // A browser whose pages hear each other (storage events): what setup() takes for a page of it, a page closed, and one
+    // A browser whose pages share their stored values and hear of each change (storage events): what setup() takes for a page of it, a page closed, and one
     // frozen by the browser (its events wait), then thawed.
     const browserOf = () => {
         let open = [];
         const tell = (from, key, newValue) => open.filter(c => c.win !== from).forEach(c => {
+            c.put(key, newValue);
             const give = () => setTimeout(() => open.includes(c) && c.win.dispatchEvent(new c.win.StorageEvent('storage', { key, newValue })), 1);
             if (c.queue) {
                 c.queue.push(give);
@@ -7120,20 +7121,29 @@ run(async () => {
             }
         });
         const pageOf = t => open.find(c => c.win === t.w);
-        return {
-            tell,
+        // old: a device controlled by a tab still on DogEar 0.13 or older, which answers by a key of its own
+        const browser = {
+            old: null, tell,
             close: t => { open = open.filter(c => c.win !== t.w); t.w.close(); },
             freeze: t => { pageOf(t).queue = []; },
             thaw: t => { const c = pageOf(t), q = c.queue; c.queue = null; q.forEach(give => give()); },
             page: {
                 __before: doc => {
                     const win = doc.defaultView, proto = win.Storage.prototype, { setItem, removeItem } = proto;
-                    open.push({ win, queue: null });
-                    proto.setItem = function (k, v) { setItem.call(this, k, v); tell(win, k, String(v)); };
+                    const put = (k, v) => (v === null ? removeItem.call(win.localStorage, k) : setItem.call(win.localStorage, k, v));
+                    open.push({ win, put, queue: null });
+                    proto.setItem = function (k, v) {
+                        setItem.call(this, k, v);
+                        tell(win, k, String(v));
+                        if (k === 'abp.remote.ask' && v === browser.old) {
+                            setTimeout(() => tell(null, 'abp.remote.' + v, String(Date.now())), 1);
+                        }
+                    };
                     proto.removeItem = function (k) { removeItem.call(this, k); tell(win, k, null); };
                 }
             }
         };
+        return browser;
     };
     // The playing device with two tabs: P plays book1, Q nothing. to(tab) gives a remote's message to that tab alone.
     const twoTabs = async () => {
@@ -7180,6 +7190,19 @@ run(async () => {
         to('Q', 'play', { book: 'book2', tab: 'gone', opts: { fromStart: true } });
         await wait(2500);
         check('cast there, a tab gone, a book in another: the Play goes to the one that plays, not beside it', P.hub.item().Id === B1 && !Q.hub.item(), { P: P.hub.item(), Q: Q.hub.item() });
+        close(P);
+        close(Q);
+    }
+    {
+        // ... given to a tab where another user is signed in: the one it is for still gets it
+        const { P, Q, a, to, heard, close } = await twoTabs();
+        to('P', 'hello');
+        await wait(100);
+        const tab = heard(P).pop().tab;
+        Q.w.ApiClient.getCurrentUserId = () => 'user2';
+        to('Q', 'playpause', { book: 'book1', tab, paused: true });
+        await wait(1500);
+        check('cast there, two tabs, another user in the one given a Pause: done where the book plays', a.paused && heard(Q).length === 0, { paused: a.paused, Q: heard(Q) });
         close(P);
         close(Q);
     }
@@ -7278,6 +7301,12 @@ run(async () => {
         await wait(100);
         const old = ['sessY', 'sessZ'].map(id => !!C.w.localStorage.getItem('abp.remote.' + id));
         check('cast, two tabs, one not loaded since an update: told of the device the other one controls', old.join() === 'true,false', old);
+        // ... and it is heard: no bye to a device that only it controls.
+        browser.old = 'sessO';
+        castSend(subs.D, 'sessO', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 0, paused: false, rate: 1 });
+        await wait(1500);
+        browser.old = null;
+        check('cast, two tabs, one not loaded since an update: no bye to the device it controls', byes('sessO') === 0, byes('sessO'));
         // Signed out there, hidden, its timer stopped: it controls nothing any more, and doesn't say so.
         C.w.ApiClient.isLoggedIn = () => false;
         C.w.ApiClient.accessToken = () => null;
@@ -7334,63 +7363,69 @@ run(async () => {
         [A, B, C].forEach(t => t.w.close());
     }
     {
-        // ... a hello said again (a control that isn't new): this page's newer control stays, and says so; a first one is
-        // from a device just picked, whatever either clock says: this page lets go
+        // ... a hello from the device controlled here, where nobody picked just now: both keep their control. One whose
+        // listener picked this device: it lets go
         const subs = [];
         const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
         control(t, 'sessB');
         await wait(3000);
         castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
-        const n = hellosTo(t.calls, 'sessB');
-        castSend(subs, 'sessB', 'sessA', 'hello', { rank: 1 });
+        castSend(subs, 'sessB', 'sessA', 'hello', { picked: false });
         await wait(300);
-        const kept = controls(t), said = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').pop();
-        castSend(subs, 'sessB', 'sessA', 'hello', { rank: 2 });
+        const kept = controls(t);
+        castSend(subs, 'sessB', 'sessA', 'hello', { picked: true });
         await wait(300);
-        check('cast, each controls the other: a hello said again is answered with this one\'s, a first one lets go', kept === 'sessB' && hellosTo(t.calls, 'sessB') === n + 1
-            && said.rank === 1 && controls(t) === null, { kept, said, then: controls(t) });
+        check('cast, each controls the other: a hello lets this one go only when its listener picked this device', kept === 'sessB' && controls(t) === null, { kept, then: controls(t) });
         t.w.close();
     }
     {
-        // ... both picked in the same moment, their hellos crossing: one of them stays
+        // ... both picked in the same moment, their hellos crossing: both stay, and the first book played settles it
         const [A, B] = await linkedPages('sessA', 'sessB');
         control(A, 'sessB');
         control(B, 'sessA');
         await wait(3000);
-        check('cast, two devices that pick each other at once: one control stays', [controls(A), controls(B)].filter(Boolean).length === 1, [controls(A), controls(B)]);
-        A.w.close();
-        B.w.close();
-    }
-    for (const sessions of [['sessA', 'sessB'], ['sessB', 'sessA']]) {
-        // ... the second device's page loaded again, its old choice of the first taken up by itself (auto cast): the control
-        // taken since stays, whichever session id comes first
-        const subs = { sessA: [], sessB: [] }, [first, second] = sessions;
-        const A = await setup('#/home', { __api: linkedApi(subs, 'dev-' + first, first) });
-        const B0 = await setup('#/home', { __api: linkedApi(subs, 'dev-' + second, second) });
-        control(A, second);
-        await wait(1500);
-        B0.w.close();
-        subs[second].length = 0;
-        const B = await setup('#/home', { __api: linkedApi(subs, 'dev-' + second, second), __storage: { autocastPlayerId: first } });
-        control(B, first);
-        await wait(2500);
-        check('cast: an old choice taken up by auto cast gives way to the control taken since (' + sessions + ')', controls(A) === second && controls(B) === null, [controls(A), controls(B)]);
+        const both = [controls(A), controls(B)];
+        await playFromLibrary(A.doc, 'book2');
+        await wait(5000);
+        check('cast, two devices that pick each other at once: a Play on one plays on the other, once, which lets go', both.join() === 'sessB,sessA' && plays(B) === B1 && !plays(A) && controls(A) === 'sessB' && controls(B) === null
+            && sentPlays(A, 'sessB') === 1 && sentPlays(B, 'sessA') === 0, { both, A: plays(A), B: plays(B), now: [controls(A), controls(B)], sent: [sentPlays(A, 'sessB'), sentPlays(B, 'sessA')] });
         A.w.close();
         B.w.close();
     }
     {
-        // ... a control jellyfin-web took itself as the page loaded (its "auto cast", autocast.js 12.4) isn't new: a page
-        // here loaded again leaves the control taken since
-        const subs = [];
-        const t = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA'), __storage: { autocastPlayerId: 'sessB' } });
-        control(t, 'sessB');
+        // ... the second device's page loaded again, its old choice of the first taken up by itself (auto cast): the control
+        // taken since stays
+        const subs = { sessA: [], sessB: [] };
+        const A = await setup('#/home', { __api: linkedApi(subs, 'dev-A', 'sessA') });
+        control(A, 'sessB');
         await wait(1500);
-        t.pm.setActivePlayer('localplayer');
-        await wait(1500);
-        control(t, 'sessB');
-        await wait(1500);
-        const hellos = castSent(t.calls, 'sessB').filter(m => m.op === 'hello').map(m => m.rank);
-        check('cast: a device picked by Jellyfin\'s auto cast as the page loads: no new control; picked later: one', hellos.join() === '0,2', hellos);
+        const B = await setup('#/home', { __api: linkedApi(subs, 'dev-B', 'sessB'), __storage: { autocastPlayerId: 'sessA' } });
+        control(B, 'sessA');
+        await wait(2500);
+        check('cast: an old choice taken up by auto cast leaves the control taken since', controls(A) === 'sessB', [controls(A), controls(B)]);
+        A.w.close();
+        B.w.close();
+    }
+    {
+        // ... which choice is the listener's own: any but auto cast's device, and that one after a press; not one auto cast
+        // picks again at a sign-in, nor one that Jellyfin held already as DogEar came
+        const t = await setup('#/home', { __api: castApi([], 'devA', 'sessA'), __storage: { autocastPlayerId: 'sessB' } });
+        let pressed = false;
+        Object.defineProperty(t.w.navigator, 'userActivation', { get: () => ({ isActive: pressed }) });
+        const picked = async id => {
+            control(t, id);
+            await wait(1300);
+            const m = castSent(t.calls, id).filter(c => c.op === 'hello').pop();
+            t.pm.setActivePlayer('localplayer');
+            await wait(1300);
+            return m && m.picked;
+        };
+        const said = [await picked('sessB'), await picked('sessC')];
+        pressed = true;
+        said.push(await picked('sessB'));
+        t.deps.events.trigger(t.deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
+        said.push(await picked('sessB'));
+        check('cast: a device the listener picked says so; one taken up by auto cast doesn\'t', said.join() === 'false,true,true,false', said);
         t.w.close();
     }
 
@@ -7464,6 +7499,28 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... the page followed there loaded again while its book played, and another book started in it before
+    // the first was seen to stop: that one is shown, as Jellyfin has it playing there
+    {
+        const subs = [];
+        let session = {};
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessB'));
+        await wait(1300);
+        const there = item => { session = { Id: 'sessB', NowPlayingItem: { Id: item }, LastPlaybackCheckIn: item, PlayState: { PositionTicks: MIN, IsPaused: false } }; };
+        const report = (tab, book) => castSend(subs, 'sessB', 'sessA', 'state', { tab, book, pos: MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        there(A1);
+        report('t1', 'book1');
+        await openQueue(w);
+        const title = () => doc.querySelector('.abp-player .abp-title').textContent, before = title(), n = hellosTo(calls, 'sessB');
+        there(B1);
+        await waitFor(() => hellosTo(calls, 'sessB') > n, 12000);
+        report('t2', 'book2');
+        await wait(500);
+        check('cast: another book in a page loaded again there: shown, not the one of the page that is gone', hellosTo(calls, 'sessB') === n + 1 && title() !== before, [hellosTo(calls, 'sessB') - n, before, title()]);
+        w.close();
+    }
+
     // ---------------- ... the connection lost and back, as a phone's is once locked (dogear-bug-remote-silent-after-lock):
     // Jellyfin ended the session meanwhile, and the playing device forgot this one. status: the SDK's socket
     // (websocket-service.js 1.0.2), connected or not.
@@ -7479,7 +7536,7 @@ run(async () => {
         net.status('disconnected');
         net.status(1);
         await wait(8000);
-        const unanswered = hellosTo(calls, 'sessB'); // no DogEar has answered there: not asked again
+        const unanswered = hellosTo(calls, 'sessB'); // none has answered: asked once more (its first answer may be what was lost)
         const report = r => castSend(subs, 'sessB', 'sessA', 'state', Object.assign({ tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null }, r));
         report();
         await openQueue(w);
@@ -7498,7 +7555,7 @@ run(async () => {
         await wait(8000);
         const answered = hellosTo(calls, 'sessB') - unanswered - tried;
         check('cast: the connection back: a hello to the page followed there, three in all without an answer, none after one',
-            unanswered === 1 && down === 0 && back === 1 && tab === 't1' && tried === 3 && answered === 2, { unanswered, down, back, tab, tried, answered });
+            unanswered === 2 && down === 0 && back === 1 && tab === 't1' && tried === 3 && answered === 2, { unanswered, down, back, tab, tried, answered });
         check('cast: the connection back: its answer shown', doc.querySelector('.abp-player .abp-speed-label').textContent === '1.75×', doc.querySelector('.abp-player .abp-speed-label').textContent);
         const n = hellosTo(calls, 'sessB');
         setHidden(doc, true);
