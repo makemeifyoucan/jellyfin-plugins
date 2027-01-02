@@ -157,7 +157,8 @@ code, this repository's code, or a probe before anything builds on it. Correct a
 
 **No guessing** (every change of code, patch and rewrite alike). Don't guess when the code can be told. If it can't be
 told, change things so it doesn't need to know. If it still has to guess, choose the guess that does the least harm if
-it's wrong, never one that could lose a place, a file or an edit, and write down why (in the code's comment).
+it's wrong, never one that could lose a place, a file or an edit, and write down why (in the code's comment). When every
+guess left could, don't build it: ask the user.
 
 **Examples, then patch or rewrite** (every fix, feature, simplify and idea; not what a batch's `/simplify` or review
 changes):
@@ -191,7 +192,8 @@ the place first (that ends no bug by itself). Then answer four questions:
 
 Four yes: patch it, unless a rewrite ends more bugs or limits (above). When it meets files, pictures, links or items
 with several versions, list the kinds there are and test each first. Any no is a warning that a patch will keep failing:
-take the first of these that fits, but the rewrite before it when that ends more bugs or limits.
+take the first of these that fits, but the rewrite before it when that ends more bugs or limits, or lets the code be
+told what it had to guess (*No guessing*).
 - **Keep the case from coming up:** take the part out, act at once instead of waiting, or promise less. What the user
   would notice, or a feature taken out or put behind a switch, is the user's choice. So is promising less for a limit
   found in a review.
