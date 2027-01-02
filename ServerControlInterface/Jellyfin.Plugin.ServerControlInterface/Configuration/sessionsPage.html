@@ -137,7 +137,7 @@
             </div>
 
             <div class="sciGroup">
-                <h3 class="sectionTitle">Playing</h3>
+                <h3 class="sectionTitle" id="sciPlayingTitle" tabindex="-1">Playing</h3>
                 <div id="sciPlaying"></div>
             </div>
 
@@ -173,7 +173,7 @@
             var asked = 0, drawn = 0; // refreshes numbered (the timer's, Stop's): an answer is drawn only if no later one has been
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var last = {}; // the HTML each part was last drawn with, by its id
-            var lost = null; // the session whose Stop… (or form) had the focus when a failed refresh took the table away
+            var lost = null; // the session whose Stop… (or form) had the focus: taken with the table by a failed refresh, or by sending its Stop
             var EVERY = window.SCI_TEST_SESSIONS_EVERY || 5000;
 
             function q(id) { return page.querySelector('#' + id); }
@@ -395,8 +395,14 @@
                 // Stop… pressed on a row the open form kept from updating, its session stopped since: no row for the form,
                 // so it goes, or draw() would leave the table alone from then on.
                 if (!playing.some(function (s) { return s.Id === stopping; })) { stopping = null; }
+                // The focus on a session's Stop… or in its form (Keep playing), or lost (see lost): that session's Stop… gets it
+                // back once the table is drawn again.
+                var had = focusedSession();
+                if (had === null && nowhere()) { had = lost; }
+                lost = null;
                 if (!playing.length) {
                     put('sciPlaying', panel('<p class="sciNothing">Nobody is playing anything.</p>'));
+                    if (had !== null) { focusStop(had); }
                     return;
                 }
                 var rows = [], where = {};
@@ -410,11 +416,6 @@
                             '<button is="emby-button" type="button" class="raised" data-keep><span>Keep playing</span></button></form>'] });
                     }
                 });
-                // The focus on a session's Stop… or in its form (Keep playing), or lost with the table to a failed refresh:
-                // that session's Stop… gets it back once the table is drawn again.
-                var had = focusedSession();
-                if (had === null && nowhere()) { had = lost; }
-                lost = null;
                 var changed = put('sciPlaying', panel(table(['Who', 'Playing', 'How', ''], rows)));
                 [].forEach.call(q('sciPlaying').querySelectorAll('[data-at]'), function (line) {
                     var words = (where[line.getAttribute('data-at')] || {}).line || '';
@@ -438,11 +439,12 @@
                 return row ? row.getAttribute('data-stop') || row.getAttribute('data-stopform') : null;
             }
 
-            // That session's Stop… given the focus, without scrolling to it (the page may have been scrolled away).
+            // That session's Stop… given the focus, without scrolling to it (the page may have been scrolled away). It no longer
+            // plays: the part's title, the next Stop… one step on. Not that Stop… itself: Enter held down, or pressed once too
+            // often, would open its form and stop that session too.
             function focusStop(id) {
-                [].forEach.call(q('sciPlaying').querySelectorAll('[data-stop]'), function (b) {
-                    if (b.getAttribute('data-stop') === id) { b.focus({ preventScroll: true }); }
-                });
+                var stop = [].filter.call(q('sciPlaying').querySelectorAll('[data-stop]'), function (b) { return b.getAttribute('data-stop') === id; })[0];
+                (stop || q('sciPlayingTitle')).focus({ preventScroll: true });
             }
 
             function drawIdle() {
@@ -497,7 +499,7 @@
                 Dashboard.showLoadingMsg();
                 refresh().then(function () { Dashboard.hideLoadingMsg(); schedule(); });
             });
-            page.addEventListener('pagehide', function () { visible = false; clearTimeout(timer); });
+            page.addEventListener('pagehide', function () { visible = false; lost = null; clearTimeout(timer); });
 
             q('sciPlaying').addEventListener('click', function (e) {
                 var open = e.target.closest('[data-stop]');
@@ -523,9 +525,9 @@
                 // Stop form since (another session's, or this one's again: its row still offers Stop).
                 var send = form.querySelector('[type="submit"]');
                 if (send.disabled) { return; }
-                var focused = form.contains(document.activeElement); // before disabling Stop playback takes the focus from it
-                send.disabled = true;
                 var id = form.getAttribute('data-stopform');
+                if (form.contains(document.activeElement)) { lost = id; } // before disabling Stop playback takes the focus from it
+                send.disabled = true;
                 var message = form.querySelector('[data-stopmessage]').value.trim();
                 var settled = function () {
                     if (q('sciPlaying').contains(form)) { stopping = null; }
@@ -535,11 +537,7 @@
                     data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function (r) {
                     Dashboard.alert(noAnswer(r) ? 'The server didn\'t answer, so that device may or may not have stopped. The list shows whether it still plays.'
                         : 'That device didn\'t stop: it may have stopped already, or it takes no commands.');
-                    // Stop playback, pressed, was disabled, and a browser takes the focus from a disabled button: still
-                    // nowhere once the table is drawn again, on the page still shown, it goes back to the session's Stop….
-                    settled().then(function () {
-                        if (focused && visible && nowhere()) { focusStop(id); }
-                    });
+                    settled();
                 });
             });
 

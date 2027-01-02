@@ -447,8 +447,24 @@ run(async () => {
         check('focus: in the message box, a refresh leaves it there', doc.activeElement === doc.querySelector('#sciMessageText'));
         doc.querySelector('[data-stop="s3"]').focus();
         await answer(gone);
-        check('focus: on a Stop… whose session stopped, not moved onto another session\'s', !doc.querySelector('[data-stop="s3"]') &&
-            !(doc.activeElement && doc.activeElement.hasAttribute('data-stop')) && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        check('focus: on a Stop… whose session stopped, on the Playing title, not on another session\'s Stop…', !doc.querySelector('[data-stop="s3"]') &&
+            doc.activeElement === doc.querySelector('#sciPlayingTitle') && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
+        // Stop playback sent and done, the focus lost with its disabled button: on that session's Stop… while it still plays,
+        // then, with the last session gone, on the Playing title.
+        const alone = Object.assign({}, full, { Sessions: [full.Sessions[0]] });
+        const { w, doc, errors, close } = await open([alone, alone, Object.assign({}, full, { Sessions: [] })], { every: 300 });
+        doc.querySelector('[data-stop="s1"]').click();
+        doc.querySelector('[data-stopform] [type="submit"]').focus();
+        doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        loseFocus(doc);
+        await until(() => !doc.querySelector('[data-stopform]'), 500);
+        const still = doc.activeElement === doc.querySelector('[data-stop="s1"]');
+        await until(() => /Nobody is playing/.test(doc.querySelector('#sciPlaying').textContent), 500);
+        check('stop done: the focus on that session\'s Stop… while it still plays, then on the Playing title', still && doc.activeElement === doc.querySelector('#sciPlayingTitle') && errors.length === 0,
+            still + ' ' + doc.activeElement.outerHTML.slice(0, 100));
         close();
     }
     {
