@@ -57,6 +57,17 @@ WebView version, system, phone model, screen size, layout, and whether DogEar wa
 is recorded. Measurements stay on your server in `plugins/configurations/HomeLoadProbe/samples.json` (the newest
 1000 by default, and never more than 64 MB).
 
+A measurement is saved to that file 2 seconds after it comes. Only after more than about 60 saves or 60 MB within an
+hour does a save wait, for up to about a minute, or up to 10 with a file over 1 MB, so that many measurements don't
+rewrite a large file each time. The results page shows them at once all the same, and stopping Jellyfin saves what waits
+(not from its Windows tray icon, which ends it on the spot). A save that fails is tried again until it works, at least
+every 10 minutes, and the server log says why. While `samples.json` can't be opened, nothing is saved over it and the
+results page says so. When it can't be read in full, or another was put in its place while Jellyfin runs, the next save
+keeps it as `samples.json.<number>.broken`, until **Clear**, beside a new one with the measurements the plugin has. To
+change the file yourself, stop Jellyfin first: a change that leaves its length as it was isn't noticed. To keep it
+elsewhere, link or mount its folder, not the file alone: a linked file is neither read nor written, and a mounted one
+can't be replaced.
+
 ## Cost
 
 Switched off, nothing is added to the page; the server only checks the setting when it serves `index.html`. Switched on,

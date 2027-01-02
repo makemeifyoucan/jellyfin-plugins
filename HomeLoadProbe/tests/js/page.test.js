@@ -31,10 +31,10 @@ async function open(samples, opts = {}) {
     };
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
-        getJSON: () => opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples))),
+        getJSON: () => opts.results || (opts.resultsFail ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(samples)))),
         getPluginConfiguration: () => (opts.firstSettings && !shown.asked++) ? opts.firstSettings : Promise.resolve({ Enabled: true, ShowResultOnDevice: true, MaxSamples: 500 }),
         updatePluginConfiguration: () => opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}),
-        ajax: () => Promise.resolve()
+        ajax: () => opts.clearFails ? Promise.reject(new Error('500')) : Promise.resolve()
     };
     const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) {
@@ -102,6 +102,34 @@ run(async () => {
         }
         const { doc, shown } = await open([], { resultsFail: true });
         check('1.0.6: results that don\'t load leave the settings filled in, spinner gone', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0);
+        check('results that don\'t load: says so, not that there are none', /could not be loaded/.test(doc.querySelector('#hlpLoadError').textContent) && !/No measurements/.test(doc.querySelector('#hlpSummary').textContent));
+        const opts = {}, kept = await open([good('Desktop', 900, true)], opts), refresh = async () => { kept.doc.querySelector('#hlpRefresh').click(); await wait(50); };
+        opts.resultsFail = true;
+        await refresh();
+        check('a refresh that fails leaves the results there, and says so', /Desktop/.test(kept.doc.querySelector('#hlpRecent').textContent) && /could not be loaded/.test(kept.doc.querySelector('#hlpLoadError').textContent));
+        opts.resultsFail = false;
+        await refresh();
+        check('the next one that works takes the message away', kept.doc.querySelector('#hlpLoadError').textContent === '');
+        doc.querySelector('#hlpDownload').click();
+        check('a download before any results says so, and hands over nothing', shown.alerts.length === 1 && /nothing was downloaded/.test(shown.alerts[0]) && !doc.querySelector('a[download]'));
+        kept.doc.addEventListener('click', e => { if (e.target.download) { e.preventDefault(); } }); // jsdom can't follow it
+        Object.assign(kept.w.URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} });
+        kept.doc.querySelector('#hlpDownload').click();
+        check('and with results it hands over the file', kept.doc.querySelector('a[download="home-load-probe.json"]') && kept.shown.alerts.length === 0);
+        opts.resultsFail = true;
+        kept.w.confirm = () => true;
+        kept.doc.querySelector('#hlpClear').click();
+        await wait(50);
+        check('what Clear deleted is gone from the page, though the next load fails', !/Desktop/.test(kept.doc.querySelector('#hlpRecent').textContent) && /could not be loaded/.test(kept.doc.querySelector('#hlpLoadError').textContent));
+        opts.resultsFail = false;
+        let late;
+        opts.results = new Promise((_, no) => { late = no; });
+        kept.doc.querySelector('#hlpRefresh').click();
+        delete opts.results;
+        await refresh();
+        late(new Error('timeout'));
+        await wait(50);
+        check('an older load that fails after a newer one says nothing', /Desktop/.test(kept.doc.querySelector('#hlpRecent').textContent) && kept.doc.querySelector('#hlpLoadError').textContent === '');
     }
     {
         const { doc, shown, errors } = await open([]);
@@ -111,6 +139,13 @@ run(async () => {
         doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
         await wait(50);
         check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
+    }
+    for (const clearFails of [false, true]) {
+        const { w, doc, shown, errors } = await open([], { clearFails });
+        w.confirm = () => true;
+        doc.querySelector('#hlpClear').click();
+        await wait(50);
+        check('clear: says so only when it failed, fails: ' + clearFails, shown.alerts.length === (clearFails ? 1 : 0) && shown.alerts.every(a => /Not everything could be deleted/.test(a)) && errors.length === 0, shown.alerts.join(' | ') + errors.join(' | '));
     }
     {
         // Save writes what the fields hold: before the settings are in them, that is the probe off.

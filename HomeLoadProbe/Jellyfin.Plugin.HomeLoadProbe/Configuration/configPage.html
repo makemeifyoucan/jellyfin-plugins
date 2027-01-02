@@ -31,6 +31,7 @@
         #HomeLoadProbePage .fieldDescription { padding-left: 0; font-size: .92em; }
         #HomeLoadProbePage .secondaryText { font-size: .92em; font-weight: 400; }
         #HomeLoadProbePage .hlpNothing { opacity: .7; }
+        #HomeLoadProbePage .hlpError { color: var(--jf-palette-error-light, #f44336); }
         #HomeLoadProbePage form { max-width: none; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description, which starts under the label. */
         #HomeLoadProbePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
@@ -133,6 +134,7 @@
                         <button is="emby-button" type="button" class="button-flat" id="hlpDownload"><span>Download</span></button>
                         <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
                     </div>
+                    <div id="hlpLoadError" class="hlpError" role="alert"></div>
                     <div id="hlpDiff" class="hlpBlock"></div>
                     <div id="hlpSummary" class="hlpBlock"></div>
                     <div id="hlpRecent" class="hlpBlock"></div>
@@ -168,6 +170,8 @@
             var page = document.querySelector('#HomeLoadProbePage');
             var samples = [];
             var loaded = false; // the settings are in the fields: Save writes what those hold, the probe off until then
+            var haveResults = false; // Download waits for them: an empty list would look as if there were none
+            var loads = 0; // only the last one's answer counts: an older one can come after it
             var visits = 0; // an answer to an earlier visit fills nothing in: the settings may have changed since
 
             function q(id) { return page.querySelector('#' + id); }
@@ -279,7 +283,9 @@
             }
 
             function load() {
+                var mine = ++loads;
                 return ApiClient.getJSON(ApiClient.getUrl('HomeLoadProbe/Samples')).then(function (list) {
+                    if (mine !== loads) { return; }
                     // Any device's sign-in can send a report, and the server checks little of its shape: missing parts read as
                     // empty, and an object where a text or number belongs is left out, since it can throw as it becomes one.
                     samples = (list || []).filter(function (s) { return s && typeof s === 'object'; }).map(function (s) {
@@ -295,6 +301,11 @@
                         return r;
                     });
                     render();
+                    haveResults = true;
+                    q('hlpLoadError').textContent = '';
+                }, function () {
+                    if (mine !== loads) { return; }
+                    q('hlpLoadError').textContent = 'The measurements could not be loaded. Press Refresh to try again; the server log may say why.';
                 });
             }
 
@@ -333,6 +344,10 @@
 
             q('hlpRefresh').addEventListener('click', load);
             q('hlpDownload').addEventListener('click', function () {
+                if (!haveResults) {
+                    Dashboard.alert('The measurements haven\'t loaded, so nothing was downloaded. Press Refresh and try again.');
+                    return;
+                }
                 var a = document.createElement('a');
                 a.href = URL.createObjectURL(new Blob([JSON.stringify(samples, null, 1)], { type: 'application/json' }));
                 a.download = 'home-load-probe.json';
@@ -342,7 +357,12 @@
             });
             q('hlpClear').addEventListener('click', function () {
                 if (!window.confirm('Delete all measurements?')) { return; }
-                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('HomeLoadProbe/Samples') }).then(load);
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('HomeLoadProbe/Samples') }).then(function () {
+                    samples = []; // gone, whether or not they load again
+                    render();
+                }, function () {
+                    Dashboard.alert('Not everything could be deleted. Try again later; the server log may say why.');
+                }).then(load);
             });
         })();
     </script>

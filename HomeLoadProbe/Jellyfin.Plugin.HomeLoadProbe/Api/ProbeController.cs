@@ -120,16 +120,15 @@ public sealed class ProbeController : ControllerBase
     /// <summary>All kept measurements, oldest first, for the settings page.</summary>
     [HttpGet("Samples")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ContentResult GetSamples()
+    public ActionResult GetSamples()
     {
-        return Content(_store.ToJson(), "application/json; charset=utf-8");
+        return _store.ToJson() is { } json ? Content(json, "application/json; charset=utf-8") : StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     [HttpDelete("Samples")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult Clear()
     {
-        _store.Clear();
-        return NoContent();
+        return _store.Clear() ? NoContent() : StatusCode(StatusCodes.Status500InternalServerError);
     }
 }

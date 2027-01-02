@@ -1,6 +1,6 @@
 name: "Home Load Probe"
 guid: "32e8a48d-49a8-4202-bf80-2a6b94545b6a"
-version: "1.0.7.0"
+version: "1.0.8.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DogEar"
@@ -14,6 +14,7 @@ description: >
 artifacts:
   - "Jellyfin.Plugin.HomeLoadProbe.dll"
 changelog: >
+  1.0.8.0: the measurements are saved more carefully. Many at once no longer have the whole file written again each time, or put its saving off: one is still saved after 2 seconds, or after many saves in an hour within a minute, and within 10 with a large file. A file that can't be read for a moment as Jellyfin starts is no longer written over, and one that is damaged is kept beside the new one, which has what could be read. A save that fails is tried again, and Jellyfin stopping saves what waits at once. A samples.json that is a link is left alone: link its folder instead. The settings page says so when the measurements can't be loaded or deleted, instead of showing none. A page opened just before an update no longer keeps the new version's script as the old one's. Measuring is unchanged.
   1.0.7.0: the settings page has the look of Jellyfin 12's own dashboard. On a wide screen the settings and how to compare stand side by side, with the results in panels under both; on phones the results come before how to compare, and each measurement takes fewer lines, its values three to a line. What is measured and what the columns mean open with a press. The script each device loads while measuring is slightly smaller. Measuring is unchanged.
   1.0.6.0: made-up reports can no longer do harm. While the probe was on, anyone signed in could send one, unlike any the probe sends, that stopped Jellyfin seconds later, lost every measurement at its next start, or left the settings page without results; many large ones could fill the server's memory (the measurements now take 64 MB at most). Save, pressed before the settings page had loaded its settings, no longer switches the probe off: it saves nothing and says so. The script each device loads while measuring is smaller: about 8 KB instead of 11 KB, before compression. Measuring is unchanged.
   1.0.5.0: installing an older version over this one is safe. Jellyfin then loads both copies for one start: this one stands aside, so the server keeps answering and the settings and measurements are kept (before, every request failed and the settings file was emptied), and the server log says how to keep the older version, since Jellyfin deletes it at the next restart. While measuring, the web client's page still goes out compressed (about 1.5 KB with Brotli instead of 5.5 KB) and a reload of an unchanged page gets a 304. Settings saved at the same moment no longer leave the server and the settings file disagreeing. Measuring is unchanged.

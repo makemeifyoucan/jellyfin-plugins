@@ -25,6 +25,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -89,14 +90,366 @@ foreach (var encoding in new Encoding[] { new UTF8Encoding(true), Encoding.Unico
     Check("store: a file saved elsewhere with a byte order mark is read (" + encoding.WebName + ")", new SampleStore(dir, NullLogger<SampleStore>.Instance).ToJson() == "[{\"x\":1}]");
 }
 
-File.WriteAllText(store.FilePath, "{not json");
-Check("store: unreadable file starts fresh", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0);
 var timed = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 timed.Add(new JsonObject { ["x"] = 1 }, 10);
 Check("store: writes batched (not yet on disk)", !File.Exists(timed.FilePath));
 await Task.Delay(2600);
 Check("store: written within ~2 s", File.Exists(timed.FilePath) && File.ReadAllText(timed.FilePath).Contains("\"x\":1"));
 timed.Dispose();
+
+// When the saves come, on a clock of the test's own. Each save leaves a new file, seen here as one deleted coming back.
+var clock = new ManualClock();
+SampleStore StoreIn(string folder) => new(folder, NullLogger<SampleStore>.Instance, clock);
+var pacedLog = new List<string>();
+var pacedFolder = TempFolder();
+var paced = new SampleStore(pacedFolder, new Lines<SampleStore>(pacedLog), clock);
+bool Saved(double seconds)
+{
+    File.Delete(paced.FilePath);
+    clock.Advance(TimeSpan.FromSeconds(seconds));
+    return File.Exists(paced.FilePath);
+}
+
+int OnDisk() => JsonNode.Parse(File.ReadAllText(paced.FilePath)).AsArray().Count;
+void AddOne(int length = 1) => paced.Add(new JsonObject { ["x"] = new string('x', length) }, 1000);
+int SavesOf(int samples, double apart = 1) => Enumerable.Range(0, samples).Count(_ =>
+{
+    AddOne();
+    return Saved(apart);
+});
+void AddMb(int mb)
+{
+    for (var i = 0; i < mb * 1024 / 64; i++)
+    {
+        AddOne(65000);
+    }
+}
+
+AddOne();
+Check("store: a sample is saved after 2 s", !Saved(1.9) && Saved(0.1));
+var steady = SavesOf(60);
+Check("store: samples each second are saved every 2 s, not put off by the next", steady == 30, steady + " saves in a minute");
+SavesOf(600);
+steady = SavesOf(600);
+Check("store: a sample each second for long is saved once a minute", steady == 10, steady + " saves in 10 minutes");
+clock.Advance(TimeSpan.FromMinutes(1));
+Check("store: nothing new, nothing saved", !Saved(7200));
+AddMb(4);
+Check("store: many samples at once are saved together after 2 s", !Saved(1.9) && Saved(0.1));
+var loads = SavesOf(10, 2);
+Check("store: ten home screens one after another are each saved after 2 s, with a file of 4 MB", loads == 10, loads + " saves");
+AddMb(20);
+Check("store: with 44 MB written just before, 24 MB more are saved after 2 s", Saved(2));
+AddOne();
+Check("store: and the next save waits until they are paid for", !Saved(300) && Saved(240));
+AddOne();
+paced.Clear();
+Check("store: clear is saved at once", File.ReadAllText(paced.FilePath) == "[]");
+AddOne();
+Check("store: after clear, a sample is saved after 2 s again", !Saved(1.9) && Saved(0.1));
+Check("store: the save that waited before clear is gone", !Saved(7200));
+
+// A save that fails: here a folder has the temporary file's name.
+Directory.CreateDirectory(paced.FilePath + ".tmp");
+AddOne();
+clock.Advance(TimeSpan.FromMinutes(10));
+Check("store: a save that fails is logged once, not at each try", pacedLog.Count == 1 && pacedLog[0].Contains("could not save"), string.Join(" | ", pacedLog));
+Directory.Delete(paced.FilePath + ".tmp");
+Check("store: and tried again by itself", Saved(3600) && OnDisk() == 2);
+AddMb(40);
+Directory.CreateDirectory(paced.FilePath + ".tmp");
+clock.Advance(TimeSpan.FromSeconds(62)); // fails twice
+Directory.Delete(paced.FilePath + ".tmp");
+Check("store: a large file's save that failed is tried again a minute later, then two", pacedLog.Count == 2 && !Saved(119) && Saved(1));
+AddOne();
+Check("store: what failed doesn't count as written", Saved(2));
+AddOne();
+Check("store: with a large file, no save waits longer than ten minutes", !Saved(540) && Saved(60));
+Directory.CreateDirectory(paced.FilePath + ".tmp");
+AddOne();
+clock.Advance(TimeSpan.FromHours(5));
+Directory.Delete(paced.FilePath + ".tmp");
+Check("store: after hours of failed saves, the next is within ten minutes", Saved(600));
+paced.Clear();
+Directory.Delete(pacedFolder, true);
+Check("store: clear works with its folder deleted while the server runs", paced.Clear() && OnDisk() == 0);
+Directory.Delete(pacedFolder, true);
+AddOne();
+clock.Advance(TimeSpan.FromSeconds(2));
+Check("store: its folder deleted while the server runs is made again", File.Exists(paced.FilePath) && OnDisk() == 1);
+AddOne();
+paced.Dispose();
+Check("store: what waits is saved as the server stops", OnDisk() == 2 && pacedLog.Count == 3);
+
+// A file that can't be read as the server starts (here a folder with its name) is never written over before it is read.
+SampleStore Unread(List<string> log)
+{
+    var folder = TempFolder();
+    Directory.CreateDirectory(Path.Combine(folder, "samples.json"));
+    var s = new SampleStore(folder, new Lines<SampleStore>(log), clock);
+    s.Add(new JsonObject { ["new"] = 1 }, 1000);
+    clock.Advance(TimeSpan.FromMinutes(5));
+    Directory.Delete(s.FilePath);
+    File.WriteAllText(s.FilePath, "[{\"old\":1}]");
+    return s;
+}
+
+var unreadLog = new List<string>();
+var unread = Unread(unreadLog);
+clock.Advance(TimeSpan.FromMinutes(10));
+var readLate = File.ReadAllText(unread.FilePath);
+Check("store: a file that can't be read at first is read before the first save", readLate == "[{\"old\":1},{\"new\":1}]" && unread.ToJson() == readLate
+    && unreadLog.Count == 1 && unreadLog[0].Contains("could not read"), readLate + string.Join(" | ", unreadLog));
+unread = Unread(new List<string>());
+unread.Add(new JsonObject { ["new"] = 2 }, 2);
+clock.Advance(TimeSpan.FromMinutes(10));
+Check("store: what it held is kept whole: the number to keep may have changed since the last sample", unread.Count == 3, unread.ToJson());
+unread = Unread(new List<string>());
+Check("store: a look at the results reads it at once", unread.ToJson() is not null && unread.Count == 2);
+unread = Unread(new List<string>());
+unread.Clear();
+Check("store: clear empties it too", File.ReadAllText(unread.FilePath) == "[]" && unread.Count == 0);
+foreach (var (broken, read) in new[]
+{
+    ("{not json", "[]"), ("", "[]"), ("{}", "[]"), ("[[{\"old\":1}]]", "[]"), ("[{\"old\":1},[{\"old\":2}]]", "[{\"old\":1}]"), ("[{\"old\":1},{\"old\":", "[{\"old\":1}]"), ("[{\"old\":1}] x", "[{\"old\":1}]")
+})
+{
+    var folder = TempFolder();
+    var file = Path.Combine(folder, "samples.json");
+    foreach (var text in new[] { broken, broken + " " })
+    {
+        clock.Advance(TimeSpan.FromMinutes(1));
+        File.WriteAllText(file, text);
+        _ = StoreIn(folder);
+    }
+
+    Check("store: that file stays until the save, for a server killed before it", File.Exists(file) && File.ReadAllText(file) == broken + " ");
+    clock.Advance(TimeSpan.FromSeconds(2));
+    var aside = Directory.GetFiles(folder, "*.broken").Order().Select(File.ReadAllText).ToList();
+    Check("store: of a file that can't be read in full, what can be is saved, and each such file is kept", File.ReadAllText(file) == read && aside.SequenceEqual([broken, broken + " "]), broken);
+    Check("store: clear deletes those", StoreIn(folder).Clear() && Directory.GetFiles(folder).SequenceEqual([file]), string.Join(" ", Directory.GetFiles(folder)));
+}
+
+// Samples, waits, a disk that refuses saves for a while, Clear, a stop and a kill, in orders of every kind (the seed is
+// the run's number): what the store holds is what was sent since the last Clear that worked, and the file has it all in ten minutes.
+string? RandomRun(int seed)
+{
+    var random = new Random(seed);
+    var folder = TempFolder();
+    var sent = new List<int>();
+    var steps = new StringBuilder("run " + seed + ": ");
+    ManualClock runClock;
+    SampleStore s;
+    void Start()
+    {
+        runClock = new ManualClock(); // a killed server's timers never run again
+        s = new SampleStore(folder, NullLogger<SampleStore>.Instance, runClock);
+    }
+
+    Start();
+    var tmp = s.FilePath + ".tmp";
+    string Written() => File.Exists(s.FilePath) ? File.ReadAllText(s.FilePath) : "[]";
+    string Sent() => "[" + string.Join(',', sent.Select(n => "{\"n\":" + n + "}")) + "]";
+    for (var i = 0; i < 40; i++)
+    {
+        var step = random.Next(12);
+        steps.Append(step).Append(' ');
+        var refused = Directory.Exists(tmp);
+        switch (step)
+        {
+            case < 5:
+                sent.Add(i);
+                s.Add(new JsonObject { ["n"] = i }, 1000);
+                break;
+            case < 8:
+                runClock.Advance(TimeSpan.FromSeconds(random.Next(1, 900)));
+                break;
+            case 8 when refused:
+                Directory.Delete(tmp);
+                break;
+            case 8:
+                Directory.CreateDirectory(tmp);
+                break;
+            case 9:
+                if (s.Clear() == refused)
+                {
+                    return steps + "clear said " + !refused;
+                }
+
+                if (!refused)
+                {
+                    sent.Clear();
+                }
+
+                break;
+            case 10 when !refused:
+                s.Dispose();
+                Start();
+                break;
+            case 11 when !refused:
+                runClock.Advance(TimeSpan.FromMinutes(10));
+                if (Written() != Sent())
+                {
+                    return steps + "on disk " + Written() + ", sent " + Sent();
+                }
+
+                Start();
+                break;
+        }
+
+        if (s.ToJson() != Sent())
+        {
+            return steps + "held " + s.ToJson() + ", sent " + Sent();
+        }
+    }
+
+    return null;
+}
+
+var wrong = Enumerable.Range(0, 200).Select(RandomRun).FirstOrDefault(w => w is not null);
+Check("store: nothing is lost or comes back, whatever the order", wrong is null, wrong);
+
+// A store that can't be read or saved still answers, and says what was lost as the server stops.
+var noFolder = Path.Combine(TempFolder(), "file");
+File.WriteAllText(noFolder, string.Empty);
+var lostLog = new List<string>();
+var lost = new SampleStore(noFolder, new Lines<SampleStore>(lostLog), clock);
+lost.Add(new JsonObject { ["x"] = 1 }, 10);
+lost.Dispose();
+Check("store: with a file where its folder should be, it starts, and logs what a stop loses", lost.Count == 1 && lostLog.Count == 2 && lostLog[0].Contains("could not read") && lostLog[1].Contains("is lost"), string.Join(" | ", lostLog));
+
+var gone = new List<string>();
+var goneFolder = TempFolder();
+var goneStore = new SampleStore(goneFolder, new Lines<SampleStore>(gone), clock);
+Directory.Delete(goneFolder);
+File.WriteAllText(goneFolder, string.Empty);
+goneStore.Dispose();
+Check("store: nothing to save, nothing said to be lost", !gone.Any(l => l.Contains("is lost")) && !goneStore.Clear() && gone.Any(l => l.Contains("could not clear")), string.Join(" | ", gone));
+
+// Once a file that couldn't be read is read, a save that fails is logged too.
+var bothLog = new List<string>();
+var both = Unread(bothLog);
+Directory.CreateDirectory(both.FilePath + ".tmp");
+clock.Advance(TimeSpan.FromHours(1));
+Check("store: a save that fails after a read that failed is logged too", bothLog.Count == 2 && bothLog[1].Contains("could not save"), string.Join(" | ", bothLog));
+both.Dispose();
+
+// A file put aside is kept once, however many saves fail, and over no other.
+var damagedFolder = TempFolder();
+var damagedPath = Path.Combine(damagedFolder, "samples.json");
+File.WriteAllText(damagedPath, "{not json");
+File.WriteAllText(damagedPath + ".1.broken", "an older one");
+Directory.CreateDirectory(damagedPath + ".tmp");
+var damaged = StoreIn(damagedFolder);
+clock.Advance(TimeSpan.FromHours(1));
+Check("store: while the save fails, a damaged file stays where it is", File.ReadAllText(damagedPath) == "{not json" && Directory.GetFiles(damagedFolder).Length == 2);
+Directory.Delete(damagedPath + ".tmp");
+clock.Advance(TimeSpan.FromMinutes(10));
+Check("store: then it is kept once, over no other", File.ReadAllText(damagedPath) == "[]" && Directory.GetFiles(damagedFolder).Length == 3
+    && File.ReadAllText(damagedPath + ".1.broken") == "an older one" && File.Exists(damagedPath + ".2.broken") && File.ReadAllText(damagedPath + ".2.broken") == "{not json", string.Join(" ", Directory.GetFiles(damagedFolder)));
+damaged.Dispose();
+
+// A file that comes once the store has started (its disk mounted late) is read before the first save.
+var late = StoreIn(TempFolder());
+late.Add(new JsonObject { ["new"] = 1 }, 1000);
+File.WriteAllText(late.FilePath, "[{\"old\":1}]");
+clock.Advance(TimeSpan.FromSeconds(2));
+Check("store: a file that comes before the first save is kept", File.ReadAllText(late.FilePath) == "[{\"old\":1},{\"new\":1}]", File.ReadAllText(late.FilePath));
+
+// A file kept from other accounts stays so, and Clear leaves files of another name.
+if (!OperatingSystem.IsWindows())
+{
+    var mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite;
+    File.SetUnixFileMode(late.FilePath, mode);
+    late.Add(new JsonObject { ["new"] = 2 }, 1000);
+    clock.Advance(TimeSpan.FromSeconds(2));
+    Check("store: a save keeps the file's permissions", File.ReadAllText(late.FilePath).Contains("2") && File.GetUnixFileMode(late.FilePath) == mode);
+    File.SetUnixFileMode(late.FilePath, UnixFileMode.None);
+    late.Clear();
+    Check("store: but for its owner's own", File.GetUnixFileMode(late.FilePath) == (UnixFileMode.UserRead | UnixFileMode.UserWrite));
+}
+
+File.WriteAllText(late.FilePath + ".mine.broken", string.Empty);
+Check("store: clear deletes only the files a save put aside", late.Clear() && File.Exists(late.FilePath + ".mine.broken"));
+late.Dispose();
+
+// Jellyfin tells it is stopping before it waits for the responses still open, and disposes the store after them.
+var stopPaths = PathsIn(TempFolder());
+var lifetime = new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance);
+var stopping = new SampleStore(stopPaths, NullLogger<SampleStore>.Instance, lifetime);
+stopping.Add(new JsonObject { ["x"] = 1 }, 1000);
+lifetime.StopApplication();
+Check("store: what waits is saved as soon as the server starts to stop", SpinWait.SpinUntil(() => File.Exists(stopping.FilePath), TimeSpan.FromSeconds(20)));
+stopping.Dispose();
+
+// The rest of the stop doesn't wait for that save, however long it takes: here, as long as its failure takes to log.
+using (var held = new ManualResetEventSlim())
+{
+    var slowStop = new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance);
+    var slow = new SampleStore(PathsIn(TempFolder()), Fake<ILogger<SampleStore>>.Of((m, _) =>
+    {
+        held.Wait();
+        return m.ReturnType == typeof(bool) ? false : null;
+    }), slowStop);
+    Directory.CreateDirectory(slow.FilePath);
+    slow.Add(new JsonObject { ["x"] = 1 }, 1000);
+    Check("store: that save doesn't hold up the stop", Task.Run(slowStop.StopApplication).Wait(TimeSpan.FromSeconds(10)));
+    held.Set();
+    slow.Dispose();
+}
+
+// A file put in the saved one's place meanwhile (a disk mounted over the folder, a copy put back) is kept beside the new one.
+var swappedFolder = TempFolder();
+var swappedLog = new List<string>();
+var swapped = new SampleStore(swappedFolder, new Lines<SampleStore>(swappedLog), clock);
+swapped.Add(new JsonObject { ["mine"] = 1 }, 1000);
+swapped.Flush();
+File.WriteAllText(swapped.FilePath, "[{\"other\":1},{\"other\":2}]");
+swapped.Add(new JsonObject { ["mine"] = 2 }, 1000);
+swapped.Flush();
+swapped.Add(new JsonObject { ["mine"] = 3 }, 1000);
+swapped.Flush();
+Check("store: a file that isn't the one it saved is kept, not written over", File.ReadAllText(swapped.FilePath) == "[{\"mine\":1},{\"mine\":2},{\"mine\":3}]"
+    && Directory.GetFiles(swappedFolder, "*.broken").Select(File.ReadAllText).SequenceEqual(["[{\"other\":1},{\"other\":2}]"]));
+Check("store: and the log says so, once", swappedLog.Count == 1 && swappedLog[0].Contains(".broken"), string.Join(" | ", swappedLog));
+swapped.Dispose();
+
+// A samples.json that is a link is left alone, whether or not its file is there, until it isn't a link any more.
+var elsewhere = Path.Combine(TempFolder(), "elsewhere.json");
+File.WriteAllText(elsewhere, "[{\"old\":1}]");
+var linkFolder = TempFolder();
+File.CreateSymbolicLink(Path.Combine(linkFolder, "samples.json"), elsewhere);
+var linkLog = new List<string>();
+var linked = new SampleStore(linkFolder, new Lines<SampleStore>(linkLog), clock);
+linked.Add(new JsonObject { ["new"] = 1 }, 1000);
+linked.Flush();
+Check("store: a link is neither read nor written, and the log says so", linked.ToJson() is null && !linked.Clear() && File.ReadAllText(elsewhere) == "[{\"old\":1}]"
+    && new FileInfo(linked.FilePath).LinkTarget == elsewhere && linkLog[0].Contains("could not read"), string.Join(" | ", linkLog));
+linked.Dispose();
+File.Delete(elsewhere);
+linked = StoreIn(linkFolder);
+linked.Add(new JsonObject { ["new"] = 1 }, 1000);
+linked.Flush();
+Check("store: nor is one whose file is away", linked.ToJson() is null && new FileInfo(linked.FilePath).LinkTarget == elsewhere);
+File.Delete(linked.FilePath);
+linked.Flush();
+Check("store: what came meanwhile is saved once the link is gone", File.ReadAllText(linked.FilePath) == "[{\"new\":1}]");
+linked.Dispose();
+
+// A file that can't be opened: the results say so, and the log once, though nothing waits to be saved.
+var shutLog = new List<string>();
+var shut = new SampleStore(TempFolder(), new Lines<SampleStore>(shutLog), clock);
+Directory.CreateDirectory(shut.FilePath);
+Check("store: while the file can't be opened, there are no results to show", shut.ToJson() is null && shut.ToJson() is null
+    && Controller(shut, null).GetSamples() is StatusCodeResult { StatusCode: 503 } && shutLog.Count(l => l.Contains("could not read")) == 1, string.Join(" | ", shutLog));
+Directory.Delete(shut.FilePath);
+Check("store: once it is gone, another that can't be is logged too", shut.ToJson() == "[]" && Directory.CreateDirectory(shut.FilePath).Exists && shut.ToJson() is null
+    && shutLog.Count(l => l.Contains("could not read")) == 2, string.Join(" | ", shutLog));
+Check("store: a clear that fails says why, each time", !shut.Clear() && !shut.Clear() && shutLog.Count(l => l.Contains("could not clear")) == 2 && shut.ToJson() is null, string.Join(" | ", shutLog));
+File.WriteAllText(shut.FilePath + ".1.broken", string.Empty);
+Check("store: but deletes what was put aside, which may make the room it needs", !shut.Clear() && !File.Exists(shut.FilePath + ".1.broken"));
+shut.Dispose();
+
 // A sample that can't be written (half of a surrogate pair parses, but throws as it is written) is refused as it is
 // added: on the save's timer, that ended the whole server (seen live in 12.4). One already in the file does no harm.
 var unwritable = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
@@ -111,7 +464,7 @@ Check("1.0.6: a file with such a sample is read, and saved again", File.ReadAllT
 
 // What the samples take is capped as a whole, whatever number is kept, and reading them back takes little more than the
 // file: a document of every value in it took 12 bytes for each, so 64 KB of zeros took 400.
-var full = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
+var full = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance, clock); // the clock stands still: saved only below
 for (var i = 0; i < 1200; i++)
 {
     full.Add(new JsonObject { ["n"] = i, ["x"] = new string('x', 60000) }, 10000);
@@ -119,6 +472,24 @@ for (var i = 0; i < 1200; i++)
 
 Check("1.0.6: at most 64 MB are kept, the newest", full.Count * 60000L is > 60_000_000 and <= SampleStore.MaxTotalBytes
     && JsonNode.Parse(full.ToJson())!.AsArray()[^1]!["n"]!.GetValue<int>() == 1199, full.Count + " kept");
+// The server stopping as a save writes: the store is done only once that save is on disk, or the server could end first.
+Task saving;
+bool underWay;
+var tries = 0;
+do
+{
+    full.Add(new JsonObject { ["try"] = tries }, 10000);
+    saving = Task.Run(full.Flush);
+    while (!(underWay = File.Exists(full.FilePath + ".tmp")) && !saving.IsCompleted)
+    {
+        Thread.Yield();
+    }
+}
+while (!underWay && ++tries < 20); // a save that was done before this thread saw it
+
+full.Dispose();
+Check("store: a save under way as the server stops is on disk once the store is done", underWay && !File.Exists(full.FilePath + ".tmp") && File.Exists(full.FilePath) && new FileInfo(full.FilePath).Length > 60_000_000, "under way: " + underWay);
+await saving;
 full.Clear();
 var zerosDir = TempFolder();
 var zeros = "{\"t\":{},\"x\":[0" + string.Concat(Enumerable.Repeat(",0", 32000)) + "]}";
@@ -215,12 +586,16 @@ Plugin.Config.MaxSamples = 2;
 await Controller(cs, "{\"t\":{},\"a\":1}").AddSample();
 Check("api: keeps the configured number", cs.Count == 2 && countBefore > 2, countBefore.ToString());
 Plugin.Config.MaxSamples = 1000;
-var list = Controller(cs, null).GetSamples();
+var list = (ContentResult)Controller(cs, null).GetSamples();
 Check("api: results as a JSON array", list.ContentType!.StartsWith("application/json", StringComparison.Ordinal) && JsonNode.Parse(list.Content!) is JsonArray);
-Controller(cs, null).Clear();
-Check("api: clear", cs.Count == 0 && File.ReadAllText(cs.FilePath) == "[]");
+var cleared = Controller(cs, null).Clear();
+Check("api: clear", cleared is NoContentResult && cs.Count == 0 && File.ReadAllText(cs.FilePath) == "[]");
 cs.Flush();
 Check("1.0.1: saving again after a clear writes nothing older", File.ReadAllText(cs.FilePath) == "[]");
+Directory.CreateDirectory(cs.FilePath + ".tmp");
+Check("api: a clear the disk refuses is a 500", Controller(cs, null).Clear() is StatusCodeResult { StatusCode: 500 });
+Directory.Delete(cs.FilePath + ".tmp");
+Check("api: and works once it doesn't", Controller(cs, null).Clear() is NoContentResult);
 
 var scriptCtl = Controller(cs, null);
 scriptCtl.HttpContext.Request.QueryString = new QueryString("?ver=" + typeof(Plugin).Assembly.GetName().Version + "&show=1");
@@ -900,6 +1275,68 @@ sealed class JellyfinXmlSerializer : IXmlSerializer
     {
         Interlocked.Increment(ref _uses);
         return _serializers.GetOrAdd(type.FullName!, _ => new XmlSerializer(type));
+    }
+}
+
+// A clock that moves only when told to, its timers with it, each run once each time it is set.
+sealed class ManualClock : TimeProvider
+{
+    private readonly List<ManualTimer> _timers = new();
+    private TimeSpan _now = TimeSpan.FromHours(1);
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => _now.Ticks;
+
+    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch + _now;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, () => callback(state));
+        timer.Change(dueTime, period);
+        _timers.Add(timer);
+        return timer;
+    }
+
+    public void Advance(TimeSpan by)
+    {
+        var end = _now + by;
+        while (_timers.Where(t => t.Due <= end).MinBy(t => t.Due) is { Due: { } due } timer)
+        {
+            _now = due;
+            timer.Due = null;
+            timer.Run();
+        }
+
+        _now = end;
+    }
+
+    private sealed class ManualTimer(ManualClock clock, Action run) : ITimer
+    {
+        private bool _gone;
+
+        public TimeSpan? Due { get; set; }
+
+        public Action Run => run;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            Due = _gone || dueTime == Timeout.InfiniteTimeSpan ? null : clock._now + dueTime;
+            return !_gone;
+        }
+
+        // As the system's: once disposed, it never runs again.
+        public void Dispose()
+        {
+            _gone = true;
+            Due = null;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 }
 
