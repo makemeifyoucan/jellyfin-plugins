@@ -295,6 +295,10 @@
                         return r;
                     });
                     render();
+                }, function () {
+                    samples = [];
+                    render();
+                    q('hlpSummary').querySelector('p').textContent = 'The measurements could not be loaded. Press Refresh to try again; the server log may say why.';
                 });
             }
 

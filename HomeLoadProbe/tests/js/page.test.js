@@ -102,6 +102,7 @@ run(async () => {
         }
         const { doc, shown } = await open([], { resultsFail: true });
         check('1.0.6: results that don\'t load leave the settings filled in, spinner gone', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0);
+        check('results that don\'t load: says so, not that there are none', /could not be loaded/.test(doc.querySelector('#hlpSummary').textContent) && !/No measurements/.test(doc.querySelector('#hlpSummary').textContent));
     }
     {
         const { doc, shown, errors } = await open([]);

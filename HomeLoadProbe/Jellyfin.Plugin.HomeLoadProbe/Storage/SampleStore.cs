@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using MediaBrowser.Common.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.HomeLoadProbe.Storage;
@@ -47,14 +48,18 @@ public sealed class SampleStore : IDisposable
     private readonly ITimer _timer;
     private long _bytes;
     private bool _dirty; // a save waits, on the timer
-    private bool _read; // what the file held is in _samples: until then it is never written over
+    private bool _known; // what the file holds is in _samples or was: until it has been read, or made here, it isn't written over
     private bool _keepAside; // the file holds something that isn't in _samples: the next save keeps it beside the new one
-    private int _failures; // tries in a row that failed to read the file or, once it is read, to save it
+    private int _failures; // tries in a row that failed
+    private string? _failing; // what they failed at, once the log has it
     private TimeSpan _paidUntil; // the time the saves so far have used up, on Now's clock
 
-    public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger)
+    public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger, IHostApplicationLifetime lifetime)
         : this(Path.Combine(paths.PluginConfigurationsPath, "HomeLoadProbe"), logger)
     {
+        // Dispose comes only once every open response has ended, a film playing on among them, or after 30 s: too late for
+        // whoever kills the server sooner (docker stop, after 10 s).
+        lifetime.ApplicationStopping.Register(Flush);
     }
 
     public SampleStore(string directory, ILogger<SampleStore> logger, TimeProvider? time = null)
@@ -70,7 +75,7 @@ public sealed class SampleStore : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            TryAgain(ex);
+            TryAgain(ex, "read");
         }
     }
 
@@ -138,6 +143,24 @@ public sealed class SampleStore : IDisposable
         return Encoding.UTF8.GetString(json.GetBuffer(), 0, (int)json.Length);
     }
 
+    /// <summary>Reads the file, if it couldn't be read before.</summary>
+    /// <returns>Whether the samples are all there; if not, the log says why.</returns>
+    public bool TryRead()
+    {
+        lock (_writeLock)
+        {
+            try
+            {
+                ReadFile();
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false; // logged when it first failed, and tried again on the timer
+            }
+        }
+    }
+
     /// <summary>Deletes every sample, and every file a save put aside.</summary>
     /// <returns>
     /// Whether the disk has none left either. If not, the log says why; a save that failed is tried again, a file put aside
@@ -152,7 +175,7 @@ public sealed class SampleStore : IDisposable
                 _samples.Clear();
                 _bytes = 0;
                 _dirty = true;
-                _read = true; // whatever the file holds goes too
+                _known = true; // whatever the file holds goes too
                 _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
             }
 
@@ -170,6 +193,7 @@ public sealed class SampleStore : IDisposable
         lock (_writeLock)
         {
             var paidUntil = _paidUntil;
+            var saving = false;
             try
             {
                 ReadFile();
@@ -183,6 +207,7 @@ public sealed class SampleStore : IDisposable
 
                     samples = _samples.ToArray();
                     _dirty = false;
+                    saving = true;
                     _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 
                     // Before the write: a sample that comes during it sets its save by this.
@@ -190,16 +215,19 @@ public sealed class SampleStore : IDisposable
                 }
 
                 WriteFile(samples);
+                _known = true;
                 _failures = 0;
+                _failing = null;
             }
             catch (Exception ex)
             {
                 lock (_lock)
                 {
                     _paidUntil = paidUntil; // what failed isn't paid for: TryAgain has its own waits
+                    _dirty |= saving;
                 }
 
-                TryAgain(ex);
+                TryAgain(ex, saving ? "save" : "read");
             }
         }
     }
@@ -247,16 +275,16 @@ public sealed class SampleStore : IDisposable
 
     // Tries again by itself, as the sample may be the last for days: after a minute, then twice as long each time, up to
     // ten minutes. The log has the first failure to read and the first to save.
-    private void TryAgain(Exception ex)
+    private void TryAgain(Exception ex, string what)
     {
-        if (_failures == 0)
+        if (_failing != what)
         {
-            _logger.LogWarning(ex, "Home Load Probe: could not {What} {Path}; trying again until it works", _read ? "save" : "read", FilePath);
+            _failing = what;
+            _logger.LogWarning(ex, "Home Load Probe: could not {What} {Path}", what, FilePath);
         }
 
         lock (_lock)
         {
-            _dirty |= _read; // once the file is read, what failed is a save
             _timer.Change(TimeSpan.FromMinutes(Math.Min(10, Math.Pow(2, _failures))), Timeout.InfiniteTimeSpan);
         }
 
@@ -271,26 +299,14 @@ public sealed class SampleStore : IDisposable
         }
     }
 
-    // The file itself when samples.json is a link to it: a save would put a file in the link's place. It must be there: its
-    // disk may only be away, and what is saved in its folder meanwhile would be hidden once the disk is back.
-    private string RealPath()
-    {
-        if (new FileInfo(FilePath).LinkTarget is null)
-        {
-            return FilePath; // no link, or nothing there yet
-        }
-
-        var target = File.ResolveLinkTarget(FilePath, true)?.FullName ?? FilePath; // null: no link any more
-        File.GetAttributes(target); // throws when it isn't there, or can't be reached
-        return target;
-    }
+    private bool IsLink() => new FileInfo(FilePath).LinkTarget is not null;
 
     // The first name beside the file that nothing has.
-    private static string FreeAside(string path)
+    private string FreeAside()
     {
         for (var number = 1; ; number++)
         {
-            var aside = string.Create(CultureInfo.InvariantCulture, $"{path}.{number}.broken");
+            var aside = string.Create(CultureInfo.InvariantCulture, $"{FilePath}.{number}.broken");
             if (!Path.Exists(aside))
             {
                 return aside;
@@ -313,12 +329,32 @@ public sealed class SampleStore : IDisposable
     private void WriteFile(byte[][] samples)
     {
         Directory.CreateDirectory(_directory); // deleted while the server runs, maybe
-        var path = RealPath();
-        var tmp = path + ".tmp";
-        var aside = _keepAside && File.Exists(path) ? FreeAside(path) : null;
+        var aside = _keepAside && File.Exists(FilePath) ? FreeAside() : null;
+        if (IsLink())
+        {
+            WriteThroughLink(samples, aside);
+        }
+        else
+        {
+            ReplaceFile(samples, aside);
+        }
+
+        _keepAside = false;
+    }
+
+    private void ReplaceFile(byte[][] samples, string? aside)
+    {
+        var tmp = FilePath + ".tmp";
         try
         {
-            using (var file = File.Create(tmp))
+            File.Delete(tmp);
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows() && File.Exists(FilePath))
+            {
+                options.UnixCreateMode = File.GetUnixFileMode(FilePath); // kept from other accounts, maybe
+            }
+
+            using (var file = new FileStream(tmp, options))
             {
                 Write(file, samples);
                 file.Flush(true); // on the disk before it replaces the old one, or a power cut could leave neither
@@ -326,19 +362,17 @@ public sealed class SampleStore : IDisposable
 
             if (aside is not null)
             {
-                File.Replace(tmp, path, aside);
+                File.Replace(tmp, FilePath, aside);
             }
             else
             {
-                File.Move(tmp, path, true);
+                File.Move(tmp, FilePath, true);
             }
-
-            _keepAside = false;
         }
         catch
         {
             TryDelete(tmp); // up to 64 MB, on a disk that may be full
-            if (aside is not null && File.Exists(path))
+            if (aside is not null && File.Exists(FilePath))
             {
                 TryDelete(aside); // a copy of what is still in its place, or each try would leave one more
             }
@@ -347,23 +381,52 @@ public sealed class SampleStore : IDisposable
         }
     }
 
+    // Replacing would put a file in the link's place, so the file it leads to is written over as it is: the system finds
+    // it, and FileMode.Open throws when it isn't there. Its disk may only be away, and a file made in the disk's folder
+    // would be hidden once it is back. A kill meanwhile can cut the file short: Load reads it up to there.
+    private void WriteThroughLink(byte[][] samples, string? aside)
+    {
+        if (aside is not null)
+        {
+            try
+            {
+                File.Copy(FilePath, aside);
+                _keepAside = false; // done, whatever becomes of the save
+            }
+            catch
+            {
+                TryDelete(aside);
+                throw;
+            }
+        }
+
+        using var file = new FileStream(FilePath, FileMode.Open, FileAccess.Write);
+        Write(file, samples);
+        file.SetLength(file.Position);
+        file.Flush(true);
+    }
+
     // Takes in what the file holds, once. A file that can't be read now (another program has it open, say) throws: it is
-    // left as it is, and read before the first save.
+    // left as it is, and read before the first save. So is one that isn't there yet, should it come before that save.
     private void ReadFile()
     {
-        if (_read)
+        if (_known)
         {
             return;
         }
 
         Directory.CreateDirectory(_directory);
-        var kept = Load();
+        if (Load() is not { } kept)
+        {
+            return;
+        }
+
         lock (_lock)
         {
             _samples = new Queue<byte[]>(kept.Concat(_samples));
             _bytes = _samples.Sum(s => (long)s.Length);
             TrimLocked(int.MaxValue); // the next sample brings the number to keep
-            _read = true;
+            _known = true;
             if (_keepAside)
             {
                 SaveSoonLocked();
@@ -371,6 +434,7 @@ public sealed class SampleStore : IDisposable
         }
 
         _failures = 0;
+        _failing = null;
     }
 
     private bool DeleteBroken()
@@ -378,8 +442,9 @@ public sealed class SampleStore : IDisposable
         FileInfo[] files;
         try
         {
-            var path = new FileInfo(RealPath());
-            files = path.Directory?.GetFiles(path.Name + ".*.broken") ?? [];
+            var name = Path.GetFileName(FilePath) + ".";
+            files = new DirectoryInfo(_directory).GetFiles(name + "*.broken")
+                .Where(f => int.TryParse(f.Name[name.Length..^".broken".Length], NumberStyles.None, CultureInfo.InvariantCulture, out _)).ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -405,23 +470,22 @@ public sealed class SampleStore : IDisposable
     }
 
     // The samples that can be read, up to where the file breaks off. Each one's bytes are cut out of the file as they are:
-    // parsed into a document instead, a sample full of small values took 29 times its size.
-    private List<byte[]> Load()
+    // parsed into a document instead, a sample full of small values took 29 times its size. Null when there is no file.
+    private List<byte[]>? Load()
     {
         var samples = new List<byte[]>();
-        var path = RealPath();
         byte[] file;
         try
         {
-            file = File.ReadAllBytes(path);
+            file = File.ReadAllBytes(FilePath);
             if (file is [0xEF or 0xFE or 0xFF, ..])
             {
-                file = Encoding.UTF8.GetBytes(File.ReadAllText(path)); // a byte order mark: saved elsewhere
+                file = Encoding.UTF8.GetBytes(File.ReadAllText(FilePath)); // a byte order mark: saved elsewhere
             }
         }
-        catch (FileNotFoundException) when (path == FilePath)
+        catch (FileNotFoundException) when (!IsLink())
         {
-            return samples; // none yet
+            return null; // none yet
         }
 
         Exception? odd = null;
@@ -461,7 +525,7 @@ public sealed class SampleStore : IDisposable
         if (odd is not null)
         {
             _keepAside = true;
-            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one, as .broken", samples.Count, path);
+            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one, as .broken", samples.Count, FilePath);
         }
 
         return samples;
