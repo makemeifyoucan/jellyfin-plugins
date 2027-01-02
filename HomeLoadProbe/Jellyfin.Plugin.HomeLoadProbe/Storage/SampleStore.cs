@@ -43,14 +43,13 @@ public sealed class SampleStore : IDisposable
     private readonly object _lock = new();
     private readonly object _writeLock = new();
     private readonly ILogger<SampleStore> _logger;
-    private readonly Queue<byte[]> _samples = new(); // each one's JSON, as the file has it
+    private Queue<byte[]> _samples = new(); // each one's JSON, as the file has it
     private readonly TimeProvider _time;
     private readonly ITimer _timer;
     private long _bytes;
-    private bool _dirty;
+    private bool _dirty; // a save waits, on the timer
     private bool _read; // what the file held is in _samples: until then it is never written over
     private bool _failing; // the last save or read failed, and the log says so
-    private bool _saveWaits; // the timer runs
     private TimeSpan _paidUntil; // the time the saves so far have used up, on Now's clock
 
     public SampleStore(IApplicationPaths paths, ILogger<SampleStore> logger)
@@ -119,8 +118,11 @@ public sealed class SampleStore : IDisposable
             _samples.Enqueue(json);
             _bytes += json.Length;
             TrimLocked(Math.Max(1, max));
-            _dirty = true;
-            SaveAfterLocked(Batch);
+            if (!_dirty) // else a save waits already: the next sample never puts it off
+            {
+                _dirty = true;
+                FlushAfterLocked(Batch);
+            }
         }
 
         return true;
@@ -142,16 +144,19 @@ public sealed class SampleStore : IDisposable
 
     public void Clear()
     {
-        lock (_lock)
+        lock (_writeLock)
         {
-            _samples.Clear();
-            _bytes = 0;
-            _dirty = true;
-            _read = true; // whatever the file holds goes too
-            _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
-        }
+            lock (_lock)
+            {
+                _samples.Clear();
+                _bytes = 0;
+                _dirty = true;
+                _read = true; // whatever the file holds goes too
+                _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
+            }
 
-        Flush();
+            Flush();
+        }
     }
 
     // The timer, Clear and Dispose can all save. Each takes its snapshot in its turn to write, so an older one never lands
@@ -162,28 +167,25 @@ public sealed class SampleStore : IDisposable
         {
             try
             {
-                lock (_lock)
-                {
-                    // This save takes what the timer waited for.
-                    _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-                    _saveWaits = false;
-                }
-
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!); // deleted while the server runs, maybe
                 ReadFile();
-                byte[][] samples;
+                byte[][]? samples = null;
                 lock (_lock)
                 {
-                    if (!_dirty)
+                    if (_dirty)
                     {
-                        return;
+                        samples = _samples.ToArray();
+                        _dirty = false;
+                        _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                        _paidUntil = (_paidUntil > Now ? _paidUntil : Now) + Cost(_bytes);
                     }
-
-                    samples = _samples.ToArray();
-                    _dirty = false;
-                    _paidUntil = (_paidUntil > Now ? _paidUntil : Now) + Cost(_bytes);
                 }
 
-                WriteFile(samples);
+                if (samples is not null)
+                {
+                    WriteFile(samples);
+                }
+
                 _failing = false;
             }
             catch (Exception ex)
@@ -219,16 +221,11 @@ public sealed class SampleStore : IDisposable
         to.WriteByte((byte)']');
     }
 
-    // Starts the timer for a save this soon, or once the saves so far are paid for, unless one waits already: the next
-    // sample never puts it off.
-    private void SaveAfterLocked(TimeSpan soonest)
+    // Sets the timer for this soon, or for when the saves so far are paid for.
+    private void FlushAfterLocked(TimeSpan soonest)
     {
-        if (!_saveWaits)
-        {
-            _saveWaits = true;
-            var wait = _paidUntil - Allowance - Now;
-            _timer.Change(wait > soonest ? wait : soonest, Timeout.InfiniteTimeSpan);
-        }
+        var wait = _paidUntil - Allowance - Now;
+        _timer.Change(wait > soonest ? wait : soonest, Timeout.InfiniteTimeSpan);
     }
 
     // Tried again by itself: the sample may be the last for days. Logged once, until a save works again.
@@ -242,8 +239,8 @@ public sealed class SampleStore : IDisposable
 
         lock (_lock)
         {
-            _dirty = true;
-            SaveAfterLocked(Retry);
+            _dirty |= _read; // once the file is read, what failed is a save
+            FlushAfterLocked(Retry);
         }
     }
 
@@ -261,7 +258,6 @@ public sealed class SampleStore : IDisposable
 
     private void WriteFile(byte[][] samples)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!); // deleted while the server runs, maybe
         var path = RealPath();
         var tmp = path + ".tmp";
         try
@@ -301,18 +297,7 @@ public sealed class SampleStore : IDisposable
         var kept = Load();
         lock (_lock)
         {
-            if (_read)
-            {
-                return; // cleared meanwhile
-            }
-
-            var since = _samples.ToArray();
-            _samples.Clear();
-            foreach (var sample in kept.Concat(since))
-            {
-                _samples.Enqueue(sample);
-            }
-
+            _samples = new Queue<byte[]>(kept.Concat(_samples));
             _bytes = _samples.Sum(s => (long)s.Length);
             TrimLocked(int.MaxValue);
             _read = true;

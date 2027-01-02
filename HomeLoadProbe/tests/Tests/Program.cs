@@ -89,8 +89,6 @@ foreach (var encoding in new Encoding[] { new UTF8Encoding(true), Encoding.Unico
     Check("store: a file saved elsewhere with a byte order mark is read (" + encoding.WebName + ")", new SampleStore(dir, NullLogger<SampleStore>.Instance).ToJson() == "[{\"x\":1}]");
 }
 
-File.WriteAllText(store.FilePath, "{not json");
-Check("store: unreadable file starts fresh", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0);
 var timed = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 timed.Add(new JsonObject { ["x"] = 1 }, 10);
 Check("store: writes batched (not yet on disk)", !File.Exists(timed.FilePath));
@@ -111,10 +109,10 @@ bool Saved(double seconds)
 
 int OnDisk() => JsonNode.Parse(File.ReadAllText(paced.FilePath))!.AsArray().Count;
 void AddOne(int length = 1) => paced.Add(new JsonObject { ["x"] = new string('x', length) }, 1000);
-int SavesIn(int seconds) => Enumerable.Range(0, seconds).Count(_ =>
+int SavesOf(int samples, double apart = 1) => Enumerable.Range(0, samples).Count(_ =>
 {
     AddOne();
-    return Saved(1);
+    return Saved(apart);
 });
 void AddMb(int mb)
 {
@@ -126,27 +124,21 @@ void AddMb(int mb)
 
 AddOne();
 Check("store: a sample is saved after 2 s", !Saved(1.9) && Saved(0.1));
-var steady = SavesIn(60);
+var steady = SavesOf(60);
 Check("store: samples each second are saved every 2 s, not put off by the next", steady == 30, steady + " saves in a minute");
-SavesIn(600);
-steady = SavesIn(600);
+SavesOf(600);
+steady = SavesOf(600);
 Check("store: a sample each second for long is saved once a minute", steady == 10, steady + " saves in 10 minutes");
 clock.Advance(TimeSpan.FromMinutes(1));
 Check("store: nothing new, nothing saved", !Saved(7200));
 AddMb(4);
 Check("store: many samples at once are saved together after 2 s", !Saved(1.9) && Saved(0.1));
-var loads = 0;
-for (var i = 0; i < 10; i++)
-{
-    AddOne();
-    loads += Saved(2) ? 1 : 0;
-}
-
+var loads = SavesOf(10, 2);
 Check("store: ten home screens one after another are each saved after 2 s, with a file of 4 MB", loads == 10, loads + " saves");
-AddMb(50);
-Check("store: with 44 MB written just before, 54 MB more are saved after 2 s", Saved(2));
+AddMb(20);
+Check("store: with 44 MB written just before, 24 MB more are saved after 2 s", Saved(2));
 AddOne();
-Check("store: and the next save waits until they are paid for", !Saved(1800) && Saved(1200));
+Check("store: and the next save waits until they are paid for", !Saved(300) && Saved(240));
 AddOne();
 paced.Clear();
 Check("store: clear is saved at once", File.ReadAllText(paced.FilePath) == "[]");
@@ -170,32 +162,34 @@ paced.Dispose();
 Check("store: what waits is saved as the server stops", OnDisk() == 4);
 
 // A file that can't be read as the server starts (here a folder with its name) is never written over before it is read.
-string Unread(out SampleStore s, List<string> log)
+SampleStore Unread(List<string> log)
 {
     var folder = TempFolder();
     Directory.CreateDirectory(Path.Combine(folder, "samples.json"));
-    s = new SampleStore(folder, new Lines<SampleStore>(log), clock);
+    var s = new SampleStore(folder, new Lines<SampleStore>(log), clock);
     s.Add(new JsonObject { ["new"] = 1 }, 1000);
     clock.Advance(TimeSpan.FromMinutes(5));
     Directory.Delete(s.FilePath);
     File.WriteAllText(s.FilePath, "[{\"old\":1}]");
-    return s.FilePath;
+    return s;
 }
 
 var unreadLog = new List<string>();
-var unreadPath = Unread(out var unread, unreadLog);
+var unread = Unread(unreadLog);
 clock.Advance(TimeSpan.FromMinutes(1));
-Check("store: a file that can't be read at first is read before the first save", File.ReadAllText(unreadPath) == "[{\"old\":1},{\"new\":1}]" && unread.ToJson() == File.ReadAllText(unreadPath)
-    && unreadLog.Count == 1 && unreadLog[0].Contains("could not read"), File.ReadAllText(unreadPath) + string.Join(" | ", unreadLog));
-unreadPath = Unread(out unread, new List<string>());
+var readLate = File.ReadAllText(unread.FilePath);
+Check("store: a file that can't be read at first is read before the first save", readLate == "[{\"old\":1},{\"new\":1}]" && unread.ToJson() == readLate
+    && unreadLog.Count == 1 && unreadLog[0].Contains("could not read"), readLate + string.Join(" | ", unreadLog));
+unread = Unread(new List<string>());
 unread.Clear();
-Check("store: clear empties it too", File.ReadAllText(unreadPath) == "[]" && unread.Count == 0);
+Check("store: clear empties it too", File.ReadAllText(unread.FilePath) == "[]" && unread.Count == 0);
 foreach (var broken in new[] { "{not json", "", "{}" })
 {
-    unreadPath = Path.Combine(TempFolder(), "samples.json");
-    File.WriteAllText(unreadPath, broken);
-    _ = new SampleStore(Path.GetDirectoryName(unreadPath)!, NullLogger<SampleStore>.Instance, clock);
-    Check("store: a file with no measurements to read is kept beside the new one", File.Exists(unreadPath + ".broken") && File.ReadAllText(unreadPath + ".broken") == broken, broken);
+    var folder = TempFolder();
+    var path = Path.Combine(folder, "samples.json");
+    File.WriteAllText(path, broken);
+    Check("store: a file with no measurements to read starts fresh, and is kept beside the new one",
+        new SampleStore(folder, NullLogger<SampleStore>.Instance, clock).Count == 0 && File.ReadAllText(path + ".broken") == broken, broken);
 }
 
 // A samples.json linked to a file elsewhere stays a link.
