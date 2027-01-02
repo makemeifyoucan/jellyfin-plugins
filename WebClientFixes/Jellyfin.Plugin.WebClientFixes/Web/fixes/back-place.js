@@ -6,7 +6,8 @@
 // libraryMenu.js 816-817 scrolls to the top every page whose pageshow doesn't say it was restored: a React page's
 // never does (Page.tsx 49), nor does an older page's built again (jellyfin-web v12.4). The browser puts a place back
 // once, as the page is first drawn, and Home is still empty then.
-// Here each history entry's place is kept as its own page scrolls, and as a link leaves it (by its key in the browser's
+// Here each history entry's place is kept as its own page scrolls, as a link leaves it, and as Back or Forward leaves
+// it once a tab, a letter or a page of results was picked on it (by its key in the browser's
 // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
 // window's width, the tab open on the page, and a list's page of results and letter. Back or Forward to an entry left
 // more than PLACE_NEAR down, or of a page with tabs or a list (its tab, or its page of results and letter, put back
@@ -34,6 +35,7 @@ var PLACE_INPUTS = ['pointerdown', 'wheel', 'keydown'];
 var places = null; // the entries' places by key, the last scrolled last (a Map: every browser with the API has it)
 var placeShown = null; // the address the last page was shown for: until the next shows, the page up is that one's
 var placeDue = null; // the restore under way
+var placePicked = false; // a tab, letter or page of results was picked on the page: to be kept, though nothing scrolled
 var placeTried = null; // where the last trial scroll (placeReach) left the page: its scroll event comes a frame later
 
 // ---- the page and its place
@@ -183,11 +185,12 @@ function nearPlace(a, b) {
 // ---- a restore, from the navigation to its end
 
 function placeNavigate(e) {
-    // A tap that ended a restore moved nothing. Not as Back or Forward leaves it: a tap on Back before the page is whole
-    // has ended its restore too, and would lose the place it was still to be put back at.
-    if (e.navigationType === 'push') {
+    // A tap that ended a restore moved nothing. As Back or Forward leaves the page only what was picked on it is kept: a
+    // tap on Back before it is whole has ended its restore too, and it would lose the place still to be put back.
+    if (e.navigationType === 'push' || placePicked) {
         keepPlace();
     }
+    placePicked = false;
     endPlace(); // whatever was due: any navigation is past it
     var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
     if (place && (place.y > PLACE_NEAR || place.start !== undefined || place.tab !== null) && place.url === to.url &&
@@ -200,6 +203,14 @@ function placeNavigate(e) {
         };
         placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
         hearPlace('addEventListener');
+    }
+}
+
+// A tab, a letter or a page of results picked by someone: also with no touch or key before it (a screen reader).
+function placeClicked(e) {
+    if (!placePressing && e.target.closest('.emby-tab-button, .alphaPickerButton, .btnNextPage, .btnPreviousPage')) {
+        endPlace();
+        placePicked = true;
     }
 }
 
@@ -402,6 +413,6 @@ FIXES['back-place'] = function () {
     document.addEventListener('pagebeforeshow', listBuilt, true);
     document.addEventListener('beforetabchange', holdTab, true);
     document.addEventListener('tabchange', holdTab, true);
-    document.addEventListener('tabchange', tabPicked, true);
+    document.addEventListener('click', placeClicked, true);
     window.navigation.addEventListener('navigate', placeNavigate);
 };

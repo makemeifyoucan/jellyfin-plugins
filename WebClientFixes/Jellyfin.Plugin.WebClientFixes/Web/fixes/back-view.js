@@ -2,6 +2,7 @@
 //
 // back-place's second part: Jellyfin forgets more than how far down a page was when it builds it again. Here a restore
 // due (placeDue) puts back a list's page of results and its letter, or the tab, before back-place.js scrolls.
+var placePressing = false; // a list's button pressed here, not by someone
 var placeStarts = null; // where the results on each /list page start, by page (a WeakMap)
 
 // ---- a list's page of results and letter
@@ -23,17 +24,13 @@ function listBuilt(e) {
         return;
     }
     // What its Next moves by: list.js reads it as the page is built (userSettings.js 522-528; 0, no pages, has no Next).
-    var list = page.getElementsByClassName('itemsContainer')[0], step = parseInt(userSetting('-libraryPageSize'), 10) || 100, asked = false;
+    var list = page.getElementsByClassName('itemsContainer')[0], step = parseInt(userSetting('-libraryPageSize'), 10) || 100;
     placeStarts.set(page, 0);
     chainMethod(list, 'fetchData', function (ask) {
         return function () {
-            var due = dueHere(), picked = asked && !due;
-            asked = true;
-            return (due ? askWhereLeft(due, page, list, step, ask) : ask.call(list)).then(function (answer) {
+            var due = dueHere(); // this page's: a list being left may ask once more, with the address already another's
+            return (due && due.page === page ? askWhereLeft(due, page, list, step, ask) : ask.call(list)).then(function (answer) {
                 placeStarts.set(page, answer && answer.StartIndex || 0);
-                if (picked) { // another page of results or letter: the page may not have moved
-                    keepPlace();
-                }
                 return answer;
             });
         };
@@ -48,35 +45,45 @@ function listKept(due) {
     }
 }
 
-// A list's answer with a restore due: where it was left.
+// A list's answer with a restore due: where it was left. Refused, or no connection: what it still shows stays, with the
+// letter and the page of results its buttons go on from.
 function askWhereLeft(due, page, list, step, ask) {
+    var shown = null, lettered = false;
     return Promise.resolve().then(function () { // the letters are made right after the list is asked (list.js 877-888)
-        attempt('a list\'s letter', pressLetter, [due, page, list]);
+        shown = pickedLetter(page);
+        lettered = attempt('a list\'s letter', turnLetter, [due, page, list]);
         return ask.call(list);
     }).then(function (answer) {
-        var by = attempt('a list\'s page of results', turnPages, [due, page, list, step, answer]);
-        if (!by) {
-            return answer;
+        if (lettered) {
+            turned(due, LIST_TURNED);
         }
-        return ask.call(list).then(function (there) {
+        var by = attempt('a list\'s page of results', turnPages, [due, page, list, step, answer]);
+        return !by ? answer : ask.call(list).then(function (there) {
             turned(due, LIST_TURNED);
             return there;
-        }, function () { // refused, or no connection: the answer there is, and the buttons going on from it
+        }, function () {
             pressPages(page, list, -by);
             return answer;
         });
+    }, function (e) {
+        if (lettered) {
+            pressLetter(page, list, shown); // goes to the letter's first page
+            pressPages(page, list, Math.floor(placeStarts.get(page) / step));
+        }
+        throw e;
     });
 }
 
-// Pressing the letter picked clears it (alphaPicker.js 155-156).
-function pressLetter(due, page, list) {
-    var on = pickedLetter(page), left = due.place.letter;
-    if (on !== left && due === placeDue && notOn(LIST_TURNED)) {
-        pressList(list, page.querySelector('.alphaPickerButton[data-value="' + (left || on) + '"]'), 1);
-        if (pickedLetter(page) === left) {
-            turned(due, LIST_TURNED);
-        }
-    }
+// Whether another letter was picked than the one the list was left with, and that one is now.
+function turnLetter(due, page, list) {
+    var left = due.place.letter;
+    return pickedLetter(page) !== left && due === placeDue && notOn(LIST_TURNED) && pressLetter(page, list, left);
+}
+
+// Picks a letter, or none (null): pressing the one picked clears it (alphaPicker.js 155-156). Whether it is picked now.
+function pressLetter(page, list, letter) {
+    pressList(list, page.querySelector('.alphaPickerButton[data-value="' + (letter || pickedLetter(page)) + '"]'), 1);
+    return pickedLetter(page) === letter;
 }
 
 // Goes to the page of results the list was left on, or the last there is when that one is gone: how many pages on (or
@@ -84,11 +91,15 @@ function pressLetter(due, page, list) {
 function turnPages(due, page, list, step, answer) {
     var to = Math.max(0, Math.min(due.place.start, answer.TotalRecordCount - 1));
     var by = due === placeDue && pickedLetter(page) === due.place.letter ? Math.floor((to - answer.StartIndex) / step) : 0;
-    return by && notOn(LIST_TURNED) && pressPages(page, list, by) ? by : 0;
+    return by && pageButton(page, by) && notOn(LIST_TURNED) && pressPages(page, list, by) ? by : 0;
+}
+
+function pageButton(page, by) {
+    return page.querySelector(by > 0 ? '.btnNextPage' : '.btnPreviousPage');
 }
 
 function pressPages(page, list, by) {
-    return pressList(list, page.querySelector(by > 0 ? '.btnNextPage' : '.btnPreviousPage'), Math.abs(by));
+    return pressList(list, pageButton(page, by), Math.abs(by));
 }
 
 // Whether there was a button to press. Pressed when off too: back from a page that couldn't be had, it still is.
@@ -98,6 +109,7 @@ function pressList(list, button, times) {
     }
     var off = button.disabled;
     button.disabled = false;
+    placePressing = true;
     whileSwapped(list, 'refreshItems', function () {
         return function () {
             return new Promise(noop); // never done: Jellyfin would go to the top then, and focus the first card
@@ -107,6 +119,7 @@ function pressList(list, button, times) {
             button.click();
         }
     });
+    placePressing = false;
     button.disabled = off;
     return true;
 }
@@ -155,13 +168,5 @@ function pickLeftTab(due) {
         attempt('the tab a page was left on', function () {
             due.tabs.selectedIndex(Number(due.place.tab));
         });
-    }
-}
-
-// Another tab picked: the page may not have moved. Jellyfin's own opening has no previousIndex (emby-tabs.js 249-253):
-// a tap on Back may have ended the page's restore by then, and its place is still to be put back.
-function tabPicked(e) {
-    if (e.detail.previousIndex !== undefined) {
-        keepPlace();
     }
 }
