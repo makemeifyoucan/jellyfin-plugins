@@ -3,7 +3,9 @@
 // back-place's second part: Jellyfin forgets more than how far down a page was when it builds it again. Here a restore
 // due (placeDue) puts back a list's page of results and its letter, or the tab, before back-place.js scrolls.
 var placePressing = false; // a list's button pressed here, not by someone
-var placeStarts = null; // where the results on each /list page start, by page (a WeakMap); null while it asks where it was left
+// Each /list page's list, by page (a WeakMap): { start: where its page of results starts, step: what Next moves by,
+// asked: how many times it asked, asking: no answer to the last one yet }.
+var placeLists = null;
 
 // ---- a list's page of results and letter
 //
@@ -20,21 +22,27 @@ var LIST_TURNED = 'the page of results or letter it was left on';
 // Each /list page as Jellyfin has built it, before it asks for anything.
 function listBuilt(e) {
     var page = e.target;
-    if (hashRoute(window.location.href) !== '/list' || placeStarts.has(page)) {
+    if (hashRoute(window.location.href) !== '/list' || placeLists.has(page) || !shownHere(e)) {
         return;
     }
-    // What its Next moves by: list.js reads it as the page is built (userSettings.js 522-528; 0, no pages, has no Next).
-    var list = page.getElementsByClassName('itemsContainer')[0], step = parseInt(userSetting('-libraryPageSize'), 10) || 100, asks = 0;
-    placeStarts.set(page, 0);
+    // step: list.js reads it as the page is built (userSettings.js 522-528; 0, no pages, has no Next).
+    var list = page.getElementsByClassName('itemsContainer')[0];
+    var at = { start: 0, step: parseInt(userSetting('-libraryPageSize'), 10) || 100, asked: 0, asking: false };
+    placeLists.set(page, at);
     chainMethod(list, 'fetchData', function (ask) {
         return function () {
-            var due = dueHere(); // this page's: a list being left may ask once more, with the address already another's
-            var turn = ++asks;
-            return (due && due.page === page ? askWhereLeft(due, page, list, step, ask, function () {
-                return turn === asks;
-            }) : ask.call(list)).then(function (answer) {
-                placeStarts.set(page, answer && answer.StartIndex || 0);
+            var due = dueHere(), turn = ++at.asked; // due: this page's. A list being left may ask, the address another's
+            function latest() {
+                return turn === at.asked; // not asked for something else since
+            }
+            at.asking = true;
+            return (due && due.page === page ? askWhereLeft(due, page, list, at, ask, latest) : ask.call(list)).then(function (answer) {
+                if (latest()) {
+                    at.start = answer && answer.StartIndex || 0;
+                }
                 return answer;
+            }).finally(function () {
+                at.asking = !latest();
             });
         };
     });
@@ -42,17 +50,16 @@ function listBuilt(e) {
 
 // A list Jellyfin kept, shown again: paused until it has shown (list.js 877, 942), it asks as it goes on.
 function listKept(due) {
-    var page = due.page;
-    if (placeStarts.has(page) && (placeStarts.get(page) !== due.place.start || pickedLetter(page) !== due.place.letter)) {
+    var page = due.page, at = placeLists.get(page);
+    if (at && (at.start !== due.place.start || pickedLetter(page) !== due.place.letter)) {
         page.getElementsByClassName('itemsContainer')[0].refreshItems();
     }
 }
 
 // A list's answer with a restore due: where it was left. Refused, or no connection: what it still shows stays, with the
 // letter and the page of results its buttons go on from, unless someone had it ask for something else since (latest).
-function askWhereLeft(due, page, list, step, ask, latest) {
-    var shown = null, lettered = false, start = placeStarts.get(page);
-    placeStarts.set(page, null); // what it shows till then isn't where it was left, whatever letter is picked
+function askWhereLeft(due, page, list, at, ask, latest) {
+    var shown = null, lettered = false;
     return Promise.resolve().then(function () { // the letters are made right after the list is asked (list.js 877-888)
         shown = pickedLetter(page);
         lettered = attempt('a list\'s letter', turnLetter, [due, page, list]);
@@ -61,7 +68,7 @@ function askWhereLeft(due, page, list, step, ask, latest) {
         if (lettered) {
             turned(due, LIST_TURNED);
         }
-        var by = attempt('a list\'s page of results', turnPages, [due, page, list, step, answer]);
+        var by = attempt('a list\'s page of results', turnPages, [due, page, list, at.step, answer]);
         return !by ? answer : ask.call(list).then(function (there) {
             turned(due, LIST_TURNED);
             return there;
@@ -72,12 +79,9 @@ function askWhereLeft(due, page, list, step, ask, latest) {
             return answer;
         });
     }, function (e) {
-        if (latest()) {
-            placeStarts.set(page, start);
-            if (lettered) {
-                pressLetter(page, list, shown); // goes to the letter's first page
-                pressPages(page, list, Math.floor(start / step));
-            }
+        if (lettered && latest()) {
+            pressLetter(page, list, shown); // goes to the letter's first page
+            pressPages(page, list, Math.floor(at.start / at.step));
         }
         throw e;
     });

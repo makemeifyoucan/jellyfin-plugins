@@ -54,10 +54,12 @@ async function placePage(fixes, opts = {}) {
     };
     p.replace = () => send('replace', { destination: { url: entries[at].url, key: '' } });
     p.back = (by = -1) => { send('traverse', { destination: entries[at + by] }); at += by; go(); };
-    p.show = (el, isRestored) => { el.dispatchEvent(new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } };
+    // An older page is told what it was opened with, its address's query (viewManager.js 101-123 v12.4): late for it, when late.
+    p.told = (type, isRestored, late) => { const at = (late || w.location.hash).slice(1); return new w.CustomEvent(type, { bubbles: true, detail: { isRestored, params: Object.fromEntries(new w.URLSearchParams(at.slice(at.indexOf('?') + 1))) } }); };
+    p.show = (el, isRestored, late) => { el.dispatchEvent(kept.contains(el) ? p.told('pageshow', isRestored, late) : new w.CustomEvent('pageshow', { bubbles: true, detail: { isRestored } })); if (!isRestored) { w.scrollTo(0, 0); } };
     // Another page in place of the one shown, which goes; put shows it too.
     p.swap = el => doc.querySelectorAll('.page').forEach(o => { if (o !== el) { o.remove(); } });
-    p.put = (id, h, html) => { const el = p.page(id, h, html); p.swap(el); p.show(el); };
+    p.put = (id, h, html, late) => { const el = p.page(id, h, html); p.swap(el); p.show(el, undefined, late); };
     p.open = async (hash, id, h, html) => { p.push(hash); p.put(id, h, html); await sleep(5); };
     // Home left at y, an item opened; then Back, Home built again: empty, then whole after 200 ms (or at once).
     p.leave = async (y = 694, html) => { const el = p.page('indexPage', 2000, html); p.show(el, false); await p.scroll(y); await p.open('#/details?id=a', 'itemDetailPage', 900); };
@@ -496,7 +498,7 @@ function filmList(p, o = {}) {
     el.leave = () => { paused = true; el.classList.add('hide'); };
     el.again = (y, first) => { doc.querySelectorAll('.page').forEach(o => o.classList.toggle('hide', o !== el)); p.show(el, true); p.y = y || 0; if (first) { first(); } paused = false; if (late) { list.refreshItems(); } };
     p.swap(el);
-    el.dispatchEvent(new p.w.CustomEvent('pagebeforeshow', { bubbles: true, detail: { isRestored: false } }));
+    el.dispatchEvent(p.told('pagebeforeshow', false));
     p.show(el, false);
     if (o.before) { o.before(el); }
     list.refreshItems();
@@ -632,18 +634,22 @@ test('back-place', async check => {
         }], r => r.p.y === 300 && appliedCount(r.p.w, 'back-place') === 1],
         ['back-place: a letter picked on a later page, and Back before its answer: Forward shows that letter\'s first page', [async p => {
             p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p, { limit: 10 }); await sleep(20); await press(p, NEXT); await press(p, NEXT);
-            el.slow = 50; p.doc.querySelector('.alphaPickerButton[data-value="H"]').click(); p.back(); p.put('indexPage', 2000); await sleep(60);
+            el.slow = 50; press(p, 'H'); p.back(); p.put('indexPage', 2000); await sleep(60);
             p.asked = []; p.back(1); filmList(p, { limit: 10 });
         }], r => r.p.asked.join() === '0H'],
+        ['back-place: ...the same with Next: its page', [async p => {
+            p.show(p.page('indexPage', 2000), false); p.push(LIST); const el = filmList(p); await sleep(20);
+            el.slow = 50; press(p, NEXT); p.back(); p.put('indexPage', 2000); await sleep(60); p.asked = []; p.back(1); filmList(p);
+        }], r => r.p.asked.join() === '0,100'],
         ['back-place: two quick Backs, the page in between still showing: the list where it was left', [async p => {
             p.push(LIST); filmList(p); await sleep(20); await press(p, NEXT); await p.scroll(694);
             await p.open('#/details?id=a', 'itemDetailPage', 900); await p.open('#/details?id=b', 'itemDetailPage', 900);
-            p.asked = []; p.back(); p.back(); p.put('itemDetailPage', 2000); await sleep(30); filmList(p);
+            p.asked = []; p.back(); p.back(); p.put('itemDetailPage', 2000, '', '#/details?id=a'); await sleep(30); filmList(p);
         }], r => r.p.asked.join() === '0,100' && r.p.y === 694],
         ['back-place: two quick Backs from one film to another, the one in between still showing: where the earlier was left', [async p => {
             p.push('#/details?id=a'); p.put('itemDetailPage', 2000); await sleep(5); await p.scroll(694);
             await p.open('#/details?id=b', 'itemDetailPage', 2000); await p.open('#/details?id=c', 'itemDetailPage', 900);
-            p.back(); p.back(); p.put('itemDetailPage', 1000); await sleep(100); p.put('itemDetailPage', 2000);
+            p.back(); p.back(); p.put('itemDetailPage', 1000, '', '#/details?id=b'); await sleep(100); p.put('itemDetailPage', 2000);
         }], r => r.p.y === 694 && !r.p.doc.documentElement.style.overflowAnchor],
         ['back-place: Previous pressed with no touch before it (a screen reader), a restore still due: it stays', [async p => {
             await listBack(p, [NEXT, NEXT], 694, { total: 200 }); await sleep(100); await press(p, PREVIOUS);

@@ -11,7 +11,7 @@
 // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
 // window's width, the tab open on the page, and a list's page of results and letter. Back or Forward to an entry left
 // more than PLACE_NEAR down, or of a page with tabs or a list (its tab, or its page of results and letter, put back
-// first: back-view.js), at another address, makes a restore due: it takes the last pageshow at that address
+// first: back-view.js), at another address, makes a restore due: it takes the first pageshow at that address
 // and scrolls there once, as soon as the page can be scrolled that far: in the first frame after it, or in the frame
 // after a later change (seen live: Home and a show's page are tall enough 40 to 140 ms after Back, and
 // change no more). A page that never gets that tall is scrolled as far as it goes once it has stopped changing for
@@ -90,8 +90,9 @@ function pastFirstResults(page) {
 
 // What is shown of a page, other than how far down. start: where a list's page of results starts, none for other pages.
 function pageView(page) {
+    var list = placeLists.get(page);
     return {
-        id: page.id, width: window.innerWidth, tab: openTab(page), letter: pickedLetter(page), start: placeStarts.get(page),
+        width: window.innerWidth, tab: openTab(page), letter: pickedLetter(page), start: list && list.start,
         past: pastFirstResults(page)
     };
 }
@@ -207,20 +208,21 @@ function placeNavigate(e) {
 }
 
 // A tab, a letter or a page of results pressed by someone: also with no touch or key before it (a screen reader).
-// Picked with it: another tab tells so itself (holdTab); a letter always, and its first page comes with it, before the
-// list's answer; Next and Previous unless the list is asking (list.js 462, 472).
+// Picked with it: another tab tells so itself (holdTab); a letter always; Next and Previous unless the list is asking
+// (list.js 462, 472). A list is at the new page of results from then, as Jellyfin has it, not from its answer.
 function placeClicked(e) {
     var button = !placePressing && e.target.closest('.emby-tab-button, .alphaPickerButton, .btnNextPage, .btnPreviousPage');
     if (!button) {
         return;
     }
     endPlace();
-    var page = button.closest('.page');
-    if (button.classList.contains('alphaPickerButton') && placeStarts.has(page)) {
-        placeStarts.set(page, 0);
+    var is = button.classList, letter = is.contains('alphaPickerButton'), list = placeLists.get(button.closest('.page'));
+    if (is.contains('emby-tab-button') || (list && list.asking && !letter)) {
+        return;
     }
-    if (!button.classList.contains('emby-tab-button') && placeStarts.get(page) !== null) {
-        placePicked = true;
+    placePicked = true;
+    if (list) {
+        list.start = letter ? 0 : Math.max(0, list.start + (is.contains('btnNextPage') ? list.step : -list.step));
     }
 }
 
@@ -243,19 +245,15 @@ function endPlace() {
     if (due) {
         placeDue = null;
         clearTimeout(due.giveUp);
-        leavePage(due);
+        clearTimeout(due.still);
+        window.cancelAnimationFrame(due.frame);
+        if (due.anchor !== null) {
+            document.documentElement.style.overflowAnchor = due.anchor;
+        }
+        due.sizes.disconnect();
+        due.changes.disconnect();
         hearPlace('removeEventListener');
     }
-}
-
-function leavePage(due) {
-    clearTimeout(due.still);
-    window.cancelAnimationFrame(due.frame);
-    if (due.anchor !== null) {
-        document.documentElement.style.overflowAnchor = due.anchor;
-    }
-    due.sizes.disconnect();
-    due.changes.disconnect();
 }
 
 function placeHidden() {
@@ -264,20 +262,26 @@ function placeHidden() {
     }
 }
 
-// Each of Jellyfin's pages as it shows. With a restore due, the one at its address: watched for changes from here on. Of
-// two, the later: at two quick Backs the page in between can still show, late (viewContainer.js 98). By its id: what
-// else shows there isn't it.
+// Whether a page shows for the address now: one of two quick Backs still shows, late (viewContainer.js 98), when the
+// address is already the next one's. Told by what it was opened with, its address's query (viewManager.js 101-123; the
+// whole path where there is none); a React page has none, and is never late.
+function shownHere(e) {
+    var opened = e.detail && e.detail.params, here = window.location.hash.slice(1);
+    return !opened || new URLSearchParams(opened).toString() === new URLSearchParams(here.slice(here.indexOf('?') + 1)).toString();
+}
+
+// Each of Jellyfin's pages as it shows. With a restore due, the first at its address: watched for changes from here on.
 function placePageShown(e) {
-    var due = placeDue, page = e.target, restored = !!(e.detail && e.detail.isRestored);
-    if (!page.classList || !page.classList.contains('page')) {
+    var page = e.target, restored = !!(e.detail && e.detail.isRestored);
+    if (!page.classList || !page.classList.contains('page') || !shownHere(e)) {
         return;
     }
     placeShown = window.location.href;
-    if (!dueHere() || due.page === page || page.id !== due.place.id) {
+    var due = dueHere();
+    if (!due || due.page) {
         return;
     }
-    leavePage(due);
-    Object.assign(due, { page: page, at: null, judged: false, put: false, anchor: null });
+    due.page = page;
     pickLeftTab(due);
     if (restored) {
         listKept(due);
@@ -349,10 +353,10 @@ function placeChanged() {
 }
 
 // Shown, as wide as it was, on the tab, the page of results and the letter it was left on, and not loading
-// (Jellyfin's spinner).
+// (Jellyfin's spinner; none for a list it kept).
 function placeReady(due) {
-    var place = due.place, spinner = pageSpinner();
-    if ((spinner && spinner.classList.contains('mdlSpinnerActive')) || !due.page.getClientRects().length) {
+    var place = due.place, spinner = pageSpinner(), list = placeLists.get(due.page);
+    if ((list && list.asking) || (spinner && spinner.classList.contains('mdlSpinnerActive')) || !due.page.getClientRects().length) {
         return false;
     }
     var view = pageView(due.page);
@@ -424,7 +428,7 @@ FIXES['back-place'] = function () {
         return;
     }
     places = new Map();
-    placeStarts = new WeakMap();
+    placeLists = new WeakMap();
     window.addEventListener('scroll', placeScrolled, { passive: true });
     document.addEventListener('pageshow', placePageShown, true);
     document.addEventListener('pagebeforeshow', listBuilt, true);
