@@ -197,7 +197,7 @@ Check("store: a file that can't be read at first is read before the first save",
 unread = Unread(new List<string>());
 unread.Add(new JsonObject { ["new"] = 2 }, 2);
 clock.Advance(TimeSpan.FromMinutes(10));
-Check("store: with what it held, no more are kept than asked for", unread.ToJson() == "[{\"new\":1},{\"new\":2}]", unread.ToJson());
+Check("store: what it held is kept whole: the number to keep may have changed since the last sample", unread.Count == 3, unread.ToJson());
 unread = Unread(new List<string>());
 unread.Clear();
 Check("store: clear empties it too", File.ReadAllText(unread.FilePath) == "[]" && unread.Count == 0);
@@ -321,6 +321,20 @@ Directory.CreateDirectory(both.FilePath + ".tmp");
 clock.Advance(TimeSpan.FromHours(1));
 Check("store: a save that fails after a read that failed is logged too", bothLog.Count == 2 && bothLog[1].Contains("could not save"), string.Join(" | ", bothLog));
 both.Dispose();
+
+// A file put aside is kept once, however many saves fail (a folder that isn't empty has its name), and over no other.
+var damagedFolder = TempFolder();
+var damagedPath = Path.Combine(damagedFolder, "samples.json");
+File.WriteAllText(damagedPath, "{not json");
+File.WriteAllText(damagedPath + ".1.broken", "an older one");
+var damaged = StoreIn(damagedFolder);
+Directory.CreateDirectory(Path.Combine(damagedPath + ".2.broken", "full"));
+clock.Advance(TimeSpan.FromHours(1));
+Directory.Delete(damagedPath + ".2.broken", true);
+clock.Advance(TimeSpan.FromMinutes(10));
+Check("store: a damaged file is kept once, over no other", File.ReadAllText(damagedPath) == "[]" && Directory.GetFiles(damagedFolder).Length == 3
+    && File.ReadAllText(damagedPath + ".1.broken") == "an older one" && File.ReadAllText(damagedPath + ".2.broken") == "{not json", string.Join(" ", Directory.GetFiles(damagedFolder)));
+damaged.Dispose();
 
 // A samples.json linked to a file elsewhere stays a link, and that file must be there.
 var elsewhere = Path.Combine(TempFolder(), "elsewhere.json");

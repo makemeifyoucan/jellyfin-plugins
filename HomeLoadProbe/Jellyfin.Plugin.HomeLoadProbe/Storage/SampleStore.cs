@@ -46,10 +46,9 @@ public sealed class SampleStore : IDisposable
     private readonly TimeProvider _time;
     private readonly ITimer _timer;
     private long _bytes;
-    private int _max = int.MaxValue; // the number to keep, as the last sample had it
     private bool _dirty; // a save waits, on the timer
     private bool _read; // what the file held is in _samples: until then it is never written over
-    private bool _keepAside; // the file holds something that isn't in _samples: the next save keeps it beside the new one
+    private string? _aside; // the file holds something that isn't in _samples: the next save keeps it here
     private int _failures; // tries in a row that failed to read the file or, once it is read, to save it
     private TimeSpan _paidUntil; // the time the saves so far have used up, on Now's clock
 
@@ -118,8 +117,7 @@ public sealed class SampleStore : IDisposable
         {
             _samples.Enqueue(json);
             _bytes += json.Length;
-            _max = Math.Max(1, max);
-            TrimLocked();
+            TrimLocked(Math.Max(1, max));
             SaveSoonLocked();
         }
 
@@ -158,7 +156,7 @@ public sealed class SampleStore : IDisposable
                 _paidUntil = TimeSpan.Zero; // a new start: only an administrator can
             }
 
-            _keepAside = false;
+            _aside = null;
             _failures = 0;
             Flush();
             return DeleteBroken() && _failures == 0;
@@ -265,9 +263,9 @@ public sealed class SampleStore : IDisposable
         _failures++;
     }
 
-    private void TrimLocked()
+    private void TrimLocked(int max)
     {
-        while (_samples.Count > _max || _bytes > MaxTotalBytes)
+        while (_samples.Count > max || _bytes > MaxTotalBytes)
         {
             _bytes -= _samples.Dequeue().Length;
         }
@@ -282,7 +280,9 @@ public sealed class SampleStore : IDisposable
             return FilePath; // no link, or nothing there yet
         }
 
-        return File.ResolveLinkTarget(FilePath, true) is { Exists: true } file ? file.FullName : throw new FileNotFoundException("The file that samples.json links to isn't there");
+        var target = File.ResolveLinkTarget(FilePath, true)!.FullName; // null only when it is no link
+        File.GetAttributes(target); // throws when it isn't there, or can't be reached
+        return target;
     }
 
     private void WriteFile(byte[][] samples)
@@ -298,17 +298,16 @@ public sealed class SampleStore : IDisposable
                 file.Flush(true); // on the disk before it replaces the old one, or a power cut could leave neither
             }
 
-            if (_keepAside && File.Exists(path))
+            if (_aside is not null && File.Exists(path))
             {
-                var aside = string.Create(CultureInfo.InvariantCulture, $"{path}.{_time.GetUtcNow():yyyyMMdd-HHmmss}.broken");
-                File.Replace(tmp, path, aside);
+                File.Replace(tmp, path, _aside); // a try that failed may have left the file there too: it is replaced
             }
             else
             {
                 File.Move(tmp, path, true);
             }
 
-            _keepAside = false;
+            _aside = null;
         }
         catch
         {
@@ -340,9 +339,9 @@ public sealed class SampleStore : IDisposable
         {
             _samples = new Queue<byte[]>(kept.Concat(_samples));
             _bytes = _samples.Sum(s => (long)s.Length);
-            TrimLocked();
+            TrimLocked(int.MaxValue); // the next sample brings the number to keep
             _read = true;
-            if (_keepAside)
+            if (_aside is not null)
             {
                 SaveSoonLocked();
             }
@@ -361,7 +360,8 @@ public sealed class SampleStore : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return false; // the save failed there too, and the log says so
+            _logger.LogWarning(ex, "Home Load Probe: could not look for measurements kept beside {Path}", FilePath);
+            return false;
         }
 
         var all = true;
@@ -437,8 +437,14 @@ public sealed class SampleStore : IDisposable
 
         if (odd is not null)
         {
-            _keepAside = true;
-            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file beside the new one, as .broken", samples.Count, path);
+            var number = 1;
+            do
+            {
+                _aside = path + "." + number++.ToString(CultureInfo.InvariantCulture) + ".broken";
+            }
+            while (Path.Exists(_aside));
+
+            _logger.LogWarning(odd, "Home Load Probe: only {Count} measurements could be read from {Path}; the next save keeps this file as {Aside}", samples.Count, path, _aside);
         }
 
         return samples;
