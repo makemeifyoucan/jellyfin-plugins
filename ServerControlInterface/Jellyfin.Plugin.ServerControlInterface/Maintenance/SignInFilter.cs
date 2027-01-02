@@ -53,9 +53,10 @@ public sealed class SignInFilter : IAsyncActionFilter
             return;
         }
 
-        // Quick Connect, whose request names nobody, and an administrator whom a sign-in plugin no longer makes one.
+        // Quick Connect, whose request names nobody, another plugin's sign-in, and an administrator whom a sign-in plugin no
+        // longer makes one.
         var done = await next().ConfigureAwait(false);
-        if (done.Result is ObjectResult { Value: AuthenticationResult { User: { } user } } && !MaintenanceService.IsAdministrator(_users.GetUserById(user.Id)))
+        if (done.Result is ObjectResult { Value: AuthenticationResult { User: { } user } } && _maintenance.Refuses(_users.GetUserById(user.Id)))
         {
             done.Result = Refusal(context.HttpContext);
         }
@@ -71,13 +72,20 @@ public sealed class SignInFilter : IAsyncActionFilter
     //   maintenance off.
     private async Task<IActionResult?> AnswerAsync(ActionExecutingContext context)
     {
+        // Another plugin's sign-in is its own to check (it can ask for a code too), and judged by its answer.
+        var asks = context.HttpContext.Request;
+        if (!MaintenanceRules.IsSignIn(asks.Method, asks.Path))
+        {
+            return null;
+        }
+
         var (name, password) = Asked(context.ActionArguments);
         if (string.IsNullOrWhiteSpace(name) || MaintenanceService.IsAdministrator(_users.GetUserByName(name)))
         {
             return null; // (Jellyfin's lookup throws on a blank name: 12.4's UserManager.cs:156)
         }
 
-        var app = await _auth.GetAuthorizationInfo(context.HttpContext.Request).ConfigureAwait(false);
+        var app = await _auth.GetAuthorizationInfo(asks).ConfigureAwait(false);
         if (string.IsNullOrEmpty(app.Client) || string.IsNullOrEmpty(app.DeviceId) || string.IsNullOrEmpty(app.Device) || string.IsNullOrEmpty(app.Version))
         {
             return null; // Jellyfin refuses it before it looks at who it is (SessionManager.cs:1720-1723)
@@ -103,7 +111,7 @@ public sealed class SignInFilter : IAsyncActionFilter
                 throw new AuthenticationException("Invalid username or password entered."); // Jellyfin's own (SessionManager.cs:1745)
             }
 
-            if (!MaintenanceService.IsAdministrator(user))
+            if (_maintenance.Refuses(user))
             {
                 return Refusal(context.HttpContext);
             }

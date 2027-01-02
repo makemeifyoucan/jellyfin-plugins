@@ -32,6 +32,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
         serviceCollection.AddSingleton<IEventConsumer<PlaybackStartEventArgs>, PlayingSignIns>();
         serviceCollection.AddSingleton<IEventConsumer<PlaybackProgressEventArgs>, PlayingSignIns>();
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStopEventArgs>, PlayingSignIns>();
         serviceCollection.AddSingleton<SignInFilter>();
         serviceCollection.Configure<MvcOptions>(options => options.Conventions.Add(new SignInFilter.OnSignIns()));
         serviceCollection.AddSingleton<UpdatesService>();

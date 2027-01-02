@@ -45,6 +45,9 @@ public sealed class FinishingDevice
     /// </summary>
     public IReadOnlyCollection<string> Tokens { get; set; } = [];
 
+    /// <summary>Gets or sets the id of its playback, as it last reported it then; or null.</summary>
+    public string? PlaySessionId { get; set; }
+
     /// <summary>Gets or sets the item it may finish; another item ends its pass.</summary>
     public string ItemId { get; set; } = string.Empty;
 

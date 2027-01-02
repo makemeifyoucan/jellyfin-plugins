@@ -30,6 +30,9 @@ public sealed class MaintenanceLine
     /// <summary>Gets or sets a value indicating whether <see cref="Unsaved"/> is about a save still under way.</summary>
     public bool Saving { get; set; }
 
+    /// <summary>Gets or sets when the change that <see cref="Unsaved"/> is about was made.</summary>
+    public DateTime? UnsavedSinceUtc { get; set; }
+
     /// <summary>Gets or sets how many requests it refused since this start of the server.</summary>
     public long Refused { get; set; }
 }

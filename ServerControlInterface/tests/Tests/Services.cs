@@ -199,7 +199,10 @@ static class Services
         File.Delete(file);
         Directory.CreateDirectory(file);
         var changed = await maintenance.TurnOnAsync("admin", Guid.Empty, "New", "now", null);
+        bool LetsViewer() => maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews", null);
+        var refused = !LetsViewer();
         var off = await maintenance.TurnOffAsync("admin", Guid.Empty);
+        check("maint: a viewer's request that Jellyfin was still looking up as it ended goes by", refused && LetsViewer(), null);
         var health = Health(paths, NoPlugins, NoStorage, maintenance: maintenance);
         var report = await health.CheckAsync(false);
         var alerted = health.Alerts?.Any(a => a.Problem && a.Text == off.Unsaved) == true;
@@ -243,7 +246,7 @@ static class Services
         var maintenance = Maintenance(paths, sessions, seen: held.Seen);
         var on = Task.Run(() => maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null));
         await held.Writing.WaitAsync();
-        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews"), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
+        var asked = Task.Run(() => (maintenance.IsOn, Let: maintenance.Passes(new AuthorizationInfo { IsAuthenticated = true, Token = "viewer", DeviceId = "tv" }, "GET", "/UserViews", null), maintenance.PublicLine().Message, maintenance.Line().Unsaved));
         var answered = await Soon(asked);
         string? late = null;
         HealthReport? saving = null;
@@ -261,16 +264,15 @@ static class Services
         var seen = await asked;
         check("maint: while a save is under way, requests are still checked and refused", answered && seen is { IsOn: true, Let: false, Message: "Back soon" }, $"{answered} {seen}");
         check("maint: a save under way isn't told as one that failed, and is told as under way once it takes long",
-            seen.Unsaved is null && late?.Contains("is still being saved: until it is, a restart turns it off", StringComparison.Ordinal) == true && line.Unsaved?.Contains("couldn't be saved: a restart turns it off", StringComparison.Ordinal) == true,
+            seen.Unsaved is null && late?.Contains("is still being saved. A restart waits for that; a crash or a power cut before then turns it off", StringComparison.Ordinal) == true && line.Unsaved?.Contains("couldn't be saved: a restart turns it off", StringComparison.Ordinal) == true,
             $"{seen.Unsaved} / {late} / {line.Unsaved}");
 
         check("maint: ...and the viewers, refused from then on, are told at once", toldMeanwhile == "one,two", toldMeanwhile);
-        string? AlertKey(HealthReport? report) => report?.Findings.SingleOrDefault(f => f.Key?.StartsWith("maintenance:", StringComparison.Ordinal) == true)?.Key;
         var failedKey = AlertKey(await Health(paths, NoPlugins, NoStorage, maintenance: maintenance).CheckAsync(false));
         check("maint: an alert of a save under way and one of a save that failed are two (the first dismissed, the second still shows)",
             AlertKey(saving) is { } savingKey && failedKey is not null && savingKey != failedKey, $"{AlertKey(saving)} {failedKey}");
 
-        await LateSaveChecks(check, maintenance, held, file);
+        await LateSaveChecks(check, paths, maintenance, held, failedKey);
 
         // Changed while a save is under way: the state last asked for is the one the file ends with.
         await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(() => i % 2 == 0 ? maintenance.TurnOnAsync("admin", Guid.Empty, "Number " + i, "now", null) : maintenance.TurnOffAsync("admin", Guid.Empty))));
@@ -279,9 +281,12 @@ static class Services
         check("maint: changed from several pages at once, the file holds the state it ended in", now.Unsaved is null && again.On == now.On && again.Message == now.Message, $"{now.On} {now.Message} / {again.On} {again.Message} / {now.Unsaved}");
     }
 
+    private static string? AlertKey(HealthReport? report) => report?.Findings.SingleOrDefault(f => f.Key?.StartsWith("maintenance:", StringComparison.Ordinal) == true)?.Key;
+
     // The same, a save that has failed before.
-    private static async Task LateSaveChecks(Action<string, bool, string?> check, MaintenanceService maintenance, HeldSave held, string file)
+    private static async Task LateSaveChecks(Action<string, bool, string?> check, IApplicationPaths paths, MaintenanceService maintenance, HeldSave held, string? failedKey)
     {
+        var file = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
         // The try a minute later: one at a time, and the check goes on without waiting for one under way.
         held.Ends.Reset();
         SaveTried(maintenance, TimeSpan.FromMinutes(2));
@@ -302,6 +307,8 @@ static class Services
         var fresh = maintenance.Line();
         held.Ends.Set();
         var unsavedAgain = await changing;
+        var changedKey = AlertKey(await Health(paths, NoPlugins, NoStorage, maintenance: maintenance).CheckAsync(false));
+        check("maint: each change that couldn't be saved has an alert of its own", changedKey is not null && changedKey != failedKey, $"{failedKey} {changedKey}");
         check("maint: a change after a save that failed is told as failed only once its own save has", fresh is { Message: "Another", Unsaved: null } && unsavedAgain is { Unsaved: not null, Saving: false }, $"{fresh.Unsaved} / {unsavedAgain.Unsaved}");
 
         // Jellyfin stops while a save is under way, then after one that failed: the file ends with the state.

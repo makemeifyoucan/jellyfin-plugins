@@ -19,6 +19,7 @@ public sealed class StateFile<T>
     private readonly ILogger _logger;
     private Task _saving = Task.CompletedTask;
     private bool _changed; // since the write under way took its copy
+    private DateTime? _changedUtc;
     private DateTime? _sinceUtc;
     private DateTime? _failedUtc;
     private T? _written;
@@ -37,16 +38,17 @@ public sealed class StateFile<T>
     }
 
     /// <summary>
-    /// Gets how the save stands, all at one moment: what the file holds (null when nothing was read or written), since when a
-    /// save is under way, and when the save of the last change failed, which stays while that is tried again.
+    /// Gets how the save stands, all at one moment: what the file holds (null when nothing was read or written), when it was
+    /// last asked to save a change, since when a save is under way, and when the save of the last change failed, which stays
+    /// while that is tried again.
     /// </summary>
-    public (T? Written, DateTime? SavingSinceUtc, DateTime? FailedUtc) Now
+    public (T? Written, DateTime? ChangedUtc, DateTime? SavingSinceUtc, DateTime? FailedUtc) Now
     {
         get
         {
             lock (_lock)
             {
-                return (_written, _sinceUtc, _failedUtc);
+                return (_written, _changedUtc, _sinceUtc, _failedUtc);
             }
         }
     }
@@ -59,6 +61,7 @@ public sealed class StateFile<T>
     {
         lock (_lock)
         {
+            _changedUtc = DateTime.UtcNow;
             _failedUtc = null;
             return StartAsync();
         }

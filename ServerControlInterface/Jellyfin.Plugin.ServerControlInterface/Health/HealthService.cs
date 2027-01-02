@@ -328,8 +328,8 @@ public sealed class HealthService : IHostedService, IDisposable
 
         if (r.MaintenanceUnsaved is { } unsaved)
         {
-            // Two alerts: one that is dismissed while the save is under way still tells when it then fails.
-            yield return new Finding { Level = r.MaintenanceSaving ? Level.Warning : Level.Error, Area = "Maintenance", Key = $"maintenance:{(r.MaintenanceSaving ? "saving" : "unsaved")}:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
+            // An alert for each change, and two for one whose save takes long: dismissed meanwhile, it still tells when it fails.
+            yield return new Finding { Level = r.MaintenanceSaving ? Level.Warning : Level.Error, Area = "Maintenance", Key = $"maintenance:{(r.MaintenanceSaving ? "saving" : "unsaved")}:{r.MaintenanceUnsavedSinceUtc?.Ticks}", Text = unsaved };
         }
 
         if (r.LogTimedOut)
@@ -383,7 +383,8 @@ public sealed class HealthService : IHostedService, IDisposable
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
             MaintenanceUnsaved = maintenance.Unsaved,
-            MaintenanceSaving = maintenance.Saving
+            MaintenanceSaving = maintenance.Saving,
+            MaintenanceUnsavedSinceUtc = maintenance.UnsavedSinceUtc
         };
         report.FailedTasks = FailedTasks(_tasks.ScheduledTasks.Select(t => (t.Id, t.Name, LastRun(t, report.UnreadTasks))));
 

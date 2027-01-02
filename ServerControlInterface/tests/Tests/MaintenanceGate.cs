@@ -134,6 +134,7 @@ static class MaintenanceGate
             using var http = new HttpClient();
             await GateChecks(check, maintenance, http, baseUrl, () => lookups);
             await FinishChecks(check, app.Services, http, baseUrl, playing, cast);
+            await AgainChecks(check, app.Services, http, baseUrl, cast);
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, gateLog, thrown, caught);
             await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, signIns, () => blankLookups);
@@ -142,7 +143,7 @@ static class MaintenanceGate
             var info = await Request(http, HttpMethod.Get, baseUrl + "/jellyfin/System/Info", "viewer");
             var items = await Request(http, HttpMethod.Get, baseUrl + "/jellyfin/UserViews", "viewer");
             check("gate: the Base URL Jellyfin started with counts, also once another is saved (a page loaded meanwhile would lose its sign-in)", LetBy(info) && Refused(items), Seen(info) + " " + Seen(items));
-            await maintenance.TurnOffAsync("admin", Guid.Empty);
+            await OverMeanwhile(check, maintenance, http, baseUrl, signIns);
             await ModeChecks(check, maintenance, http, baseUrl);
             signIns.Clear();
             var offSignIn = await Request(http, HttpMethod.Post, baseUrl + "/Users/AuthenticateByName", body: Named("viewer"), app: "Phone");
@@ -203,7 +204,7 @@ static class MaintenanceGate
         await maintenance.TurnOffAsync("admin", Guid.Empty);
 
         // Reports that tell nothing of a session's own sign-in: Jellyfin's own between two, one made in another's request.
-        await Progress(cast, "phone", casting: true);
+        await Reported(services, new PlaybackProgressEventArgs { Session = cast, PlaySessionId = "cast" }, "phone", casting: true);
         await Progress(playing, "copied", automated: true);
         await Progress(playing, null);
         await Progress(playing, "borrowed");
@@ -232,6 +233,23 @@ static class MaintenanceGate
         var next = await Send("/UserViews", "finishing");
         var gone = await Send("/UserViews", "copied");
         check("gate: \"finish\": every sign-in that reported the item counts, none from the item before", LetBy(first) && LetBy(second) && LetBy(next) && Refused(gone), $"{Seen(first)} {Seen(second)} {Seen(next)} {Seen(gone)}");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
+    }
+
+    // Jellyfin started again while a Chromecast plays: only the sign-in it reports with now is noted, its stream keeps the
+    // first's. Then the same item again, by another sign-in. Off before and after.
+    private static async Task AgainChecks(Action<string, bool, string?> check, IServiceProvider services, HttpClient http, string baseUrl, SessionInfo cast)
+    {
+        var maintenance = services.GetRequiredService<MaintenanceService>();
+        Task<HttpResponseMessage> Stream(string token, string playback) => Request(http, HttpMethod.Get, $"{baseUrl}/Videos/{cast.NowPlayingItem.Id}/hls1/main/1.ts?PlaySessionId={playback}", token);
+        await Reported(services, new PlaybackStopEventArgs { Session = cast }, null);
+        await Reported(services, new PlaybackProgressEventArgs { Session = cast, PlaySessionId = "again" }, "browser", casting: true);
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "finish", null);
+        var stream = await Stream("phone", "again");
+        var before = await Stream("phone", "before");
+        var browser = await Stream("browser", "before");
+        check("gate: \"finish\": a stream that names the playback goes on, with a sign-in of its user's that hasn't reported it; a sign-in that only played the item before doesn't count",
+            LetBy(stream) && Refused(before) && LetBy(browser), $"{Seen(stream)} {Seen(before)} {Seen(browser)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
     }
 
@@ -354,6 +372,8 @@ static class MaintenanceGate
         check("sign-in: by the empty id, or with a blank name, it is nobody's, and the plugin doesn't ask Jellyfin's user manager (which throws on them)",
             byId == 1 && emptyId.StatusCode == HttpStatusCode.InternalServerError && blank.StatusCode == HttpStatusCode.Unauthorized && blankLookups() == before + 1, $"{Seen(emptyId)} {Seen(blank)} lookups that threw={before} {byId} {blankLookups()}");
 
+        var others = await Post("/Other/Login", Named("viewer", "a code of its own"));
+        check("sign-in: another plugin's sign-in action has its own check of the password, and is judged by its answer", SignInRefused(others), Seen(others));
         var quickViewer = await Post("/Users/AuthenticateWithQuickConnect", Json("{\"Secret\":\"viewer\"}"));
         var quickText = await quickViewer.Content.ReadAsStringAsync();
         var quickAdmin = await Post("/Users/AuthenticateWithQuickConnect", Json("{\"Secret\":\"admin\"}"));
@@ -370,6 +390,15 @@ static class MaintenanceGate
         var demoted = await ByName("demoted");
         check("sign-in: whom a sign-in plugin makes an administrator as they sign in gets their token from one password check (a one-time code works once); whom it no longer makes one is refused",
             In(promoted) && (await promoted.Content.ReadAsStringAsync()).Contains("\"new\"", StringComparison.Ordinal) && once == "promoted/check promoted/direct" && SignInRefused(demoted), $"{Seen(promoted)} {once} {Seen(demoted)}");
+    }
+
+    // Maintenance ends while a viewer's password is checked (a sign-in plugin can take seconds). Off after.
+    private static async Task OverMeanwhile(Action<string, bool, string?> check, MaintenanceService maintenance, HttpClient http, string baseUrl, SignIns signIns)
+    {
+        signIns.Meanwhile = () => maintenance.TurnOffAsync("admin", Guid.Empty);
+        var late = await Request(http, HttpMethod.Post, baseUrl + "/Users/AuthenticateByName", body: Named("viewer", SignIns.Right), app: "Phone");
+        check("sign-in: a viewer's whose password was still being checked as maintenance ended goes through", !maintenance.IsOn && late.StatusCode == HttpStatusCode.OK, Seen(late));
+        signIns.Meanwhile = null;
     }
 
     // A sign-in whose device leaves before its body is whole: Jellyfin's to answer, not the gate's check failing.
@@ -516,6 +545,9 @@ public sealed class SignIns
 
     public List<string> Recorded { get; } = [];
 
+    // What happens while a password is checked.
+    public Func<Task>? Meanwhile { get; set; }
+
     public void Clear()
     {
         _checked.Clear();
@@ -542,16 +574,17 @@ public sealed class SignIns
 
     // As Jellyfin's UserManager.AuthenticateUser (12.4's UserManager.cs:536): no such name throws, a wrong password is null;
     // what a sign-in plugin knows and changes counts ("newcomer", "viewer@mail", "promoted", "demoted").
-    public Task<User?> Check(string name, string? password, bool session, User[] everyone)
+    public async Task<User?> Check(string name, string? password, bool session, User[] everyone)
     {
         _checked.Add(name + (session ? "/check" : "/check-no-session"));
+        await (Meanwhile?.Invoke() ?? Task.CompletedTask);
         var user = name == "newcomer" ? new User(name, "provider", "reset") : everyone.FirstOrDefault(u => u.Username == (name == "viewer@mail" ? "viewer" : name));
         if (name is "promoted" or "demoted")
         {
             user!.SetPermission(PermissionKind.IsAdministrator, name == "promoted");
         }
 
-        return user is null ? throw new AuthenticationException("Invalid username or password entered.") : Task.FromResult(password == Right ? user : null);
+        return user is null ? throw new AuthenticationException("Invalid username or password entered.") : password == Right ? user : null;
     }
 }
 
@@ -599,4 +632,14 @@ public sealed class SignInActions(IUserManager users, IAuthorizationContext auth
         [Required]
         public string Secret { get; set; } = null!;
     }
+}
+
+// Another plugin's sign-in action, which takes what Jellyfin wouldn't.
+[ApiController]
+[Route("Other")]
+public sealed class OtherSignIn(IUserManager users) : ControllerBase
+{
+    [HttpPost("Login")]
+    public ActionResult<AuthenticationResult> Login([FromBody, Required] SignInActions.ByName request)
+        => users.GetUserByName(request.Username!) is { } user ? SignIns.Answer(user.Id, user.Username) : NotFound();
 }

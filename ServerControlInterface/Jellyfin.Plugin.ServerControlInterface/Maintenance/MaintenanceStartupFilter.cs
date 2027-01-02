@@ -119,7 +119,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
             return Answer.CannotTell;
         }
 
-        return _maintenance.Passes(who, request.Method, path) ? Answer.Pass : Answer.Refuse;
+        return _maintenance.Passes(who, request.Method, path, request.Query["PlaySessionId"]) ? Answer.Pass : Answer.Refuse;
     }
 
     private static async Task<AuthorizationInfo> WhoAsync(HttpContext context)

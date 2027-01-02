@@ -103,22 +103,26 @@ public static class MaintenanceRules
     internal static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
 
     /// <summary>
-    /// Whether a request passes: administrators' and API keys' always, one with a sign-in that a device let finish plays
-    /// with, nobody else's. That sign-in passes from the device itself, or for the stream of the item
-    /// (<see cref="StreamItem"/>), which names no device: a Chromecast's comes with the token alone, that of the phone that
-    /// started it, and Jellyfin takes it for the phone (its AuthorizationContext.cs:146-148 in 12.4). So the phone itself
-    /// passes for that stream alone. While the device's sign-in isn't known (<see cref="FinishingDevice.Tokens"/>), its
-    /// user's pass so. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone.
-    /// That includes a stream asked for without a sign-in, as Android's external players ask (jellyfin-android's
-    /// ExternalPlayer.kt:121 in 2.7.3), administrators' too: nothing in it tells whose it is.
-    /// <para>
-    /// The device's progress reports pass with any sign-in of its user's. A Chromecast takes the token of whatever phone or
-    /// browser spoke to it last (jellyfin-chromecast's maincontroller.ts:311), and a browser speaks to it as it opens
-    /// Jellyfin. Refused, its reports would lose the place, and Jellyfin would take the item as ended. They only write that
-    /// user's own places.
-    /// </para>
+    /// Whether a request passes. Administrators' and API keys' do, and one that isn't signed in: it can only reach what
+    /// Jellyfin shows anyone. That includes a stream asked for without a sign-in, as Android's external players ask
+    /// (jellyfin-android's ExternalPlayer.kt:121 in 2.7.3), administrators' too: nothing in it tells whose it is. Of the
+    /// others, only what a device let finish needs:
+    /// <list type="bullet">
+    /// <item>Anything from the device itself, with a sign-in it plays with (<see cref="FinishingDevice.Tokens"/>; while none
+    /// is known, any of its user's).</item>
+    /// <item>The stream of its item (<see cref="StreamItem"/>) with such a sign-in, from wherever. A stream names no device: a
+    /// Chromecast's comes with the token alone, that of the phone that started it, and Jellyfin takes it for the phone (its
+    /// AuthorizationContext.cs:146-148 in 12.4). So the phone itself passes for that stream, and nothing else.</item>
+    /// <item>The stream of its item that names its playback, with any sign-in of its user's. The address holds the
+    /// PlaySessionId that the device reports (12.4's StreamInfo.cs:1026-1030), and the device can report with another sign-in
+    /// than its stream began with.</item>
+    /// <item>Its progress reports, with any sign-in of its user's. A Chromecast takes the token of whatever phone or browser
+    /// spoke to it last (jellyfin-chromecast's maincontroller.ts:311), and a browser speaks to it as it opens Jellyfin.
+    /// Refused, its reports would lose the place, and Jellyfin would take the item as ended. They only write that user's own
+    /// places.</item>
+    /// </list>
     /// </summary>
-    public static bool Passes(AuthorizationInfo who, bool privileged, string method, string relativePath, IReadOnlyCollection<FinishingDevice> finishing)
+    public static bool Passes(AuthorizationInfo who, bool privileged, string method, string relativePath, string? playSessionId, IReadOnlyCollection<FinishingDevice> finishing)
     {
         if (!who.IsAuthenticated || privileged)
         {
@@ -132,7 +136,8 @@ public static class MaintenanceRules
             var own = f.DeviceId == who.DeviceId;
             var users = f.UserId == who.UserId;
             var its = f.Tokens.Count == 0 ? users : who.Token is { } token && f.Tokens.Contains(token);
-            return (its && (own || f.ItemId == item)) || (report && own && users);
+            var streams = f.ItemId == item && (its || (users && !string.IsNullOrEmpty(playSessionId) && f.PlaySessionId == playSessionId));
+            return streams || (own && (its || (report && users)));
         });
     }
 

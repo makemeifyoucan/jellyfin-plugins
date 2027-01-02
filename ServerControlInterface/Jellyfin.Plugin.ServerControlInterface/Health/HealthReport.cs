@@ -72,6 +72,9 @@ public sealed class HealthReport
 
     /// <summary>Gets or sets a value indicating whether that save is still under way.</summary>
     public bool MaintenanceSaving { get; set; }
+
+    /// <summary>Gets or sets when that change was made.</summary>
+    public DateTime? MaintenanceUnsavedSinceUtc { get; set; }
 }
 
 /// <summary>A sentence for the top of the health page, with how serious it is.</summary>

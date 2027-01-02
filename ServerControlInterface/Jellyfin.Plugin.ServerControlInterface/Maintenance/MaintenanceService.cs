@@ -98,17 +98,22 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     /// <param name="who">Who asks, as Jellyfin says.</param>
     /// <param name="method">The request's method.</param>
     /// <param name="relativePath">Its path (<see cref="MaintenanceRules.Relative(string, string?)"/>).</param>
-    public bool Passes(AuthorizationInfo who, string method, string relativePath)
+    /// <param name="playSessionId">The playback it names, or null.</param>
+    public bool Passes(AuthorizationInfo who, string method, string relativePath, string? playSessionId)
     {
         var privileged = who.IsApiKey || IsAdministrator(who.User);
         lock (_lock)
         {
-            return MaintenanceRules.Passes(who, privileged, method, relativePath, _state.Finishing);
+            // Over, when it ended while Jellyfin was asked who this is.
+            return !_state.On || MaintenanceRules.Passes(who, privileged, method, relativePath, playSessionId, _state.Finishing);
         }
     }
 
+    /// <summary>Whether a sign-in of this user's is refused. Asked once it is known whose it is: that can take seconds.</summary>
+    public bool Refuses(User? user) => IsOn && !IsAdministrator(user);
+
     /// <summary>A session reported its playback with this token: the sign-in it plays with (<see cref="PlayingSignIns"/>).</summary>
-    public void NoteSignIn(SessionInfo session, string token)
+    public void NoteSignIn(SessionInfo session, string token, string? playSessionId)
     {
         lock (_lock)
         {
@@ -123,6 +128,16 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             }
 
             signIns.Tokens.Add(token);
+            signIns.PlaySessionId = playSessionId;
+        }
+    }
+
+    /// <summary>A session's playback ended: the same item played again can be another sign-in's.</summary>
+    public void ForgetSignIns(SessionInfo session)
+    {
+        lock (_lock)
+        {
+            _signIns.Remove(session);
         }
     }
 
@@ -130,7 +145,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     {
         lock (_lock)
         {
-            var (unsaved, saving) = Unsaved();
+            var (unsaved, saving, unsavedSinceUtc) = Unsaved();
             return new MaintenanceLine
             {
                 On = _state.On,
@@ -142,6 +157,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 Finishing = _state.Finishing.Select(f => f.Name).ToList(),
                 Unsaved = unsaved,
                 Saving = saving,
+                UnsavedSinceUtc = unsavedSinceUtc,
                 Refused = Interlocked.Read(ref _refused)
             };
         }
@@ -243,11 +259,13 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         {
             if (s.NowPlayingItem is { } item && !string.IsNullOrEmpty(s.DeviceId))
             {
+                var signIns = _signIns.TryGetValue(s, out var noted) && noted.ItemId == item.Id ? noted : null;
                 finishing.Add(new FinishingDevice
                 {
                     DeviceId = s.DeviceId,
                     UserId = s.UserId,
-                    Tokens = _signIns.TryGetValue(s, out var signIns) && signIns.ItemId == item.Id ? signIns.Tokens.ToList() : [],
+                    Tokens = signIns?.Tokens.ToList() ?? [],
+                    PlaySessionId = signIns?.PlaySessionId,
                     ItemId = item.Id.ToString("N"),
                     Name = $"{s.UserName} on {s.DeviceName}: {item.Name}",
                     LastSeenUtc = now
@@ -374,21 +392,21 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     // Under the lock. What a restart would undo, in words, or null. While off, the message changes nothing. A write still
     // under way is told only once it takes long: most end at once.
-    private (string? Text, bool Saving) Unsaved()
+    private (string? Text, bool Saving, DateTime? SinceUtc) Unsaved()
     {
         var now = _file.Now;
         var saved = Kept(now.Written!); // as read, at first
         var failed = now.FailedUtc is not null;
         if (saved == Kept(_state) || (!saved.On && !_state.On) || !(failed || DateTime.UtcNow - now.SavingSinceUtc >= SavingLong))
         {
-            return (null, false);
+            return (null, false, null);
         }
 
         var undone = !_state.On ? "turns it on again" : !saved.On ? "turns it off" : "brings back its message and end from before";
         var change = $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change ";
         return failed
-            ? (change + $"couldn't be saved: a restart {undone}. The server's log says why.", false)
-            : (change + $"is still being saved: until it is, a restart {undone}.", true);
+            ? (change + $"couldn't be saved: a restart {undone}. The server's log says why.", false, now.ChangedUtc)
+            : (change + $"is still being saved. A restart waits for that; a crash or a power cut before then {undone}.", true, now.ChangedUtc);
     }
 
     private MaintenanceState Copied()
@@ -399,5 +417,8 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         }
     }
 
-    private sealed record SignIns(Guid ItemId, HashSet<string> Tokens);
+    private sealed record SignIns(Guid ItemId, HashSet<string> Tokens)
+    {
+        public string? PlaySessionId { get; set; }
+    }
 }
