@@ -1,6 +1,6 @@
 // ================================================================ playlist-twice (#8957)
 'use strict';
-const { appliedCount, checksOf, modeOf, nextTwices, quiet, test, wait } = require('../shared');
+const { appliedCount, checksOf, modeOf, nextTwices, quiet, setup, test, wait } = require('../shared');
 
 // A playlist's rows as the server gives them (PlaylistsController.cs v12.4 559): each entry's PlaylistItemId is its
 // item's id, so the two copies of song2 carry one. nextTwices' page, playing them from the first (opts.copies:
@@ -85,4 +85,55 @@ test('playlist-twice', async check => {
     const still = await twice('f=&w=playlist-twice', { items: x => x.songs(3) });
     await wait(20);
     check('playlist-twice watch: nothing repeated: nothing reported, still watching', !checksOf(still) && modeOf(still.w, 'playlist-twice') === 'watch', still.detail());
+});
+
+// The playlist's own Play: play's request for what is in it (playbackmanager.js v12.4 1856-1860 and 146-157; more: what
+// else its query has), on a server whose playlist p1 holds `holds`. Its two addresses: Items?ParentId= gives each item once
+// (opts.fixed: each copy), Playlists/p1/Items each copy (opts.refuses: nothing). asked: what was asked for.
+const ownPlay = async (fixes, holds, more, opts = {}) => {
+    const asked = [], items = ids => ids.map(Id => ({ Id, PlaylistItemId: Id }));
+    const t = await setup(fixes, { before: win => {
+        Object.setPrototypeOf(win.ApiClient, {
+            getItems: async (user, query) => { asked.push('items'); return { Items: items(opts.fixed ? holds : [...new Set(holds)]).slice(0, query.Limit) }; },
+            getUrl: (path, query) => path + '?' + new URLSearchParams(query),
+            getJSON: async url => { asked.push(url); if (opts.refuses) { throw new Error('403'); } return { Items: items(holds).slice(0, +/Limit=(\d+)/.exec(url)[1]), TotalRecordCount: holds.length }; }
+        });
+    } });
+    const w = t.w, query = Object.assign({ ParentId: 'p1', SortBy: undefined, Limit: 300, Fields: ['Chapters', 'MediaSources', 'Trickplay'], ExcludeLocationTypes: 'Virtual', EnableTotalRecordCount: false, CollapseBoxSetItems: false }, more);
+    const got = (await w.ApiClient.getItems('user1', query)).Items.map(i => i.Id);
+    return Object.assign(t, { asked, got, detail: () => got.slice(0, 8).join() + ' (' + got.length + '); asked ' + asked.join(' ') + '; checks ' + checksOf(t) + '; failed ' + w.__webClientFixes.failed });
+};
+const HELD = ['a', 'b', 'b', 'c', 'a'], sorted = list => list.slice().sort().join();
+
+test('playlist-twice', async check => {
+    const off = await ownPlay('', HELD);
+    check('playlist-twice: off: the playlist\'s Play has each item once (the bug)', off.got.join() === 'a,b,c', off.detail());
+    const on = await ownPlay('f=playlist-twice', HELD);
+    check('playlist-twice: its Play has every copy, in order, from one request with what play asks for', on.got.join() === 'a,b,b,c,a' && on.asked.length === 1 &&
+        on.asked[0] === 'http://srv/Playlists/p1/Items?UserId=user1&Fields=Chapters%2CMediaSources%2CTrickplay&Limit=300' && quiet(on), on.detail());
+    const mixed = await ownPlay('f=playlist-twice', Array.from({ length: 60 }, (x, i) => 's' + (i >> 1)), { SortBy: 'Random' });
+    check('playlist-twice: Shuffle has every copy, in another order', mixed.got.length === 60 && mixed.got.join() !== sorted(mixed.got) && mixed.got.slice(0, 6).join() !== 's0,s0,s1,s1,s2,s2' && quiet(mixed), mixed.detail());
+    const plain = await ownPlay('f=playlist-twice', ['a', 'b']);
+    check('playlist-twice: a playlist with no item twice plays as it is', plain.got.join() === 'a,b', plain.detail());
+    const long = Array.from({ length: 400 }, (x, i) => 's' + (i >> 1));
+    const inOrder = await ownPlay('f=playlist-twice', long), random = await ownPlay('f=playlist-twice', long, { SortBy: 'Random' });
+    check('playlist-twice: 300 at most, as play asks for', inOrder.got.length === 300 && quiet(inOrder), inOrder.detail());
+    check('playlist-twice: Shuffle of a longer one is the server\'s own pick from all of it', random.asked.length === 2 && random.asked[1] === 'items' && random.got.length === 200, random.detail());
+    const refused = await ownPlay('f=playlist-twice', HELD, {}, { refuses: true });
+    check('playlist-twice: refused there, it plays as Jellyfin has it', refused.got.join() === 'a,b,c' && quiet(refused), refused.detail());
+    for (const more of [{ Filters: 'IsNotFolder' }, { Recursive: true }, { CollapseBoxSetItems: undefined }, { ParentId: undefined, Ids: 'a,b' }, { IncludeItemTypes: 'Audio' }]) {
+        const other = await ownPlay('f=playlist-twice', HELD, more);
+        check('playlist-twice: another request goes as it is: ' + JSON.stringify(more), other.asked.join() === 'items' && quiet(other), other.detail());
+    }
+});
+
+test('playlist-twice', async check => {
+    const c = await ownPlay('f=&c=playlist-twice', HELD), fixed = await ownPlay('f=&c=playlist-twice', HELD, {}, { fixed: true }), none = await ownPlay('f=&c=playlist-twice', ['a', 'b']);
+    check('playlist-twice check: Play leaving copies out is the bug, and mended', checksOf(c) === 'playlist-twice:bug' && c.got.join() === HELD.join(), c.detail());
+    check('playlist-twice check: a server that gives them all is a clean pass, its answer used', checksOf(fixed) === 'playlist-twice:clean' && fixed.got.join() === HELD.join(), fixed.detail());
+    check('playlist-twice check: a playlist with no item twice tells nothing', !checksOf(none) && none.got.join() === 'a,b', none.detail());
+    const refused = await ownPlay('f=&c=playlist-twice', HELD, {}, { refuses: true });
+    check('playlist-twice check: refused the playlist\'s rows, nothing is told', !checksOf(refused) && refused.got.join() === 'a,b,c' && quiet(refused), refused.detail());
+    const w = await ownPlay('f=&w=playlist-twice', HELD);
+    check('playlist-twice watch: Play leaving copies out brings the fix back on, for that play too', checksOf(w) === 'playlist-twice:bug' && modeOf(w.w, 'playlist-twice') === 'fix' && w.got.join() === HELD.join(), w.detail());
 });

@@ -788,12 +788,12 @@
                                 </details>
                             </div>
                             <div class="wcfFix" data-fix="playlist-twice">
-                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixPlaylistTwice"><span>Playlist stuck on an item it holds twice</span></label></div>
+                                <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="FixPlaylistTwice"><span>Playlist stuck on an item it holds twice, or playing it once</span></label></div>
                                 <div class="wcfResult"></div>
                                 <details class="fieldDescription wcfAbout">
                                     <summary class="focusable" aria-label="About this fix" title="About this fix"><span class="material-icons expand_more" aria-hidden="true"></span></summary>
-                                    <div>A playlist that holds the same song or video twice, started from one of its rows, plays the second copy over and over and nothing after it.</div>
-                                    <div>Jellyfin tells the entries of its play queue apart by an id, and the two copies come with the same one, so after the second copy the next entry is the second copy again. The fix gives each copy an id of its own as it is put in the queue: each plays once, in order, and picking, moving or removing one in the queue acts on that one. Jellyfin issue:
+                                    <div>A playlist that holds the same song or video twice, started from one of its rows, plays the second copy over and over and nothing after it. Its Play and Shuffle buttons play it only once.</div>
+                                    <div>Jellyfin tells the entries of its play queue apart by an id, and the two copies come with the same one, so after the second copy the next entry is the second copy again. The fix gives each copy an id of its own as it is put in the queue: each plays once, in order, and picking, moving or removing one in the queue acts on that one. For Play and Shuffle, Jellyfin asks the server for the playlist in a way that gives each item once; the fix asks as the playlist's own page does. Shuffle of a playlist of more than 300 still plays each once. Jellyfin issue:
                                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8957" target="_blank" rel="noopener">jellyfin-web #8957</a>.</div>
                                 </details>
                             </div>
