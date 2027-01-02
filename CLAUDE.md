@@ -316,8 +316,8 @@ Write the sentence, the answers and the choice in the job's item (with no item, 
   `merge_method=merge` and `sha=$(git rev-parse HEAD)`.
 - `./build.sh --manifest --release <Folder>` once per version. Never `--replace` a published version.
 - After merging: check `main` (README *Releasing*, step 8), move the shipped items' device steps to their device
-  checklists (those a checklist takes: *Plugin TODOs*), close the shipped items, mark their ledger entries `fixed` with `fix` and `since`, fast-forward the
-  branch.
+  checklists (those a checklist takes: *Plugin TODOs*), close the shipped items, mark their ledger entries `fixed` with
+  `fix` and `since`, fast-forward the branch.
 - Put Jellyfin issue numbers in code spans in pull request text (`` `jellyfin-web #1234` ``).
 
 ## Settings pages
