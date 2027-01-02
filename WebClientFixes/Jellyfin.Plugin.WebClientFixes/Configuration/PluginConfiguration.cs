@@ -69,7 +69,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a user who may not download media can still read books, PDFs and comics in Jellyfin (jellyfin #8187).</summary>
     public bool FixBookReader { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether the song or episode picked in a list is the one that plays, when others in the list are gone from the server or the list has more than 300 (jellyfin-web #8419, #5374).</summary>
+    /// <summary>Gets or sets a value indicating whether the song or episode picked in a list is the one that plays, when others in the list are gone from the server, the list was changed on another device, or it has more than 300 (jellyfin-web #8419, #5374).</summary>
     public bool FixListPick { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether an episode or song just deleted leaves the list it was deleted from, instead of staying there until the page is opened again (jellyfin discussion #10700).</summary>
@@ -126,13 +126,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a song or video playing in jellyfin-web's players waits for the server while it restarts or can't be reached, and goes on where it was, instead of freezing with its saved place lost, or stopping (not reported).</summary>
     public bool FixServerWait { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether a Next pressed while a pressed Next's song still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving on by one song only (not reported).</summary>
+    /// <summary>Gets or sets a value indicating whether a Next or Previous pressed while a song asked for, or picked in the queue, still loads is kept back and carried out once that song has started, instead of loading the same song a second time and moving by one song only; and whether every quick click on a Previous button counts (not reported).</summary>
     public bool FixNextTwice { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether Next goes on to the next song or video while Repeat one is on, instead of starting the same one again (jellyfin-web #7246).</summary>
     public bool FixNextRepeat { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether each copy of an item put in the play queue twice gets an id of its own, so that a playlist holding an item twice plays through (jellyfin-web #8957).</summary>
+    /// <summary>Gets or sets a value indicating whether a playlist holding an item twice plays each copy: from a row, where each gets an id of its own in the play queue, and by its Play and Shuffle, whose list from the server gets the copies it lacks (jellyfin-web #8957).</summary>
     public bool FixPlaylistTwice { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether an episode's intro and other segments are forgotten as it stops, so that the next episode isn't skipped by them (jellyfin-web #8588).</summary>

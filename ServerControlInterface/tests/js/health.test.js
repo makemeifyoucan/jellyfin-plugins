@@ -152,7 +152,7 @@ run(async () => {
     {
         // A folder whose free space the system doesn't give; no entry read from the log, then one, with and without errors.
         const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogNewestUtc: null });
-        const { doc, errors, close } = await open([some, fine, sick]);
+        const { doc, errors, close } = await open([some, fine, sick, Object.assign({}, fine, { LogReadUtc: iso(now - 12e4) })]);
         const text = id => doc.querySelector(id).textContent;
         check('storage: a folder whose free space isn\'t known is named, not "No disks reported"', /Free space not known:Shows \/media\/shows/.test(text('#sciStorage')) && !/No disks reported/.test(text('#sciStorage')), text('#sciStorage'));
         const looks = 'Looks at the last 24 hours of Jellyfin\'s log, in its usual format: at most the last 4 MB of a file, 16 MB in all. ';
@@ -165,14 +165,20 @@ run(async () => {
         const read = looks + 'The newest entry it read is from ' + new Date(now - 6e4).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
         check('log: says what it looks at and the newest entry it read, with none found and with some', none === 'None found.' + read &&
             /Database is locked/.test(text('#sciLog')) && text('#sciLog').endsWith(read) && errors.length === 0, none + ' / ' + text('#sciLog'));
+        doc.querySelector('#sciCheck').click();
+        await wait(20);
+        check('log: read for an earlier check: says when', /\. It was read for the check begun at .*\d.*\.$/.test(text('#sciLog')), text('#sciLog'));
         close();
     }
     {
-        // The log's drive or share didn't answer: not read is not "none found".
-        const { doc, errors, close } = await open(Object.assign({}, fine, { LogTimedOut: true, LogNewestUtc: null }));
-        const log = doc.querySelector('#sciLog').textContent;
-        check('log: not read in time: says so, not that none was found', log === 'The log wasn\'t read in time: the drive or share it is on may be slow, or not answering.' && errors.length === 0, log);
-        close();
+        // The log's drive or share didn't answer, or is slow: not read is not "none found".
+        for (const [LogSlow, words] of [[false, 'The log wasn\'t read: the drive or share it is on isn\'t answering.'],
+            [true, 'The log is still being read: the drive or share it is on is slow. Check again in a minute.']]) {
+            const { doc, errors, close } = await open(Object.assign({}, fine, { LogTimedOut: true, LogSlow, LogNewestUtc: null }));
+            const log = doc.querySelector('#sciLog').textContent;
+            check('log: not read in time, ' + (LogSlow ? 'its drive slow' : 'its drive silent') + ': says so, not that none was found', log === words && errors.length === 0, log);
+            close();
+        }
     }
     {
         const odd = { Findings: 'x', Disks: [{ FreeBytes: 'lots', Folders: null, Level: 'Weird' }, null].filter(Boolean), Missing: [{ Label: '<b>x</b>', Path: '<i>p</i>' }],

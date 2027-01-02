@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.HomeLoadProbe.Storage;
+using Jellyfin.Plugin.HomeLoadProbe.Web;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -36,7 +37,7 @@ public sealed class ProbeController : ControllerBase
         _store = store;
     }
 
-    /// <summary>The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes.</summary>
+    /// <summary>The device-side script. Asked for with ?ver=&lt;version&gt;, so this version's copy never changes.</summary>
     [HttpGet("probe.js")]
     [AllowAnonymous]
     public ActionResult GetScript()
@@ -47,7 +48,9 @@ public sealed class ProbeController : ControllerBase
             return NotFound();
         }
 
-        Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
+        // Another version's page (one still loading as the server restarts on this one) gets this script too, but not to
+        // keep: a device would run it as that version's once the plugin is put back to it.
+        Response.Headers.CacheControl = Request.Query["ver"] == ProbeInjectionStartupFilter.Version ? "public, max-age=31536000, immutable" : "no-cache";
         return File(stream, "application/javascript; charset=utf-8");
     }
 

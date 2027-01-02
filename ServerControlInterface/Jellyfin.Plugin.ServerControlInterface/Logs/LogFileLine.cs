@@ -6,9 +6,10 @@ public sealed class LogFileLine
 {
     public string Name { get; set; } = string.Empty;
 
-    public long Size { get; set; }
+    /// <summary>Gets or sets its size; null, as its write time then is, when the system couldn't tell them.</summary>
+    public long? Size { get; set; }
 
-    public DateTime ModifiedUtc { get; set; }
+    public DateTime? ModifiedUtc { get; set; }
 
     /// <summary>Gets or sets "server" (Jellyfin's log), "ffmpeg" (a conversion's or a recording's) or "other" (<see cref="LogReader.KindOf"/>).</summary>
     public string Kind { get; set; } = "server";
