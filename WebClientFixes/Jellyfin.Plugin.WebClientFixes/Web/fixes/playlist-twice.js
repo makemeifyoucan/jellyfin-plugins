@@ -18,11 +18,11 @@
 // first entry (before, from the other copy's place).
 // And the playlist's own Play button, its card's, Shuffle and Add to queue play such an item once: play asks for what is
 // in the playlist as for any folder's (playbackmanager.js 1856-1860, GET Items?ParentId=), where the server answers an
-// item once however often the playlist holds it. Seen live on 12.4 with no plugin. So the playlist's rows are asked for
-// too (GET Playlists/{id}/Items, as its page does, playlistViewer.js 6-16, and Feishin for a playlist it plays), and the
-// copies they have put into Jellyfin's answer: in the rows' order, or for Shuffle in a random one. Not the rows in its
-// place: they have missing episodes, and items of a library closed to the user (PlaylistsController.cs 541). Where they
-// are refused (a playlist that is a file in a library, seen by all but shared with nobody: 524-531), the answer stays.
+// item once however often the playlist holds it. Seen live on 12.4 with no plugin. So what the playlist
+// holds is asked for too (GET Playlists/{id}, its ItemIds: PlaylistsController.cs 163-183), and the copies put into
+// Jellyfin's answer: in the playlist's order, or for Shuffle in a random one. Not the playlist's rows in its place (GET
+// Playlists/{id}/Items, which its page shows, and Feishin plays): they have missing episodes, and items of a library
+// closed to the user (541). Where the ids don't come, the answer stays.
 // Left alone: a play for another device's player, and a SyncPlay group, whose members fetch its items by their ids, each
 // once (syncPlay/core/QueueCore.js), and would count past them.
 // The queue is playbackManager's, whichever player its entries play in: no player is called or changed.
@@ -30,12 +30,12 @@
 // a playlist played that holds an item twice, by whether Jellyfin's own answer has it twice.
 // Watching (off): the bug is reported, and the fix, back on, gives the ids.
 
-// Of list, the entries that carry the id (key: PlaylistItemId, if not given) of an entry before them. Not one object put in twice, which can
+// Of list, the entries that carry the PlaylistItemId of an entry before them. Not one object put in twice, which can
 // hold one id only (jellyfin-web asks the server for the items it queues, so each entry is an object of its own).
-function sharingEntries(list, key) {
+function sharingEntries(list) {
     var seen = Object.create(null);
     return list.filter(function (item) {
-        var id = item && item[key || 'PlaylistItemId'];
+        var id = item && item.PlaylistItemId;
         if (!id) {
             return false;
         }
@@ -92,39 +92,42 @@ function playlistAsked(query) {
         !query.Filters && !query.Recursive && !query.IncludeItemTypes;
 }
 
-// Jellyfin's own answer to that request (theirs), with the copies the playlist's rows have and it left out. Nothing else of
-// the rows: Jellyfin leaves out what this user can't play (a missing episode, a library closed to them).
-function withCopies(theirs, rows, query) {
-    var items = Object.create(null), taken = Object.create(null);
+// Jellyfin's own answer to that request (theirs), with the copies it left out: held, the ids of all the playlist holds, tells
+// them. What Jellyfin leaves out for this user stays out (a missing episode, an item of a library closed to them).
+function withCopies(theirs, held, query) {
+    var items = Object.create(null), rows = Object.create(null);
     theirs.Items.forEach(function (item) { items[item.Id] = item; });
-    var held = rows.filter(function (row) { return items[row.Id]; });
-    if (!sharingEntries(held, 'Id').length) {
-        return theirs;
+    held.forEach(function (id) { rows[id] = true; });
+    var ids = Object.keys(items), all = held.filter(function (id) { return items[id]; });
+    if (all.length === ids.length || !ids.every(function (id) { return rows[id]; })) {
+        return theirs; // nothing twice; or the playlist changed between the two
     }
-    if (sharingEntries(theirs.Items, 'Id').length) {
+    if (theirs.Items.length > ids.length) {
         evidence('playlist-twice', 'clean', 'a playlist played came with the items it holds twice');
         return theirs;
     }
     if (!bug('playlist-twice', 'a playlist played came with an item it holds twice only once')) {
         return theirs;
     }
-    var all = held.map(function (row) {
-        taken[row.Id] = true;
-        return copyOf(items[row.Id]); // an object each: the queue keeps an id on it
-    }).concat(theirs.Items.filter(function (item) { return !taken[item.Id]; })); // past the rows asked for
     applied('playlist-twice', 'played a playlist with the items it holds twice');
-    return copyOf(theirs, { Items: (randomSort(query) ? shuffled(all) : all).slice(0, query.Limit) });
+    return copyOf(theirs, {
+        Items: (randomSort(query) ? shuffled(all) : all).slice(0, query.Limit).map(function (id) {
+            return copyOf(items[id]); // an object each: the queue keeps an id on it
+        })
+    });
 }
 
-// That request's answer, with the one for the playlist's rows: asked for at once, each row's id is all that is used, so
-// nothing more is asked for. Shuffle's picks come from anywhere in the playlist, so all of its rows (3,000 took 0.5 s where
-// Jellyfin's own answer took 1.6 s, on 12.4).
-function askPlaylist(api, user, query, answer) {
-    var rows = api.getJSON(api.getUrl('Playlists/' + query.ParentId + '/Items', {
-        UserId: user, EnableImages: false, EnableUserData: false, Limit: randomSort(query) ? undefined : query.Limit
-    })).catch(noop);
-    return Promise.all([answer, rows]).then(function (answers) {
-        return (answers[1] && attempt('ApiClient.getItems', withCopies, [answers[0], answers[1].Items, query])) || answers[0];
+var PLAYLIST_WAITS = 2000; // for the playlist's ids, once Jellyfin's answer is there
+
+// That request's answer, with the one for the playlist's ids: nothing but ids, so a playlist of thousands is a small answer
+// too. They are waited for a little: the playlist plays without them.
+function askPlaylist(api, query, answer) {
+    var held = api.getJSON(api.getUrl('Playlists/' + query.ParentId)).catch(noop);
+    var late = answer.then(function () {
+        return new Promise(function (resolve) { setTimeout(resolve, PLAYLIST_WAITS); });
+    });
+    return Promise.all([answer, Promise.race([held, late])]).then(function (answers) {
+        return (answers[1] && attempt('ApiClient.getItems', withCopies, [answers[0], answers[1].ItemIds, query])) || answers[0];
     });
 }
 
@@ -137,7 +140,7 @@ FIXES['playlist-twice'] = function () {
                 if (!playlistAsked(query) || !(repairing('playlist-twice') || watching('playlist-twice')) || !foundPm || !playsHere(foundPm)) {
                     return answer;
                 }
-                return attempt('ApiClient.getItems', askPlaylist, [this, user, query, answer]) || answer;
+                return attempt('ApiClient.getItems', askPlaylist, [this, query, answer]) || answer;
             };
         });
     });

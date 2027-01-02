@@ -89,8 +89,9 @@ test('playlist-twice', async check => {
 
 // The playlist's own Play: play's request for what is in it (playbackmanager.js v12.4 1856-1860 and 146-157; more: what
 // else its query has), on a server whose playlist p1 holds `holds`. Its two addresses: Items?ParentId= gives each item once
-// (opts.fixed: each copy) but for those this user can't play (opts.lacks), Playlists/p1/Items each row (opts.refuses:
-// nothing). opts.dropped: both given up, as server-wait does for a newer pick. asked: what was asked for.
+// (opts.fixed: each copy) but for those this user can't play (opts.lacks), Playlists/p1 the id of each row (opts.refuses:
+// nothing; opts.late: after so long; opts.newer: an item more). opts.dropped: both given up, as server-wait does for a newer
+// pick. asked: what was asked for; took: how long it took.
 const ownPlay = async (fixes, holds, more, opts = {}) => {
     const asked = [], given = over => { if (over) { throw new Error('dropped'); } };
     let held = !!opts.dropped; // what is asked for in the play's own turn
@@ -108,7 +109,8 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
                 asked.push(url);
                 given(held);
                 if (opts.refuses) { throw new Error('403'); }
-                return { Items: holds.slice(0, +(/Limit=(\d+)/.exec(url) || [0, 1e9])[1]).map(Id => ({ Id, PlaylistItemId: Id })), TotalRecordCount: holds.length };
+                if (opts.late) { await wait(opts.late); }
+                return /\/Items/.test(url) ? { Items: holds.slice(0, +(/Limit=(\d+)/.exec(url) || [0, 1e9])[1]).map(Id => ({ Id, PlaylistItemId: Id })), TotalRecordCount: holds.length } : { ItemIds: holds.filter(id => id !== opts.newer) };
             }
         });
     } });
@@ -116,10 +118,10 @@ const ownPlay = async (fixes, holds, more, opts = {}) => {
     w.Events.on(pm, 'playbackstart', () => {}); // how the script finds playbackManager
     await wait(20);
     const query = Object.assign({ ParentId: 'p1', SortBy: undefined, Limit: 300, Fields: ['Chapters', 'MediaSources', 'Trickplay'], ExcludeLocationTypes: 'Virtual', EnableTotalRecordCount: false, CollapseBoxSetItems: false }, more);
-    const answer = w.ApiClient.getItems('user1', query);
+    const from = w.Date.now(), answer = w.ApiClient.getItems('user1', query);
     held = false;
-    const items = await answer.then(r => r.Items, e => [{ Id: String(e.message) }]), got = items.map(i => i.Id);
-    return Object.assign(t, { asked, items, got, detail: () => got.slice(0, 8).join() + ' (' + got.length + '); asked ' + asked.join(' ') + '; checks ' + checksOf(t) + '; failed ' + w.__webClientFixes.failed });
+    const items = await answer.then(r => r.Items, e => [{ Id: String(e.message) }]), got = items.map(i => i.Id), took = w.Date.now() - from;
+    return Object.assign(t, { asked, took, items, got, detail: () => got.slice(0, 8).join() + ' (' + got.length + '); asked ' + asked.join(' ') + '; checks ' + checksOf(t) + '; failed ' + w.__webClientFixes.failed });
 };
 const HELD = ['a', 'b', 'b', 'c', 'a'], sorted = list => list.slice().sort().join();
 
@@ -129,8 +131,8 @@ test('playlist-twice', async check => {
     const on = await ownPlay('f=playlist-twice', HELD);
     check('playlist-twice: its Play has every copy, in order, each with what play asked for and an object of its own', on.got.join() === 'a,b,b,c,a' && on.items.every(i => i.MediaSources[0] === i.Id) &&
         new Set(on.items).size === 5 && appliedCount(on.w, 'playlist-twice') === 1 && quiet(on), on.detail());
-    check('playlist-twice: ...both addresses asked at once, the playlist\'s for no more than its rows', on.asked.length === 2 && on.asked.includes('items') &&
-        on.asked.includes('http://srv/Playlists/p1/Items?UserId=user1&EnableImages=false&EnableUserData=false&Limit=300'), on.detail());
+    check('playlist-twice: ...both addresses asked at once, the playlist\'s for no more than ids', on.asked.length === 2 && on.asked.includes('items') &&
+        on.asked.includes('http://srv/Playlists/p1'), on.detail());
     const mixed = await ownPlay('f=playlist-twice', Array.from({ length: 60 }, (x, i) => 's' + (i >> 1)), { SortBy: 'Random' });
     check('playlist-twice: Shuffle has every copy, in another order', mixed.got.length === 60 && mixed.got.join() !== sorted(mixed.got) && mixed.got.slice(0, 6).join() !== 's0,s0,s1,s1,s2,s2' && quiet(mixed), mixed.detail());
     const plain = await ownPlay('f=playlist-twice', ['a', 'b']);
@@ -155,11 +157,15 @@ test('playlist-twice', async check => {
     }
     const dropped = await ownPlay('f=playlist-twice', HELD, {}, { dropped: true });
     check('playlist-twice: given up for a newer pick, it isn\'t asked for again', dropped.got.join() === 'dropped' && dropped.asked.length === 2 && quiet(dropped), dropped.detail());
+    const slow = await ownPlay('f=playlist-twice', HELD, {}, { late: 60000 }), soon = await ownPlay('f=playlist-twice', HELD, {}, { late: 1500 });
+    check('playlist-twice: the playlist\'s ids late: two seconds are waited, then it plays without them', slow.got.join() === 'a,b,c' && slow.took < 2500 && soon.got.join() === HELD.join(), slow.took + ' ' + slow.detail() + ' | ' + soon.detail());
+    const newer = await ownPlay('f=playlist-twice', HELD, {}, { newer: 'c' });
+    check('playlist-twice: an item added between the two answers: Jellyfin\'s stays', newer.got.join() === 'a,b,c' && quiet(newer), newer.detail());
     // 300 at most, as play asks for.
     const long = Array.from({ length: 400 }, (x, i) => 's' + (i >> 1)), inOrder = await ownPlay('f=playlist-twice', long);
     check('playlist-twice: 300 at most', inOrder.got.length === 300 && inOrder.got.join() === long.slice(0, 300).join() && quiet(inOrder), inOrder.detail());
-    const gone = ['a', 'a'].concat(Array.from({ length: 298 }, (x, i) => 'x' + i), 'b', 'c'), past = await ownPlay('f=playlist-twice', gone, {}, { lacks: gone.slice(2, 300) });
-    check('playlist-twice: ...and what Jellyfin has past the first 300 rows stays', past.got.join() === 'a,a,b,c' && quiet(past), past.detail());
+    const gone = ['a', 'a'].concat(Array.from({ length: 298 }, (x, i) => 'x' + i), 'b', 'c', 'c'), past = await ownPlay('f=playlist-twice', gone, {}, { lacks: gone.slice(2, 300) });
+    check('playlist-twice: ...of those Jellyfin has, their copies past the first 300 rows too', past.got.join() === 'a,a,b,c,c' && quiet(past), past.detail());
     const bigger = Array.from({ length: 800 }, (x, i) => 's' + (i >> 1)), random = await ownPlay('f=playlist-twice', bigger, { SortBy: 'Random' });
     check('playlist-twice: Shuffle of a longer one: 300 of the server\'s own pick from all of it, with their copies', random.got.length === 300 && new Set(random.got).size < 300 && random.got.every(id => +id.slice(1) >= 100) && quiet(random), random.detail());
 });
