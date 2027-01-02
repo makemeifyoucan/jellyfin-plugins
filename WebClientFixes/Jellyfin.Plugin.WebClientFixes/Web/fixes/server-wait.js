@@ -584,8 +584,8 @@ function lookAt(w) {
 //    it waits, an answer that comes while a pick is on its way (its intros, a bitrate test) is left, for PLAY_SETTLES at
 //    most: its item would load under the pick, and that throw then lose it.
 //    A web trailer, no item of the server's, isn't asked about there (getPlayer, 3059-3065): it ends the wait at once.
-// 2. Next once it waits, for the same entry, only asks at once: next-twice would keep it for the entry after, as it does
-//    for an entry picked in the queue.
+// 2. Next once it waits, for the same entry, only asks at once. After an entry picked in the queue it is for the one after
+//    that, which then waits instead (next-twice).
 // 3. A theme song leaves what is held alone, as it does what plays (themeMediaPlayer.js v12.4 22-26).
 // 4. A Stop ends the wait, and so does leaving the video page during an episode's: Jellyfin's own stop there fails, the
 //    player holding nothing (video/index.js v12.4 1591, on to playbackmanager.js 1004). Before the request has failed
@@ -608,6 +608,7 @@ var NEXT_WAITS_FOR = 300000;
 // request is, over: a Stop came, albumAsked: a song's album was asked for, refusals: in
 // a row, the server there }
 var heldMove = null;
+var moveAnsweredAt = 0; // when the last one was: it loads from there on
 var loadingMove = null; // the last move, its last request answered: until its item starts, a song's next one is held as well
 var leftEmpty = null; // a player whose stop is under way, to be let go after it (stopEmpty)
 // The plays on their way: { at, asked: their first requests, giveUp: of those, and while they are held, as heldMove's: drop,
@@ -631,6 +632,7 @@ function itemChosen(pm, item) {
     var move = heldMove = { item: item, player: player, at: Date.now(), answered: function () {
         heldMove = null;
         loadingMove = item.MediaType === 'Audio' ? move : null;
+        moveAnsweredAt = Date.now();
     } };
     Promise.resolve().then(function () {
         if (!move.drop && heldMove === move) {
@@ -940,16 +942,16 @@ function queueMovedOn(pm, move) {
 
 // ------------------------------------------------------------------ server-wait: the next item, presses meanwhile
 
-// Rule 2: whether a Next goes no further. One after an entry picked in the queue does, to the entry after that (next-twice).
+// Rule 2: whether a Next goes no further.
 function nextWhileHeld(pm, player) {
-    if (!heldMove || !heldMove.ask || queueItemAsked(pm, 'nextTrack', player) !== heldMove.item) {
+    if (!asksAgain(pm, 'nextTrack', player)) {
         return false;
     }
     if (on['early-pause']) {
         earlyPauseAsk(pm, 'nextTrack', player); // a Pause before it is over, as at any Next
     }
     heldMove.ask();
-    return placeLoading(pm._playQueueManager) < 0;
+    return true;
 }
 
 // Rule 4.

@@ -16,18 +16,20 @@
 // What it leaves: a copy queued while Shuffle is on isn't in the order Jellyfin puts back when Shuffle goes off, as
 // nothing queued then is (sortShuffledPlaylist, 70-77): turned off while that copy plays, the queue goes on from its
 // first entry (before, from the other copy's place).
-// And the playlist's own Play button, its card's, Shuffle and Add to queue play such an item once: play asks for what is
-// in the playlist as for any folder's (playbackmanager.js 1856-1860, GET Items?ParentId=), where the server answers an
-// item once however often the playlist holds it. Seen live on 12.4 with no plugin. So what the playlist
-// holds is asked for too (GET Playlists/{id}, its ItemIds: PlaylistsController.cs 163-183), and the copies put into
-// Jellyfin's answer: in the playlist's order, or for Shuffle in a random one. Not the playlist's rows in its place (GET
+// And the playlist's own Play button, its card's, Shuffle and Add to queue play such an item once: play asks for what
+// is in the playlist as for any folder's (playbackmanager.js 1856-1860, GET Items?ParentId=), where the server answers
+// an item once however often the playlist holds it. Seen live on 12.4 with no plugin. So what the playlist holds is
+// asked for too (GET Playlists/{id}, its ItemIds: PlaylistsController.cs 163-183), and the copies put into Jellyfin's
+// answer: in the playlist's order, or for Shuffle in a random one. Not the playlist's rows in its place (GET
 // Playlists/{id}/Items, which its page shows, and Feishin plays): they have missing episodes, and items of a library
-// closed to the user (541). Where the ids don't come, the answer stays.
+// closed to the user (541). Where the ids don't come, the answer stays; and so does Shuffle's with the 300 play asks
+// for at most: which of them were to come twice can't be told.
 // Left alone: a play for another device's player, and a SyncPlay group, whose members fetch its items by their ids, each
 // once (syncPlay/core/QueueCore.js), and would count past them.
 // The queue is playbackManager's, whichever player its entries play in: no player is called or changed.
-// Checking: items put in the queue that repeat an id tell: entries left sharing one are the bug, none a clean pass. So does
-// a playlist played that holds an item twice, by whether Jellyfin's own answer has it twice.
+// Checking: items put in the queue that repeat an id tell: entries left sharing one are the bug, none a clean pass. So
+// does a playlist played that holds an item twice, by whether Jellyfin's own answer has it twice; nothing where no copy
+// is due among the 300 play asks for, or Shuffle has 300 different ones.
 // Watching (off): the bug is reported, and the fix, back on, gives the ids.
 
 // Of list, the entries that carry the PlaylistItemId of an entry before them. Not one object put in twice, which can
@@ -105,12 +107,16 @@ function withCopies(theirs, held, query) {
         evidence('playlist-twice', 'clean', 'a playlist played came with the items it holds twice');
         return theirs;
     }
+    var random = randomSort(query), most = query.Limit;
+    if (!random && ids.join() === all.slice(0, most).join()) {
+        return theirs; // no copy is due among as many as play asks for
+    }
     if (!bug('playlist-twice', 'a playlist played came with an item it holds twice only once')) {
         return theirs;
     }
     applied('playlist-twice', 'played a playlist with the items it holds twice');
     return copyOf(theirs, {
-        Items: (randomSort(query) ? shuffled(all) : all).slice(0, query.Limit).map(function (id) {
+        Items: (random ? shuffled(all) : all).slice(0, most).map(function (id) {
             return copyOf(items[id]); // an object each: the queue keeps an id on it
         })
     });
@@ -119,10 +125,14 @@ function withCopies(theirs, held, query) {
 var PLAYLIST_WAITS = 2000; // for the playlist's ids, once Jellyfin's answer is there
 
 // That request's answer, with the one for the playlist's ids: nothing but ids, so a playlist of thousands is a small answer
-// too. They are waited for a little: the playlist plays without them.
+// too. They are waited for a little: the playlist plays without them. Asked for only then: what a play asks for in its own
+// turn, server-wait holds until all of it is answered.
 function askPlaylist(api, query, answer) {
-    var held = api.getJSON(api.getUrl('Playlists/' + query.ParentId)).catch(noop);
     return answer.then(function (theirs) {
+        if (randomSort(query) && theirs.Items.length >= query.Limit) {
+            return theirs; // which of them were to come twice can't be told
+        }
+        var held = api.getJSON(api.getUrl('Playlists/' + query.ParentId)).catch(noop);
         var late = new Promise(function (resolve) { setTimeout(resolve, PLAYLIST_WAITS); });
         return Promise.race([held, late]).then(function (playlist) {
             return (playlist && attempt('ApiClient.getItems', withCopies, [theirs, playlist.ItemIds, query])) || theirs;

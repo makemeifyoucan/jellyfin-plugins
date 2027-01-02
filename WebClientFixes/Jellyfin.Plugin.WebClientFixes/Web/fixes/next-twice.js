@@ -13,14 +13,15 @@
 // ExoPlayerImpl and librespot's spirc move their place at the press, and the next press counts from there; here the
 // place is Jellyfin's, so the fix counts beside it.)
 // 1. A load begins at a nextTrack, previousTrack or setCurrentPlaylistItem (an entry picked in the queue) for one of
-//    Jellyfin's own players whose queue playbackManager runs, with a song it started in hand or such a load under way, and
-//    another queue entry to go to that is a song for one of them (not the one playing, as with Repeat One). The call goes
-//    on unchanged; the entry, the place it is asked from, the player and the time are kept.
-// 2. A Next or Previous during that load (30 s at most, but for a picked entry that waits for the server), for such a
-//    player or, as it may have been let go (skipped-load), for none, isn't passed on to Jellyfin: it is counted in
-//    what is owed, Next one way and Previous the other, never past either end of the queue. The fixes that stepped
-//    into these two after this one (next-stop, early-pause) still see it, as they do without this fix: a press is an
-//    ask to play to them, kept back or not.
+//    Jellyfin's own players whose queue playbackManager runs, with a song it started in hand, such a load under way or
+//    anything server-wait holds, and another queue entry to go to that is a song for one of them (not the one playing,
+//    as with Repeat One). The call goes on unchanged; the entry, the place it is asked from, the player and the time
+//    are kept.
+// 2. A Next or Previous during that load (30 s at most, but for what server-wait holds), for such a player or, as it
+//    may have been let go (skipped-load), for none, isn't passed on to Jellyfin: it is counted in what is owed, Next
+//    one way and Previous the other, never past either end of the queue. The fixes that stepped into these two after
+//    this one (next-stop, early-pause) still see it, as they do without this fix: a press is an ask to play to them,
+//    kept back or not.
 // 3. When that entry starts in that player (playbackstart, the queue's place at the entry) and the player isn't
 //    paused, nextTrack or previousTrack is called once, a microtask after the start is announced (onPlaybackStarted
 //    has returned, 3398; no timer, so with the page hidden too). That call is a pressed one as any (rule 1), and what
@@ -39,6 +40,9 @@
 //    four clicks went back two songs. And while a song loads they may take the song before back to its start instead
 //    (5 s into it, or first in the queue), or count a second click twice (nothing in the player). So a third click, and
 //    any while a pressed one's song loads, is one Previous here, whatever the buttons make of it.
+// 7. Once what loads waits for the server to come back (server-wait), nothing is counted: a press picks the entry beside
+//    it, which waits in its place. But one that Jellyfin takes to the very entry that waits goes on to it, and only asks
+//    again, unless that entry was picked: a Previous here, a Next in server-wait.
 // A play of the load's player that fails forgets what is owed too: Jellyfin announces it as a start all the same (2774
 // to 2777) and handles the failure 100 ms later (2778 to 2783), and a press carried out meanwhile would run into that.
 // Two are owed at most (NEXTS_OWED_AT_MOST), either way: a further one during the load is dropped. A key held down
@@ -67,25 +71,31 @@ function isSong(item) {
     return !!item && item.MediaType === 'Audio';
 }
 
-// The place in the queue of the song that loads; -1 with none, or gone from the queue. Once it waits for the server to come
-// back (server-wait), a press counts from an entry picked, however long that takes, and takes the place of any other.
+// The place in the queue of the song that loads; -1 with none, or gone from the queue. What waits for the server
+// (server-wait) loads however long that takes.
 function placeLoading(queue) {
-    if (!nextLoad || (heldMove && heldMove.waits ? !nextLoad.pick : Date.now() - nextLoad.at >= NEXT_LOAD_LASTS)) {
+    if (!nextLoad || (!heldMove && Date.now() - Math.max(nextLoad.at, moveAnsweredAt) >= NEXT_LOAD_LASTS)) {
         return -1;
     }
     return queue.getPlaylist().findIndex(function (i) { return i.PlaylistItemId === nextLoad.entry; });
 }
 
-// Rules 2 and 5: a press kept back (step: 1 for Next, -1 for Previous), or Jellyfin's own Next (own), while the song
+// Rules 2, 5 and 7: a press kept back (step: 1 for Next, -1 for Previous), or Jellyfin's own Next (own), while the song
 // at loading loads.
-function keepNext(queue, loading, step, own) {
+function keepNext(pm, loading, step, own) {
     if (own || nextLoad.own) {
         nextLoad.own = false;
         applied('next-twice', 'left out a second ask for the song already on its way as the one before it ended');
         return;
     }
-    var owed = nextsOwed + step, place = loading + owed;
-    if (place >= 0 && (place < queue.getPlaylist().length || queue.getRepeatMode() === 'RepeatAll') && Math.abs(owed) <= NEXTS_OWED_AT_MOST) {
+    var queue = pm._playQueueManager, list = queue.getPlaylist(), owed = nextsOwed + step, place = loading + owed;
+    if (place < 0 || (place >= list.length && queue.getRepeatMode() !== 'RepeatAll')) {
+        return;
+    }
+    if (moveWaits()) {
+        pm.setCurrentPlaylistItem(list[place % list.length].PlaylistItemId, nextLoad.player);
+        applied('next-twice', 'picked the song beside the one that waited for the server');
+    } else if (Math.abs(owed) <= NEXTS_OWED_AT_MOST) {
         nextsOwed = owed;
     }
 }
@@ -103,8 +113,8 @@ function forJellyfin(pm, item) {
     }));
 }
 
-// Rules 1, 2 and 5, at a nextTrack, previousTrack or setCurrentPlaylistItem (name; args: its arguments): whether it is kept
-// back.
+// Rules 1, 2, 5 and 7, at a nextTrack, previousTrack or setCurrentPlaylistItem (name; args: its arguments): whether it is
+// kept back.
 function nextTwiceAsk(pm, name, args) {
     var pick = name === 'setCurrentPlaylistItem', step = name === 'nextTrack' ? 1 : -1;
     var p = pressedPlayer(pm, args[pick ? 1 : 0]), own = !!ownNextAsked(name, args[0]);
@@ -112,11 +122,11 @@ function nextTwiceAsk(pm, name, args) {
         return false;
     }
     var queue = pm._playQueueManager, loading = placeLoading(queue), from = queue.getCurrentPlaylistItemId();
-    if (loading >= 0 && !pick && !(nextLoad.own && step < 0)) {
+    if (loading >= 0 && !pick && !(nextLoad.own && step < 0) && !asksAgain(pm, name, args[0])) {
         if (from === nextLoad.from) {
             var kept = bug('next-twice', 'a press while the next song loaded would have counted from the song before');
             if (kept) {
-                keepNext(queue, loading, step, own);
+                keepNext(pm, loading, step, own);
             }
             return kept;
         }
@@ -126,7 +136,7 @@ function nextTwiceAsk(pm, name, args) {
     }
     forgetNexts();
     var stream = p.streamInfo, next = queueItemAsked(pm, name, args[0]);
-    if ((loading >= 0 || (stream && stream.started && isSong(stream.item))) && isSong(next) && next.PlaylistItemId !== from && forJellyfin(pm, next)) {
+    if ((loading >= 0 || heldMove || (stream && stream.started && isSong(stream.item))) && isSong(next) && next.PlaylistItemId !== from && forJellyfin(pm, next)) {
         nextLoad = { entry: next.PlaylistItemId, from: from, player: p, at: Date.now(), own: own, pick: pick };
     }
     return false;
