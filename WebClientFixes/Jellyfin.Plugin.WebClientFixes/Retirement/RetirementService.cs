@@ -22,9 +22,8 @@ public sealed class RetirementService : IHostedService, IDisposable
     private readonly IServerApplicationHost _host;
     private readonly ILogger<RetirementService> _logger;
 
-    // Settling the settings takes turns, so the last one goes by the newest. _started: retirement knows the Jellyfin version.
+    // Telling retirement the settings takes turns, so the last one goes by the newest.
     private readonly object _settling = new();
-    private bool _started;
     private Timer? _timer;
     private Plugin? _plugin;
 
@@ -50,7 +49,7 @@ public sealed class RetirementService : IHostedService, IDisposable
             _plugin.ConfigurationChanged += OnConfigurationChanged;
         }
 
-        Settle();
+        Start();
         _timer = new Timer(_ => Expire(), null, Every, Every);
         _ = Task.Run(PrepareScript);
         return Task.CompletedTask;
@@ -84,25 +83,30 @@ public sealed class RetirementService : IHostedService, IDisposable
     // By the settings in force, not the event's: two changes at once can tell of theirs in either order.
     private void OnConfigurationChanged(object? sender, BasePluginConfiguration configuration) => Settle();
 
-    // Tells retirement the settings. While their file can't be read it is told nothing: by the defaults it would turn on
-    // what the user turned off. They are told once the file reads, or the settings are saved (Plugin.ReadAgain).
-    private void Settle()
+    private void Start() => Try(() =>
+    {
+        // While their file can't be read, Plugin.Config gives the defaults, which would turn on what the user turned off.
+        // Asked first: the settings then got are at least that new.
+        var read = Plugin.SettingsRead;
+        var config = Plugin.Config;
+        _retirement.OnStartup(_host.ApplicationVersion, read ? config : null);
+    });
+
+    private void Settle() => Try(() =>
+    {
+        if (Plugin.SettingsRead)
+        {
+            _retirement.SwitchesChanged(Plugin.Config);
+        }
+    });
+
+    private void Try(Action tell)
     {
         try
         {
             lock (_settling)
             {
-                var read = Plugin.SettingsRead; // asked first: the settings then got are at least that new
-                var config = Plugin.Config;
-                if (_started)
-                {
-                    _retirement.SwitchesChanged(config);
-                }
-                else if (read)
-                {
-                    _started = true;
-                    _retirement.OnStartup(_host.ApplicationVersion, config);
-                }
+                tell();
             }
         }
         catch (Exception ex)
@@ -126,6 +130,7 @@ public sealed class RetirementService : IHostedService, IDisposable
 
     private void Expire()
     {
+        Settle(); // settings whose write failed are in force, and nothing told of them
         try
         {
             _retirement.Expire();

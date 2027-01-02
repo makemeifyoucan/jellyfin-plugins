@@ -4016,7 +4016,7 @@ pluginC.GetType().GetProperty("ConfigurationChanged")!.SetValue(pluginC, new Eve
 // Retirement, in a server whose fixes were all off before it stopped: the defaults don't turn them on.
 var offSince = new DateTime(2027, 1, 5, 9, 0, 0, DateTimeKind.Utc);
 var retireFileC = Path.Combine(unreadableDir, "retirement.json");
-File.WriteAllText(retireFileC, "{\"LastJellyfinVersion\": \"12.4.0\", \"OffSince\": \"2027-01-05T09:00:00Z\"}");
+File.WriteAllText(retireFileC, "{\"LastJellyfinVersion\": \"12.4.0\", \"OffSince\": \"2027-01-05T09:00:00Z\", \"Switches\": {\"pause-key\": false}}");
 File.WriteAllText(unreadableFile, File.ReadAllText(readableFile).Replace("<UseFixes>true<", "<UseFixes>false<", StringComparison.Ordinal));
 var (retireTypeC, serviceTypeC, logTypeC) = (In(copyC, typeof(FixRetirement)), In(copyC, typeof(RetirementService)), In(copyC, typeof(FixLog)));
 var retireC = Activator.CreateInstance(retireTypeC, retireFileC, NullLogger.Instance, (Func<DateTime>)(() => now), null)!;
@@ -4025,18 +4025,35 @@ var serviceC = (Microsoft.Extensions.Hosting.IHostedService)Activator.CreateInst
 DateTime? OffSinceC() => (DateTime?)retireTypeC.GetProperty(nameof(FixRetirement.OffSince))!.GetValue(retireC);
 string VersionC() => (string)retireTypeC.GetProperty(nameof(FixRetirement.JellyfinVersion))!.GetValue(retireC)!;
 await serviceC.StartAsync(default);
-var waitedC = OffSinceC() == offSince && VersionC() == "12.4.0";
+var waitedC = OffSinceC() == offSince && VersionC() == "12.5.0";
 unreadAt.SetValue(pluginC, (long)unreadAt.GetValue(pluginC)! - 61_000); // a minute later
 Check("copies: ...read again a minute later, once it can be: its settings, and said so",
     beforeMinute.Length == 0 && OffIn(copyC) == "UseFixes,FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
     beforeMinute + " " + string.Join(" | ", linesC));
 Check("copies: ...and told as a save is, once: retirement knew only the defaults", toldC.Count == 1 && ReferenceEquals(toldC[0], ((IHasPluginConfiguration)pluginC).Configuration), $"{toldC.Count}");
 
-Check("all off: settings that can't be read at start-up: retirement waits for them, the fixes still off since then", waitedC && OffSinceC() == offSince && VersionC() == "12.5.0", $"{waitedC} {OffSinceC()} {VersionC()}");
+Check("all off: settings that can't be read at start-up: retirement goes by those it noted last, the fixes still off since then", waitedC && OffSinceC() == offSince && VersionC() == "12.5.0", $"{waitedC} {OffSinceC()} {VersionC()}");
 // A change told late, after a newer one: it goes by the settings in force.
 var staleC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
 ((EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>)pluginC.GetType().GetProperty("ConfigurationChanged")!.GetValue(pluginC)!)(pluginC, staleC);
 Check("all off: a change told after a newer one: retirement goes by the settings in force", OffSinceC() == offSince, $"{OffSinceC()}");
+// A save whose write fails is in force all the same, told to no one: the hourly look notes it.
+var writtenC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
+File.Delete(unreadableFile);
+Directory.CreateDirectory(unreadableFile);
+var threwC = false;
+try
+{
+    ((IHasPluginConfiguration)pluginC).UpdateConfiguration(writtenC);
+}
+catch (Exception)
+{
+    threwC = true;
+}
+
+Directory.Delete(unreadableFile);
+serviceTypeC.GetMethod("Expire", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(serviceC, null);
+Check("all off: settings in force whose write failed: retirement has them within the hour", threwC && OffSinceC() is null, $"{threwC} {OffSinceC()}");
 await serviceC.StopAsync(default);
 ((IDisposable)serviceC).Dispose();
 

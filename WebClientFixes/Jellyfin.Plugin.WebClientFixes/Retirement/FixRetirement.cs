@@ -100,14 +100,21 @@ public sealed partial class FixRetirement
     }
 
     /// <summary>At start-up: an upgrade starts checks, a downgrade brings back fixes it no longer has, known fixes retire.</summary>
-    public void OnStartup(Version jellyfin, PluginConfiguration config)
+    /// <param name="jellyfin">The Jellyfin version running.</param>
+    /// <param name="config">The settings; null while their file can't be read: it goes by those it noted last, and <see cref="SwitchesChanged"/> tells it once they are.</param>
+    public void OnStartup(Version jellyfin, PluginConfiguration? config)
     {
         lock (_lock)
         {
             jellyfin = Normalize(jellyfin);
             _jellyfin = jellyfin;
             var now = _now();
-            NoteAllOffLocked(config, now); // first: what follows starts checks and ends those that ran out
+            if (config is not null)
+            {
+                NoteAllOffLocked(config, now); // first: what follows starts checks and ends those that ran out
+            }
+
+            var autoRetire = config?.AutoRetire ?? NotedOn(AutoRetireSwitch);
             var last = ParseVersion(_data.LastJellyfinVersion);
             var shown = Display(jellyfin);
             if (last is not null && jellyfin > last)
@@ -115,7 +122,7 @@ public sealed partial class FixRetirement
                 foreach (var info in _catalog)
                 {
                     var s = State(info.Id);
-                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && info.IsOn(config) && info.Checks != FixCatalog.None)
+                    if (s.Mode is FixMode.Active or FixMode.Checking && autoRetire && (config is null ? NotedOn(info.Id) : info.IsOn(config)) && info.Checks != FixCatalog.None)
                     {
                         SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix");
                     }
@@ -160,7 +167,7 @@ public sealed partial class FixRetirement
             {
                 var s = State(info.Id);
                 var fixedIn = Display(info.FixedIn);
-                if (fixedIn is not null && config.AutoRetire && jellyfin >= Normalize(info.FixedIn!) && s.FixedInApplied != fixedIn)
+                if (fixedIn is not null && autoRetire && jellyfin >= Normalize(info.FixedIn!) && s.FixedInApplied != fixedIn)
                 {
                     s.FixedInApplied = fixedIn;
                     if (s.Mode != FixMode.Retired)
@@ -173,7 +180,11 @@ public sealed partial class FixRetirement
 
             _data.LastJellyfinVersion = shown;
             ExpireLocked(now);
-            NoteSwitchesLocked(config, now);
+            if (config is not null)
+            {
+                NoteSwitchesLocked(config, now);
+            }
+
             Save();
         }
     }
@@ -218,7 +229,7 @@ public sealed partial class FixRetirement
 
         lock (_lock)
         {
-            if (_data.OffSince is not null || (_data.Switches.TryGetValue(info.Id, out var on) && !on))
+            if (_data.OffSince is not null || !NotedOn(info.Id))
             {
                 return true; // switched off: a page loaded before still runs it, and still reports
             }
@@ -501,6 +512,9 @@ public sealed partial class FixRetirement
         _data.OffSince = null;
         return true;
     }
+
+    // A switch as the settings last had it; one never noted is on, as its default is.
+    private bool NotedOn(string id) => !_data.Switches.TryGetValue(id, out var on) || on;
 
     private bool NoteSwitchesLocked(PluginConfiguration config, DateTime now)
     {

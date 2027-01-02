@@ -28,6 +28,7 @@ static class AllOffTests
         What();
         Waits();
         Edges();
+        Unread();
     }
 
     private static void Pass(int days) => now = now.AddDays(days);
@@ -125,6 +126,26 @@ static class AllOffTests
         // A check from 0.33, whose reason named its end.
         r = old("reason", "{\"LastJellyfinVersion\": \"12.5.0\", \"Fixes\": {\"wake-audio\": {\"Mode\": \"Checking\", \"Until\": \"2027-09-20T10:00:00Z\", \"Reason\": \"Jellyfin was upgraded from 12.4.0 to 12.5.0: checking whether it still needs this fix, until 2027-09-20 at the latest\"}}}");
         check("all off: a reason from before this version no longer names an end, which can move", Of(r, "wake-audio").Reason!.EndsWith("still needs this fix", StringComparison.Ordinal), Of(r, "wake-audio").Reason);
+    }
+
+    // The settings file can't be read as Jellyfin starts: the version is known all the same, and the switches are as noted last.
+    private static void Unread()
+    {
+        var config = new PluginConfiguration { WakeAudio = false };
+        var r = open("unread");
+        r.OnStartup(Before, config);
+        r.OnStartup(After, config);
+        Clean(r, "stale-player");
+        Pass(FixRetirement.WatchFor.Days + 1);
+        r = open("unread");
+        r.OnStartup(Later, null);
+        r.Expire();
+        check("settings unread at an upgrade: a watch that ran out starts again, a fix switched off isn't checked", Of(r, "stale-player").Mode == FixMode.Watching && Of(r, "wake-audio").Mode == FixMode.Active && Of(r, "native-subtitles").Mode == FixMode.Checking, $"{Of(r, "stale-player").Mode} {Of(r, "wake-audio").Mode}");
+        r = open("unread");
+        r.OnStartup(Before, null);
+        check("settings unread after going back to an older Jellyfin: the fix it needs is back on", Of(r, "stale-player").Mode == FixMode.Active && r.JellyfinVersion == "12.4.0", $"{Of(r, "stale-player").Mode} {r.JellyfinVersion}");
+        r.SwitchesChanged(config);
+        check("settings unread, then read: nothing else changes", Of(r, "stale-player").Mode == FixMode.Active && Of(r, "wake-audio").Mode == FixMode.Active, null);
     }
 
     // Enough clean passes, from an administrator, for the fix to be turned off and watched.

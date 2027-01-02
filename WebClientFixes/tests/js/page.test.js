@@ -211,7 +211,7 @@ run(async () => {
         s.sessions = [{}, { NowPlayingItem: { Name: 'a song' } }];
         use(false);
         await s.save();
-        check('all off: with something playing here, saved, it asks instead of reloading, in Jellyfin\'s dialog', last().UseFixes === false && s.reloads === 2 && s.questions.length === 1 && /playing something/.test(s.questions[0].text) && s.questions[0].confirmText === 'Reload now' && s.questions[0].cancelText === 'Later', s.reloads);
+        check('all off: with something playing here, saved, it asks instead of reloading, in Jellyfin\'s dialog', last().UseFixes === false && s.reloads === 2 && s.questions.length === 1 && /playing in this browser/.test(s.questions[0].text) && s.questions[0].confirmText === 'Reload now' && s.questions[0].cancelText === 'Later', s.reloads);
         s.questions[0].answer(false);
         check('all off: Later reloads nothing', s.reloads === 2);
         use(true);
@@ -247,10 +247,65 @@ run(async () => {
         await s.save();
         check('page: a save that fails says so, keeps the change unsaved, and reloads nothing', s.alerts.length === 1 && /couldn't be saved/.test(s.alerts[0]) && /Turns off when you save/.test(s.q('wcfUseFixesNote').innerHTML) && s.reloads === 4, s.alerts.join());
         s.w.ApiClient.updatePluginConfiguration = update;
+        // The answer of a save that reached the server is lost: put back and saved, the switch is written.
+        await wait(5);
+        s.w.ApiClient.updatePluginConfiguration = (id, c) => { server = { ...c }; return Promise.reject(new Error('lost')); };
+        await s.save();
+        s.w.ApiClient.updatePluginConfiguration = update;
+        use(true);
+        await s.save();
+        check('page: a save whose answer was lost, its switch put back and saved: written', server.UseFixes === true && s.reloads === 4 && s.alerts.length === 2, `${server.UseFixes} ${s.reloads}`);
+
+        // A save under way, a switch put back and Save pressed again: saved after it.
+        const slow = (reaches = true) => { let go; const gate = new Promise(r => { go = r; }); s.w.ApiClient.updatePluginConfiguration = (id, c) => { const answer = reaches && update(id, c); return gate.then(() => answer || update(id, c)); }; return () => { s.w.ApiClient.updatePluginConfiguration = update; go(); }; };
+        let go = slow();
+        set('FixPauseKey', false);
+        await s.save();
+        set('FixPauseKey', true);
+        await s.save();
+        go();
+        await wait(20);
+        check('page: a switch put back while its save is under way, and saved: both saves are made, in turn', server.FixPauseKey === true && s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), `${server.FixPauseKey} ${s.q('FixPauseKey').checked}`);
+        // Left and shown again before a save ends: what the server had before it isn't shown as a change.
+        go = slow(false);
+        set('FixPauseKey', false);
+        await s.save();
+        s.show();
+        await wait(20);
+        go();
+        await wait(20);
+        check('page: left and shown again while a save is under way: the switch shows what was saved', server.FixPauseKey === false && !s.q('FixPauseKey').checked && !/when you save/.test(s.said('pause-key')), s.said('pause-key'));
+        // Save pressed twice: one question.
+        s.sessions = null;
+        go = slow();
+        use(false);
+        await s.save();
+        await s.save();
+        go();
+        await wait(20);
+        check('all off: Save pressed twice: it asks once, and doesn\'t claim that something plays', s.questions.length === 5 && !/is playing something/.test(s.questions[4].text), s.questions.length);
+        // Jellyfin's late Stop can leave the server without what plays: this page's own player tells.
+        s.sessions = [{}];
+        s.w.document.body.insertAdjacentHTML('beforeend', '<audio class="mediaPlayerAudio" src="blob:x"></audio>');
+        use(true);
+        await s.save();
+        check('all off: a song plays here and the server doesn\'t know: it asks', s.reloads === 4 && s.questions.length === 6, `${s.reloads} ${s.questions.length}`);
+        s.w.document.querySelector('.mediaPlayerAudio').remove();
+        use(false);
+        await s.save();
+        // The status fails while all are off: how many stay on isn't known, that some do is.
+        const getStatus = s.w.ApiClient.getJSON;
+        s.w.ApiClient.getJSON = () => Promise.reject(new Error('500'));
+        s.q('wcfRefresh').click();
+        await wait(5);
+        check('all off: the status failed, the notice still says that some stay on', /except those that keep Jellyfin from deleting your files/.test(s.q('wcfAllOff').textContent), s.q('wcfAllOff').textContent);
+        s.w.ApiClient.getJSON = getStatus;
+        const before = s.reloads;
+        use(true);
         const left = s.save();
         s.w.document.querySelector('#WebClientFixesPage').classList.add('hide');
         await left;
-        check('all off: the page left before the save ended: saved, and nothing reloads', last().UseFixes === false && s.reloads === 4, s.reloads);
+        check('all off: the page left before the save ended: saved, and nothing reloads', last().UseFixes === true && s.reloads === before, s.reloads);
         s.w.close();
     }
     {
@@ -308,7 +363,9 @@ run(async () => {
         await wait(5);
         answers[4]({ FixPauseKey: false });
         await wait(5);
-        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 5 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.said('audio-fade'));
+        answers[5]({ ...s.saved[0] }); // asked for again once it was
+        await wait(5);
+        check('page: ...and settings asked for before the save was through don\'t put back what it changed', answers.length === 6 && s.saved[0].FixAudioFade === false && !s.q('FixAudioFade').checked && !/when you save/.test(s.status()), s.said('audio-fade'));
         s.w.close();
     }
     {
