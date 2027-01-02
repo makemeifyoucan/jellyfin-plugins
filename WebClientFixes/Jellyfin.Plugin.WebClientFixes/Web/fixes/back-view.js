@@ -5,7 +5,8 @@
 var placePressing = false; // a list's button pressed here, not by someone
 // Each /list page's list, by page (a WeakMap): { start, letter: where the page of results it shows starts, and the letter
 // it was asked with; step: what Next moves by; asked: how many times it asked; asking: Jellyfin's isLoading (list.js
-// 461, 506, 517); picked: a letter, Next or Previous was pressed by someone, and not answered yet }.
+// 461, 506, 517); restoring: what it asked for to be put back, while it is on its way; picked: a letter, Next or
+// Previous was pressed by someone, and not answered yet }.
 var placeLists = null;
 
 // ---- a list's page of results and letter
@@ -16,6 +17,8 @@ var placeLists = null;
 // restore due, each time it asks, what it shows is put right by what that says: another letter than the one it was left
 // with is pressed before its request, and Next or Previous, whose buttons that answer brings, before the answer is
 // drawn: then it is asked once more. The list is kept from asking at each press. So it is drawn once, where it was left.
+// Asking again meanwhile (a video just ended, emby-itemscontainer.js 240-248) it waits for that, then asks for itself:
+// where it was left, and as it is by then. Also once a tap has ended the restore; not for a letter picked.
 // A list is kept by its address alone (viewContainer.js 189-190): opened twice, both entries get the same page, maybe
 // on the other's page of results. Shown again so, it asks again.
 var LIST_TURNED = 'the page of results or letter it was left on';
@@ -29,20 +32,20 @@ function listBuilt(e) {
     // step: list.js reads it as the page is built (userSettings.js 522-528; 0, no pages, has no Next).
     var list = page.getElementsByClassName('itemsContainer')[0];
     var at = {
-        start: 0, letter: null, step: parseInt(userSetting('-libraryPageSize'), 10) || 100, asked: 0, asking: false, picked: false
+        start: 0, letter: null, step: parseInt(userSetting('-libraryPageSize'), 10) || 100, asked: 0, asking: false, restoring: null,
+        picked: false
     };
     placeLists.set(page, at);
     chainMethod(list, 'fetchData', function (ask) {
-        return function () {
-            var due = dueHere(), turn = at.asked + 1;
+        return function fetchData() {
+            if (at.restoring && !at.picked) {
+                return at.restoring.then(fetchData, fetchData);
+            }
+            var due = dueHere(), turn = ++at.asked;
             function latest() {
                 return turn === at.asked; // not asked for something else since
             }
             due = due && due.page === page ? due : null; // this page's. A list being left may ask, the address another's
-            if (due && due.list) {
-                return due.list; // asking twice at once: both are after where it was left
-            }
-            at.asked = turn;
             at.asking = true;
             var answers = (due ? askWhereLeft(due, page, list, at, ask, latest) : ask.call(list)).then(function (answer) {
                 if (latest()) {
@@ -56,12 +59,12 @@ function listBuilt(e) {
                 return answer;
             }).finally(function () {
                 at.asking = false;
-                if (due) {
-                    due.list = null;
+                if (at.restoring === answers) {
+                    at.restoring = null;
                 }
             });
             if (due) {
-                due.list = answers;
+                at.restoring = answers;
             }
             return answers;
         };
@@ -178,8 +181,9 @@ function turned(due, what) {
 // Home and the older libraries open on their first tab when they are built again, or on the one in their address or
 // settings. Jellyfin tells its own opening in two events at the tabs, which start that tab loading (emby-tabs.js): with a
 // restore due for another tab both are stopped on their way, and that one is picked instead, as a click would. An older
-// page is told as it shows (Live TV twice), so its tab is picked at its pageshow; Home after it, in the same step of the
-// script. Opening another than the first, the second event comes 120 ms after the first (emby-tabs.js 86-97, 261-265):
+// page is told as it shows (Live TV twice), so its tab is picked at its pageshow; Home after it. Each in the same step of
+// the script (viewContainer.js 101-118 and viewManager.js 147 wait for nothing in between), so no tap comes before the
+// pick. Opening another than the first, the second event comes 120 ms after the first (emby-tabs.js 86-97, 261-265):
 // stopped too, the restore over by then or not. What someone picks says which tab was open; an opening doesn't.
 var TAB_TURNED = 'the tab it was left on';
 var placeHeld = null; // an opening stopped, or two of the same tab: { tabs, tab, more: how many second events are to come }

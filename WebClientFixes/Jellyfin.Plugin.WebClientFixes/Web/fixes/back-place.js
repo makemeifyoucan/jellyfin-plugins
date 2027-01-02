@@ -256,7 +256,6 @@ function endPlace() {
         due.sizes.disconnect();
         due.changes.disconnect();
         hearPlace('removeEventListener');
-        pickLeftTab(due); // its opening stopped, and nothing opened yet
     }
 }
 
