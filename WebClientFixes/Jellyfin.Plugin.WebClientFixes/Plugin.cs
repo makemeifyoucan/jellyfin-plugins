@@ -25,8 +25,8 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// never through Jellyfin's: Jellyfin keeps one serializer per type name for the whole server, so with two copies of the
 /// plugin loaded (below) whichever copy asked second would fail to read the file and, failing, write over it with nothing.
 /// The settings are read once, as the plugin is created; a file that can't be read (another program holding it, say)
-/// gives the defaults, is left as it is and is read again a minute later, until it reads or the settings are saved (a
-/// save first reads it once more, and is refused if it now reads: what the page showed was the defaults).
+/// gives the defaults, is left as it is and is read again a minute later, until it reads or the settings are saved (the
+/// settings page has it read once more as it opens and saves).
 /// </para>
 /// <para>
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts (its Restart in the
@@ -47,7 +47,7 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// over it is safe.
 /// </para>
 /// </remarks>
-public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
+public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IHasPluginConfiguration
 {
     public const string PluginName = "Web Client Fixes";
 
@@ -240,6 +240,20 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     /// <summary>
+    /// Gets the settings as Jellyfin's settings API gives them (PluginsController.cs:167-172, v12.4), to the settings page as it
+    /// opens and again as it saves: a file that couldn't be read is read once more first, or the page would show the
+    /// defaults, and save them over what the user had.
+    /// </summary>
+    BasePluginConfiguration IHasPluginConfiguration.Configuration
+    {
+        get
+        {
+            ReadAgain(0);
+            return Configuration;
+        }
+    }
+
+    /// <summary>
     /// Takes new settings (the settings page's save). Saved first, with this copy's own serializer: when that fails, which the
     /// page then says, nothing has changed (Jellyfin's own puts them in force before it writes them, and then tells no one).
     /// </summary>
@@ -248,12 +262,6 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         ArgumentNullException.ThrowIfNull(configuration);
         var settings = (PluginConfiguration)configuration;
-        if (ReadAgain(0))
-        {
-            // The page that saves was filled with the defaults: they would be written over the user's settings.
-            throw new IOException("Web Client Fixes could read its settings file only now, and uses it. Nothing was saved: save again");
-        }
-
         lock (_settingsLock)
         {
             // They are the file's now: a read of the file under way has ended, and none starts again to replace them. In
@@ -306,36 +314,29 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         return new PluginConfiguration();
     }
 
-    // Reads the file again if it couldn't be read, at least so long ago. Returns whether it reads now.
-    private bool ReadAgain(long afterMs)
+    // Reads the file again if it couldn't be read, at least so long ago.
+    private void ReadAgain(long afterMs)
     {
         PluginConfiguration? settings;
         lock (_settingsLock)
         {
             if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < afterMs)
             {
-                return false; // read or saved meanwhile, or tried just now
+                return; // read or saved meanwhile, or tried just now
             }
 
-            if (TryRead(ConfigurationFilePath, out settings, out _))
-            {
-                Configuration = settings;
-                Volatile.Write(ref _unreadAt, 0);
-                _logger.LogInformation("Web Client Fixes read its settings file at last: its settings are in use now");
-            }
-            else
+            if (!TryRead(ConfigurationFilePath, out settings, out _))
             {
                 Volatile.Write(ref _unreadAt, Environment.TickCount64);
+                return;
             }
-        }
 
-        if (settings is null)
-        {
-            return false;
+            Configuration = settings;
+            Volatile.Write(ref _unreadAt, 0);
+            _logger.LogInformation("Web Client Fixes read its settings file at last: its settings are in use now");
         }
 
         ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement went by the switches it noted last (FixRetirement.OnStartup)
-        return true;
     }
 
     private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)

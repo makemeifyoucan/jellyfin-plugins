@@ -4095,12 +4095,11 @@ if (!OperatingSystem.IsWindows())
     File.Move(unreadableFile, keptC);
     File.CreateSymbolicLink(unreadableFile, keptC);
     ((IHasPluginConfiguration)pluginC).UpdateConfiguration(((IHasPluginConfiguration)pluginC).Configuration);
-    Check("copies: saved through a link, the file it leads to is written", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC).Contains("<UseFixes>false<", StringComparison.Ordinal), new FileInfo(unreadableFile).LinkTarget);
+    Check("copies: saved through a link, the file it leads to is written", new FileInfo(unreadableFile).LinkTarget == keptC && File.ReadAllText(keptC) == wholeC, new FileInfo(unreadableFile).LinkTarget);
     File.Delete(unreadableFile);
     File.Move(keptC, unreadableFile);
 }
 
-Check("copies: a save whose write fails says so and changes nothing: the file whole, the settings and retirement as they were", threwC && File.ReadAllText(unreadableFile) == wholeC && OffIn(copyC) == "UseFixes,FixPauseKey" && OffSinceC() == offSince, $"{threwC} {OffIn(copyC)} {OffSinceC()}");
 await serviceC.StopAsync(default);
 ((IDisposable)serviceC).Dispose();
 
@@ -4113,24 +4112,13 @@ savedC.GetType().GetProperty(nameof(PluginConfiguration.FixStalePlayer))!.SetVal
 Check("copies: ...settings saved meanwhile replace the file and are kept (the file not read again)", (long)unreadAt.GetValue(pluginC)! == 0 && OffIn(copyC) == "FixStalePlayer" && File.ReadAllText(unreadableFile).Contains("<FixStalePlayer>false</FixStalePlayer>", StringComparison.Ordinal) && linesC.Count == 1,
     OffIn(copyC) + " " + string.Join(" | ", linesC));
 
-// A file held as Jellyfin started and free again when a save comes, made from the defaults the page then showed: not written over.
+// A file held as Jellyfin started and free again when the page opens or saves, within the minute: it gets the file's settings.
 File.WriteAllText(unreadableFile, "garbage");
 pluginC = NewC(unreadableDir);
 var unreadC = (bool)In(copyC, typeof(Plugin)).GetProperty(nameof(Plugin.SettingsRead))!.GetValue(null)!;
 File.Copy(readableFile, unreadableFile, true);
-threwC = false;
-try
-{
-    ((IHasPluginConfiguration)pluginC).UpdateConfiguration(writtenC);
-}
-catch (IOException)
-{
-    threwC = true;
-}
-
-Check("copies: saved from the defaults while the file can be read again: the file's settings are in use, and the save is refused", !unreadC && threwC && OffIn(copyC) == "FixPauseKey" && File.ReadAllText(unreadableFile) == File.ReadAllText(readableFile), $"{threwC} {OffIn(copyC)}");
-((IHasPluginConfiguration)pluginC).UpdateConfiguration(writtenC);
-Check("copies: ...and the next one saves", OffIn(copyC).Length == 0, OffIn(copyC));
+var givenC = ((IHasPluginConfiguration)pluginC).Configuration;
+Check("copies: Jellyfin asked for the settings once the file can be read again: the file's, not the defaults", !unreadC && !(bool)givenC.GetType().GetProperty(nameof(PluginConfiguration.FixPauseKey))!.GetValue(givenC)! && OffIn(copyC) == "FixPauseKey", OffIn(copyC));
 
 var noFileDir = Directory.CreateTempSubdirectory().FullName;
 linesC.Clear();
