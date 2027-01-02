@@ -7492,10 +7492,10 @@ run(async () => {
         t.later(10 * 60000);
         await wait(1000);
         fail = 500;
-        castSend(subs, 'sessA', 'sessB', 'playpause', { book: 'book1', by: 'x1', paused: false });
+        castSend(subs, 'sessA', 'sessB', 'playpause', { book: 'book1', paused: false });
         await wait(3000);
         const told = castSent(t.calls, 'sessA').filter(m => m.refused);
-        check('cast there: a Play that goes on from elsewhere, refused: told', t.asked.length === 1 && told.length === 1 && told[0].refused.by === 'x1', { asked: t.asked.length, told });
+        check('cast there: a Play that goes on from elsewhere, refused: told', t.asked.length === 1 && told.length === 1, { asked: t.asked.length, told });
         t.w.close();
     }
     {
@@ -7510,30 +7510,26 @@ run(async () => {
         doc.querySelector('.abp-book [data-chapter="2"]').click();
         await wait(500);
         const gets = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length, before = gets();
-        const sent = castSent(calls, 'sessB').filter(m => m.op === 'play').pop(), by = sent && sent.by;
+        const sent = castSent(calls, 'sessB').filter(m => m.op === 'play').pop();
         const said = text => [...doc.querySelectorAll('.abp-toast')].filter(t => t.textContent.includes(text)).length;
-        // a start another page here asked for: that one's to tell
-        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { by: 'other', error: 'chapters-changed', changed: true, book: 'book1' } });
-        await wait(100);
-        const others = said('chapters have changed');
         // from another page there than the one followed, which was gone
-        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't2', book: null, refused: { by, error: 'chapters-changed', changed: true, book: 'book1' } });
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't2', book: null, refused: { error: 'chapters-changed', changed: true, book: 'book1' } });
         await wait(100);
         const why = said('chapters have changed');
         await wait(500);
         const again = gets() - before;
-        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { by, error: 'not-connected', book: 'book1' } });
-        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { by, error: null, book: 'book1' } });
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { error: 'not-connected', book: 'book1' } });
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { error: null, book: 'book1' } });
         await wait(100);
         const named = [said('Could not start playback on Chrome: it lost its connection to the server'), said('Could not start playback on Chrome')];
         await wait(16000);
-        check('cast: a start refused there: said here at once, with the device\'s name where it matters, and not again as "didn\'t start"', !!by && others === 0 && why === 1 && named.join() === '1,2' && said('didn\'t start') === 0,
-            { sent, others, why, named, later: said('didn\'t start') });
+        check('cast: a start refused there: said here at once, with the device\'s name where it matters, and not again as "didn\'t start"', !!sent && why === 1 && named.join() === '1,2' && said('didn\'t start') === 0,
+            { sent, why, named, later: said('didn\'t start') });
         check('cast: ... chapters that changed: the book is loaded again here', again >= 1, again);
         // The refusal of an earlier Play, as a later one waits: the later one's own "didn't start" still comes.
         doc.querySelector('.abp-book [data-chapter="2"]').click();
         await wait(300);
-        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { by, error: null, book: 'book2' } });
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null, refused: { error: null, book: 'book2' } });
         await wait(16000);
         check('cast: a refusal of another book\'s start: the one asked for since is still told when it doesn\'t start', said('didn\'t start') === 1, said('didn\'t start'));
         w.close();
@@ -7556,9 +7552,15 @@ run(async () => {
         there(B1);
         await waitFor(() => hellosTo(calls, 'sessB') > n, 12000);
         report('t1', 'book1'); // one still open there, and the first to answer, makes no difference
+        there(A1);
+        await wait(1500);
+        there(B1); // that book again, in a page that was loaded since
+        await waitFor(() => hellosTo(calls, 'sessB') > n + 1, 12000);
+        there(B2); // on to its next file as the answer comes
+        await wait(1500);
         report('t2', 'book2');
         await wait(500);
-        check('cast: another book in a page loaded again there: shown, not the one of the page that is gone', hellosTo(calls, 'sessB') === n + 1 && title() !== before, [hellosTo(calls, 'sessB') - n, before, title()]);
+        check('cast: another book in a page loaded again there: asked about each time it plays, and shown, not the one of the page that is gone', hellosTo(calls, 'sessB') === n + 2 && title() !== before, [hellosTo(calls, 'sessB') - n, before, title()]);
         w.close();
     }
 
@@ -7679,6 +7681,41 @@ run(async () => {
         await wait(1500);
         const last = castSent(calls, 'sessA').pop();
         check('cast there: a book told of for a page that is gone: told as it stops too', told.length > 0 && told[0].gone === 'gone' && told[0].book === 'book1' && last.book === null, { told, last });
+        w.close();
+    }
+    {
+        // ... what the last remote was told doesn't count for the next: a pause told before it left, the book played on
+        // since, and the next one told of it for a page that is gone. Its pause is told too
+        const subs = [];
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        const a = await addAudio(w, A1, 5 * 60);
+        await wait(1000);
+        castSend(subs, 'sessA', 'sessB', 'hello', {});
+        await wait(300);
+        a.pause();
+        await wait(1000);
+        castSend(subs, 'sessA', 'sessB', 'bye', {});
+        a.play();
+        await wait(1500);
+        const n = castSent(calls, 'sessA').length;
+        castSend(subs, 'sessA', 'sessB', 'hello', { tab: 'gone', picked: false });
+        await wait(810);
+        a.pause();
+        await wait(1000);
+        const r = castSent(calls, 'sessA').slice(n);
+        check('cast there: a pause like the last one the remote before was told of: told', r.length === 2 && r[0].paused === false && r[1].paused === true, r);
+        w.close();
+    }
+    {
+        // ... a start pressed on the device itself and refused: its remotes are told too
+        const subs = [];
+        const { w, doc, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __play: () => Promise.reject({ status: 500 }) });
+        castSend(subs, 'sessA', 'sessB', 'hello', {});
+        await wait(500);
+        await playFromLibrary(doc, 'book2');
+        await wait(1000);
+        const told = castSent(calls, 'sessA').filter(m => m.refused);
+        check('cast there: a start pressed there and refused: told', told.length === 1 && told[0].refused.book === 'book2', told);
         w.close();
     }
     {
