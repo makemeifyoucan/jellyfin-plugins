@@ -3139,7 +3139,7 @@ await PluginScriptsTests.Run((name, ok, detail) => Check(name, ok, detail), id =
 
 // ---------------- late-stop on the server: the next item, cleared by a transcoded item's late Stop, put back
 await LateStopTests.Run((name, ok, detail) => Check(name, ok, detail), name => Retirement(name), id => RetiredByJellyfin(id), () => now = now.AddDays(1));
-AllOffTests.Run((name, ok, detail) => Check(name, ok, detail), (name, clock) => Retirement("alloff-" + name, clock: clock));
+AllOffTests.Run((name, ok, detail) => Check(name, ok, detail), (name, clock) => Retirement("alloff-" + name, clock: clock), dir);
 LongIdTests.Run((name, ok, detail) => Check(name, ok, detail), Retirement("late-stop"));
 
 // ---------------- app-script-cache on the server: the Android app's main script request with a new URL at every start
@@ -3517,13 +3517,17 @@ favSessions.Remove(tablet);
 Check("0.17.1 favorite: a favourite set for a song another user plays: not remembered, nothing done", notTheirs && fav.IsFavorite(listener, song5) && FavStepped() == 2);
 
 // All fixes off: the bug, and what was remembered is forgotten.
-fav.MarkFavorite(listener, song5, true);
+var song5a = Guid.NewGuid();
+var play5a = new Playback(fav, listener, phone, song5a);
+fav.MarkFavorite(listener, song5a, true);
+var remembered = favService.Remembered;
 cfg.UseFixes = false;
+play5a.Stop();
 var song5b = Guid.NewGuid();
 var play5b = new Playback(fav, listener, phone, song5b);
 fav.MarkFavorite(listener, song5b, true);
 play5b.Progress(10);
-Check("favorite: all fixes off: left alone, nothing remembered", !fav.IsFavorite(listener, song5b) && favService.Remembered == 0 && FavStepped() == 2);
+Check("favorite: all fixes off: left alone, and what was remembered forgotten", remembered == 1 && !fav.IsFavorite(listener, song5b) && favService.Remembered == 0 && FavStepped() == 2);
 cfg.UseFixes = true;
 Saves();
 
@@ -4009,11 +4013,32 @@ var beforeMinute = OffIn(copyC);
 var unreadAt = In(copyC, typeof(Plugin)).GetField("_unreadAt", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
 var toldC = new List<MediaBrowser.Model.Plugins.BasePluginConfiguration>();
 pluginC.GetType().GetProperty("ConfigurationChanged")!.SetValue(pluginC, new EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>((_, c) => toldC.Add(c)));
+// Retirement, in a server whose fixes were all off before it stopped: the defaults don't turn them on.
+var offSince = new DateTime(2027, 1, 5, 9, 0, 0, DateTimeKind.Utc);
+var retireFileC = Path.Combine(unreadableDir, "retirement.json");
+File.WriteAllText(retireFileC, "{\"LastJellyfinVersion\": \"12.4.0\", \"OffSince\": \"2027-01-05T09:00:00Z\"}");
+File.WriteAllText(unreadableFile, File.ReadAllText(readableFile).Replace("<UseFixes>true<", "<UseFixes>false<", StringComparison.Ordinal));
+var (retireTypeC, serviceTypeC, logTypeC) = (In(copyC, typeof(FixRetirement)), In(copyC, typeof(RetirementService)), In(copyC, typeof(FixLog)));
+var retireC = Activator.CreateInstance(retireTypeC, retireFileC, NullLogger.Instance, (Func<DateTime>)(() => now), null)!;
+var serviceC = (Microsoft.Extensions.Hosting.IHostedService)Activator.CreateInstance(serviceTypeC, retireC, Activator.CreateInstance(logTypeC, NullLogger.Instance, null, (Func<string?>)(() => null)),
+    Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersion" ? new Version(12, 5, 0) : null), LoggerFor(serviceTypeC, new List<string>()))!;
+DateTime? OffSinceC() => (DateTime?)retireTypeC.GetProperty(nameof(FixRetirement.OffSince))!.GetValue(retireC);
+string VersionC() => (string)retireTypeC.GetProperty(nameof(FixRetirement.JellyfinVersion))!.GetValue(retireC)!;
+await serviceC.StartAsync(default);
+var waitedC = OffSinceC() == offSince && VersionC() == "12.4.0";
 unreadAt.SetValue(pluginC, (long)unreadAt.GetValue(pluginC)! - 61_000); // a minute later
 Check("copies: ...read again a minute later, once it can be: its settings, and said so",
-    beforeMinute.Length == 0 && OffIn(copyC) == "FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
+    beforeMinute.Length == 0 && OffIn(copyC) == "UseFixes,FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
     beforeMinute + " " + string.Join(" | ", linesC));
 Check("copies: ...and told as a save is, once: retirement knew only the defaults", toldC.Count == 1 && ReferenceEquals(toldC[0], ((IHasPluginConfiguration)pluginC).Configuration), $"{toldC.Count}");
+
+Check("all off: settings that can't be read at start-up: retirement waits for them, the fixes still off since then", waitedC && OffSinceC() == offSince && VersionC() == "12.5.0", $"{waitedC} {OffSinceC()} {VersionC()}");
+// A change told late, after a newer one: it goes by the settings in force.
+var staleC = (MediaBrowser.Model.Plugins.BasePluginConfiguration)Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
+((EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration>)pluginC.GetType().GetProperty("ConfigurationChanged")!.GetValue(pluginC)!)(pluginC, staleC);
+Check("all off: a change told after a newer one: retirement goes by the settings in force", OffSinceC() == offSince, $"{OffSinceC()}");
+await serviceC.StopAsync(default);
+((IDisposable)serviceC).Dispose();
 
 File.WriteAllText(unreadableFile, "garbage");
 linesC.Clear();

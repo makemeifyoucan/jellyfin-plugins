@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Configuration;
 using Jellyfin.Plugin.WebClientFixes.Web;
@@ -46,6 +47,9 @@ public sealed class FixRetirement
     private const string OneUser = "without an administrator's report or a second user's";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
+
+    // Up to 0.33 the reason of a check or a watch named its end, which moves while all fixes are off: Until has it.
+    private static readonly Regex EndInReason = new(@",? until \d{4}-\d\d-\d\d( at the latest)?$", RegexOptions.CultureInvariant);
 
     private readonly object _lock = new();
     private readonly string _path;
@@ -615,7 +619,18 @@ public sealed class FixRetirement
             s.Trusted = false;
         }
 
-        _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}{End}: {Reason}", info.Name, mode, until is null ? string.Empty : $" until {until:yyyy-MM-dd} at the latest", reason);
+        if (until is null)
+        {
+            _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}: {Reason}", info.Name, mode, reason);
+        }
+        else if (_data.OffSince is not null)
+        {
+            _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}, waiting until the fixes are on again: {Reason}", info.Name, mode, reason);
+        }
+        else
+        {
+            _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode} until {Until:yyyy-MM-dd} at the latest: {Reason}", info.Name, mode, until, reason);
+        }
     }
 
     // A fix switched on: as retirement has it, or Active while automatic retirement is off.
@@ -645,6 +660,10 @@ public sealed class FixRetirement
             s.CleanDays ??= new();
             s.LastCleanByDevice ??= new();
             s.Users ??= new();
+            if (s.Mode is FixMode.Checking or FixMode.Watching && s.Reason is not null)
+            {
+                s.Reason = EndInReason.Replace(s.Reason, string.Empty);
+            }
         }
 
         return data;

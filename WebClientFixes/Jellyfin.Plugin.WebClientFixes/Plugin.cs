@@ -91,6 +91,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// </summary>
     public static PluginConfiguration Config => Instance?.Settings ?? Defaults;
 
+    /// <summary>Gets a value indicating whether <see cref="Config"/> gives the real settings, not the defaults for a file that can't be read yet.</summary>
+    public static bool SettingsRead => Instance is not { } plugin || Volatile.Read(ref plugin._unreadAt) == 0;
+
     /// <summary>Gets a value indicating whether this copy of the plugin stands aside for another that Jellyfin runs (see the remarks on <see cref="Plugin"/>).</summary>
     public static bool StandsAside => Instance is { } plugin && !plugin.IsCurrent;
 
@@ -269,7 +272,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         if (settings is not null)
         {
-            ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement noted the defaults at start-up
+            ConfigurationChanged?.Invoke(this, settings); // as a save does: retirement waits for it (RetirementService)
         }
     }
 

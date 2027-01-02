@@ -557,13 +557,14 @@ they are on again.
 
 - **Who changes, and when.** What the server does stops or starts at once. The page where the change is saved reloads by
   itself, off and on; every other device, browser and tab is left alone, whoever is signed in there, and changes at its
-  next page load. With Jellyfin's playing bar showing on the page that would reload, it asks first (*Reload now*,
-  *Later*), since a reload stops what plays. A page left before the save ended isn't reloaded.
+  next page load. When the server has this browser playing something (or doesn't answer), the page asks first (*Reload
+  now*, *Later*), since a reload stops what plays; *Reload now* saves the switches changed since. A page left before the save ended isn't reloaded.
 - **What stays on:** the fixes that keep Jellyfin from deleting the user's files (`delete-folder`, `transcode-folder` and
   `cache-folder`; `ProtectsFiles` in `Fixes.cs`). They act on the server alone, and their own switches turn them off.
 - **Checks and watches wait**, since no device watches for the bugs: reports from pages loaded before aren't counted, none
   ends, and on again each ends as much later as it waited (`OffSince` in `retirement.json`). One that a Jellyfin upgrade
-  starts meanwhile has its full 30 days from when the fixes are on again.
+  starts meanwhile has its full 30 days from when the fixes are on again. While the settings file can't be read, retirement
+  is told nothing (`RetirementService`), so the defaults don't end the wait.
 - **In the code:** `PluginConfiguration.EnabledFixes` gives the page no fix, so nothing is added to it, and
   `FixRetirement.ModeNow`, which every fix on the server asks before it acts, gives null. A fix that hooks
   every request reads its switch and `UseFixes` first (`parental-refusal`), which costs less.

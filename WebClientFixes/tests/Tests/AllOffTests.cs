@@ -12,12 +12,19 @@ static class AllOffTests
 
     private static Action<string, bool, string?> check = null!;
     private static Func<string, FixRetirement> open = null!;
+    private static Func<string, string, FixRetirement> old = null!;
     private static DateTime now = new(2027, 5, 1, 10, 0, 0, DateTimeKind.Utc);
 
-    public static void Run(Action<string, bool, string?> checks, Func<string, Func<DateTime>, FixRetirement> retirement)
+    public static void Run(Action<string, bool, string?> checks, Func<string, Func<DateTime>, FixRetirement> retirement, string dir)
     {
         check = checks;
         open = name => retirement(name, () => now);
+        old = (name, file) =>
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(dir, "alloff-" + name)).FullName;
+            File.WriteAllText(Path.Combine(folder, "retirement.json"), file);
+            return open(name);
+        };
         What();
         Waits();
         Edges();
@@ -112,6 +119,10 @@ static class AllOffTests
         Pass(60);
         config.UseFixes = true;
         r.OnStartup(After, config);
+        // A check from 0.33, whose reason named its end.
+        r = old("reason", "{\"LastJellyfinVersion\": \"12.5.0\", \"Fixes\": {\"wake-audio\": {\"Mode\": \"Checking\", \"Until\": \"2027-09-20T10:00:00Z\", \"Reason\": \"Jellyfin was upgraded from 12.4.0 to 12.5.0: checking whether it still needs this fix, until 2027-09-20 at the latest\"}}}");
+        check("all off: a reason from before this version no longer names an end, which can move", Of(r, "wake-audio").Reason!.EndsWith("still needs this fix", StringComparison.Ordinal), Of(r, "wake-audio").Reason);
+        r = open("stopped");
         check("all off: on again in the file while Jellyfin was stopped: the checks go on, none ended", r.OffSince is null && Of(r, "wake-audio").Mode == FixMode.Checking, $"{Of(r, "wake-audio").Mode}");
     }
 
