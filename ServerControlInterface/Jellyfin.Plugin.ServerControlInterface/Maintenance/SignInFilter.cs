@@ -17,8 +17,9 @@ using Microsoft.AspNetCore.Mvc.Filters;
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
 /// <summary>
-/// While maintenance mode is on, gives no sign-in to anyone but an administrator. It sits on Jellyfin's own sign-in
-/// actions, so it goes by the request as Jellyfin read it, and by the user Jellyfin answers with. Should it ever miss one,
+/// While maintenance mode is on, gives no sign-in to anyone but an administrator. It sits on the actions that answer with
+/// a sign-in, Jellyfin's own and other plugins', so it goes by the request as Jellyfin read it, and by the user in the
+/// answer. Should it ever miss one,
 /// little is lost: the gate (<see cref="MaintenanceStartupFilter"/>) refuses what is asked with that sign-in. With
 /// maintenance off, a sign-in costs one check of a flag, and no other action has the filter.
 /// </summary>
@@ -72,7 +73,8 @@ public sealed class SignInFilter : IAsyncActionFilter
     //   maintenance off.
     private async Task<IActionResult?> AnswerAsync(ActionExecutingContext context)
     {
-        // Another plugin's sign-in is its own to check (it can ask for a code too), and judged by its answer.
+        // Another plugin's sign-in is its own to check (it can ask for a code too), and judged by its answer: nothing tells
+        // whose it is before. A viewer's has then ended the sign-in that device had, as Quick Connect's has.
         var asks = context.HttpContext.Request;
         if (!MaintenanceRules.IsSignIn(asks.Method, asks.Path))
         {

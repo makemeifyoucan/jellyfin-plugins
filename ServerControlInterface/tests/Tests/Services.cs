@@ -264,7 +264,7 @@ static class Services
         var seen = await asked;
         check("maint: while a save is under way, requests are still checked and refused", answered && seen is { IsOn: true, Let: false, Message: "Back soon" }, $"{answered} {seen}");
         check("maint: a save under way isn't told as one that failed, and is told as under way once it takes long",
-            seen.Unsaved is null && late?.Contains("is still being saved. A restart waits for that; a crash or a power cut before then turns it off", StringComparison.Ordinal) == true && line.Unsaved?.Contains("couldn't be saved: a restart turns it off", StringComparison.Ordinal) == true,
+            seen.Unsaved is null && late?.Contains("is still being saved. Jellyfin waits for that as it stops, but a crash before then, or a container stopped with too little time, turns it off", StringComparison.Ordinal) == true && line.Unsaved?.Contains("couldn't be saved: a restart turns it off", StringComparison.Ordinal) == true,
             $"{seen.Unsaved} / {late} / {line.Unsaved}");
 
         check("maint: ...and the viewers, refused from then on, are told at once", toldMeanwhile == "one,two", toldMeanwhile);

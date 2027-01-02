@@ -113,9 +113,9 @@ public static class MaintenanceRules
     /// <item>The stream of its item (<see cref="StreamItem"/>) with such a sign-in, from wherever. A stream names no device: a
     /// Chromecast's comes with the token alone, that of the phone that started it, and Jellyfin takes it for the phone (its
     /// AuthorizationContext.cs:146-148 in 12.4). So the phone itself passes for that stream, and nothing else.</item>
-    /// <item>The stream of its item that names its playback, with any sign-in of its user's. The address holds the
-    /// PlaySessionId that the device reports (12.4's StreamInfo.cs:1026-1030), and the device can report with another sign-in
-    /// than its stream began with.</item>
+    /// <item>The stream of its item that names its playback, with any sign-in of its user's. A converted stream's address
+    /// holds the PlaySessionId that the device reports (12.4's StreamInfo.cs:1026-1030), and a phone or browser can speak to
+    /// a Chromecast between its stream's beginning and the report of it.</item>
     /// <item>Its progress reports, with any sign-in of its user's. A Chromecast takes the token of whatever phone or browser
     /// spoke to it last (jellyfin-chromecast's maincontroller.ts:311), and a browser speaks to it as it opens Jellyfin.
     /// Refused, its reports would lose the place, and Jellyfin would take the item as ended. They only write that user's own

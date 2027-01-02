@@ -12,10 +12,9 @@ namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 /// device and user that a request names, so it is read where Jellyfin is told of the playback: each report (a start, and
 /// progress every few seconds) comes with the token of the sign-in that plays. A Chromecast's too: it reports as a device
 /// of its own, with the token of the phone or browser that spoke to it last (jellyfin-chromecast's maincontroller.ts:311),
-/// so a session can have several for one item. Noted with maintenance mode off as well, so that turning it on finds them, and
-/// forgotten as the playback ends.
+/// so a session can have several for one item. Noted with maintenance mode off as well, so that turning it on finds them.
 /// </summary>
-public sealed class PlayingSignIns : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>, IEventConsumer<PlaybackStopEventArgs>
+public sealed class PlayingSignIns : IEventConsumer<PlaybackStartEventArgs>, IEventConsumer<PlaybackProgressEventArgs>
 {
     private readonly MaintenanceService _maintenance;
     private readonly IHttpContextAccessor _requests;
@@ -29,16 +28,6 @@ public sealed class PlayingSignIns : IEventConsumer<PlaybackStartEventArgs>, IEv
     public Task OnEvent(PlaybackStartEventArgs eventArgs) => NoteAsync(eventArgs);
 
     public Task OnEvent(PlaybackProgressEventArgs eventArgs) => NoteAsync(eventArgs);
-
-    public Task OnEvent(PlaybackStopEventArgs eventArgs)
-    {
-        if (eventArgs.Session is { } session)
-        {
-            _maintenance.ForgetSignIns(session);
-        }
-
-        return Task.CompletedTask;
-    }
 
     // Jellyfin's events are raised while it handles the report's request (12.4's SessionManager.cs, OnPlaybackStart and
     // OnPlaybackProgress). Between reports it raises progress of its own (IsAutomated), which no request asked for.
@@ -54,7 +43,7 @@ public sealed class PlayingSignIns : IEventConsumer<PlaybackStartEventArgs>, IEv
         if (Of(who, "Token") is { Length: > 0 } token && Guid.TryParse(Of(who, "UserId"), out var userId)
             && userId == session.UserId && Of(who, "DeviceId") == session.DeviceId && Of(who, "Client") == session.Client)
         {
-            _maintenance.NoteSignIn(session, token, report.PlaySessionId);
+            _maintenance.NoteSignIn(session, token, report.PlaySessionId, report is PlaybackStartEventArgs);
         }
 
         return Task.CompletedTask;

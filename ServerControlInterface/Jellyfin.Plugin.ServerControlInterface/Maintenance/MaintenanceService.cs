@@ -112,8 +112,18 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     /// <summary>Whether a sign-in of this user's is refused. Asked once it is known whose it is: that can take seconds.</summary>
     public bool Refuses(User? user) => IsOn && !IsAdministrator(user);
 
-    /// <summary>A session reported its playback with this token: the sign-in it plays with (<see cref="PlayingSignIns"/>).</summary>
-    public void NoteSignIn(SessionInfo session, string token, string? playSessionId)
+    /// <summary>
+    /// A session reported its playback with this token: one that it plays with (<see cref="PlayingSignIns"/>). They are
+    /// gathered from the item's start, and only then: of a playback that was under way as Jellyfin itself started, say, the
+    /// sign-in its stream began with can be another than those it reports with since. A new start begins anew (the same item
+    /// again can be another sign-in's), one told again doesn't: a Chromecast tells it each time it goes on after a pause
+    /// (jellyfin-chromecast's maincontroller.ts:248).
+    /// </summary>
+    /// <param name="session">The session.</param>
+    /// <param name="token">The token its report came with.</param>
+    /// <param name="playSessionId">The playback it names, or null.</param>
+    /// <param name="starts">Whether it is the report of a start.</param>
+    public void NoteSignIn(SessionInfo session, string token, string? playSessionId, bool starts)
     {
         lock (_lock)
         {
@@ -122,24 +132,22 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 return;
             }
 
-            if (!_signIns.TryGetValue(session, out var signIns) || signIns.ItemId != item.Id)
+            var signIns = SignInsOf(session, item.Id);
+            if (starts && (signIns is null || string.IsNullOrEmpty(playSessionId) || signIns.PlaySessionId != playSessionId))
             {
                 _signIns.AddOrUpdate(session, signIns = new SignIns(item.Id, []));
             }
 
-            signIns.Tokens.Add(token);
-            signIns.PlaySessionId = playSessionId;
+            if (signIns is not null)
+            {
+                signIns.Tokens.Add(token);
+                signIns.PlaySessionId = playSessionId;
+            }
         }
     }
 
-    /// <summary>A session's playback ended: the same item played again can be another sign-in's.</summary>
-    public void ForgetSignIns(SessionInfo session)
-    {
-        lock (_lock)
-        {
-            _signIns.Remove(session);
-        }
-    }
+    // Under the lock. Null while its item's start wasn't told.
+    private SignIns? SignInsOf(SessionInfo session, Guid itemId) => _signIns.TryGetValue(session, out var noted) && noted.ItemId == itemId ? noted : null;
 
     public MaintenanceLine Line()
     {
@@ -259,7 +267,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         {
             if (s.NowPlayingItem is { } item && !string.IsNullOrEmpty(s.DeviceId))
             {
-                var signIns = _signIns.TryGetValue(s, out var noted) && noted.ItemId == item.Id ? noted : null;
+                var signIns = SignInsOf(s, item.Id);
                 finishing.Add(new FinishingDevice
                 {
                     DeviceId = s.DeviceId,
@@ -406,7 +414,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         var change = $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change ";
         return failed
             ? (change + $"couldn't be saved: a restart {undone}. The server's log says why.", false, now.ChangedUtc)
-            : (change + $"is still being saved. A restart waits for that; a crash or a power cut before then {undone}.", true, now.ChangedUtc);
+            : (change + $"is still being saved. Jellyfin waits for that as it stops, but a crash before then, or a container stopped with too little time, {undone}.", true, now.ChangedUtc);
     }
 
     private MaintenanceState Copied()

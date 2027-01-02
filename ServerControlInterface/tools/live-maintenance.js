@@ -208,7 +208,7 @@ async function setUp(admin) {
         const phones = [await streamOf(items[1], phone), await raw('GET', '/UserViews', { device: 'Viewer phone', token: phone }).then(r => r.status)];
         check('finish: nothing else of that phone\'s does', phones.join() === '403,403', phones.join());
         // Its stream can carry a sign-in that it hasn't reported with since Jellyfin started; it names the playback
-        // (12.4's StreamInfo.cs:1026-1030).
+        // (12.4's StreamInfo.cs:1026-1030, for a converted one; asked unconverted here, so that nothing is).
         const named = [await streamOf(items[0], viewerToken, 'sci-live-cast'), await streamOf(items[1], viewerToken, 'sci-live-cast'), await streamOf(items[0], viewerToken, 'another')];
         check('finish: its stream passes with another of the viewer\'s sign-ins when it names the playback, and no other does', named.join() === '200,403,403', named.join());
         // A browser that speaks to the Chromecast since: its reports carry that one's token (jellyfin-chromecast's maincontroller.ts:311).
