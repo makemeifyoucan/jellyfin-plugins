@@ -40,9 +40,9 @@
 //    four clicks went back two songs. And while a song loads they may take the song before back to its start instead
 //    (5 s into it, or first in the queue), or count a second click twice (nothing in the player). So a third click, and
 //    any while a pressed one's song loads, is one Previous here, whatever the buttons make of it.
-// 7. Once what loads waits for the server to come back (server-wait), nothing is counted: a press picks the entry beside
-//    it, which waits in its place. But one that Jellyfin takes to the very entry that waits goes on to it, and only asks
-//    again, unless that entry was picked: a Previous here, a Next in server-wait.
+// 7. Once what loads waits for the server to come back (server-wait), a press counts as any, and the server is asked at
+//    once. But the one that Jellyfin takes to the very entry that waits only asks again (asksAgain): a Previous goes on to
+//    Jellyfin, a Next to server-wait.
 // A play of the load's player that fails forgets what is owed too: Jellyfin announces it as a start all the same (2774
 // to 2777) and handles the failure 100 ms later (2778 to 2783), and a press carried out meanwhile would run into that.
 // Two are owed at most (NEXTS_OWED_AT_MOST), either way: a further one during the load is dropped. A key held down
@@ -82,21 +82,18 @@ function placeLoading(queue) {
 
 // Rules 2, 5 and 7: a press kept back (step: 1 for Next, -1 for Previous), or Jellyfin's own Next (own), while the song
 // at loading loads.
-function keepNext(pm, loading, step, own) {
+function keepNext(queue, loading, step, own) {
     if (own || nextLoad.own) {
         nextLoad.own = false;
         applied('next-twice', 'left out a second ask for the song already on its way as the one before it ended');
         return;
     }
-    var queue = pm._playQueueManager, list = queue.getPlaylist(), owed = nextsOwed + step, place = loading + owed;
-    if (place < 0 || (place >= list.length && queue.getRepeatMode() !== 'RepeatAll')) {
-        return;
+    var owed = nextsOwed + step, place = loading + owed;
+    if (place >= 0 && (place < queue.getPlaylist().length || queue.getRepeatMode() === 'RepeatAll') && Math.abs(owed) <= NEXTS_OWED_AT_MOST) {
+        nextsOwed = owed;
     }
     if (moveWaits()) {
-        pm.setCurrentPlaylistItem(list[place % list.length].PlaylistItemId, nextLoad.player);
-        applied('next-twice', 'picked the song beside the one that waited for the server');
-    } else if (Math.abs(owed) <= NEXTS_OWED_AT_MOST) {
-        nextsOwed = owed;
+        heldMove.ask();
     }
 }
 
@@ -126,7 +123,7 @@ function nextTwiceAsk(pm, name, args) {
         if (from === nextLoad.from) {
             var kept = bug('next-twice', 'a press while the next song loaded would have counted from the song before');
             if (kept) {
-                keepNext(pm, loading, step, own);
+                keepNext(queue, loading, step, own);
             }
             return kept;
         }

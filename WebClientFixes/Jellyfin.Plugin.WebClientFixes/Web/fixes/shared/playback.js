@@ -415,10 +415,10 @@ function moveWaits() {
     return !!heldMove && !!heldMove.ask;
 }
 
-// Whether a press (as above) is no more than a second ask for what waits so. One after an entry picked in the queue is for
-// the entry beside it (next-twice).
+// Whether a press (as above) is no more than a second ask for what waits so. One after an entry picked in the queue, or after
+// presses counted from what waits, is for the entry beside that (next-twice).
 function asksAgain(pm, method, asked) {
-    return moveWaits() && !(nextLoad && nextLoad.pick) && queueItemAsked(pm, method, asked) === heldMove.item;
+    return moveWaits() && !nextsOwed && !(nextLoad && nextLoad.pick) && queueItemAsked(pm, method, asked) === heldMove.item;
 }
 
 // A Next or Previous (method) of the script's own: no press of the user's, so what early-pause keeps stands.
