@@ -49,7 +49,7 @@ run(async () => {
 
     // ---- the tests that need it ----
 
-    const RUNS_GIT = /'(?:git|build\.sh)'|build-lock\.sh|live-server\.sh|dev-check\.sh|npm-install\.sh|check-moves\.sh|security-diff\.sh/;
+    const RUNS_GIT = /'(?:git|build\.sh)'|build-lock\.sh|live-server\.sh|dev-check\.sh|npm-install\.sh|check-moves\.sh/;
     const files = fs.readdirSync(__dirname).filter((f) => f.endsWith('.test.js'));
     const code = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8').replace(/^\s*\/\/.*$/gm, '');
     const need = files.filter((f) => RUNS_GIT.test(code(f)));

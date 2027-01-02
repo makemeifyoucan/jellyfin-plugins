@@ -66,15 +66,18 @@ For code, tests, tools and docs alike:
 
 Once per release, when the plugin's C# changed since the last one: `/security-review`, after `/simplify` and before
 round 1, so that every round and the live checks see its fixes, and none comes after the final build.
-- The command reads what the branch has and `origin/HEAD` doesn't, and most of what a release ships is on `main`
-  already. So first run `tools/security-diff.sh <Folder> last`: it makes a copy of the repository in which the command
-  reads the plugin's C# since the last release's security review, what that release's rounds changed after it included.
-  Before a plugin's first security review, give the last release's tag in place of `last`, or `none` before its first
-  release. Exit code 3 says none changed: no security review.
-- It starts agents of its own, which is fine here. Class, confirm and fix its findings as a round's, in the checkout,
-  not in the copy. It isn't run again on the fixes: round 1 reads them.
-- The manifest commit's message takes the line the script prints, `Security-Reviewed: <Folder> <commit>`, as `last`
-  goes by it.
+- The command shows what the branch has and `origin/HEAD` doesn't, and most of what a release ships is on `main`
+  already. So its sub-task reads this diff in place of the one shown, saved to a file:
+  `git diff <from> HEAD -- ':(glob)<Folder>/Jellyfin.Plugin.<Folder>/**/*.cs'`. An empty one means no security review.
+  One over 200 KB goes to several sub-tasks, a few files each, every file to one of them. (The command stops when
+  `origin/HEAD` isn't set: `git remote set-head origin main`.)
+- `<from>` is the commit the last release's security review read, so that what that release's rounds changed after it is
+  read now: `git log -1 --format=%B --grep='^Security-Reviewed: <Folder> '` names it (in a whole history: `git fetch
+  --unshallow` first). Before a plugin's first security review, the last release's tag; before its first release, the
+  empty tree (`git hash-object -t tree /dev/null`).
+- This release's goes in the manifest commit's message: `Security-Reviewed: <Folder> <the HEAD it read>`.
+- The command starts agents of its own, which is fine here. Class, confirm and fix its findings as a round's. It isn't
+  run again on the fixes: round 1 reads them.
 - It leaves out what it isn't sure of, a server made to hang, and faults older than the range: a clean report says no
   more than that.
 
